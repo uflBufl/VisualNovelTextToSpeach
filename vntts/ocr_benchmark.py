@@ -1,6 +1,7 @@
 import argparse
 import platform
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from difflib import SequenceMatcher
 from importlib import metadata
 from pathlib import Path
@@ -11,10 +12,12 @@ from typing import TypeAlias, TypedDict
 from durable_file import atomic_write_json
 from PIL import Image
 
+from vntts.cleanup import cleanup_on_exit
 from vntts.cli import cli_error, cli_messages
 from vntts.json_types import decode_json, is_json_object
 from vntts.ocr import OCRRegions, VoiceRegistry
-from vntts.ocr_backend import OCRBackend, RapidOCRBackend, TesseractOCRBackend
+from vntts.ocr_backend import OCRBackend, RapidOCRBackend
+from vntts.ocr_worker import PersistentOCR
 from vntts.path_safety import (
     ensure_separate_output,
     open_regular_binary,
@@ -149,125 +152,133 @@ def benchmark_ocr(
         )
     if not 0 <= minimum_confidence <= 100:
         raise ValueError("OCR minimum confidence must be between 0 and 100")
-    backend = backend or TesseractOCRBackend()
-    expectations = expectations or {}
-    samples: list[OCRSampleReport] = []
-    all_latencies: list[float] = []
-    for image_path in image_paths:
-        image_path = Path(image_path).expanduser().resolve()
-        expected_text, expected_speaker = _expected_dialog(
-            expectations.get(image_path.name), image_path.name
-        )
-        expected = expectations.get(image_path.name)
-        regions_value = (
-            expected.get("ocr_regions") if isinstance(expected, dict) else None
-        )
-        regions = (
-            OCRRegions.from_mapping(regions_value)
-            if regions_value is not None
-            else None
-        )
-        with (
-            open_regular_binary(image_path) as stream,
-            Image.open(stream) as source,
-        ):
-            image = source.convert("RGB")
-        for _index in range(warmups):
-            backend.recognize(
-                image,
-                registry,
-                minimum_confidence=minimum_confidence,
-                language=language,
-                ocr_regions=regions,
+    with ExitStack() as resources:
+        if backend is None:
+            worker = PersistentOCR()
+            resources.enter_context(
+                cleanup_on_exit(
+                    worker.close, description="Benchmark OCR worker shutdown"
+                )
             )
-        latencies: list[float] = []
-        cpu_times: list[float] = []
-        result = None
-        for _index in range(repeats):
-            started = clock()
-            cpu_started = cpu_clock()
-            result = backend.recognize(
-                image,
-                registry,
-                minimum_confidence=minimum_confidence,
-                language=language,
-                ocr_regions=regions,
+            backend = worker
+        expectations = expectations or {}
+        samples: list[OCRSampleReport] = []
+        all_latencies: list[float] = []
+        for image_path in image_paths:
+            image_path = Path(image_path).expanduser().resolve()
+            expected_text, expected_speaker = _expected_dialog(
+                expectations.get(image_path.name), image_path.name
             )
-            cpu_times.append((cpu_clock() - cpu_started) * 1000)
-            latencies.append((clock() - started) * 1000)
-        all_latencies.extend(latencies)
-        if result is None:
-            raise RuntimeError("OCR benchmark produced no measured result")
-        samples.append(
-            {
-                "image": str(image_path),
-                "width": image.width,
-                "height": image.height,
-                "latency_ms": {
-                    "median": median(latencies),
-                    "p95": _percentile(latencies, 0.95),
-                    "runs": latencies,
-                },
-                "process_cpu_ms": {
-                    "median": median(cpu_times),
-                    "p95": _percentile(cpu_times, 0.95),
-                    "runs": cpu_times,
-                },
-                "ocr_regions": regions.to_json() if regions is not None else None,
-                "speaker": result.character,
-                "text": result.text,
-                "confidence": result.confidence,
-                "profile": result.profile,
-                "speaker_match": (
-                    _normalize(result.character) == _normalize(expected_speaker)
-                    if expected_speaker is not None
-                    else None
-                ),
-                "text_similarity": (
-                    SequenceMatcher(
-                        None,
-                        _normalize(result.text),
-                        _normalize(expected_text),
-                    ).ratio()
-                    if expected_text is not None
-                    else None
-                ),
-            }
-        )
-    cpu_utilizations = [
-        cpu_ms / wall_ms * 100
-        for sample in samples
-        for cpu_ms, wall_ms in zip(
-            sample["process_cpu_ms"]["runs"],
-            sample["latency_ms"]["runs"],
-            strict=True,
-        )
-        if wall_ms > 0
-    ]
-    return {
-        "version": 2,
-        "backend": backend.name,
-        "platform": platform.platform(),
-        "python": platform.python_version(),
-        "language": language,
-        "warmups": warmups,
-        "repeats": repeats,
-        "minimum_confidence": minimum_confidence,
-        "cpu_scope": "current_process_all_threads_excluding_children",
-        "total_cpu_available": False,
-        "installed_python_package_size_mb": distribution_size_mb(
-            _distribution_names(backend)
-        ),
-        "summary": {
-            "images": len(samples),
-            "median_latency_ms": median(all_latencies) if all_latencies else None,
-            "p95_latency_ms": _percentile(all_latencies, 0.95),
-            "median_process_cpu_utilization_percent": (
-                median(cpu_utilizations) if cpu_utilizations else None
+            expected = expectations.get(image_path.name)
+            regions_value = (
+                expected.get("ocr_regions") if isinstance(expected, dict) else None
+            )
+            regions = (
+                OCRRegions.from_mapping(regions_value)
+                if regions_value is not None
+                else None
+            )
+            with (
+                open_regular_binary(image_path) as stream,
+                Image.open(stream) as source,
+            ):
+                image = source.convert("RGB")
+            for _index in range(warmups):
+                backend.recognize(
+                    image,
+                    registry,
+                    minimum_confidence=minimum_confidence,
+                    language=language,
+                    ocr_regions=regions,
+                )
+            latencies: list[float] = []
+            cpu_times: list[float] = []
+            result = None
+            for _index in range(repeats):
+                started = clock()
+                cpu_started = cpu_clock()
+                result = backend.recognize(
+                    image,
+                    registry,
+                    minimum_confidence=minimum_confidence,
+                    language=language,
+                    ocr_regions=regions,
+                )
+                cpu_times.append((cpu_clock() - cpu_started) * 1000)
+                latencies.append((clock() - started) * 1000)
+            all_latencies.extend(latencies)
+            if result is None:
+                raise RuntimeError("OCR benchmark produced no measured result")
+            samples.append(
+                {
+                    "image": str(image_path),
+                    "width": image.width,
+                    "height": image.height,
+                    "latency_ms": {
+                        "median": median(latencies),
+                        "p95": _percentile(latencies, 0.95),
+                        "runs": latencies,
+                    },
+                    "process_cpu_ms": {
+                        "median": median(cpu_times),
+                        "p95": _percentile(cpu_times, 0.95),
+                        "runs": cpu_times,
+                    },
+                    "ocr_regions": regions.to_json() if regions is not None else None,
+                    "speaker": result.character,
+                    "text": result.text,
+                    "confidence": result.confidence,
+                    "profile": result.profile,
+                    "speaker_match": (
+                        _normalize(result.character) == _normalize(expected_speaker)
+                        if expected_speaker is not None
+                        else None
+                    ),
+                    "text_similarity": (
+                        SequenceMatcher(
+                            None,
+                            _normalize(result.text),
+                            _normalize(expected_text),
+                        ).ratio()
+                        if expected_text is not None
+                        else None
+                    ),
+                }
+            )
+        cpu_utilizations = [
+            cpu_ms / wall_ms * 100
+            for sample in samples
+            for cpu_ms, wall_ms in zip(
+                sample["process_cpu_ms"]["runs"],
+                sample["latency_ms"]["runs"],
+                strict=True,
+            )
+            if wall_ms > 0
+        ]
+        return {
+            "version": 2,
+            "backend": backend.name,
+            "platform": platform.platform(),
+            "python": platform.python_version(),
+            "language": language,
+            "warmups": warmups,
+            "repeats": repeats,
+            "minimum_confidence": minimum_confidence,
+            "cpu_scope": "current_process_all_threads_excluding_children",
+            "total_cpu_available": False,
+            "installed_python_package_size_mb": distribution_size_mb(
+                _distribution_names(backend)
             ),
-        },
-        "samples": samples,
-    }
+            "summary": {
+                "images": len(samples),
+                "median_latency_ms": median(all_latencies) if all_latencies else None,
+                "p95_latency_ms": _percentile(all_latencies, 0.95),
+                "median_process_cpu_utilization_percent": (
+                    median(cpu_utilizations) if cpu_utilizations else None
+                ),
+            },
+            "samples": samples,
+        }
 
 
 def write_report(
@@ -306,11 +317,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             inputs.append(manifest.expanduser().resolve())
         ensure_separate_output(arguments.output.expanduser().resolve(), inputs)
         registry = CharacterVoiceRegistry.from_file(manifest) if manifest else None
-        backend = (
-            RapidOCRBackend()
-            if arguments.backend == "rapidocr"
-            else TesseractOCRBackend()
-        )
+        backend = RapidOCRBackend() if arguments.backend == "rapidocr" else None
         report = benchmark_ocr(
             arguments.images,
             backend=backend,

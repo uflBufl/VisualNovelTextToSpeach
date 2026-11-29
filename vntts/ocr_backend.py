@@ -15,24 +15,11 @@ from vntts.ocr import (
     is_speaker_ocr_noise,
     normalize_recognized_speaker,
     parse_recognized_dialog,
-    recognize_dialog_image_result,
     visible_speaker_span,
 )
 
 RapidOCRBox: TypeAlias = Iterable[Sequence[float]]
 RapidOCRLine: TypeAlias = tuple[RapidOCRBox, str, float]
-
-
-class OCRRecognizer(Protocol):
-    def __call__(
-        self,
-        image: Image.Image,
-        voice_registry: VoiceRegistry | None = None,
-        *,
-        minimum_confidence: float = default_minimum_ocr_confidence,
-        language: str = "eng",
-        ocr_regions: OCRRegions | None = None,
-    ) -> OCRResult: ...
 
 
 class RapidOCREngine(Protocol):
@@ -51,40 +38,6 @@ class OCRBackend(Protocol):
         language: str = "eng",
         ocr_regions: OCRRegions | None = None,
     ) -> OCRResult: ...
-
-
-class TesseractOCRBackend:
-    """CLI reference by default; application callers inject the persistent service."""
-
-    name = "tesseract"
-    distribution_names = ("pytesseract",)
-
-    def __init__(self, recognizer: OCRRecognizer | None = None) -> None:
-        self.recognizer = recognizer or recognize_dialog_image_result
-
-    def recognize(
-        self,
-        image: Image.Image,
-        voice_registry: VoiceRegistry | None = None,
-        *,
-        minimum_confidence: float = default_minimum_ocr_confidence,
-        language: str = "eng",
-        ocr_regions: OCRRegions | None = None,
-    ) -> OCRResult:
-        if ocr_regions is not None:
-            return self.recognizer(
-                image,
-                voice_registry,
-                minimum_confidence=minimum_confidence,
-                language=language,
-                ocr_regions=ocr_regions,
-            )
-        return self.recognizer(
-            image,
-            voice_registry,
-            minimum_confidence=minimum_confidence,
-            language=language,
-        )
 
 
 class RapidOCRBackend:

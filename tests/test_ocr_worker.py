@@ -4,12 +4,12 @@ import unittest
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
 from vntts import ocr_worker
-from vntts.ocr import DialogRegion, OCRRegions
+from vntts.ocr import DialogRegion, OCRRegions, recognize_dialog_image_result
 
 
 def successful_worker(connection, directory, *configuration):
@@ -161,6 +161,27 @@ class PersistentOCRTest(unittest.TestCase):
         self.assertEqual(second.text, first.text)
         self.assertEqual(self.owner.pid, pid)
         self.assertTrue(self.owner._process.is_alive())
+
+    def test_direct_ocr_preserves_partial_recognizers(self):
+        text = Mock(return_value="Custom dialogue")
+        data = Mock(return_value={"text": ["Custom"], "conf": [87]})
+        with (
+            patch.object(ocr_worker, "_service", self.owner),
+            patch.object(ocr_worker, "_accepting", True),
+            patch.object(ocr_worker, "_worker_main", successful_worker),
+        ):
+            custom_text = recognize_dialog_image_result(
+                self.image, recognize_text=text, ocr_regions=self.regions
+            )
+            custom_data = recognize_dialog_image_result(
+                self.image, recognize_data=data, ocr_regions=self.regions
+            )
+        self.assertEqual(
+            (custom_text.text, custom_text.confidence), ("Custom dialogue", 95)
+        )
+        self.assertEqual(
+            (custom_data.text, custom_data.confidence), ("Hello world", 87)
+        )
 
     def test_timeout_kills_worker_and_next_request_recovers(self):
         with patch.object(ocr_worker, "_worker_main", hanging_worker):

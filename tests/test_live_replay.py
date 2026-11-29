@@ -21,6 +21,7 @@ from tests import test_adaptive_ocr as ocr_fixtures
 from tests.replay_fixtures import write_sequence_replay_corpus
 from tests.story_fixtures import write_verified_source_story
 from tests.symlink_support import symlink_or_skip
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.live import LiveDialogReader
 from vntts.live_replay import (
@@ -41,6 +42,29 @@ from vntts.live_replay import (
 
 
 class LiveReplayTest(unittest.TestCase):
+    def test_smoke_marcus_resolver_requires_measured_source_audio(self):
+        path = Path(__file__).resolve().parent.parent / "samples/live-replay-smoke.json"
+        corpus = load_live_replay_corpus(path)
+        marcus = next(item for item in corpus.dialogue if item.character == "Marcus")
+        self.assertEqual(marcus.line_id, "reverse1999:100628:69")
+        self.assertEqual(marcus.expected_source, "game")
+
+        document = corpus.story_document
+        resolver = ChapterVoicePreloader.from_document(document)
+        line = resolver.resolve_exact(marcus.character, marcus.text)
+        self.assertIsNotNone(line)
+        self.assertEqual(line.line_id, marcus.line_id)
+        self.assertTrue(line.has_full_source_audio)
+
+        row = next(
+            row for row in document["dialogue"] if row["line_id"] == marcus.line_id
+        )
+        row.pop("source_audio_duration_sample_count")
+        resolver = ChapterVoicePreloader.from_document(document)
+        line = resolver.resolve_exact(marcus.character, marcus.text)
+        self.assertIsNotNone(line)
+        self.assertFalse(line.has_full_source_audio)
+
     def test_ordered_capture_retains_layout_without_changing_frame_receipts(self):
         before, _ = ocr_fixtures.AdaptiveOCRTest.frame(name="X", text="A")
         after, _ = ocr_fixtures.AdaptiveOCRTest.frame(

@@ -26,7 +26,51 @@ def write_wav(path, samples, sample_rate=1000):
         output.writeframes(pcm.tobytes())
 
 
+def write_clipping_controls(source: Path, directory: Path) -> dict[str, Path]:
+    """Retain the original and derive matched gain controls from its PCM frames."""
+    with wave.open(str(source), "rb") as audio:
+        if (audio.getnchannels(), audio.getsampwidth()) != (1, 2):
+            raise ValueError("Clipping controls require mono PCM16")
+        params = audio.getparams()
+        pcm = np.frombuffer(audio.readframes(params.nframes), dtype="<i2").astype(
+            np.int32
+        )
+    clipped = np.clip(pcm * 4, -32768, 32767)
+    paths = {"original": source}
+    for label, samples in (
+        ("half-gain", pcm // 2),
+        ("clipped", clipped),
+        ("clipped-half-gain", clipped // 2),
+    ):
+        path = directory / f"{label}.wav"
+        with path.open("xb") as handle, wave.open(handle, "wb") as output:
+            output.setparams(params)
+            output.writeframes(samples.astype("<i2").tobytes())
+        paths[label] = path
+    return paths
+
+
 class ReferenceQualityTest(unittest.TestCase):
+    def test_clipping_controls_on_bundled_voice_reference(self):
+        source = Path(__file__).resolve().parents[1] / "samples" / "speakers" / "01.wav"
+        with TemporaryDirectory() as directory:
+            paths = write_clipping_controls(source, Path(directory))
+            reports = {label: analyze_reference(path) for label, path in paths.items()}
+
+        for label in ("original", "half-gain"):
+            with self.subTest(label=label):
+                self.assertEqual(reports[label]["objective_preflight"], "pass")
+                self.assertEqual(reports[label]["clipping_fraction"], 0.0)
+        self.assertEqual(
+            reports["clipped"]["rejection_reasons"], ["excessive-clipping"]
+        )
+        # Lowering gain moves the flattened peaks away from the digital rails.
+        # The near-full-scale metric can then be zero even on distorted speech.
+        self.assertEqual(reports["clipped-half-gain"]["clipping_fraction"], 0.0)
+        self.assertAlmostEqual(
+            reports["clipped-half-gain"]["rms"], reports["clipped"]["rms"] / 2, places=4
+        )
+
     def test_partial_windows_measure_only_recorded_samples(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "partial.wav"

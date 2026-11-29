@@ -137,6 +137,51 @@ class PreparedPlaybackTest(unittest.TestCase):
                     self.assertEqual(store.restore(preferences), preferences)
                 self.assertEqual(store.path.read_bytes(), raw)
 
+    def test_unprofiled_windows_restore_only_their_own_prepared_audio(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack = published_pack(root / "generated")
+            other_pack = published_pack(root / "other-generated")
+            store = PreparedPlaybackStore(root / "playback.json")
+            preferences = AppSettings(capture_mode="window", game_window_title="Game")
+            other = preferences.updated(game_window_title="Another game")
+            store.save(preferences, pack)
+            self.assertEqual(store.restore(other), other)
+            self.assertEqual(
+                store.restore(
+                    preferences.updated(game_window_title="  GAME  ")
+                ).game_pack,
+                str(pack.manifest),
+            )
+            store.save(other, other_pack)
+            restarted = PreparedPlaybackStore(store.path)
+            self.assertEqual(
+                restarted.restore(preferences).game_pack, str(pack.manifest)
+            )
+            self.assertEqual(
+                restarted.restore(other).game_pack, str(other_pack.manifest)
+            )
+            profile = other.updated(active_profile_id="game")
+            self.assertEqual(restarted.restore(profile), profile)
+            store.save(profile, other_pack)
+            self.assertEqual(store.restore(preferences).game_pack, str(pack.manifest))
+
+    def test_legacy_unprofiled_selection_is_not_assigned_to_a_window(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack = published_pack(root / "generated")
+            store = PreparedPlaybackStore(root / "playback.json")
+            preferences = AppSettings()
+            store.save(preferences, pack)
+            document = json.loads(store.path.read_bytes())
+            document.pop("windows")
+            store.path.write_text(json.dumps(document), encoding="utf-8")
+            window = preferences.updated(
+                capture_mode="window", game_window_title="Game"
+            )
+            self.assertEqual(store.restore(window), window)
+            self.assertEqual(store.restore(preferences).game_pack, str(pack.manifest))
+
     def test_internal_stale_paths_are_ignored_without_resetting_user_settings(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

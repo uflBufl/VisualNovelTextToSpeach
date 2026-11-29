@@ -9,7 +9,11 @@ from vntts.application_directories import get_local_data_directory
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.game_pack import GamePackError, GamePackImport, import_game_pack
 from vntts.pregeneration_pack import OfflinePackResult
-from vntts.settings import AppSettings, content_path_setting_names
+from vntts.settings import (
+    AppSettings,
+    capture_target_identity,
+    content_path_setting_names,
+)
 from vntts.versioned_json import (
     read_versioned_json_snapshot,
     write_versioned_json_if_unchanged,
@@ -49,22 +53,41 @@ class PreparedPlaybackStore:
             path or get_local_data_directory() / "pregeneration" / "playback.json"
         )
 
-    def _read(self) -> tuple[dict[str, object], bytes | None]:
+    def _read(
+        self,
+    ) -> tuple[dict[str, object], dict[str, object], bytes | None]:
         try:
             document, revision = read_versioned_json_snapshot(
                 self.path, schema_version=1, document_name="prepared playback state"
             )
         except FileNotFoundError:
-            return {}, None
+            return {}, {}, None
         profiles = document.get("profiles")
         if not isinstance(profiles, dict):
             raise ValueError("Invalid prepared playback profiles")
-        return profiles, revision
+        windows = document.get("windows", {})
+        if not isinstance(windows, dict):
+            raise ValueError("Invalid prepared playback windows")
+        return profiles, windows, revision
+
+    @staticmethod
+    def _selection(
+        settings: AppSettings,
+        profiles: dict[str, object],
+        windows: dict[str, object],
+    ) -> tuple[dict[str, object], str]:
+        if settings.active_profile_id or settings.capture_mode != "window":
+            return profiles, settings.active_profile_id or ""
+        _mode, title = capture_target_identity(
+            settings.capture_mode, settings.game_window_title
+        )
+        return windows, title or ""
 
     def restore(self, settings: AppSettings) -> AppSettings:
         try:
-            profiles, _revision = self._read()
-            selected = profiles.get(settings.active_profile_id or "")
+            profiles, windows, _revision = self._read()
+            selections, key = self._selection(settings, profiles, windows)
+            selected = selections.get(key)
             if selected is None:
                 return settings
             if not isinstance(selected, dict):
@@ -115,8 +138,9 @@ class PreparedPlaybackStore:
             return settings
 
     def save(self, settings: AppSettings, pack: OfflinePackResult) -> Path:
-        profiles, revision = self._read()
-        profiles[settings.active_profile_id or ""] = {
+        profiles, windows, revision = self._read()
+        selections, key = self._selection(settings, profiles, windows)
+        selections[key] = {
             "manifest": str(pack.manifest.resolve()),
             "identity": pack.identity,
             "sources": _sources(settings),
@@ -126,14 +150,19 @@ class PreparedPlaybackStore:
                 "live_sequence_mode": settings.live_sequence_mode,
             },
         }
-        self._write(profiles, revision)
+        self._write(profiles, windows, revision)
         return self.path
 
-    def _write(self, profiles: dict[str, object], revision: bytes | None) -> None:
+    def _write(
+        self,
+        profiles: dict[str, object],
+        windows: dict[str, object],
+        revision: bytes | None,
+    ) -> None:
         write_versioned_json_if_unchanged(
             self.path,
             1,
-            {"profiles": profiles},
+            {"profiles": profiles, "windows": windows},
             revision=revision,
             document_name="Prepared playback state",
         )

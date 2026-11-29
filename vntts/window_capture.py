@@ -1,9 +1,13 @@
 import ctypes
+import json
 import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from threading import Event, Lock
+from time import monotonic
 from typing import Protocol
 
 import psutil
@@ -219,8 +223,18 @@ class MacOSWindowBackend:
         height = round(float(get_bound("Height", 0)))
         owner = str(get_value(getattr(quartz, "kCGWindowOwnerName")) or "").strip()
         name = str(get_value(getattr(quartz, "kCGWindowName")) or "").strip()
-        if not owner or layer != 0 or width <= 0 or height <= 0:
+        alpha = get_value(getattr(quartz, "kCGWindowAlpha"), 1.0)
+        if not owner or width <= 0 or height <= 0 or alpha == 0:
             return None
+        if layer != 0:
+            geometry = WindowGeometry(
+                round(float(get_bound("X", 0))),
+                round(float(get_bound("Y", 0))),
+                width,
+                height,
+            )
+            if not name or not self._is_fullscreen_surface(layer, geometry):
+                return None
         title = f"{owner} - {name}" if name and name != owner else owner
         return WindowInfo(
             handle=int(
@@ -232,6 +246,34 @@ class MacOSWindowBackend:
                 get_value(getattr(quartz, "kCGWindowIsOnscreen"), False)
             ),
         )
+
+    def _is_fullscreen_surface(self, layer: int, geometry: WindowGeometry) -> bool:
+        quartz = self.quartz
+        status_level_key = getattr(quartz, "kCGStatusWindowLevelKey", None)
+        # Some exclusive fullscreen games raise their window to the status level.
+        if status_level_key is None or layer != getattr(quartz, "CGWindowLevelForKey")(
+            status_level_key
+        ):
+            return False
+        error, displays, _count = getattr(quartz, "CGGetActiveDisplayList")(
+            32, None, None
+        )
+        if error:
+            return False
+        for display in displays:
+            bounds = getattr(quartz, "CGDisplayBounds")(display)
+            left, top = round(bounds.origin.x), round(bounds.origin.y)
+            right = left + round(bounds.size.width)
+            bottom = top + round(bounds.size.height)
+            # The fullscreen mode can outsize the display after the game loses focus.
+            if (
+                geometry.left <= left
+                and geometry.top <= top
+                and geometry.left + geometry.width >= right
+                and geometry.top + geometry.height >= bottom
+            ):
+                return True
+        return False
 
     def _copy_windows(self, option: int, window_id: int = 0) -> Sequence[object]:
         windows: Sequence[object] = getattr(self.quartz, "CGWindowListCopyWindowInfo")(
@@ -246,16 +288,37 @@ class MacOSWindowBackend:
 
     def list_windows(self) -> list[WindowInfo]:
         quartz = self.quartz
-        values = self._copy_windows(
+        return self._list_windows(
             getattr(quartz, "kCGWindowListOptionOnScreenOnly")
-            | getattr(quartz, "kCGWindowListExcludeDesktopElements"),
-            getattr(quartz, "kCGNullWindowID"),
+            | getattr(quartz, "kCGWindowListExcludeDesktopElements")
         )
-        windows: list[WindowInfo] = []
+
+    def list_calibration_windows(self) -> list[WindowInfo]:
+        return self._list_windows(getattr(self.quartz, "kCGWindowListOptionAll"))
+
+    def _list_windows(self, option: int) -> list[WindowInfo]:
+        values = self._copy_windows(option, getattr(self.quartz, "kCGNullWindowID"))
+        candidates: list[tuple[WindowInfo, bool]] = []
         for item in values:
             window = self._window_info(item)
             if window is not None and window.process_id != os.getpid():
-                windows.append(window)
+                named = bool(
+                    str(
+                        getattr(item, "get")(getattr(self.quartz, "kCGWindowName"))
+                        or ""
+                    ).strip()
+                )
+                candidates.append((window, named))
+        named_windows = {
+            (window.process_id, window.title) for window, named in candidates if named
+        }
+        windows = [
+            window
+            for window, named in candidates
+            if named
+            or not window.minimized
+            or (window.process_id, window.title) not in named_windows
+        ]
         return sorted(windows, key=lambda window: window.title.casefold())
 
     def get_window(self, handle: int) -> WindowInfo | None:
@@ -329,6 +392,152 @@ class MacOSWindowBackend:
         if application is None:
             return 0
         return int(getattr(application, "processIdentifier")())
+
+    @staticmethod
+    def _aerospace_executable() -> str | None:
+        # GUI applications need not inherit Homebrew's shell PATH.
+        return shutil.which("aerospace") or shutil.which(
+            "aerospace", path="/opt/homebrew/bin:/usr/local/bin"
+        )
+
+    @staticmethod
+    def _run_aerospace(executable: str, *arguments: str) -> str | None:
+        try:
+            return subprocess.run(
+                [executable, *arguments],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=0.7,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            return None
+
+    def _aerospace_workspace(self, executable: str, window: WindowInfo) -> str | None:
+        output = self._run_aerospace(
+            executable,
+            "list-windows",
+            "--all",
+            "--format",
+            "%{window-id}%{tab}%{app-pid}%{tab}%{workspace}",
+            "--json",
+        )
+        try:
+            entries = json.loads(output or "[]")
+        except ValueError:
+            return None
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            if (
+                isinstance(entry, dict)
+                and entry.get("window-id") == window.handle
+                and entry.get("app-pid") == window.process_id
+            ):
+                workspace = entry.get("workspace")
+                return workspace if isinstance(workspace, str) else None
+        return None
+
+    def _activate_application(self, window: WindowInfo) -> bool:
+        windows = [
+            candidate
+            for candidate in self.list_calibration_windows()
+            if candidate.process_id == window.process_id
+        ]
+        # App activation cannot select an exact window; avoid another same-app window.
+        if len(windows) != 1 or windows[0].handle != window.handle:
+            return False
+        try:
+            from AppKit import (
+                NSApplicationActivateIgnoringOtherApps,
+                NSRunningApplication,
+            )
+
+            application = NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                window.process_id
+            )
+            return application is not None and bool(
+                application.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+            )
+        except ImportError, AttributeError, RuntimeError:
+            return False
+
+    def _window_is_on_display(self, window: WindowInfo) -> bool:
+        if window.minimized:
+            return False
+        quartz = self.quartz
+        if not hasattr(quartz, "CGGetActiveDisplayList"):
+            return True
+        error, displays, _count = getattr(quartz, "CGGetActiveDisplayList")(
+            32, None, None
+        )
+        if error:
+            return True
+        geometry = self.get_client_geometry(window.handle)
+        center_x = geometry.left + geometry.width / 2
+        center_y = geometry.top + geometry.height / 2
+        visible_area = 0.0
+        for display in displays:
+            bounds = getattr(quartz, "CGDisplayBounds")(display)
+            left, top = bounds.origin.x, bounds.origin.y
+            right, bottom = left + bounds.size.width, top + bounds.size.height
+            if left <= center_x < right and top <= center_y < bottom:
+                return True
+            visible_area += max(
+                0, min(geometry.left + geometry.width, right) - max(geometry.left, left)
+            ) * max(
+                0, min(geometry.top + geometry.height, bottom) - max(geometry.top, top)
+            )
+        # A spanning window can have its center in a gap between displays.
+        return visible_area >= geometry.width * geometry.height / 2
+
+    def reveal_for_calibration(
+        self,
+        window: WindowInfo,
+        *,
+        cancel: Event | Callable[[], bool] | None = None,
+    ) -> None:
+        """Best-effort reveal of this exact window for an explicit calibration."""
+
+        def current_window() -> WindowInfo:
+            if capture_cancelled(cancel):
+                raise CaptureError("Capture cancelled", code="cancelled")
+            current = self.get_window(window.handle)
+            if current is None or (
+                current.process_id != window.process_id or current.title != window.title
+            ):
+                raise WindowNotFoundError(
+                    "Selected game window changed or closed; select its window again"
+                )
+            return current
+
+        current_window()
+        revealed = False
+        executable = self._aerospace_executable()
+        if executable and (workspace := self._aerospace_workspace(executable, window)):
+            current_window()
+            if (
+                self._run_aerospace(executable, "workspace", "--", workspace)
+                is not None
+            ):
+                current_window()
+                revealed = (
+                    self._run_aerospace(
+                        executable, "focus", "--window-id", str(window.handle)
+                    )
+                    is not None
+                )
+        if not revealed:
+            current_window()
+            revealed = self._activate_application(window)
+        deadline = monotonic() + 0.8
+        waiter = Event()
+        while not self._window_is_on_display(current_window()):
+            if not revealed or monotonic() >= deadline:
+                raise WindowCaptureError(
+                    "Restore the selected game window on a visible display and retry calibration"
+                )
+            waiter.wait(0.05)
 
 
 class LinuxX11WindowBackend:
@@ -667,6 +876,63 @@ class WindowCaptureTarget(DisplayCaptureTarget):
 
     def list_windows(self) -> list[WindowInfo]:
         return self.backend.list_windows()
+
+    def prepare_calibration(
+        self, *, cancel: Event | Callable[[], bool] | None = None
+    ) -> None:
+        reveal = getattr(type(self.backend), "reveal_for_calibration", None)
+        if reveal is None:
+            return
+        with self._source_lock:
+            cancelled = self._capture_cancelled
+
+        def interrupted() -> bool:
+            return cancelled.is_set() or capture_cancelled(cancel)
+
+        if interrupted():
+            raise CaptureError("Capture cancelled", code="cancelled")
+        unbound = self._selected_window is None and self.last_window is None
+        exact = []
+        if unbound:
+            exact = [
+                item
+                for item in self.list_windows()
+                if item.title.strip().casefold() == self.window_title.casefold()
+            ]
+            list_all = getattr(type(self.backend), "list_calibration_windows", None)
+            if not exact and list_all is not None:
+                exact = [
+                    item
+                    for item in list_all(self.backend)
+                    if item.title.strip().casefold() == self.window_title.casefold()
+                ]
+        window = (
+            self._unique_window(exact)
+            if exact
+            else self._resolve_window(update_selection=not unbound)
+        )
+        if (
+            self._selected_window is None
+            and window.title.strip().casefold() != self.window_title.casefold()
+        ):
+            return
+        self._check_process_identity(window)
+        self._bind_resolved_window(window)
+
+        def reveal_cancelled() -> bool:
+            if interrupted():
+                return True
+            if self._selected_window is not window:
+                raise WindowNotFoundError(
+                    "Selected game window changed during calibration"
+                )
+            self._check_process_identity(window)
+            return False
+
+        reveal(self.backend, window, cancel=reveal_cancelled)
+        if interrupted():
+            raise CaptureError("Capture cancelled", code="cancelled")
+        self._check_process_identity(self._resolve_window())
 
     def _visible_window(self) -> WindowInfo:
         window = self._resolve_window()

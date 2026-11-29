@@ -21,6 +21,7 @@ from vntts.ocr import (
     resolve_ocr_regions,
     speaker_glyphs_visible,
 )
+from vntts.ocr_worker import PersistentOCR
 
 
 class AdaptiveOCRTest(unittest.TestCase):
@@ -488,6 +489,8 @@ class AdaptiveOCRTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_original_six_narrator_frames_keep_dialogue_and_live_acceptance(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         directory = Path(__file__).parent / "fixtures" / "ocr-narrator-scenery"
         for sequence in (55, 58, 60, 94, 95, 99):
             with (
@@ -499,9 +502,7 @@ class AdaptiveOCRTest(unittest.TestCase):
                 self.assertFalse(
                     speaker_glyphs_visible(frame.ocr_regions.speaker.crop(image))
                 )
-                result = recognize_dialog_image_result(
-                    image, ocr_regions=frame.ocr_regions
-                )
+                result = worker.recognize(image, ocr_regions=frame.ocr_regions)
                 self.assertEqual(result.character, "Narrator")
                 self.assertTrue(result.text.strip())
                 self.assertIsNone(result.speaker_confidence)
@@ -550,13 +551,15 @@ class AdaptiveOCRTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_recorded_scenery_frames_are_accepted_without_a_speaker(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         directory = Path(__file__).parent / "fixtures" / "ocr-narrator-scenery"
         for filename in ("lecture-books.png", "gallery.png", "room.png"):
             with (
                 self.subTest(scene=filename),
                 Image.open(directory / filename) as image,
             ):
-                result = recognize_dialog_image_result(image)
+                result = worker.recognize(image)
                 self.assertEqual(result.character, "Narrator")
                 self.assertIsNone(result.speaker_confidence)
                 self.assertTrue(result.is_confident())
@@ -775,11 +778,13 @@ class AdaptiveOCRTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_real_wide_sample_keeps_single_letter_name(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         with Image.open(
             Path(__file__).resolve().parents[1] / "samples" / "02.png"
         ) as source:
             image = DialogRegion(0.0, 0.68, 1.0, 0.24).crop(source)
-        result = recognize_dialog_image_result(image)
+        result = worker.recognize(image)
         self.assertEqual(result.character, "X")
         self.assertEqual(
             result.text,

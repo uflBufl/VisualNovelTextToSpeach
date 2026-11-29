@@ -10,7 +10,6 @@ from types import MappingProxyType
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
-from pytesseract import pytesseract as pytesseract_runtime
 
 from vntts.ocr import (
     DialogRegion,
@@ -33,8 +32,19 @@ from vntts.ocr import (
     recognize_speaker_from_data,
     save_dialog_region,
 )
+from vntts.ocr_worker import PersistentOCR
 from vntts.tesseract_config import tesseract_config
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
+
+
+class NativeOCRRoutingTest(unittest.TestCase):
+    def test_cancellation_prevents_native_worker_admission(self):
+        with patch("vntts.ocr_worker.recognize_dialog_image_result") as recognize:
+            with self.assertRaises(OCRPreviewCancelled):
+                recognize_dialog_image_result(
+                    Image.new("L", (20, 10)), cancelled=lambda: True
+                )
+            recognize.assert_not_called()
 
 
 class OCRPreprocessingTest(unittest.TestCase):
@@ -74,11 +84,13 @@ class OCRPreprocessingTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_real_ocr_reads_sparse_interjection_over_bright_scenery(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         dialogue = self._short_dialogue()
         image = Image.new("L", (1000, 150))
         image.paste(dialogue, (0, 50))
         ImageDraw.Draw(image).text((15, 10), "Everecho", fill=230, font_size=20)
-        result = recognize_dialog_image_result(
+        result = worker.recognize(
             image,
             ocr_regions=OCRRegions(
                 DialogRegion(0, 0, 1, 1 / 3),
@@ -91,13 +103,15 @@ class OCRPreprocessingTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_sauvola_live_frames_resolve_speaker_and_dialogue(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         fixtures = Path(__file__).resolve().parent / "fixtures" / "ocr-sauvola-live"
         for filename in ("line007-first.png", "line007-third.png"):
             with (
                 self.subTest(filename=filename),
                 Image.open(fixtures / filename) as image,
             ):
-                result = recognize_dialog_image_result(image)
+                result = worker.recognize(image)
 
                 self.assertEqual(result.character, "Cornerstone")
                 self.assertTrue(result.is_confident())
@@ -221,13 +235,6 @@ class DialogRegionTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "numbers"),
             ):
                 DialogRegion(*values)
-
-    def test_tesseract_thread_limit_does_not_leak_into_application_environment(self):
-        with patch.dict(os.environ, {}, clear=True):
-            arguments = pytesseract_runtime.subprocess_args()
-
-            self.assertEqual(arguments["env"]["OMP_THREAD_LIMIT"], "1")
-            self.assertNotIn("OMP_THREAD_LIMIT", os.environ)
 
     def test_region_converts_normalized_values_to_monitor_coordinates(self):
         region = DialogRegion(0.1, 0.6, 0.8, 0.3)
@@ -1079,39 +1086,11 @@ class RecognizedDialogTest(unittest.TestCase):
             self.assertEqual(list(directory.iterdir()), [])
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
-    def test_combined_psm6_keeps_real_dialog_result_with_fewer_processes(self):
-        samples = Path(__file__).resolve().parents[1] / "samples"
-        original = pytesseract_runtime.run_tesseract
-        for filename in ("01.jpeg", "02.png"):
-            with (
-                self.subTest(filename=filename),
-                Image.open(samples / filename) as source,
-            ):
-                # The sample calibration includes the name and text, without UI.
-                region = (
-                    DialogRegion(0.0, 0.68, 1.0, 0.24)
-                    if filename == "02.png"
-                    else default_dialog_region
-                )
-                image = region.crop(source)
-                with patch.object(
-                    pytesseract_runtime, "run_tesseract", wraps=original
-                ) as run:
-                    baseline = recognize_dialog_image_result(
-                        image,
-                        self.registry,
-                        recognize_text=pytesseract_runtime.image_to_string,
-                        recognize_data=pytesseract_runtime.image_to_data,
-                    )
-                    baseline_launches = run.call_count
-                    run.reset_mock()
-                    combined = recognize_dialog_image_result(image, self.registry)
-
-                self.assertEqual(combined, baseline)
-                self.assertLess(run.call_count, baseline_launches)
-
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_real_sample_screenshots_resolve_speaker_and_dialog(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        self.enterContext(patch("vntts.ocr_worker._service", worker))
+        self.enterContext(patch("vntts.ocr_worker._accepting", True))
         samples = Path(__file__).resolve().parents[1] / "samples"
         expected = {
             "01.jpeg": (

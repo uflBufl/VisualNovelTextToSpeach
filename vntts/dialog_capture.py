@@ -43,7 +43,7 @@ from vntts.ocr import (
     get_dialog_region,
     resolve_ocr_regions,
 )
-from vntts.ocr_backend import OCRBackend, TesseractOCRBackend
+from vntts.ocr_backend import OCRBackend
 from vntts.ocr_corrections import OCRCorrectionDictionary
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
@@ -383,16 +383,20 @@ def recognize_screenshot_result(
     raw_result_observer: Callable[[OCRResult], None] | None = None,
 ) -> OCRResult:
     try:
-        backend = ocr_backend or TesseractOCRBackend(recognize_dialog_image_result)
+        recognize = (
+            ocr_backend.recognize
+            if ocr_backend is not None
+            else recognize_dialog_image_result
+        )
         if ocr_regions is None:
-            result = backend.recognize(
+            result = recognize(
                 image,
                 voice_registry,
                 minimum_confidence=minimum_confidence,
                 language=ocr_language,
             )
         else:
-            result = backend.recognize(
+            result = recognize(
                 image,
                 voice_registry,
                 minimum_confidence=minimum_confidence,

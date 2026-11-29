@@ -640,6 +640,23 @@ class AppSettings:
     def updated(self, **changes: Unpack[AppSettingsChanges]) -> Self:
         return replace(self, **changes)
 
+    def game_content(self) -> dict[str, str | None]:
+        return {
+            name: getattr(self, name)
+            for name in (*content_path_setting_names, "live_sequence_mode")
+        }
+
+    def with_game_content(self, content: Mapping[str, str | None]) -> Self:
+        return self.updated(
+            game_pack=content["game_pack"],
+            story_index=content["story_index"],
+            voice_manifest=content["voice_manifest"],
+            live_sequence_plan=content["live_sequence_plan"],
+            live_speaker_corpus=content["live_speaker_corpus"],
+            generated_audio_manifest=content["generated_audio_manifest"],
+            live_sequence_mode=content["live_sequence_mode"] or "off",
+        )
+
 
 def restart_required_setting_changes(
     current: object, requested: object

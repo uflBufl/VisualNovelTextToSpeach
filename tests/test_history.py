@@ -5,7 +5,7 @@ import unittest
 from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -24,6 +24,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
+from tests.qt_task_fixtures import destruction_threads  # noqa: E402
 from vntts.audio_output import PcmAdmissionRejected, resolve_audio_output  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.history_ui import DialogueHistoryDialog  # noqa: E402
@@ -117,27 +118,50 @@ class DialogueHistoryDialogTest(unittest.TestCase):
             dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    def test_failed_assertion_releases_workers_before_deleting_dialogs(self):
-        case = DialogueHistoryDialogTest(
-            "test_slow_replay_keeps_qt_responsive_and_reports_completion"
-        )
-        wait_for = case.wait_for
+    def test_completed_and_failed_replay_cases_delete_dialogs_on_gui_thread(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                case = DialogueHistoryDialogTest(
+                    "test_slow_replay_keeps_qt_responsive_and_reports_completion"
+                    if fail
+                    else "test_stop_confirmation_closes_even_if_replay_future_is_unresponsive"
+                )
+                objects = []
+                create_dialog = case.create_dialog
 
-        def fail_after_worker_starts(predicate, *args, **kwargs):
-            wait_for(predicate, *args, **kwargs)
-            raise AssertionError("injected failure after worker acquisition")
+                def observe_dialog(*args, **kwargs):
+                    dialog = create_dialog(*args, **kwargs)
+                    objects.extend(
+                        (value, destruction_threads(value))
+                        for value in (dialog, dialog.replay_runner, dialog.stop_runner)
+                    )
+                    return dialog
 
-        case.wait_for = fail_after_worker_starts
-        result = unittest.TestResult()
-        case.run(result)
+                case.create_dialog = observe_dialog
+                if fail:
+                    wait_for = case.wait_for
 
-        self.assertEqual(len(result.failures), 1)
-        self.assertIn("injected failure", result.failures[0][1])
-        self.assertEqual(result.errors, [])
-        self.assertEqual(case.thread_pool.activeThreadCount(), 0)
-        self.assertTrue(case.thread_pool.waitForDone(0))
-        self.assertTrue(case.dialogs)
-        self.assertTrue(all(not isValid(dialog) for dialog in case.dialogs))
+                    def fail_after_worker_starts(predicate, *args, **kwargs):
+                        wait_for(predicate, *args, **kwargs)
+                        raise AssertionError(
+                            "injected failure after worker acquisition"
+                        )
+
+                    case.wait_for = fail_after_worker_starts
+                result = unittest.TestResult()
+                case.run(result)
+
+                self.assertEqual(result.errors, [])
+                self.assertEqual(bool(result.failures), fail)
+                self.assertTrue(
+                    all("injected failure" in error for _case, error in result.failures)
+                )
+                self.assertEqual(case.thread_pool.activeThreadCount(), 0)
+                self.assertTrue(case.thread_pool.waitForDone(0))
+                self.assertTrue(objects)
+                for value, threads in objects:
+                    self.assertFalse(isValid(value))
+                    self.assertEqual(threads, [get_ident()])
 
     def wait_for(self, predicate, timeout=3.0):
         deadline = time.monotonic() + timeout

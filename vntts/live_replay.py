@@ -1626,8 +1626,15 @@ def load_live_replay_corpus(path: str | Path) -> LiveReplayCorpus:
                 expected_source,
             )
         )
+        source_evidence = {
+            key: value
+            for key, value in item.items()
+            if key.startswith("source_audio_")
+            or key in ("collection_kind", "source_media_ids", "available_media_ids")
+        }
         story_rows.append(
             {
+                **source_evidence,
                 "line_id": line_id,
                 "chapter": name,
                 "sequence": index,
@@ -1644,9 +1651,6 @@ def load_live_replay_corpus(path: str | Path) -> LiveReplayCorpus:
                     f"Live replay dialogue {index} source_audio_id",
                 )
                 or None,
-                "source_audio_duration_seconds": item.get(
-                    "source_audio_duration_seconds"
-                ),
                 "source_audio_completeness": _replay_string(
                     item.get("source_audio_completeness"),
                     f"Live replay dialogue {index} source_audio_completeness",
@@ -1669,7 +1673,11 @@ def load_live_replay_corpus(path: str | Path) -> LiveReplayCorpus:
         hashlib.sha256(payload).hexdigest(),
         tuple(dialogue),
         {
-            "source_audio_completion": "duration-seconds",
+            "source_audio_completion": _replay_string(
+                document.get("source_audio_completion"),
+                "Live replay source_audio_completion",
+                "duration-seconds",
+            ),
             "dialogue": [_json_safe(row) for row in story_rows],
         },
         generated_audio_manifest,

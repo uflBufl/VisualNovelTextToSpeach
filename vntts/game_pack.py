@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from json import loads
 from pathlib import Path
 from time import perf_counter, process_time
 
@@ -16,7 +17,12 @@ from vntts_artifacts.story_index import (
 
 from vntts.cli import print_json
 from vntts.document_identity import sha256_file
-from vntts.path_safety import contained_path, read_regular_bytes, safe_relative_path
+from vntts.path_safety import (
+    contained_path,
+    read_regular_bytes,
+    read_regular_text,
+    safe_relative_path,
+)
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
@@ -64,6 +70,38 @@ class GamePackImport:
                 else None
             ),
         )
+
+
+def game_pack_component_paths(pack: str | Path | None) -> dict[str, Path]:
+    """Read declared component paths for clearing bindings without preflighting assets."""
+    if not pack:
+        return {}
+    try:
+        path = Path(pack).expanduser().resolve()
+        document = loads(read_regular_text(path, encoding="utf-8"))
+        components = document.get("components") if isinstance(document, dict) else None
+        if not isinstance(components, dict):
+            return {}
+        owned = {}
+        for name, component_name in (
+            ("story_index", "story_index"),
+            ("voice_manifest", "voice_manifest"),
+            ("live_sequence_plan", "live_sequence_plan"),
+            ("generated_audio_manifest", "generated_audio"),
+        ):
+            binding = components.get(component_name)
+            if component_name == "generated_audio" and isinstance(binding, dict):
+                binding = binding.get("manifest")
+            relative = binding.get("path") if isinstance(binding, dict) else None
+            if relative is not None:
+                owned[name] = contained_path(
+                    path.parent,
+                    safe_relative_path(relative, "Game pack component"),
+                    "Game pack component",
+                )
+        return owned
+    except OSError, ValueError:
+        return {}
 
 
 def import_game_pack(path: str | Path) -> GamePackImport:

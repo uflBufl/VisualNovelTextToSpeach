@@ -13,7 +13,6 @@ import numpy as np
 import pytesseract
 from durable_file import atomic_write_json
 from PIL import Image, ImageEnhance, ImageOps
-from pytesseract import pytesseract as pytesseract_runtime
 from scipy.ndimage import find_objects, label, maximum_filter, minimum_filter
 from vntts_artifacts.atomic_io import atomic_output_group
 
@@ -26,7 +25,7 @@ from vntts.dialog import (
 from vntts.json_types import decode_json
 from vntts.ocr_review import OCR_REVIEW_SCHEMA_VERSION
 from vntts.path_safety import read_regular_text
-from vntts.tesseract_config import require_sauvola_cli, tesseract_config
+from vntts.tesseract_config import tesseract_config
 from vntts.versioned_json import write_versioned_json
 
 default_dialog_region_file = Path("~/.config/vntts/dialog-region.json").expanduser()
@@ -89,33 +88,6 @@ def _ocr_budget(
         return seconds
 
     return remaining
-
-
-def configure_tesseract_process_environment() -> None:
-    """Limit Tesseract without globally throttling PyTorch or other runtimes."""
-    current = pytesseract_runtime.subprocess_args
-    if getattr(current, "_vntts_limited_omp", False):
-        return
-
-    def subprocess_args(include_stdout: bool = True) -> dict[str, object]:
-        arguments: dict[str, object] = current(include_stdout=include_stdout)
-        environment = os.environ.copy()
-        current_environment = arguments.get("env")
-        if isinstance(current_environment, Mapping):
-            environment.update(
-                (key, value)
-                for key, value in current_environment.items()
-                if isinstance(key, str) and isinstance(value, str)
-            )
-        environment["OMP_THREAD_LIMIT"] = "1"
-        arguments["env"] = environment
-        return arguments
-
-    setattr(subprocess_args, "_vntts_limited_omp", True)
-    pytesseract_runtime.subprocess_args = subprocess_args
-
-
-configure_tesseract_process_environment()
 
 
 @dataclass(frozen=True)
@@ -919,13 +891,21 @@ def recognize_dialog_image_result(
     if recognize_data is None or (
         recognize_combined is None and recognize_text is None
     ):
-        require_sauvola_cli(str(pytesseract_runtime.tesseract_cmd), remaining_timeout())
-    if recognize_combined is None and recognize_text is None and recognize_data is None:
-        recognize_combined = _recognize_psm6_text_data
-    if recognize_text is None:
-        recognize_text = pytesseract.image_to_string
-    if recognize_data is None:
-        recognize_data = pytesseract.image_to_data
+        from vntts.ocr_worker import recognize_dialog_image_result as recognize_native
+
+        return recognize_native(
+            image,
+            voice_registry,
+            recognize_text=recognize_text,
+            recognize_data=recognize_data,
+            recognize_combined=recognize_combined,
+            recognize_sparse=recognize_sparse,
+            minimum_confidence=minimum_confidence,
+            language=language,
+            timeout=remaining_timeout(),
+            cancelled=cancelled,
+            ocr_regions=ocr_regions,
+        )
 
     ocr_regions = resolve_ocr_regions(image, ocr_regions)
     if ocr_regions is not None:
@@ -987,7 +967,7 @@ def recognize_dialog_image_result(
 
 def _recognize_isolated_region(
     image: Image.Image,
-    recognize_text: OcrTextRecognizer,
+    recognize_text: OcrTextRecognizer | None,
     recognize_data: OcrDataRecognizer,
     language: str,
     remaining_timeout: Callable[[], float | None],
@@ -1018,6 +998,7 @@ def _recognize_isolated_region(
         if recognize_combined is not None:
             text, data = recognize_combined(processed, language, remaining_timeout)
         else:
+            assert recognize_text is not None
             text = _call_ocr(
                 recognize_text,
                 processed,
@@ -1098,7 +1079,7 @@ def _recover_sparse_dialogue(
 def _recognize_preprocessed_dialog(
     image: Image.Image,
     voice_registry: VoiceRegistry | None,
-    recognize_text: OcrTextRecognizer,
+    recognize_text: OcrTextRecognizer | None,
     recognize_data: OcrDataRecognizer,
     language: str,
     recognize_combined: OcrCombinedRecognizer | None,
@@ -1151,6 +1132,7 @@ def _recognize_preprocessed_dialog(
                 dialog_image, language, remaining_timeout
             )
         else:
+            assert recognize_text is not None
             dialog_text = _call_ocr(
                 recognize_text,
                 dialog_image,
@@ -1183,6 +1165,7 @@ def _recognize_preprocessed_dialog(
             )
 
     if recognized_text is None:
+        assert recognize_text is not None
         recognized_text = _call_ocr(
             recognize_text,
             image,
@@ -1214,28 +1197,6 @@ def _recognize_preprocessed_dialog(
                 dialogue_confidence=recovered.confidence,
             )
     return result
-
-
-def _recognize_psm6_text_data(
-    image: Image.Image,
-    language: str,
-    remaining_timeout: Callable[[], float | None],
-) -> tuple[str, OcrData]:
-    """Read the same PSM 6 text and TSV from one Tesseract process."""
-    with pytesseract_runtime.save(image) as (base, input_filename):
-        pytesseract_runtime.run_tesseract(
-            input_filename=input_filename,
-            output_filename_base=base,
-            extension="txt tsv",
-            lang=language,
-            config=f"{tesseract_config(6)} -c tessedit_create_tsv=1",
-            timeout=remaining_timeout() or 0,
-        )
-        text = pytesseract_runtime._read_output(f"{base}.txt")
-        data = pytesseract_runtime.file_to_dict(
-            pytesseract_runtime._read_output(f"{base}.tsv"), "\t", -1
-        )
-    return text, data
 
 
 def recognize_speaker_from_data(

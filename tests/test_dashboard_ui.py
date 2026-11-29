@@ -15,7 +15,7 @@ from PySide6.QtGui import (  # noqa: E402
     QTextCursor,
     QWheelEvent,
 )
-from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtTest import QSignalSpy, QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QFormLayout,
@@ -903,6 +903,10 @@ class ControlDashboardTest(unittest.TestCase):
         )
         dashboard.deleteLater()
 
+    def wait_for_recognition_timeout(self, dashboard):
+        if not dashboard._recognition_persistent:
+            self.assertTrue(QSignalSpy(dashboard._recognition_timer.timeout).wait(2000))
+
     def test_persistent_uncertain_and_empty_recognition_offer_one_action(self):
         dashboard = ControlDashboard(AppSettings())
         requests = []
@@ -913,7 +917,7 @@ class ControlDashboardTest(unittest.TestCase):
             with self.subTest(text=text):
                 dashboard.set_recognition(None)
                 dashboard.set_recognition(text, uncertain=uncertain)
-                QTest.qWait(30)
+                self.wait_for_recognition_timeout(dashboard)
                 self.assertTrue(dashboard.recognition_area.isHidden())
                 dashboard.set_recognition(text, uncertain=uncertain)
                 self.assertFalse(dashboard.recognition_area.isHidden())
@@ -947,12 +951,12 @@ class ControlDashboardTest(unittest.TestCase):
                 dashboard.set_runtime_controls(state)
                 dashboard.set_recognition("", uncertain=True)
                 dashboard.set_recognition("", uncertain=True)
-                QTest.qWait(30)
+                self.assertFalse(dashboard._recognition_timer.isActive())
                 dashboard.set_runtime_controls(live)
                 self.assertTrue(dashboard.recognition_area.isHidden())
         dashboard.set_recognition("", uncertain=True)
         dashboard.set_recognition("", uncertain=True)
-        QTest.qWait(30)
+        self.wait_for_recognition_timeout(dashboard)
         self.assertFalse(dashboard.recognition_area.isHidden())
         self.assertIn("No dialogue text found", dashboard.recognition_note.text())
         dashboard.set_sequence_status(
@@ -1004,7 +1008,7 @@ class ControlDashboardTest(unittest.TestCase):
         text = "A long recognized phrase. " * 80 + "Unfinished ending"
         dashboard.set_recognition(text, uncertain=True)
         dashboard.set_recognition(text, uncertain=True)
-        QTest.qWait(30)
+        self.wait_for_recognition_timeout(dashboard)
         dashboard.show()
         self.application.processEvents()
         cursor = dashboard.recognition.textCursor()
@@ -1039,7 +1043,8 @@ class ControlDashboardTest(unittest.TestCase):
             dashboard.set_recognition("Uncertain", uncertain=True)
             dashboard.set_recognition("Uncertain", uncertain=True)
             reset()
-            QTest.qWait(30)
+            self.assertFalse(dashboard._recognition_timer.isActive())
+            dashboard._recognition_timer.timeout.emit()
             self.assertTrue(dashboard.recognition_area.isHidden())
             self.assertNotIn("Last recognized on screen:", dashboard.reading_report())
         dashboard.set_recognition("New observation before the live notification")
@@ -1062,7 +1067,7 @@ class ControlDashboardTest(unittest.TestCase):
                 dashboard._recognition_timer.setInterval(1)
                 dashboard.set_recognition("First line\nSecond line", uncertain=True)
                 dashboard.set_recognition("First line\nSecond line", uncertain=True)
-                QTest.qWait(30)
+                self.wait_for_recognition_timeout(dashboard)
                 dashboard.resize(860, 560)
                 dashboard.show()
                 self.application.processEvents()

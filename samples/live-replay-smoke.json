@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
   "name": "Reverse 1999 saved-frame smoke",
+  "source_audio_completion": "verified-media-duration-seconds",
   "dialog_region": {
     "left": 0.0,
     "top": 0.68,
     "width": 1.0,
-    "height": 0.32
+    "height": 0.24
   },
   "dialogue": [
     {
@@ -15,9 +16,18 @@
       ],
       "character": "Marcus",
       "text": "And me, I just wanted to go home for a visit. Why would you take away even that?!",
-      "line_id": "replay:marcus:1",
+      "line_id": "reverse1999:100628:69",
+      "collection_kind": "main_story",
       "source_audio_status": "available",
-      "source_audio_duration_seconds": 0.001,
+      "source_audio_id": "610017305",
+      "source_media_ids": [243801549],
+      "available_media_ids": [243801549],
+      "source_audio_duration_seconds": 9.618625,
+      "source_audio_duration_media_id": 243801549,
+      "source_audio_duration_media_sha256": "eee37fa813fc46bf8fd69e8c356299c2890b11b543d3ee12ab915d351eadf175",
+      "source_audio_duration_sample_count": 230847,
+      "source_audio_duration_sample_rate": 24000,
+      "source_audio_duration_decoder": "r2168",
       "expected_source": "game"
     },
     {

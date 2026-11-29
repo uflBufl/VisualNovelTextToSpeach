@@ -4,7 +4,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,7 +29,10 @@ from PySide6.QtWidgets import (  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    destruction_threads,
+)
 from vntts.asset_integrity import ModelIntegrityError  # noqa: E402
 from vntts.asset_ui import (  # noqa: E402
     AssetManagerDialog,
@@ -44,6 +47,8 @@ from vntts.voices import VoiceManifestError  # noqa: E402
 
 
 def delete_dialog(dialog):
+    if not isValid(dialog):
+        return
     dialog.close()
     dialog.deleteLater()
     QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
@@ -467,6 +472,69 @@ class AssetManagerDialogTest(unittest.TestCase):
         self.assertEqual(
             dialog.model_status.toPlainText(), "Verifying model checksums..."
         )
+
+    def test_model_verification_can_finish_after_native_dialog_deletion(self):
+        gui_thread = get_ident()
+        for close_method in ("close", "reject"):
+            with self.subTest(close_method=close_method):
+                started = Event()
+                release = Event()
+                pool = self._owned_pool()
+                self.addCleanup(release.set)
+                worker_threads = []
+                worker_results = []
+                model_manager = Mock()
+                model_manager.model_path.return_value = Path("managed/model")
+
+                def validate(_model_name):
+                    worker_threads.append(get_ident())
+                    started.set()
+                    release.wait(3)
+                    return Path("managed/model")
+
+                model_manager.validate.side_effect = validate
+                dialog = self.create_dialog(
+                    AppSettings(speech_backend="coqui-xtts"),
+                    model_manager=model_manager,
+                    voice_manager=Mock(),
+                    thread_pool=pool,
+                )
+                runner = dialog.model_runner
+                signals = runner._signals
+                completed = Mock()
+                runner.finished.connect(completed)
+                signals.finished.connect(
+                    lambda _serial, result, error: worker_results.append(
+                        (result, error, get_ident())
+                    ),
+                    Qt.ConnectionType.DirectConnection,
+                )
+                objects = (dialog, dialog.models_tab, runner)
+                destroyed = [destruction_threads(value) for value in objects]
+                dialog.show()
+                dialog.verify_model()
+                self.wait_for(started.is_set)
+
+                getattr(dialog, close_method)()
+                self.assertFalse(dialog.isVisible())
+                self.assertFalse(runner.active)
+                dialog.deleteLater()
+                QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+
+                self.assertTrue(all(not isValid(value) for value in objects))
+                self.assertEqual(destroyed, [[gui_thread]] * len(objects))
+                self.assertFalse(release.is_set())
+                self.assertFalse(pool.waitForDone(0))
+                release.set()
+                self.assertTrue(pool.waitForDone(3000))
+                self.application.processEvents()
+
+                self.assertNotEqual(worker_threads, [gui_thread])
+                self.assertEqual(
+                    worker_results,
+                    [(Path("managed/model"), None, worker_threads[0])],
+                )
+                completed.assert_not_called()
 
     def test_default_pocket_backend_offers_only_character_voice_assets(self):
         model_manager = Mock()

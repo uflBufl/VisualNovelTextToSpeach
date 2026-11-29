@@ -2,9 +2,18 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from threading import Event
+from threading import Event, get_ident
 
-from PySide6.QtCore import QRunnable, QThreadPool
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool
+
+
+def destruction_threads(obj: QObject) -> list[int]:
+    """Record where Qt actually destroys the native object, before queued delivery."""
+    threads: list[int] = []
+    obj.destroyed.connect(
+        lambda: threads.append(get_ident()), Qt.ConnectionType.DirectConnection
+    )
+    return threads
 
 
 @contextmanager
