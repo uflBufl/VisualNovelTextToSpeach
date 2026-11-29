@@ -171,11 +171,6 @@ class AppSettingsChanges(TypedDict, total=False):
     xtts_terms_accepted: bool
     read_hotkey: str
     live_hotkey: str
-    pause_hotkey: str
-    skip_hotkey: str
-    repeat_hotkey: str
-    clear_queue_hotkey: str
-    emergency_stop_hotkey: str
     screenshot_directory: str
     ocr_diagnostics_directory: str
     retain_uncertain_frames: bool
@@ -262,11 +257,6 @@ class AppSettings:
     xtts_terms_accepted: bool = False
     read_hotkey: str = field(default_factory=lambda: default_hotkey("h"))
     live_hotkey: str = field(default_factory=lambda: default_hotkey("l"))
-    pause_hotkey: str = field(default_factory=lambda: default_hotkey("p"))
-    skip_hotkey: str = field(default_factory=lambda: default_hotkey("s"))
-    repeat_hotkey: str = field(default_factory=lambda: default_hotkey("r"))
-    clear_queue_hotkey: str = field(default_factory=lambda: default_hotkey("x"))
-    emergency_stop_hotkey: str = field(default_factory=lambda: default_hotkey("e"))
     screenshot_directory: str = field(
         default_factory=lambda: str(get_local_data_directory() / "screenshots"),
         metadata={"support_sensitivity": "path"},
@@ -371,10 +361,6 @@ class AppSettings:
         string_fields = (
             "read_hotkey",
             "live_hotkey",
-            "pause_hotkey",
-            "skip_hotkey",
-            "repeat_hotkey",
-            "clear_queue_hotkey",
             "screenshot_directory",
             "ocr_diagnostics_directory",
             "ocr_language",
@@ -383,7 +369,6 @@ class AppSettings:
             "audio_source_policy",
             "speaker_announcement_mode",
             "live_sequence_mode",
-            "emergency_stop_hotkey",
         )
         optional_string_fields = (
             "tts_model",
@@ -574,11 +559,6 @@ class AppSettings:
         string_overrides = {
             "VNTTS_HOTKEY": "read_hotkey",
             "VNTTS_LIVE_HOTKEY": "live_hotkey",
-            "VNTTS_PAUSE_HOTKEY": "pause_hotkey",
-            "VNTTS_SKIP_HOTKEY": "skip_hotkey",
-            "VNTTS_REPEAT_HOTKEY": "repeat_hotkey",
-            "VNTTS_CLEAR_QUEUE_HOTKEY": "clear_queue_hotkey",
-            "VNTTS_EMERGENCY_STOP_HOTKEY": "emergency_stop_hotkey",
             "VNTTS_SCREENSHOT_DIR": "screenshot_directory",
             "VNTTS_OCR_DIAGNOSTICS_DIR": "ocr_diagnostics_directory",
             "VNTTS_TTS_MODEL": "tts_model",

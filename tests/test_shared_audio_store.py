@@ -90,6 +90,33 @@ class SharedAudioStoreTest(unittest.TestCase):
             self.assertTrue(saved.samefile(source))
             self.assertTrue(saved.samefile(duplicate))
 
+    def test_fresh_verified_audio_repairs_corrupt_object_without_rewriting_old_links(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.audio(root / "source.wav")
+            expected = source.read_bytes()
+            store = SharedAudioStore(root / "store")
+            saved = store.put("key", source)
+            old_output = root / "old-output.wav"
+            link_shared_audio(saved, old_output)
+            old_output.write_bytes(b"corrupt saved audio")
+            replacement = root / "replacement.wav"
+            replacement.write_bytes(expected)
+
+            repaired = store.put(
+                "key",
+                replacement,
+                expected_sha256=hashlib.sha256(expected).hexdigest(),
+            )
+
+            self.assertEqual(repaired.read_bytes(), expected)
+            self.assertEqual(store.get("key").read_bytes(), expected)
+            self.assertEqual(old_output.read_bytes(), b"corrupt saved audio")
+            self.assertFalse(old_output.samefile(repaired))
+            self.assertEqual(list((store.directory / "objects").glob("*.repair")), [])
+
     def test_catalog_lookup_trusts_saved_path_without_reading_wav(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

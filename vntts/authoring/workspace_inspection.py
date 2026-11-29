@@ -65,6 +65,8 @@ from vntts.authoring.missing_voice_policy import (
     NARRATOR_ROLES,
     MissingVoicePolicy,
     MissingVoicePolicyError,
+    generation_voice_configured,
+    generation_voice_ready,
 )
 from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
@@ -129,7 +131,6 @@ from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import (
-    CharacterVoice,
     CharacterVoiceRegistry,
     load_voice_manifest,
     synthesis_character_for_line,
@@ -1908,8 +1909,15 @@ def _voice_readiness(
         directory, workspace, registry, queue_overrides
     )
     narrator = str(workspace.get("narrator_character") or "Narrator")
+    run_config = workspace.get("run_config")
+    backend = (
+        _optional_text(run_config.get("backend"))
+        if isinstance(run_config, dict)
+        else None
+    )
     policy = _workspace_missing_voice_policy(workspace)
-    narrator_ready = not _voice_missing(registry.resolve(narrator))
+    narrator_voice = registry.resolve(narrator)
+    narrator_ready = generation_voice_ready(narrator_voice, backend)
     missing = set()
     for item in spoken:
         if item.queue_id in completed_ids:
@@ -1917,16 +1925,30 @@ def _voice_readiness(
         requested_character = synthesis_character_for_line(
             item.speaker, item.voice_character
         )
-        character = queue_overrides.get(item.queue_id) or (
-            narrator if requested_character == "Narrator" else requested_character
-        )
-        voice_missing = _voice_missing(
-            registry.resolve(character or item.speaker or "")
-        )
-        if voice_missing and policy.applies_to(requested_character) and narrator_ready:
+        override = queue_overrides.get(item.queue_id)
+        character = override or requested_character
+        if character == "Narrator":
+            if not narrator_ready and not (
+                backend == "pocket-tts" and narrator_voice is None
+            ):
+                missing.add(item.queue_id)
             continue
-        if voice_missing:
-            missing.add(item.queue_id)
+        voice = registry.resolve(character)
+        if generation_voice_ready(voice, backend):
+            continue
+        if (
+            override is None
+            and narrator_ready
+            and policy.applies_to(requested_character)
+            and (
+                voice is None
+                or not generation_voice_configured(
+                    backend, voice.speaker, voice.references
+                )
+            )
+        ):
+            continue
+        missing.add(item.queue_id)
     if missing:
         return missing, (
             f"Voice references are missing or unsafe for {len(missing)} queued line(s)",
@@ -1967,14 +1989,6 @@ def _extend_voice_routing(
         **queue_overrides,
         **runtime_binding.queue_voice_overrides,
     }
-
-
-def _voice_missing(voice: CharacterVoice | None) -> bool:
-    return (
-        voice is None
-        or not voice.references
-        or any(not reference.is_file() for reference in voice.references)
-    )
 
 
 def inspect_voice_readiness(

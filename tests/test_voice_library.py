@@ -280,6 +280,17 @@ class VoiceLibraryTest(unittest.TestCase):
             self.assertIn("convert this audio to WAV", message)
             self.assertIsInstance(caught.exception.__cause__, VoiceLibraryError)
 
+    def test_existing_m4a_reference_keeps_original_and_explains_conversion(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "voice.m4a"
+            reference.write_bytes(b"existing m4a")
+            library = VoiceLibrary(root / "library")
+            with self.assertRaisesRegex(VoiceLibraryError, "convert this audio to WAV"):
+                library.discover("Role", reference)
+            self.assertEqual(reference.read_bytes(), b"existing m4a")
+            self.assertFalse(library.path.exists())
+
     def test_batch_selection_is_atomic_when_a_later_choice_is_invalid(self) -> None:
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(Path(directory) / "library")

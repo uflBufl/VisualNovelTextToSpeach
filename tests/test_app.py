@@ -1373,12 +1373,6 @@ class TrayApplicationTest(unittest.TestCase):
                 {"queued": True},
                 (False, True, True),
             ),
-            (
-                "replayable",
-                False,
-                {"replayable": True},
-                (True, True, False),
-            ),
         )
         for name, live, snapshot, expected in cases:
             with self.subTest(state=name):
@@ -1437,7 +1431,6 @@ class TrayApplicationTest(unittest.TestCase):
                         "unavailable-paused": "Paused",
                         "starting": "Starting",
                         "queued": "Preparing line",
-                        "replayable": "Ready",
                     }[name],
                 )
                 self.assertEqual(
@@ -7490,6 +7483,44 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.dashboard.live_button.accessibleName(), "Start reading")
         tray.shutdown()
 
+    def test_history_dialog_restores_visible_dialogue_reading(self):
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                controller = Mock(
+                    is_live_running=True, allow_unscoped_live_reading=True
+                )
+                controller.runtime_control_snapshot.side_effect = lambda: {
+                    "paused": paused and controller.is_live_running
+                }
+                controller.unresolved_live_speakers.return_value = None
+
+                def stop_reading():
+                    controller.is_live_running = False
+                    controller.allow_unscoped_live_reading = False
+
+                controller.emergency_stop.side_effect = stop_reading
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                self.addCleanup(tray.shutdown)
+                tray.set_ready(True)
+                pool = ManualThreadPool()
+                tray.live_stop_runner.thread_pool = pool
+                with patch("vntts.app.DialogueHistoryDialog") as dialog:
+                    tray.open_history()
+                    pool.run_next()
+                    self.wait_until(lambda: dialog.return_value.exec.called)
+
+                if paused:
+                    controller.start_live_from_ocr.assert_called_once_with(paused=True)
+                else:
+                    controller.start_live_from_ocr.assert_called_once_with()
+                controller.unresolved_live_speakers.assert_not_called()
+                controller.resume_paused_live.assert_not_called()
+                tray.shutdown()
+
     def test_history_dialog_restores_live_capture_after_construction_failure(self):
         controller = Mock()
         controller.is_live_running = False
@@ -7509,7 +7540,7 @@ class TrayApplicationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 tray_application._open_history_dialog(True)
 
-        resume.assert_called_once_with()
+        resume.assert_called_once_with(from_ocr=False)
 
     def test_support_bundle_export_runs_with_sanitized_runtime_inputs(self):
         pool = ManualThreadPool()
@@ -7521,6 +7552,8 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
+        applied = tray_application.settings.updated(story_index="active-story.jsonl")
+        controller.settings = applied
         builder = Mock()
         builder.build.return_value = Path("support.zip")
         tray_application.support_dialog = Mock()
@@ -7556,6 +7589,7 @@ class TrayApplicationTest(unittest.TestCase):
         factory.assert_called_once_with(
             tray_application.settings,
             tray_application.support_log,
+            active_settings=applied,
             diagnostic=diagnostic,
             diagnostic_session=None,
             generation_timelines=tray_application.generation_timelines,
@@ -7571,6 +7605,46 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.assertIn("Support bundle saved", tray_application.status_action.text())
         tray_application.shutdown()
+
+    def test_support_export_confirms_the_normalized_destination(self):
+        tray_application = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock()),
+        )
+        self.addCleanup(tray_application.shutdown)
+        tray_application.support_dialog = Mock()
+        with TemporaryDirectory() as directory:
+            selected = Path(directory) / "archive.backup"
+            destination = selected.with_suffix(".zip")
+            destination.write_bytes(b"existing archive")
+            answer = QMessageBox.StandardButton.No
+
+            def confirm(prompt):
+                self.assertIn(str(destination.absolute()), prompt.text())
+                self.assertEqual(
+                    prompt.standardButton(prompt.defaultButton()),
+                    QMessageBox.StandardButton.No,
+                )
+                return answer
+
+            with (
+                patch(
+                    "vntts.app.QFileDialog.getSaveFileName",
+                    return_value=(str(selected), ""),
+                ),
+                patch("vntts.qt_dialogs.QMessageBox.exec", confirm),
+                patch.object(tray_application.support_export_runner, "start") as start,
+            ):
+                tray_application.export_support_bundle()
+                start.assert_not_called()
+                tray_application.support_dialog.set_export_result.assert_called_once_with(
+                    None, "Support report export cancelled."
+                )
+
+                answer = QMessageBox.StandardButton.Yes
+                tray_application.export_support_bundle()
+                self.assertEqual(start.call_args.args[1], str(destination))
 
     def test_cancelled_support_export_restores_dialog_action(self):
         tray_application = TrayApplication(
@@ -11310,7 +11384,9 @@ class TrayApplicationTest(unittest.TestCase):
         with patch.object(
             tray_application,
             "_open_history_dialog",
-            side_effect=lambda resume, *, paused: opened.append((resume, paused)),
+            side_effect=lambda resume, *, paused, from_ocr: opened.append(
+                (resume, paused, from_ocr)
+            ),
         ):
             tray_application.open_history()
             QTimer.singleShot(0, lambda: heartbeat.append(True))
@@ -11319,7 +11395,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(opened, [])
             self.assertTrue(tray_application.live_stop_runner.active)
             release.set()
-            self.wait_until(lambda: opened == [(True, False)])
+            self.wait_until(lambda: opened == [(True, False, False)])
 
         tray_application.shutdown()
 
@@ -11416,7 +11492,9 @@ class TrayApplicationTest(unittest.TestCase):
                     if target == "settings":
                         settings.assert_called_once_with()
                     elif target == "history":
-                        history.assert_called_once_with(False, paused=False)
+                        history.assert_called_once_with(
+                            False, paused=False, from_ocr=False
+                        )
                     controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
@@ -11556,6 +11634,8 @@ class TrayApplicationTest(unittest.TestCase):
             controller._auto_advance_state_changed(event, 3, 1)
             tray._refresh_speech_runtime()
             self.assertIn(copy, tray.compact_controller.action_reason.toPlainText())
+            tray.set_status("Speech resumed")
+            self.assertIn(copy, tray.dashboard.reading_notice.text())
         reader._set_generation(4)
         controller.live_reader_session_id = "current-session"
         controller._auto_advance_state_changed(
@@ -11563,6 +11643,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray._refresh_speech_runtime()
         self.assertEqual(reader.runtime_control_snapshot()["reading_notice"], "")
+        self.assertTrue(tray.dashboard.reading_notice.isHidden())
         self.assertNotIn(
             "resynchronize", tray.compact_controller.action_reason.toPlainText()
         )
@@ -12823,6 +12904,47 @@ class TrayApplicationTest(unittest.TestCase):
             "Reading setup cancelled. Select Read to try again.",
         )
         tray_application.shutdown()
+
+    def test_onboarding_requests_fresh_areas_for_unknown_capture_coordinates(self):
+        for unreadable in ("_capture_region", "_story_region"):
+            with self.subTest(unreadable=unreadable):
+                controller = Mock()
+                controller._capture_region.return_value = DialogRegion(
+                    0.1, 0.7, 0.8, 0.2
+                )
+                controller._story_region.return_value = DialogRegion(0, 0.1, 1, 0.9)
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(onboarding_completed=True),
+                    controller_factory=Mock(return_value=controller),
+                )
+                getattr(
+                    controller, unreadable
+                ).side_effect = CaptureRegionNeedsCalibration(
+                    "Recalibrate the saved area"
+                )
+
+                tray.run_onboarding()
+                wizard = tray.onboarding_wizard
+
+                self.assertIsNotNone(wizard)
+                self.assertTrue(wizard.isVisible())
+                self.assertEqual(wizard.capture_regions(), (None, None))
+                self.assertIsNone(wizard.calibration_page.capture_region)
+                self.assertIsNone(wizard.calibration_page.story_region)
+                self.assertFalse(wizard.calibration_page.isComplete())
+                self.assertEqual(
+                    wizard.remembered_capture_areas(
+                        tray.settings.capture_mode,
+                        tray.settings.game_window_title or "",
+                    ),
+                    (None, None),
+                )
+                wizard.accept()
+                self.assertIs(tray.onboarding_wizard, wizard)
+                wizard.reject()
+                self.application.processEvents()
+                tray.shutdown()
 
     def test_onboarding_voice_editor_returns_to_unsaved_game_window(self):
         tray_application = TrayApplication(

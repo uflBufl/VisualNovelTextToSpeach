@@ -50,6 +50,25 @@ def delete_dialog(dialog):
 
 
 class VoiceImportDialogTest(unittest.TestCase):
+    def test_unsupported_audio_cannot_be_added_and_picker_matches_formats(self):
+        dialog = VoiceImportDialog()
+        self.addCleanup(delete_dialog, dialog)
+        dialog.character.setText("Marcus")
+        dialog.set_references(["/voices/line.m4a"])
+        self.assertFalse(dialog.add_button.isEnabled())
+        self.assertIn("Convert other formats to WAV", dialog.validation_error.text())
+        dialog.validate_and_accept()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        with patch.object(
+            QFileDialog, "getOpenFileNames", return_value=([], "")
+        ) as picker:
+            dialog.choose_references()
+        self.assertNotIn("*.m4a", picker.call_args.args[-1])
+        for extension in ("wav", "flac", "ogg", "mp3"):
+            dialog.set_references([f"/voices/line.{extension}"])
+            self.assertTrue(dialog.add_button.isEnabled())
+            self.assertIn(f"*.{extension}", picker.call_args.args[-1])
+
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
@@ -1072,6 +1091,41 @@ class AssetManagerDialogTest(unittest.TestCase):
             self.wait_for(lambda: dialog.result() == QDialog.DialogCode.Accepted)
 
             self.assertEqual(dialog.settings().voice_manifest, str(manifest))
+
+    def test_save_validation_blocks_model_operations_across_tabs(self):
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            model_manager = Mock()
+            model_manager.model_path.return_value = Path(directory) / "model"
+            voice_manager = Mock()
+            voice_manager.validate.return_value = manifest
+            pool = ManualThreadPool()
+            dialog = self.create_dialog(
+                AppSettings(
+                    speech_backend="coqui-xtts",
+                    xtts_terms_accepted=True,
+                    voice_manifest=str(manifest),
+                ),
+                model_manager=model_manager,
+                voice_manager=voice_manager,
+                thread_pool=pool,
+            )
+            dialog.tabs.setCurrentIndex(1)
+            dialog.buttons.button(QDialogButtonBox.StandardButton.Save).click()
+            self.assertTrue(dialog.manifest_runner.active)
+            dialog.tabs.setCurrentWidget(dialog.models_tab)
+
+            self.assertFalse(dialog.download_button.isEnabled())
+            self.assertFalse(dialog.verify_button.isEnabled())
+            dialog.download_model()
+            dialog.verify_model()
+            self.assertFalse(dialog.model_runner.active)
+
+            pool.run_next()
+            self.application.processEvents()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertEqual(pool.tasks, [])
 
     @contextmanager
     def _manifest_fifo_swap(self, manifest, swap_at, expected_opens):

@@ -156,11 +156,11 @@ class QtPcmPlayer(QObject):
             )
         finally:
             self._finish_attempt(outcome, reason=reason)
-        if active and emit_state:
-            self.playbackStateChanged.emit(self.PlaybackState.StoppedState)
         if stop_error is not None and not already_failed:
             self._error = str(stop_error)
             self.errorOccurred.emit(self.Error.ResourceError, self._error)
+        if active and emit_state and self._token is None:
+            self.playbackStateChanged.emit(self.PlaybackState.StoppedState)
 
     def _begin_attempt(self) -> None:
         if "attempt_id" in self._lifecycle:
@@ -253,9 +253,12 @@ class QtPcmPlayer(QObject):
         logging.getLogger(__name__).error(
             "PCM playback failed: %s", message, exc_info=sys.exception()
         )
-        self._stop("failed", reason=message)
+        active = self._token is not None
+        self._stop("failed", reason=message, emit_state=False)
         self._error = message
         self.errorOccurred.emit(self.Error.ResourceError, message)
+        if active and self._token is None:
+            self.playbackStateChanged.emit(self.PlaybackState.StoppedState)
 
     def _record_playback(
         self, outcome: str, *, clip: PcmClip | None = None, reason: str | None = None

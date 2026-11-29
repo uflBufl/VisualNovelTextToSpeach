@@ -286,6 +286,14 @@ class PocketTTSPreparedSpeech:
 
 
 @dataclass(frozen=True)
+class _MossVoiceConditioning:
+    voice_key: str
+    source: Path
+    cache_identity: str
+    reference_transcript: str | None = None
+
+
+@dataclass(frozen=True)
 class MossTTSPreparedSpeech:
     voice_key: str
     prompt_audio_codes: object
@@ -2075,11 +2083,10 @@ class MossTTSVoiceRouterBackend:
 
     def synthesis_key(self, request: SynthesisRequest) -> str:
         spoken_text, profile, options, _policy = self._validate_render_request(request)
-        voice_key, source = self._resolve_voice_source(request.voice)
-        return self._persistent_cache_key(
-            voice_key,
+        conditioning = self._resolve_conditioning(request.voice)
+        return self._persistent_conditioning_key(
+            conditioning,
             spoken_text,
-            source,
             seed=request.seed,
             generation_profile=profile,
             generation_options=options,
@@ -2089,14 +2096,14 @@ class MossTTSVoiceRouterBackend:
         spoken_text, profile, generation_options, cache_policy = (
             self._validate_render_request(request)
         )
-        voice_key, source = self._resolve_voice_source(request.voice)
+        conditioning = self._resolve_conditioning(request.voice)
+        voice_key = conditioning.voice_key
         max_tokens, max_audio_seconds = moss_generation_limits(spoken_text)
-        cache_key = voice_key, spoken_text, profile, request.seed
+        cache_key = conditioning.cache_identity, spoken_text, profile, request.seed
         persistent_key = (
-            self._persistent_cache_key(
-                voice_key,
+            self._persistent_conditioning_key(
+                conditioning,
                 spoken_text,
-                source,
                 seed=request.seed,
                 generation_profile=profile,
                 generation_options=generation_options,
@@ -2118,8 +2125,8 @@ class MossTTSVoiceRouterBackend:
         prompt_audio_codes = None
         if cached_audio is None:
             with self.model_lock:
-                resolved_voice_key, prompt_audio_codes = self._resolve_prompt_codes(
-                    request.voice
+                resolved_voice_key, prompt_audio_codes = (
+                    self._resolve_conditioning_prompt(request.voice, conditioning)
                 )
             if resolved_voice_key != voice_key:
                 raise TTSConfigurationError(
@@ -2296,11 +2303,11 @@ class MossTTSVoiceRouterBackend:
                 source_chunks.close()
 
     def prime(self, character: str) -> bool:
-        voice_key, _source = self._resolve_voice_source(character)
+        conditioning = self._resolve_conditioning(character)
         with self.model_lock:
-            if voice_key in self.prompt_audio_codes:
+            if conditioning.cache_identity in self.prompt_audio_codes:
                 return False
-            self._resolve_prompt_codes(character)
+            self._resolve_conditioning_prompt(character, conditioning)
         return True
 
     def _generate(
@@ -2731,6 +2738,33 @@ class MossTTSVoiceRouterBackend:
     ) -> bool:
         underflowed = stream.write(self._prepare_audio(audio))
         return bool(underflowed)
+
+    def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
+        voice_key, source = self._resolve_voice_source(character)
+        return _MossVoiceConditioning(voice_key, source, voice_key)
+
+    def _resolve_conditioning_prompt(
+        self, character: str, conditioning: _MossVoiceConditioning
+    ) -> tuple[str, object]:
+        return self._resolve_prompt_codes(character)
+
+    def _persistent_conditioning_key(
+        self,
+        conditioning: _MossVoiceConditioning,
+        text: str,
+        *,
+        seed: int | None = None,
+        generation_profile: str | None = None,
+        generation_options: Mapping[str, float] | None = None,
+    ) -> str:
+        return self._persistent_cache_key(
+            conditioning.voice_key,
+            text,
+            conditioning.source,
+            seed=seed,
+            generation_profile=generation_profile,
+            generation_options=generation_options,
+        )
 
     def _resolve_prompt_codes(self, character: str) -> tuple[str, object]:
         voice_key, source = self._resolve_voice_source(character)

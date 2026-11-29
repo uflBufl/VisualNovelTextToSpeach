@@ -2824,12 +2824,18 @@ def _active_story_ids(root: Path, component: SupportDocument) -> SupportDocument
     }
 
 
+def support_bundle_path(path: str | Path) -> Path:
+    path = Path(path).expanduser()
+    return path if path.suffix.casefold() == ".zip" else path.with_suffix(".zip")
+
+
 class SupportBundleBuilder:
     def __init__(
         self,
         settings: AppSettings,
         event_log: RuntimeSupportLog,
         *,
+        active_settings: AppSettings | None = None,
         diagnostic: object | None = None,
         dependency_probe: Callable[[], SupportDocument] | None = None,
         generation_timelines: GenerationTimelineLog | None = None,
@@ -2843,6 +2849,7 @@ class SupportBundleBuilder:
         progress: Callable[[str], None] | None = None,
     ) -> None:
         self.settings = settings
+        self.active_settings = settings if active_settings is None else active_settings
         self.event_log = event_log
         self.diagnostic = diagnostic
         self.dependency_probe = dependency_probe or collect_dependency_status
@@ -2857,9 +2864,7 @@ class SupportBundleBuilder:
         self.progress = progress or (lambda message: None)
 
     def build(self, path: str | Path) -> Path:
-        path = Path(path).expanduser()
-        if path.suffix.casefold() != ".zip":
-            path = path.with_suffix(".zip")
+        path = support_bundle_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.progress("Preparing diagnostic evidence...")
         session_entries = (
@@ -2874,7 +2879,7 @@ class SupportBundleBuilder:
         ):
             raise OSError("Not enough free disk space to export diagnostic evidence")
         self.progress("Collecting technical logs...")
-        active_content = collect_active_content_identity(self.settings)
+        active_content = collect_active_content_identity(self.active_settings)
         preparation = pregeneration_support.report()
         files = {
             "manifest.json": {

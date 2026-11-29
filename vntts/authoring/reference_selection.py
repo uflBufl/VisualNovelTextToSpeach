@@ -25,9 +25,10 @@ from vntts.reference_quality import (
     analyze_reference_bytes,
     rank_reference_quality,
 )
-
-REFERENCE_SELECTION_SCHEMA_VERSION = 1
-REFERENCE_SELECTION_EXTENSION = "vntts.authoring.reference_selection"
+from vntts.voices import (
+    REFERENCE_SELECTION_EXTENSION,
+    REFERENCE_SELECTION_SCHEMA_VERSION,
+)
 
 PathInput: TypeAlias = str | Path
 JsonDocument: TypeAlias = dict[str, object]
@@ -164,6 +165,8 @@ def select_voice_reference(
     target = voices[snapshot["entry_index"]]
     target.pop("reference", None)
     target["references"] = ordered
+    if reference_number != 1:
+        target.pop("vntts.reference_transcript", None)
     document["version"] = 2
     document[REFERENCE_SELECTION_EXTENSION] = {
         "schema_version": REFERENCE_SELECTION_SCHEMA_VERSION,

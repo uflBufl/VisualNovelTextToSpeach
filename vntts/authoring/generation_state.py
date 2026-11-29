@@ -111,7 +111,11 @@ LIVE_FALLBACK_REASONS = frozenset(
         LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED,
     }
 )
-FAILURE_KINDS = TERMINAL_LINE_FAILURE_KINDS | {"cancelled", "interrupted"}
+FAILURE_KINDS = TERMINAL_LINE_FAILURE_KINDS | {
+    "cancelled",
+    "interrupted",
+    "generated_audio_unavailable",
+}
 
 StateObject: TypeAlias = dict[str, object]
 StateItems: TypeAlias = dict[str, StateObject]
@@ -2667,6 +2671,7 @@ def _validate_success_item(
     _validate_success_audio_event_composition(result, queue_id, output_directory)
     if not validate_files:
         return
+    _required_sha256(result.get("file_sha256"), f"State item {queue_id!r} file_sha256")
     _validate_success_speech_quality(result, queue_id, audio)
 
 

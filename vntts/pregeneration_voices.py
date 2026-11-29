@@ -85,6 +85,7 @@ from vntts.voices import (
     registry_with_voice_library,
     remember_voice_binding,
     synthesis_character_for_line,
+    voice_binding_matches_references,
     voice_binding_source_id,
     voice_source_discoveries,
 )
@@ -1007,7 +1008,9 @@ class VoicePlanStore:
                 )
                 if (
                     binding.provenance.get("method") != "automatic"
-                    or binding.source_sha256s != candidate.reference_sha256s
+                    or not voice_binding_matches_references(
+                        binding, candidate.reference_sha256s
+                    )
                     or (not binding.source_sha256s and binding.source_id != source_id)
                 ):
                     raise PregenerationVoiceError(
@@ -2015,10 +2018,13 @@ def _saved_original_source(
                 or voice.reference_transcript
                 == (evidence["reference_transcript"] or None)
             )
-            and tuple(
-                reference_facts.reference(voice, path)[0] for path in voice.references
+            and voice_binding_matches_references(
+                binding,
+                tuple(
+                    reference_facts.reference(voice, path)[0]
+                    for path in voice.references
+                ),
             )
-            == binding.source_sha256s
         ):
             return source_id
     except OSError, PregenerationVoiceError, VoiceManifestError:

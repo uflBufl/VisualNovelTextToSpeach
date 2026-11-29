@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from vntts_artifacts.voice_manifest import load_voice_manifest
 
+from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.cli import create_parser
@@ -106,7 +107,7 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
                         None,
                         None,
                         Mock(),
-                        SimpleNamespace(items=()),
+                        lambda _path: False,
                         None,
                         {},
                         None,
@@ -124,6 +125,79 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
 
 
 class AuthoringGenerationVoiceInputTest(unittest.TestCase):
+    def test_generation_skips_missing_wavs_without_replacing_a_pocket_preset(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "voices.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "voices": [
+                            {"character": "Ada", "speaker": "alba"},
+                            {
+                                "character": "Unavailable",
+                                "speaker": "unavailable",
+                                "references": ["missing.wav"],
+                            },
+                            {"character": "Narrator", "speaker": "marius"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            queue = write_queue(
+                root / "queue.jsonl",
+                [
+                    queue_item("preset", character="Ada"),
+                    queue_item("missing", character="Unavailable"),
+                    queue_item("fallback", character="Unknown"),
+                ],
+            )
+            arguments = create_parser().parse_args(
+                [
+                    "generate",
+                    "--queue",
+                    str(queue),
+                    "--output",
+                    str(root / "output"),
+                    "--voice-manifest",
+                    str(manifest),
+                    "--backend",
+                    "pocket-tts",
+                    "--narrator-fallback-all",
+                    "--retries",
+                    "0",
+                    "--character",
+                    "Ada",
+                    "--character",
+                    "Unknown",
+                ]
+            )
+            renderer = SyntheticRenderer(diagnostics_backend="pocket-tts")
+            renderer.name = "pocket-tts"
+            factory = Mock(return_value=renderer)
+            run_generation(arguments, backend_factory=factory)
+            self.assertEqual(factory.call_args.kwargs["narrator_reference"], "marius")
+            self.assertEqual(
+                [request.voice for request in renderer.requests], ["Ada", "Narrator"]
+            )
+
+            # A previously missing WAV must not become usable midway through a run.
+            arguments.characters = None
+            arguments.output = root / "second-output"
+            renderer = SyntheticRenderer(diagnostics_backend="pocket-tts")
+            renderer.name = "pocket-tts"
+
+            def restore_reference(*_args, **_kwargs):
+                (root / "missing.wav").write_bytes(b"restored during startup")
+                return renderer
+
+            run_generation(arguments, backend_factory=restore_reference)
+            self.assertEqual(
+                [request.voice for request in renderer.requests], ["Ada", "Narrator"]
+            )
+
     def test_captured_manifest_uses_original_root_and_retains_metadata(self):
         for legacy in (False, True):
             with self.subTest(legacy=legacy), TemporaryDirectory() as directory:

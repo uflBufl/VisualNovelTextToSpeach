@@ -165,6 +165,7 @@ from vntts.voices import (
     pocket_tts_preset_voices,
     remember_voice_binding,
     voice_binding_label,
+    voice_binding_matches_references,
     voice_binding_source_id,
     voice_source_label,
 )
@@ -2518,7 +2519,7 @@ class OfflineAudioPreparationDialog(QDialog):
             voice_binding_source_id(binding) == group.source_id
             or (
                 binding.source_sha256s
-                and binding.source_sha256s == group.reference_sha256s
+                and voice_binding_matches_references(binding, group.reference_sha256s)
             )
         ):
             return "saved choice"
@@ -3050,6 +3051,8 @@ class OfflineAudioPreparationDialog(QDialog):
             current_story.data(0, Qt.ItemDataRole.UserRole) if current_story else None
         )
         scroll_position = self.stories.verticalScrollBar().value()
+        for content in discovery.content:
+            self._carry_story_selection(content)
         self._content = discovery.content
         self.source.blockSignals(True)
         self.source.clear()
@@ -3058,8 +3061,17 @@ class OfflineAudioPreparationDialog(QDialog):
                 _content_label(content),
                 content.story_index_sha256,
             )
-        if previous_sha:
-            index = self.source.findData(previous_sha)
+        if previous is not None:
+            index = next(
+                (
+                    index
+                    for index, content in enumerate(self._content)
+                    if content.story_index == previous.story_index
+                ),
+                -1,
+            )
+            if index < 0:
+                index = self.source.findData(previous.story_index_sha256)
             if index >= 0:
                 self.source.setCurrentIndex(index)
         self.source.blockSignals(False)
@@ -3126,31 +3138,20 @@ class OfflineAudioPreparationDialog(QDialog):
         except PregenerationSetupError as error:
             self._show_source_status(str(error))
             return
-        self._select_content(content, "Selected extracted game content is ready.")
+        status = "Selected extracted game content is ready."
+        try:
+            self.job_store.remember_story_source(content.story_index)
+        except (OSError, ValueError, PregenerationSetupError) as error:
+            status += (
+                f" Unable to remember this source: {error}. It is available in "
+                "this window; select it again after refreshing or reopening."
+            )
+        self._select_content(content, status)
 
     def _select_content(self, content: GameContent, status: str) -> None:
         self._prepared_voice_manifest = None
         self._prepared_voice_job = None
-        previous = self.current_content()
-        removed_selections: set[str] = set()
-        for checksum, (draft_content, selected) in tuple(
-            self._unsaved_story_selections.items()
-        ):
-            if draft_content.story_index == content.story_index:
-                del self._unsaved_story_selections[checksum]
-                self._story_selection_drafts[content.story_index_sha256] = set(
-                    selected
-                ) & {selection.selection_id for selection in content.selections}
-        if (
-            previous is not None
-            and previous.story_index == content.story_index
-            and previous.story_index_sha256 != content.story_index_sha256
-        ):
-            available = {selection.selection_id for selection in content.selections}
-            removed_selections = set(self.selected_story_ids()) - available
-            self._story_selection_drafts[content.story_index_sha256] = (
-                set(self.selected_story_ids()) & available
-            )
+        removed_selections = self._carry_story_selection(content)
         self._content = tuple(
             value
             for value in self._content
@@ -3171,6 +3172,36 @@ class OfflineAudioPreparationDialog(QDialog):
         self._show_source_status(status)
         self.import_options_toggle.setChecked(False)
         self._update_import_options()
+
+    def _carry_story_selection(self, content: GameContent) -> set[str]:
+        pending = (
+            draft for draft, _selected in self._unsaved_story_selections.values()
+        )
+        previous = next(
+            (
+                source
+                for source in (*self._content, *pending)
+                if source.story_index == content.story_index
+                and source.story_index_sha256 != content.story_index_sha256
+                and source.story_index_sha256 in self._story_selection_drafts
+            ),
+            None,
+        )
+        if previous is None:
+            return set()
+        previous_checksum = previous.story_index_sha256
+        self._unsaved_story_selections.pop(previous_checksum, None)
+        if content.story_index_sha256 in self._story_selection_drafts:
+            return set()
+        previous_ids = self._story_selection_drafts[previous_checksum]
+        selected = tuple(
+            selection.selection_id
+            for selection in content.selections
+            if selection.selection_id in previous_ids
+        )
+        self._story_selection_drafts[content.story_index_sha256] = set(selected)
+        self._unsaved_story_selections[content.story_index_sha256] = (content, selected)
+        return previous_ids.difference(selected)
 
     def import_installed_game(self) -> None:
         self._stop_discovery_for_manual_source()

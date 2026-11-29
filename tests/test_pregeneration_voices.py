@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread, current_thread
 from unittest.mock import patch
 
+import soundfile
 from PIL import Image
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -1683,6 +1684,39 @@ class VoicePlanStoreTest(unittest.TestCase):
                         plan.voice_manifest
                     ).resolve_source(group.source_id)
                     self.assertEqual(selected.reference_transcript, transcript or None)
+
+    @pocket_model_readiness(True)
+    def test_saved_flac_assignment_can_be_reused_for_story_generation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            reference = manifest.parent / "references" / "rhiannon.flac"
+            soundfile.write(reference, [0.1, -0.1] * 12_000, 24_000)
+            document = json.loads(manifest.read_bytes())
+            document["voices"][0]["references"] = ["references/rhiannon.flac"]
+            manifest.write_text(json.dumps(document), encoding="utf-8")
+            library = VoiceLibrary(root / "library")
+            binding = remember_voice_binding(
+                library,
+                CharacterVoiceRegistry.from_file(manifest),
+                "Rhiannon",
+                "character:rhiannon",
+            )
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job, AppSettings(), manifest_path=manifest
+            )
+            group = next(
+                group for group in plan.groups if group.character == "Rhiannon"
+            )
+            self.assertEqual(group.source_id, "character:rhiannon")
+            self.assertEqual(group.reference_sha256s, (sha256_file(reference),))
+            self.assertEqual(library.binding("Rhiannon"), binding)
+            ready = PregenerationInputStore(jobs).materialize(job, plan)
+            voice = CharacterVoiceRegistry.from_file(ready.voice_manifest).resolve(
+                "Rhiannon"
+            )
+            self.assertEqual(voice.reference.suffix, ".wav")
 
     def test_old_player_catalog_requires_refresh_before_planning(self):
         for version in (3, 4, 5, 6):

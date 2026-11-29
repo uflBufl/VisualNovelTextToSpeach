@@ -10,7 +10,11 @@ from PySide6.QtGui import QKeySequence, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QTabWidget  # noqa: E402
 
-from vntts.support import GameImportLog, NativeSpeechLog  # noqa: E402
+from vntts.support import (  # noqa: E402
+    GameImportLog,
+    NativeSpeechLog,
+    RuntimeSupportLog,
+)
 from vntts.support_ui import SupportCenterDialog  # noqa: E402
 
 
@@ -204,6 +208,35 @@ class SupportCenterDialogTest(unittest.TestCase):
         self.assertEqual(dialog.pending_event_count, 2)
         dialog.close()
         dialog.deleteLater()
+
+    def test_bounded_log_rollover_preserves_selection_and_counts_only_new_events(self):
+        start = datetime(2026, 8, 22, 12, tzinfo=timezone.utc)
+        clock = iter(start + timedelta(seconds=index) for index in (2, 4, 6, 8, 10))
+        log = RuntimeSupportLog(maximum_entries=3, clock=lambda: next(clock))
+        self.error_log.entries = [event(1), event(3), event(5)]
+        log.add("status", "Evicted event 🎵")
+        log.add("status", "Retained event 🎵\r\nCopy this detail")
+        log.add("status", "Retained tail")
+        dialog = SupportCenterDialog(log)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        dialog.events.moveCursor(QTextCursor.MoveOperation.Start)
+        self.assertTrue(dialog.events.find("Copy this detail"))
+
+        log.add("status", "One new event")
+        dialog.refresh()
+
+        self.assertEqual(dialog.events.textCursor().selectedText(), "Copy this detail")
+        self.assertNotIn("Evicted event", dialog.events.toPlainText())
+        self.assertEqual(dialog.pending_event_count, 1)
+        self.assertEqual(dialog.new_events_button.text(), "1 new event")
+
+        log.add("status", "Another new event")
+        dialog.refresh()
+
+        self.assertFalse(dialog.events.textCursor().hasSelection())
+        self.assertEqual(dialog.pending_event_count, 2)
 
     def test_export_progress_cancel_failure_and_retry_are_local(self):
         dialog = SupportCenterDialog(FakeEventLog())

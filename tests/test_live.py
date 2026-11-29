@@ -2271,7 +2271,6 @@ class LiveDialogReaderTest(unittest.TestCase):
         pending = Future()
         reader.active_generation = 3
         reader.current_chunk = chunk
-        reader.last_spoken_chunk = chunk
         reader.speech_futures[pending] = chunk
         reader.paused = True
         reader.set_playback_audio(chunk, "Live TTS (pocket-tts)", "Alba")
@@ -2290,13 +2289,11 @@ class LiveDialogReaderTest(unittest.TestCase):
                 "playback_voice": "Alba",
                 "reading_notice": "",
                 "queued": True,
-                "replayable": True,
                 "output_interrupted": False,
             },
         )
 
         reader.suppressed_generation = 3
-        self.assertFalse(reader.runtime_control_snapshot()["replayable"])
         self.assertEqual(reader.runtime_control_snapshot()["audio_source"], "")
 
     def test_snapshot_keeps_short_completed_line_between_ui_refreshes(self):

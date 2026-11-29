@@ -244,6 +244,19 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
         self.assertEqual(before["failure"]["kind"], "missed_eos_audio_limit")
         self.assertTrue(state["interrupted_attempts"][0]["attempt_counted"])
 
+    def test_restart_between_attempts_preserves_the_completed_failure(self):
+        queue_id = self.item["queue_id"]
+        before = self.interrupted("retrying")["items"][queue_id]
+        with patch.object(bulk, "process_is_alive", return_value=False):
+            self.generate(SyntheticRenderer(), retries=0, limit=0)
+
+        state = load_generation_state(self.state_path, self.queue)
+        self.assertIsNone(state["active"])
+        self.assertEqual(state["items"][queue_id], before)
+        interruption = state["interrupted_attempts"][0]
+        self.assertEqual(interruption["phase"], "retrying")
+        self.assertNotIn("cancellation", interruption)
+
     def test_committed_success_race_preserves_approved_wav_and_ignores_legacy_index(
         self,
     ):

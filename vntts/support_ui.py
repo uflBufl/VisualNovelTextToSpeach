@@ -1,4 +1,6 @@
 from datetime import datetime
+from difflib import SequenceMatcher
+from itertools import accumulate
 from typing import Callable, Literal
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
@@ -30,6 +32,16 @@ from vntts.action_icons import set_action_icon
 from vntts.diagnostic_recording import MAX_DIAGNOSTIC_SECONDS
 from vntts.reading_diagnostics import DiagnosticSessionEntry
 from vntts.ui_text import copy_text_button, shortcut_tooltip
+
+
+def _event_text_offsets(lines: list[str]) -> list[int]:
+    # QTextCursor positions count UTF-16 units, including the newline between events.
+    return list(
+        accumulate(
+            (len(line.encode("utf-16-le", "surrogatepass")) // 2 + 1 for line in lines),
+            initial=0,
+        )
+    )
 
 
 class SupportCenterDialog(QDialog):
@@ -689,6 +701,7 @@ class SupportCenterDialog(QDialog):
                 )
                 if details:
                     message = f"{message}; {details}"
+            message = message.replace("\r\n", "\n")
             rendered.append(
                 f"{timestamp} [{str(entry.get('level', '')).upper()}] {message}"
             )
@@ -708,6 +721,27 @@ class SupportCenterDialog(QDialog):
             len(rendered) >= len(old_lines) and rendered[: len(old_lines)] == old_lines
         )
         new_count = len(rendered) - len(old_lines) if appended else len(rendered)
+        cursor_shift = 0 if appended else None
+        if not appended and not was_at_end:
+            matches = SequenceMatcher(
+                a=old_lines, b=rendered, autojunk=False
+            ).get_matching_blocks()
+            added = len(rendered) - sum(match.size for match in matches)
+            # A snapshot that only shrank still follows the existing reset path.
+            if added:
+                new_count = added
+                old_offsets = _event_text_offsets(old_lines)
+                new_offsets = _event_text_offsets(rendered)
+                start, end = sorted((saved_anchor, saved_position))
+                for match in matches:
+                    if (
+                        old_offsets[match.a]
+                        <= start
+                        <= end
+                        < old_offsets[match.a + match.size]
+                    ):
+                        cursor_shift = new_offsets[match.b] - old_offsets[match.a]
+                        break
 
         if appended and old_lines:
             document_cursor = QTextCursor(self.events.document())
@@ -723,11 +757,11 @@ class SupportCenterDialog(QDialog):
             self.show_new_events()
             return
 
-        if appended:
+        if cursor_shift is not None:
             restored_cursor = QTextCursor(self.events.document())
-            restored_cursor.setPosition(saved_anchor)
+            restored_cursor.setPosition(saved_anchor + cursor_shift)
             restored_cursor.setPosition(
-                saved_position,
+                saved_position + cursor_shift,
                 QTextCursor.MoveMode.KeepAnchor,
             )
             self.events.setTextCursor(restored_cursor)

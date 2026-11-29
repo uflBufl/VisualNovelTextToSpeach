@@ -16,9 +16,11 @@ from PIL import Image
 
 import vntts.support as support_module
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from tests.story_fixtures import write_synthetic_game_pack
 from tests.symlink_support import symlink_or_skip
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generation_database import write_state as write_generation_database
+from vntts.profiles import GameProfileStore
 from vntts.settings import AppSettings
 from vntts.support import (
     AudioLifecycleLog,
@@ -1899,6 +1901,30 @@ class GenerationStallLogTest(unittest.TestCase):
 
 
 class SupportBundleBuilderTest(unittest.TestCase):
+    def test_active_pack_identity_comes_from_the_applied_settings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack_dir = root / "pack"
+            pack_dir.mkdir()
+            pack, *_ = write_synthetic_game_pack(pack_dir)
+            saved = AppSettings(ocr_diagnostics_directory=str(root / "ocr"))
+            active = saved.updated(game_pack=str(pack))
+            output = SupportBundleBuilder(
+                saved,
+                RuntimeSupportLog(),
+                active_settings=active,
+                dependency_probe=dict,
+                profile_store_loader=lambda: GameProfileStore(root / "profiles.json"),
+            ).build(root / "support.zip")
+
+            with zipfile.ZipFile(output) as archive:
+                actual = json.loads(archive.read("active-content.json"))
+                preferences = json.loads(archive.read("sanitized-settings.json"))
+            self.assertEqual(actual, collect_active_content_identity(active))
+            self.assertTrue(actual["available"])
+            self.assertTrue(actual["active_story_index_sha256"])
+            self.assertIsNone(preferences["game_pack"])
+
     def test_diagnostic_snapshot_excludes_non_finite_metrics(self):
         snapshot = sanitize_diagnostic(
             SimpleNamespace(confidence=float("nan"), capture_ms=float("inf"))

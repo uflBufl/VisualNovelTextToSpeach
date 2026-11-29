@@ -24,6 +24,7 @@ from vntts.authoring.reference_selection import (
 )
 from vntts.authoring.workbench import AuthoringWorkbenchError, create_resume_workspace
 from vntts.reference_quality import analyze_reference
+from vntts.voices import CharacterVoiceRegistry
 
 
 def write_reference(path, frequency):
@@ -65,6 +66,57 @@ def write_manifest(root):
 
 
 class AuthoringReferenceSelectionTest(unittest.TestCase):
+    def test_selection_keeps_transcript_only_for_the_original_first_reference(self):
+        for reference_number in (1, 2):
+            with (
+                self.subTest(reference_number=reference_number),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory).resolve()
+                manifest = write_manifest(root)
+                document = json.loads(manifest.read_text(encoding="utf-8"))
+                transcript = "The original first reference line."
+                document["voices"][0]["vntts.reference_transcript"] = transcript
+                other_voice = {
+                    "character": "Companion",
+                    "speaker": "companion-v1",
+                    "references": ["references/hero-1.wav"],
+                    "vntts.reference_transcript": "Companion reference line.",
+                }
+                document["voices"].append(other_voice)
+                manifest.write_text(json.dumps(document), encoding="utf-8")
+                original = manifest.read_bytes()
+                output = root / "selected.json"
+
+                select_voice_reference(manifest, "Hero", reference_number, output)
+
+                selected = json.loads(output.read_text(encoding="utf-8"))
+                entry = selected["voices"][0]
+                if reference_number == 1:
+                    self.assertEqual(entry["vntts.reference_transcript"], transcript)
+                else:
+                    self.assertNotIn("vntts.reference_transcript", entry)
+                voice = CharacterVoiceRegistry.from_file(output).resolve("Hero")
+                self.assertIsNotNone(voice)
+                self.assertEqual(
+                    voice.reference,
+                    root / f"references/hero-{reference_number}.wav",
+                )
+                self.assertEqual(
+                    voice.reference_transcript,
+                    transcript if reference_number == 1 else None,
+                )
+                self.assertEqual(selected["voices"][1], other_voice)
+                self.assertEqual(manifest.read_bytes(), original)
+                validate_reference_selection_provenance(output, selected)
+
+                if reference_number == 2:
+                    entry["vntts.reference_transcript"] = transcript
+                    output.write_text(json.dumps(selected), encoding="utf-8")
+                    restored = CharacterVoiceRegistry.from_file(output).resolve("Hero")
+                    self.assertIsNotNone(restored)
+                    self.assertIsNone(restored.reference_transcript)
+
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )
@@ -381,6 +433,7 @@ class AuthoringReferenceSelectionTest(unittest.TestCase):
             voice = document["voices"][0]
             voice.pop("references")
             voice["reference"] = "references/hero-1.wav"
+            voice["vntts.reference_transcript"] = "Original reference line."
             manifest.write_text(json.dumps(document), encoding="utf-8")
             original = manifest.read_bytes()
             report = inspect_voice_reference_candidates(manifest, "The Hero")
@@ -393,6 +446,10 @@ class AuthoringReferenceSelectionTest(unittest.TestCase):
             self.assertNotIn("reference", selected["voices"][0])
             self.assertEqual(
                 selected["voices"][0]["references"], ["references/hero-1.wav"]
+            )
+            self.assertEqual(
+                selected["voices"][0]["vntts.reference_transcript"],
+                "Original reference line.",
             )
             validate_reference_selection_provenance(output, selected)
 

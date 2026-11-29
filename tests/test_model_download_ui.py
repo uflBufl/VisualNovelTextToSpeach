@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
@@ -20,6 +21,42 @@ class ModelDownloadUITest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_automatic_dialog_is_nonmodal_and_stays_closed_for_activity(self):
+        setup = QwenModelSetup()
+        self.addCleanup(setup.deleteLater)
+        self.addCleanup(setup.shutdown)
+        setup.runner.thread_pool = ManualThreadPool()
+        setup._checked = True
+        activity = begin_model_activity(
+            QWEN_BACKEND, AssetProgress("downloading", "Model", 1, 10)
+        )
+        self.addCleanup(activity.close)
+        setup._refresh_activity()
+        dialog = setup._dialog
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        dialog.close()
+        activity.report(AssetProgress("downloading", "Model", 2, 10))
+        setup._refresh_activity()
+        self.assertIsNone(setup._dialog)
+
+        setup.open_dialog()
+        self.assertEqual(
+            setup._dialog.windowModality(), Qt.WindowModality.ApplicationModal
+        )
+        setup._dialog.close()
+        activity.close()
+        next_activity = begin_model_activity(
+            QWEN_BACKEND, AssetProgress("downloading", "Model", 2, 10)
+        )
+        self.addCleanup(next_activity.close)
+        setup._refresh_activity()
+        self.assertIsNotNone(setup._dialog)
+        self.assertEqual(setup._dialog.windowModality(), Qt.WindowModality.NonModal)
+        setup.open_dialog()
+        self.assertEqual(
+            setup._dialog.windowModality(), Qt.WindowModality.ApplicationModal
+        )
 
     def test_one_dialog_for_first_use_settings_and_progress(self):
         setup = QwenModelSetup()

@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import partial
@@ -11,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, RLock
 from time import monotonic
-from typing import Protocol, TypeGuard, cast, runtime_checkable
+from typing import Literal, Protocol, TypeGuard, cast, runtime_checkable
 from uuid import uuid4
 
 from PIL import Image
@@ -188,6 +189,19 @@ from vntts.window_capture import (
     WindowCaptureUnavailableError,
     WindowGeometry,
     WindowInfo,
+)
+
+
+@dataclass(frozen=True)
+class _ChunkCancellation:
+    cancelled: Callable[[], bool]
+
+    def is_set(self) -> bool:
+        return self.cancelled()
+
+
+_chunk_cancellation: ContextVar[_ChunkCancellation | None] = ContextVar(
+    "chunk_cancellation", default=None
 )
 
 
@@ -923,14 +937,17 @@ class AppController:
             and not self.settings.live_speaker_corpus
         )
 
-    def start_live_from_ocr(self) -> bool:
+    def start_live_from_ocr(self, *, paused: bool = False) -> bool:
         if not self.can_start_live_from_ocr():
             return False
         self.allow_unscoped_live_reading = True
-        running = self.live_session.toggle()
-        if not running:
-            self.allow_unscoped_live_reading = False
-        return running
+        running = False
+        try:
+            running = self.resume_paused_live() if paused else self.toggle_live()
+            return running
+        finally:
+            if not running:
+                self.allow_unscoped_live_reading = False
 
     def toggle_speech_pause(self) -> bool:
         return self.live_session.toggle_speech_pause()
@@ -1029,9 +1046,6 @@ class AppController:
 
     def get_latest_diagnostic(self) -> DiagnosticSnapshot | None:
         return self.diagnostics.latest()
-
-    def get_live_pipeline_metrics(self) -> LivePipelineMetrics | None:
-        return self.diagnostics.pipeline_metrics()
 
     def inspect_current_dialog(
         self, *, notify: bool = True, publish: bool = True
@@ -1350,9 +1364,12 @@ class AppController:
                     reader = self.live_reader
                     voice = catalog.live_voice_references.resolve(
                         line.speaker,
-                        cancellation=reader.stop_event
-                        if reader is not None
-                        else self.shutdown_requested,
+                        cancellation=_chunk_cancellation.get()
+                        or (
+                            reader.stop_event
+                            if reader is not None
+                            else self.shutdown_requested
+                        ),
                     )
                     if voice is not None:
                         return replace(
@@ -2342,12 +2359,14 @@ class AppController:
             )
         return _StoryOCRResolution(result, match, line, equivalent_speech)
 
-    def _preview_voice(self, character: str, text: str) -> tuple[str, str]:
+    def _preview_voice(
+        self, character: str, text: str
+    ) -> tuple[str, str] | Literal[False]:
         try:
-            self._speak_with_live_backend(character, text)
+            completed = self._speak_with_live_backend(character, text)
         finally:
             self._refresh_diagnostic_metrics()
-        return character, text
+        return (character, text) if completed else False
 
     def _preview_voice_choice(self, choice: VoiceChoice, text: str) -> tuple[str, str]:
         voice_router = self.voice_router
@@ -3776,18 +3795,14 @@ class AppController:
         reader = self.live_reader
         if reader is None:
             return False
-        return reader.enqueue(
-            line.speaker,
-            line.text,
-            line_id=line.line_id,
-            **(
-                {
-                    "auto_advance_block_reason": "explicit-current-read-manual-continuation"
-                }
-                if manual_continuation
-                else {}
-            ),
-        )
+        if manual_continuation:
+            return reader.enqueue(
+                line.speaker,
+                line.text,
+                line_id=line.line_id,
+                auto_advance_block_reason="explicit-current-read-manual-continuation",
+            )
+        return reader.enqueue(line.speaker, line.text, line_id=line.line_id)
 
     def _report_explicit_live_sequence_outcome(
         self,
@@ -4549,9 +4564,12 @@ class AppController:
                 fully_observed_line_id=self._fully_observed_line_id(),
             )
             return reader.enqueue(
-                routed_character, routed_text, line_id=line.line_id if line else None
+                routed_character,
+                routed_text,
+                line_id=line.line_id if line else None,
+                one_shot=True,
             )
-        return reader.enqueue(routed_character, routed_text)
+        return reader.enqueue(routed_character, routed_text, one_shot=True)
 
     def _current_canonical_occurrence_owned_locked(self) -> bool:
         cursor = self.story_cursor
@@ -5044,6 +5062,18 @@ class AppController:
 
     def _prepare_live_chunk(self, chunk: SpeechChunk) -> object:
         prepared = None
+        one_shot_reader = self.live_reader
+        cancellation = None
+        if chunk.one_shot and one_shot_reader is not None:
+            # The previous live capture workers still own their set stop_event.
+            cancellation = _ChunkCancellation(
+                lambda: (
+                    self.shutdown_requested.is_set()
+                    or self.live_reader is not one_shot_reader
+                    or not one_shot_reader.is_playback_current(chunk)
+                )
+            )
+        cancellation_token = _chunk_cancellation.set(cancellation)
         try:
             prepare_route = getattr(self.speech_backend, "prepare_route", None)
             prepare_playback = getattr(self.speech_backend, "prepare_playback", None)
@@ -5123,6 +5153,7 @@ class AppController:
                 else prepared
             )
         finally:
+            _chunk_cancellation.reset(cancellation_token)
             self._refresh_diagnostic_metrics(
                 _diagnostic_route_metrics(prepared),
                 self._describe_audio_source(prepared) if prepared is not None else None,

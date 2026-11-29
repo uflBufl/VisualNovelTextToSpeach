@@ -36,10 +36,16 @@ def begin_model_activity(
     return activity
 
 
-def get_model_activity(backend: str) -> AssetProgress | None:
+def get_model_activity_snapshot(
+    backend: str,
+) -> tuple[ModelActivity, AssetProgress] | None:
     with _lock:
-        current = _activities.get(backend)
-        return current[1] if current is not None else None
+        return _activities.get(backend)
+
+
+def get_model_activity(backend: str) -> AssetProgress | None:
+    current = get_model_activity_snapshot(backend)
+    return current[1] if current is not None else None
 
 
 def model_activities() -> dict[str, AssetProgress]:

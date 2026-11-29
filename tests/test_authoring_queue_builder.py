@@ -67,6 +67,35 @@ def story_audio_cue():
 
 
 class AuthoringQueueBuilderTest(unittest.TestCase):
+    def test_preflight_counts_reference_free_presets_for_pocket_only(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story, manifest = write_inputs(root, [story_record("line-1", "absent")])
+            document = json.loads(manifest.read_text())
+            document["voices"][0]["speaker"] = "alba"
+            document["voices"][0].pop("references")
+            manifest.write_text(json.dumps(document), encoding="utf-8")
+            for backend, expected in (("pocket-tts", 1), ("qwen-tts", 0)):
+                with (
+                    self.subTest(backend=backend),
+                    redirect_stdout(io.StringIO()) as stdout,
+                ):
+                    result = authoring_main(
+                        [
+                            "preflight-queue",
+                            "--story-index",
+                            str(story),
+                            "--voice-manifest",
+                            str(manifest),
+                            "--backend",
+                            backend,
+                        ]
+                    )
+                    self.assertEqual(result, 0)
+                    summary = json.loads(stdout.getvalue())["summary"]
+                    self.assertEqual(summary["ready"], expected)
+                    self.assertEqual(summary["missing_reference"], 1 - expected)
+
     def test_inspection_rejects_surrogate_source_extensions_without_writes(self):
         for phase in ("metadata", "record", "voice-alias"):
             with self.subTest(phase=phase), TemporaryDirectory() as directory:

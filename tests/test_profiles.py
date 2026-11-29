@@ -19,12 +19,15 @@ from vntts.ocr import (  # noqa: E402
     DialogRegion,
     OCRRegions,
     get_dialog_region,
+    save_dialog_region,
+    save_story_region,
 )
 from vntts.ocr_corrections import OCRCorrectionStore  # noqa: E402
 from vntts.profiles import (  # noqa: E402
     GameProfile,
     GameProfileStore,
     profiles_schema_version,
+    resolve_story_region,
 )
 from vntts.profiles_ui import GameProfilesDialog  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
@@ -739,6 +742,55 @@ class GameProfilesDialogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_save_setup_preserves_capture_recalibration_requirement(self):
+        with TemporaryDirectory() as directory:
+            values = GameProfile.from_settings("Active", AppSettings()).to_mapping()
+            values["coordinate_space"] = "unrecognized-space"
+            values["story_region"] = DialogRegion(0, 0, 1, 1).to_json()
+            active = GameProfile.from_mapping(values)
+            store = GameProfileStore(Path(directory) / "profiles.json", [active])
+            dialog = GameProfilesDialog(active.apply(AppSettings()), store)
+            with patch.object(dialog, "_ask_name", return_value="Saved setup"):
+                dialog.create_button.click()
+
+            copied = GameProfileStore.load(store.path).get(
+                dialog.profiles.currentData()
+            )
+            self.assertIsNotNone(copied)
+            self.assertNotEqual(copied.id, active.id)
+            self.assertEqual(copied.dialog_region, active.dialog_region)
+            self.assertEqual(copied.coordinate_space, active.coordinate_space)
+            self.assertTrue(copied.needs_recalibration)
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(CaptureRegionNeedsCalibration):
+                    get_dialog_region(
+                        copied.dialog_region, coordinate_space=copied.coordinate_space
+                    )
+            self.assertIsNone(copied.story_region)
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_save_setup_reports_unusable_default_capture_coordinates(self):
+        with TemporaryDirectory() as directory:
+            store = GameProfileStore(Path(directory) / "profiles.json")
+            dialog = GameProfilesDialog(AppSettings(), store)
+            with (
+                patch.object(dialog, "_ask_name", return_value="Saved setup"),
+                patch(
+                    "vntts.profiles_ui.get_dialog_region",
+                    side_effect=CaptureRegionNeedsCalibration("Recalibrate the area"),
+                ),
+                patch("vntts.profiles_ui.QMessageBox.warning") as warning,
+            ):
+                dialog.create_button.click()
+
+            warning.assert_called_once_with(
+                dialog, "Unable to create profile", "Recalibrate the area"
+            )
+            self.assertFalse(store.profiles)
+            dialog.close()
+            dialog.deleteLater()
+
     def test_create_profile_copies_active_capture_layout(self):
         with TemporaryDirectory() as temporary_directory:
             store = GameProfileStore(Path(temporary_directory) / "profiles.json")
@@ -752,6 +804,8 @@ class GameProfilesDialogTest(unittest.TestCase):
                 region=DialogRegion(0.0, 0.6, 1.0, 0.4),
                 ocr_regions=regions,
             )
+            story = DialogRegion(0, 0, 1, 1)
+            active = store.update_story_region(active.id, story)
             dialog = GameProfilesDialog(
                 AppSettings(active_profile_id=active.id),
                 store,
@@ -779,8 +833,67 @@ class GameProfilesDialogTest(unittest.TestCase):
         self.assertEqual(copied.name, "Copied setup")
         self.assertEqual(copied.dialog_region, active.dialog_region)
         self.assertEqual(copied.ocr_regions, regions)
+        self.assertEqual(
+            resolve_story_region(copied.apply(AppSettings()), reloaded), story
+        )
         dialog.close()
         dialog.deleteLater()
+
+    def test_save_setup_copies_default_story_only_for_matching_capture_target(self):
+        with TemporaryDirectory() as directory:
+            region_file = Path(directory) / "region.json"
+            region = DialogRegion(0, 0.6, 1, 0.4)
+            story = DialogRegion(0, 0, 1, 1)
+            save_dialog_region(region, region_file)
+            save_story_region(
+                story, region_file, capture_mode="screen", game_window_title=None
+            )
+            with patch("vntts.ocr.get_dialog_region_file", return_value=region_file):
+                for settings, expected in (
+                    (AppSettings(), story),
+                    (
+                        AppSettings(capture_mode="window", game_window_title="Other"),
+                        None,
+                    ),
+                ):
+                    with self.subTest(settings=settings):
+                        store = GameProfileStore(
+                            Path(directory) / f"{settings.capture_mode}.json"
+                        )
+                        dialog = GameProfilesDialog(settings, store)
+                        with patch.object(
+                            dialog, "_ask_name", return_value="Saved setup"
+                        ):
+                            dialog.create_button.click()
+                        reloaded = GameProfileStore.load(store.path)
+                        copied = reloaded.get(dialog.profiles.currentData())
+                        self.assertEqual(copied.story_region, expected)
+                        self.assertEqual(
+                            resolve_story_region(copied.apply(settings), reloaded),
+                            expected,
+                        )
+                        dialog.close()
+                        dialog.deleteLater()
+
+    def test_save_setup_does_not_copy_story_from_different_capture_target(self):
+        with TemporaryDirectory() as directory:
+            store = GameProfileStore(Path(directory) / "profiles.json")
+            active = store.create("Active", AppSettings())
+            store.update_story_region(active.id, DialogRegion(0, 0, 1, 1))
+            settings = AppSettings(
+                active_profile_id=active.id,
+                capture_mode="window",
+                game_window_title="Other",
+            )
+            dialog = GameProfilesDialog(settings, store)
+            with patch.object(dialog, "_ask_name", return_value="Saved setup"):
+                dialog.create_button.click()
+            copied = GameProfileStore.load(store.path).get(
+                dialog.profiles.currentData()
+            )
+            self.assertIsNone(copied.story_region)
+            dialog.close()
+            dialog.deleteLater()
 
     def test_active_and_selected_profiles_have_distinct_actions(self):
         with TemporaryDirectory() as temporary_directory:

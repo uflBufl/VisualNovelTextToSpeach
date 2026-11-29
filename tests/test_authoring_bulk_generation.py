@@ -40,6 +40,7 @@ from vntts.authoring.bulk_generation import (
     STATE_SCHEMA,
     BulkGenerationError,
     load_generation_state,
+    recover_unavailable_generation_audio,
     run_bulk_generation,
 )
 from vntts.authoring.cli import main as authoring_main
@@ -2811,6 +2812,51 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             committed["items"][item["queue_id"]]["review_status"], "approved"
         )
         self.assertEqual(len(entries), 1)
+
+    def test_unavailable_repaired_audio_retains_valid_failure_provenance(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item()
+            queue = write_queue(root / "queue.jsonl", [item])
+            output = root / "output"
+            self.run_generation(
+                queue,
+                output,
+                SyntheticRenderer([SynthesisCompletion.LIMITED]),
+                retries=0,
+            )
+            repaired = self.run_generation(
+                queue,
+                output,
+                SyntheticRenderer(),
+                retries=0,
+                include_queue_ids=[item["queue_id"]],
+                failure_repair_policy=FailureRepairPolicy(
+                    bounded_seed_retry_queue_ids=(item["queue_id"],)
+                ),
+            )
+            before = load_generation_state(repaired.state, queue)
+            (output / before["items"][item["queue_id"]]["path"]).unlink()
+
+            recover_unavailable_generation_audio(
+                repaired.state, queue, check_cancelled=lambda: None
+            )
+
+            state = load_generation_state(repaired.state, queue)
+            unavailable = state["items"][item["queue_id"]]
+            self.assertEqual(
+                unavailable["failure_repair"],
+                before["items"][item["queue_id"]]["failure_repair"],
+            )
+            self.assertEqual(
+                unavailable["failure"]["kind"], "generated_audio_unavailable"
+            )
+            self.assertEqual(
+                generation_failure_repair_plan(repaired.state, queue)["records"][0][
+                    "action"
+                ],
+                "safe_resume",
+            )
 
     def test_resume_trusts_completed_wav_and_explicit_review_checks_it(self):
         with TemporaryDirectory() as directory:

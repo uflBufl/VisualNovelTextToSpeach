@@ -42,6 +42,7 @@ _ROUTES = {"voice", "narrator", "live-fallback"}
 _CROSS_STAT_IDENTITY_RELIABLE = os.name != "nt"
 _THREAD_LOCKS_GUARD = Lock()
 _THREAD_LOCKS: dict[Path, RLock] = {}
+supported_audio_extensions = {".flac", ".mp3", ".ogg", ".wav"}
 
 
 class _ProvenanceDocument(TypedDict):
@@ -183,7 +184,7 @@ class VoiceLibrary:
         bind_if_missing: bool = False,
         rollback: VoiceBindingRollback | None = None,
     ) -> VoiceAlternative:
-        """Store a WAV alternative; optionally bind it only when no choice exists."""
+        """Store an audio alternative as WAV; optionally bind an unchosen role."""
         return self.discover_many(
             (
                 VoiceDiscovery(
@@ -238,7 +239,7 @@ class VoiceLibrary:
     def _discovery_payload(discovery: VoiceDiscovery) -> bytes:
         role, reference = discovery.role, discovery.reference
         try:
-            return _read_wav(reference)
+            return _read_reference(reference, expected_sha256=discovery.expected_sha256)
         except VoiceLibraryError as error:
             recovery = (
                 " Select a WAV file or convert this audio to WAV."
@@ -263,13 +264,6 @@ class VoiceLibrary:
         evidence, algorithm = discovery.evidence, discovery.algorithm
         timestamp, bind_if_missing = discovery.timestamp, discovery.bind_if_missing
         checksum = hashlib.sha256(payload).hexdigest()
-        if (
-            discovery.expected_sha256 is not None
-            and checksum != discovery.expected_sha256
-        ):
-            raise VoiceLibraryError(
-                "Selected voice reference changed. Reopen the voice editor."
-            )
         identity, display_role, display_variant = self._role_identity(
             role, variant_key, document
         )
@@ -1182,10 +1176,12 @@ def _move_voice_groups(
         groups[target] = value
 
 
-def _read_wav(reference: str | Path) -> bytes:
+def _read_reference(
+    reference: str | Path, *, expected_sha256: str | None = None
+) -> bytes:
     path = Path(reference).expanduser()
-    if path.suffix.casefold() != ".wav":
-        raise VoiceLibraryError("Voice reference must be a WAV file")
+    if path.suffix.casefold() not in supported_audio_extensions:
+        raise VoiceLibraryError(f"Unsupported voice reference format: {path.suffix}")
     if path.is_symlink():
         raise VoiceLibraryError("Voice reference must not be a symlink")
     try:
@@ -1215,6 +1211,34 @@ def _read_wav(reference: str | Path) -> bytes:
             raise VoiceLibraryError("Voice reference path and descriptor disagree")
         if len(payload) != opened.st_size:
             raise VoiceLibraryError("Voice reference read was incomplete")
+    if (
+        expected_sha256 is not None
+        and hashlib.sha256(payload).hexdigest() != expected_sha256
+    ):
+        raise VoiceLibraryError(
+            "Selected voice reference changed. Reopen the voice editor."
+        )
+    if path.suffix.casefold() != ".wav":
+        import numpy as np
+        import soundfile as sf
+
+        try:
+            samples, sample_rate = sf.read(
+                io.BytesIO(payload), dtype="float32", always_2d=True
+            )
+        except (RuntimeError, TypeError, ValueError) as error:
+            raise VoiceLibraryError("Voice reference could not be decoded") from error
+        if samples.size == 0 or sample_rate <= 0 or not np.isfinite(samples).all():
+            raise VoiceLibraryError("Voice reference contains invalid audio")
+        output = io.BytesIO()
+        sf.write(
+            output,
+            samples.mean(axis=1, dtype=np.float64),
+            sample_rate,
+            format="WAV",
+            subtype="PCM_16",
+        )
+        return output.getvalue()
     try:
         with wave.open(io.BytesIO(payload), "rb"):
             pass

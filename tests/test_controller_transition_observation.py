@@ -216,6 +216,85 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(len(reader.accepted_chunks), 1)
         reader.report_error.assert_not_called()
 
+    def test_stop_before_canonical_playback_allows_read_once_of_the_same_line(self):
+        for stage in ("preparing", "prepared"):
+            with self.subTest(stage=stage):
+                controller, lines = self.controller()
+                harness = self.reader_harness(controller)
+                reader = harness.reader
+                reader.prepare_chunk = Mock(return_value=object())
+                controller.automatic_prepared_reading = True
+                line = lines[0]
+                controller.schedule_dialog_read = Mock(
+                    side_effect=lambda: controller._enqueue_dialog(
+                        line.speaker, line.text
+                    )
+                )
+
+                def reject(chunk):
+                    self.assertFalse(reader.state_lock._is_owned())
+                    controller._reject_live_chunk(chunk)
+
+                reader.reject_chunk = reject
+                self.assertTrue(controller.read_once())
+                self.assertEqual(len(reader.accepted_chunks), 1)
+                if stage == "prepared":
+                    harness.speech_executor.run_next()
+                    self.assertIsNotNone(reader.playback_future)
+
+                reader.request_emergency_stop()
+                self.assertTrue(controller.emergency_stop())
+
+                self.assertEqual(controller.sequence_admitted_chunks, {})
+                self.assertEqual(controller.sequence_playback_leases, set())
+                self.assertFalse(reader.runtime_control_snapshot()["queued"])
+                self.assertTrue(controller.read_once())
+                self.assertEqual(len(reader.accepted_chunks), 1)
+                self.assertEqual(len(reader.speech_futures), 1)
+                self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+                self.assertEqual(harness.errors, [])
+
+    def test_clear_queue_preserves_playing_terminal_and_newer_sequence_owners(self):
+        for owner in ("playing", "terminal", "newer"):
+            with self.subTest(owner=owner):
+                controller, lines = self.controller()
+                reader = self.reader_harness(controller).reader
+                reader.paused = True
+                line = lines[0]
+                controller._dialog_observed(line.speaker, line.text)
+                self.assertTrue(
+                    reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                )
+                chunk = next(iter(reader.accepted_chunks.values()))
+                lease = SequenceEventLease(
+                    chunk.sequence_event_id, chunk.sequence_occurrence_id
+                )
+                expected = chunk
+                if owner == "newer":
+                    expected = replace(chunk)
+                    controller.sequence_admitted_chunks[lease] = expected
+                else:
+                    self.assertEqual(controller._begin_sequence_playback(chunk), lease)
+                    if owner == "terminal":
+                        self.assertTrue(
+                            controller._finish_sequence_playback(
+                                lease,
+                                PlaybackOutcome(
+                                    PlaybackStatus.COMPLETED,
+                                    1.0,
+                                    audio_source="generated",
+                                ),
+                            )
+                        )
+
+                self.assertTrue(reader.clear_queue())
+
+                self.assertIs(controller.sequence_admitted_chunks[lease], expected)
+                if owner == "terminal":
+                    self.assertEqual(
+                        controller.sequence_event_terminal_routes[lease], "generated"
+                    )
+
     def test_chapter_fallback_rejects_prefix_fuzzy_and_ambiguous_text(self):
         for text in (
             "A stranger finally answers",

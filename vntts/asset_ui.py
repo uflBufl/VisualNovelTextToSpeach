@@ -32,6 +32,7 @@ from vntts.document_identity import file_sha256
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.settings import AppSettings
 from vntts.ui_text import make_text_copyable
+from vntts.voice_library import supported_audio_extensions
 from vntts.voice_packs import VoicePackManager, VoiceReplacementRequired
 from vntts.voices import normalize_character_name
 
@@ -181,7 +182,7 @@ class VoiceImportDialog(QDialog):
             self,
             "Choose local voice references",
             str(Path(self.references[0]).parent) if self.references else "",
-            "Audio files (*.wav *.ogg *.flac *.mp3 *.m4a);;All files (*)",
+            "Audio files (*.wav *.ogg *.flac *.mp3);;All files (*)",
         )
         if files:
             self.set_references(files)
@@ -204,6 +205,14 @@ class VoiceImportDialog(QDialog):
             return "Each other name must contain a letter or number.", self.aliases
         if not references:
             return "Choose at least one recording.", self.choose_button
+        if any(
+            Path(path).suffix.casefold() not in supported_audio_extensions
+            for path in references
+        ):
+            return (
+                "Choose WAV, FLAC, OGG or MP3 recordings. Convert other formats to WAV.",
+                self.choose_button,
+            )
         return None
 
     def _update_add_button(self) -> None:
@@ -212,6 +221,7 @@ class VoiceImportDialog(QDialog):
         show_problem = problem is not None and (
             (problem[1] is self.character and bool(self.character.text().strip()))
             or problem[1] is self.aliases
+            or (problem[1] is self.choose_button and bool(self.references))
         )
         self.validation_error.setText(problem[0] if show_problem and problem else "")
         self.validation_error.setVisible(show_problem)
@@ -492,9 +502,6 @@ class AssetManagerDialog(QDialog):
         self._accept_after_manifest_validation = False
         self._set_manifest_validation_pending(False)
         self.voice_progress.setValue(0)
-        self.validate_manifest_button.setEnabled(
-            bool(manifest) and not self.operation_running
-        )
         if manifest:
             self.voice_status.setPlainText(
                 "Library selection changed. Verify files, or Save selection to check and apply it."
@@ -522,6 +529,8 @@ class AssetManagerDialog(QDialog):
         self.validate_voice_manifest()
 
     def validate_voice_manifest(self) -> bool:
+        if self.operation_running:
+            return False
         manifest = self.voice_manifest.text().strip()
         if not manifest:
             self.voice_status.setPlainText(
@@ -591,27 +600,33 @@ class AssetManagerDialog(QDialog):
 
     def _set_manifest_validation_pending(self, pending: bool) -> None:
         pending = bool(pending)
+        idle = not pending and not self.operation_running
+        self.model.setEnabled(idle)
+        self.download_button.setEnabled(idle)
+        self.verify_button.setEnabled(idle)
         self.voice_progress.setRange(0, 0 if pending else 100)
         self.voice_progress.setVisible(pending)
         self.validate_manifest_button.setText(
             "Validating..." if pending else "Verify files"
         )
         self.validate_manifest_button.setEnabled(
-            not pending
-            and not self.operation_running
-            and bool(self.voice_manifest.text().strip())
+            idle and bool(self.voice_manifest.text().strip())
         )
-        self.import_pack_button.setEnabled(not pending and not self.operation_running)
-        self.add_voice_button.setEnabled(not pending and not self.operation_running)
+        self.import_pack_button.setEnabled(idle)
+        self.add_voice_button.setEnabled(idle)
         if hasattr(self, "buttons"):
             save = self.buttons.button(QDialogButtonBox.StandardButton.Save)
-            save.setEnabled(not pending and not self.operation_running)
+            save.setEnabled(idle)
 
     def model_name(self) -> str:
         return self.model.currentText().strip()
 
     def download_model(self) -> None:
-        if self.operation_running or not self.model_management_available:
+        if (
+            self.operation_running
+            or self.manifest_runner.active
+            or not self.model_management_available
+        ):
             return
         if not self.model_name():
             QMessageBox.warning(self, "No model", "Choose a model to download.")
@@ -644,7 +659,11 @@ class AssetManagerDialog(QDialog):
         self.model_status.setPlainText("Cancelling after the current network chunk...")
 
     def verify_model(self) -> None:
-        if self.operation_running or not self.model_management_available:
+        if (
+            self.operation_running
+            or self.manifest_runner.active
+            or not self.model_management_available
+        ):
             return
         if not self.model_name():
             QMessageBox.warning(self, "No model", "Choose a model to verify.")
@@ -715,21 +734,13 @@ class AssetManagerDialog(QDialog):
         self._operation_model_name = (
             self.model_name() if running and kind in {"download", "verify"} else None
         )
-        self.model.setEnabled(not running)
         self.progress.setVisible(running and kind in {"download", "verify"})
         if running and kind in {"download", "verify"}:
             self.progress.setRange(0, 0)
-        self.download_button.setEnabled(not running)
-        self.verify_button.setEnabled(not running)
         self.cancel_button.setEnabled(running and kind == "download")
         self.cancel_button.setVisible(running and kind == "download")
-        self.import_pack_button.setEnabled(not running)
-        self.add_voice_button.setEnabled(not running)
         self.voice_manifest.setEnabled(not running)
         self.browse_manifest_button.setEnabled(not running)
-        self.validate_manifest_button.setEnabled(
-            not running and bool(self.voice_manifest.text().strip())
-        )
         self.buttons.setEnabled(not running)
         self._set_manifest_validation_pending(self.manifest_runner.active)
 

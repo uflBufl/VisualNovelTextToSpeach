@@ -1359,7 +1359,6 @@ def _voice_audition_story(
                 RuntimeError("The speech engine stopped before producing audio."),
             )
     elif state in {"saving", "save-failure", "save-waiting"}:
-        _voice_original_playback_story(panel)
         panel.a_use.click()
         if state == "save-waiting":
             editor.cancel_button.click()
@@ -2671,7 +2670,6 @@ def _render_stories(
                 audio_source="MOSS fresh generation (voice Believer IV)",
                 playback_voice="Believer IV voice",
                 queued=True,
-                replayable=True,
             )
         )
         dashboard.set_speech_identity(settings, narrator="Centurion")
@@ -2793,16 +2791,14 @@ def _render_stories(
             "Speech paused during speaker recovery. Stop reading ends speech now."
         )
         dashboard.set_runtime_controls(
-            RuntimeControlState(
-                ready=True, live=True, paused=True, queued=True, replayable=True
-            )
+            RuntimeControlState(ready=True, live=True, paused=True, queued=True)
         )
         return dashboard
 
     def dashboard_stopped() -> ControlDashboard:
         dashboard = dashboard_reading()
         dashboard.set_status("Reading stopped. The last dialogue remains available.")
-        dashboard.set_runtime_controls(RuntimeControlState(ready=True, replayable=True))
+        dashboard.set_runtime_controls(RuntimeControlState(ready=True))
         dashboard.set_live(False)
         return dashboard
 

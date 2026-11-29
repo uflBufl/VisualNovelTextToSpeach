@@ -128,6 +128,26 @@ class QtAudioTest(unittest.TestCase):
         player.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_error_callback_can_start_a_replacement_without_receiving_stopped(self):
+        pcm = _PcmPlayer()
+        player = QtPcmPlayer(player_factory=lambda: pcm)
+        self.addCleanup(player.deleteLater)
+        states = []
+        player.playbackStateChanged.connect(states.append)
+        player.errorOccurred.connect(
+            lambda _code, _message: player.play_bytes(b"replacement", "retry.wav")
+        )
+        player.play_bytes(b"audio", "test.wav")
+        pcm.snapshot_value = PlaybackSnapshot(
+            pcm.token, 0, 4, False, False, False, False, "Output interrupted"
+        )
+        player._poll()
+        self.assertEqual(pcm.loaded, (b"replacement", "retry.wav"))
+        self.assertEqual(states, [])
+        self.assertIsNotNone(player._token)
+        self.assertTrue(player._timer.isActive())
+        player.stop()
+
     def test_pcm_adapter_reports_only_clean_dac_completion(self):
         pcm = _PcmPlayer()
         pcm.device_name = "Test output"

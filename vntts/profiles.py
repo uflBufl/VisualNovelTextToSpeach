@@ -71,6 +71,8 @@ class GameProfile:
         region: DialogRegion | None = None,
         profile_id: str | None = None,
         ocr_regions: OCRRegions | None = None,
+        coordinate_space: str = CAPTURE_COORDINATE_SPACE,
+        story_region: DialogRegion | None = None,
     ) -> Self:
         settings = user_preferences(settings)
         return cls(
@@ -89,6 +91,8 @@ class GameProfile:
             audio_source_policy=settings.audio_source_policy,
             force_live_narrator=settings.force_live_narrator,
             ocr_regions=ocr_regions,
+            coordinate_space=coordinate_space,
+            story_region=story_region,
             discover_text_layouts=settings.discover_text_layouts,
         )
 
@@ -325,10 +329,17 @@ class GameProfileStore:
         *,
         region: DialogRegion | None = None,
         ocr_regions: OCRRegions | None = None,
+        coordinate_space: str = CAPTURE_COORDINATE_SPACE,
+        story_region: DialogRegion | None = None,
     ) -> GameProfile:
         self._ensure_name_available(name)
         profile = GameProfile.from_settings(
-            name, settings, region=region, ocr_regions=ocr_regions
+            name,
+            settings,
+            region=region,
+            ocr_regions=ocr_regions,
+            coordinate_space=coordinate_space,
+            story_region=story_region,
         )
         self._commit_profiles((*self.profiles, profile))
         return profile

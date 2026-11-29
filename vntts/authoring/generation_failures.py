@@ -380,6 +380,8 @@ def _bound_failure_repair_action(
     record: _FailureReportRecord, previous_strategy: object
 ) -> tuple[str, str]:
     kind = record["failure"]["kind"]
+    if kind == "generated_audio_unavailable":
+        return "safe_resume", "the saved generated audio is missing or invalid"
     if kind in {"cancelled", "interrupted"}:
         return "safe_resume", "the attempt did not reach a terminal synthesis result"
     if previous_strategy == BOUNDED_SEED_RETRY and kind == "missed_eos_audio_limit":

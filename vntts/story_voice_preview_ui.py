@@ -147,16 +147,18 @@ class StoryVoicePreview(QObject):
                 check_available()
             peek = getattr(self.session, "peek", None)
             ready = (
-                peek(plan, group, source, text=text)
+                peek(plan, group, source, text=text, revalidate=False)
                 if getattr(self.session, "supports_prefetch", False) is True
                 and callable(peek)
                 else None
             )
             if ready is None and self.session is not self.service:
-                ready = getattr(self.service, "peek")(plan, group, source, text=text)
+                ready = getattr(self.service, "peek")(
+                    plan, group, source, text=text, revalidate=False
+                )
             if ready is None and self.preparation_session is not None:
                 ready = getattr(self.preparation_session, "peek")(
-                    plan, group, source, text=text
+                    plan, group, source, text=text, revalidate=False
                 )
         except (OSError, ValueError, VoiceAuditionError, PcmPlaybackError) as error:
             if not isinstance(error, VoiceAuditionCancelled):

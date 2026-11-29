@@ -4244,6 +4244,44 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             any("voice manifest" in reason for reason in readiness.blocked_reasons)
         )
 
+    def test_pocket_workspace_with_a_preset_voice_can_generate(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = write_legacy_fixture(root / "legacy")
+            imported = import_legacy_job(
+                fixture["job_directory"], root / "imports"
+            ).destination
+            manifest = root / "pocket-voices.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "voices": [{"character": "Rhiannon", "speaker": "alba"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            created = create_resume_workspace(
+                imported,
+                root / "workspaces",
+                voice_manifest=manifest,
+                backend="pocket-tts",
+                model="pocket-tts",
+                generation_profile="default",
+            )
+            state_path = created.directory / "generated-audio/generation-state.sqlite3"
+            state = generation_database.read_state(state_path)
+            state["active"] = None
+            state["items"] = {}
+            replace_generation_state(state_path, state)
+
+            readiness = inspect_generation_readiness(created.directory)
+            self.assertEqual(readiness.ready, 1)
+            self.assertEqual(readiness.missing_voice, 0)
+            self.assertFalse(readiness.blocked_reasons)
+            command = generation_command(created.directory, retries=0)
+            self.assertIn("pocket-tts", command)
+
     def test_partial_voice_manifest_allows_exact_covered_failed_retry_only(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

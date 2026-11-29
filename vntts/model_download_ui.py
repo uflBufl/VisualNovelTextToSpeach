@@ -21,7 +21,12 @@ from vntts.huggingface_assets import (
     SnapshotSize,
     inspect_snapshot,
 )
-from vntts.model_activity import begin_model_activity, get_model_activity
+from vntts.model_activity import (
+    ModelActivity,
+    begin_model_activity,
+    get_model_activity,
+    get_model_activity_snapshot,
+)
 from vntts.model_assets import ModelAssetManager
 from vntts.model_download_worker import download_model_snapshot
 from vntts.qwen_backend import (
@@ -83,6 +88,8 @@ class QwenModelSetup(QObject):
         self._closing = False
         self._cancel = Event()
         self._last_activity: AssetProgress | None = None
+        self._activity_owner: ModelActivity | None = None
+        self._dismissed_owner: ModelActivity | None = None
         self._dialog: QDialog | None = None
         self._temporary_dialog = False
         self._timer = QTimer(self, interval=250)
@@ -90,8 +97,10 @@ class QwenModelSetup(QObject):
         self._timer.start()
 
     def _refresh_activity(self) -> None:
-        value = get_model_activity(QWEN_BACKEND)
-        if value != self._last_activity:
+        snapshot = get_model_activity_snapshot(QWEN_BACKEND)
+        owner, value = snapshot if snapshot is not None else (None, None)
+        if value != self._last_activity or owner is not self._activity_owner:
+            self._activity_owner = owner
             finished_loading = (
                 value is None
                 and self._last_activity is not None
@@ -103,6 +112,7 @@ class QwenModelSetup(QObject):
                 and value.phase in {"downloading", "loading"}
                 and self._operation is None
                 and self._dialog is None
+                and owner is not self._dismissed_owner
             ):
                 self.open_dialog(temporary=True)
             if value is None and self._temporary_dialog and self._dialog is not None:
@@ -142,7 +152,11 @@ class QwenModelSetup(QObject):
             dialog = QDialog()
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             dialog.setWindowTitle("Models")
-            dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            dialog.setWindowModality(
+                Qt.WindowModality.NonModal
+                if temporary
+                else Qt.WindowModality.ApplicationModal
+            )
             dialog.setMinimumWidth(440)
             layout = QVBoxLayout(dialog)
             layout.addWidget(ModelDownloadPanel(self, dialog))
@@ -150,6 +164,9 @@ class QwenModelSetup(QObject):
             self._temporary_dialog = temporary
             dialog.finished.connect(self._dialog_closed)
         elif not temporary:
+            if self._temporary_dialog:
+                self._dialog.hide()
+                self._dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
             self._temporary_dialog = False
         if not temporary:
             self.check()
@@ -157,6 +174,11 @@ class QwenModelSetup(QObject):
         self._dialog.raise_()
 
     def _dialog_closed(self) -> None:
+        if self._temporary_dialog:
+            self._dismissed_owner = self._activity_owner
+        else:
+            snapshot = get_model_activity_snapshot(QWEN_BACKEND)
+            self._dismissed_owner = snapshot[0] if snapshot is not None else None
         self._dialog = None
         self._temporary_dialog = False
 

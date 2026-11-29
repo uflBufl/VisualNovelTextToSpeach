@@ -234,7 +234,7 @@ class GameNarratorTest(unittest.TestCase):
                 self.assertIn("Rhiannon", current_message)
                 self.assertIn(cause, current_message)
                 self.assertEqual(panel.status.toPlainText(), candidate_message)
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 scroll = dialog.content_scroll
                 for position in (0, scroll.verticalScrollBar().maximum()):
                     scroll.verticalScrollBar().setValue(position)
@@ -259,7 +259,7 @@ class GameNarratorTest(unittest.TestCase):
                 self.drain()
                 self.assertNotIn(cause, panel.current_status.toPlainText())
                 self.assertEqual(panel.status.toPlainText(), candidate_message)
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 panel.a_play.click()
                 self.drain()
                 self.assertNotIn(cause, panel.status.toPlainText())
@@ -336,11 +336,11 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.voice_panel.current_voice_label.text(), "Rhiannon")
         self.assertIn("Narrator", dialog.voice_panel.current_voice_label.toolTip())
         selected = dialog.voice_panel.current_selection
-        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertTrue(dialog.voice_panel.a_use.isEnabled())
         dialog.voice_panel.current_original.click()
         self.drain()
         self.assertEqual(dialog.voice_panel.current_selection, selected)
-        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertTrue(dialog.voice_panel.a_use.isEnabled())
 
         self.listen(dialog, original=True)
         references = self.manifest.parent / "references"
@@ -370,7 +370,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertIn(
             "Current voice changed", dialog.voice_panel.current_status.toPlainText()
         )
-        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertTrue(dialog.voice_panel.a_use.isEnabled())
 
     def test_current_original_unavailable_does_not_block_new_voice(self):
         self.bind_narrator()
@@ -404,9 +404,7 @@ class GameNarratorTest(unittest.TestCase):
         changed.assert_not_called()
         self.select(dialog, "catalog", source="character:centurion")
         self.assertTrue(dialog._settings_dirty)
-        self.assertEqual(
-            panel.a_use.toolTip(), "Play Original or Preview to enable Save."
-        )
+        self.assertEqual(panel.a_use.toolTip(), "")
         self.listen(dialog)
         self.assertEqual(panel.a_use.toolTip(), "")
         self.select(dialog, "catalog", source="character:rhiannon")
@@ -424,7 +422,7 @@ class GameNarratorTest(unittest.TestCase):
         panel.reference_transcript.setText("The actual reference words.")
         panel.reference_transcript.editingFinished.emit()
         self.assertTrue(dialog._settings_dirty)
-        self.assertFalse(panel.a_use.isEnabled())
+        self.assertTrue(panel.a_use.isEnabled())
         self.listen(dialog, original=True)
         panel.reference_transcript.clear()
         panel.reference_transcript.editingFinished.emit()
@@ -444,7 +442,7 @@ class GameNarratorTest(unittest.TestCase):
                 try:
                     dialog.voice_panel.a_original.click()
                     self.drain()
-                    self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+                    self.assertEqual(dialog.voice_panel.a_use.isEnabled(), changed)
                 finally:
                     current_task.run()
                     self.drain()
@@ -703,7 +701,7 @@ class GameNarratorTest(unittest.TestCase):
         panel.current_original.click()
         self.drain()
         self.assertEqual(self.player.play_bytes.call_args.args[0], original)
-        self.assertFalse(panel.a_use.isEnabled())
+        self.assertTrue(panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
 
     def test_game_reference_excerpt_survives_save_and_reopen_without_becoming_transcript(
@@ -1240,7 +1238,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(dialog.pocket_setup.isVisibleTo(dialog))
         self.assertIsNone(dialog.result_settings)
         self.assertEqual(self.library.bindings(), bindings)
-        self.assertFalse(panel.a_use.isEnabled())
+        self.assertTrue(panel.a_use.isEnabled())
         self.assertEqual(self.backend.requests, [])
 
     def test_pocket_setup_unlocks_save_for_the_selected_imported_voice(self):
@@ -1499,7 +1497,7 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.player.play_bytes.assert_not_called()
         self.assertIn("Narrator voice changed", dialog.voice_panel.status.toPlainText())
-        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertTrue(dialog.voice_panel.a_use.isEnabled())
 
     def test_narrator_library_reference_changed_during_render_is_not_played(self):
         self.bind_narrator()
@@ -1510,7 +1508,7 @@ class GameNarratorTest(unittest.TestCase):
         reference.write_bytes(clean_wav_bytes(amplitude=0.37))
         self.drain()
         self.player.play_bytes.assert_not_called()
-        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertTrue(dialog.voice_panel.a_use.isEnabled())
 
     @pocket_model_readiness(False)
     def test_pocket_saved_narrator_requires_capability_for_audio_and_preserves_binding(

@@ -32,6 +32,28 @@ from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, Synthesis
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
+class _ConditioningModel:
+    sample_rate = 24000
+    speech_tokenizer = SimpleNamespace(has_encoder=True)
+
+    def __init__(self):
+        self.conditionings = []
+        self.prompts = []
+
+    def create_voice_clone_prompt(self, **options):
+        self.prompts.append(options)
+        return options
+
+    def generate_voice_clone(self, **options):
+        prompt = options["voice_clone_prompt"]
+        self.conditionings.append((prompt["ref_audio"], prompt["ref_text"]))
+        return [np.zeros(2400, dtype=np.float32)], self.sample_rate
+
+    def generate(self, **options):
+        self.conditionings.append((options["ref_audio"], options["ref_text"]))
+        yield SimpleNamespace(audio=np.zeros(2400, dtype=np.float32), token_count=10)
+
+
 class QwenBackendTest(unittest.TestCase):
     def test_qwen_reports_hub_acquisition_before_loading_local_weights(self):
         class Progress:
@@ -505,6 +527,233 @@ class QwenBackendTest(unittest.TestCase):
                     )._persistent_cache_key(
                         "narrator", "Another line.", reference.resolve()
                     ),
+                )
+
+    def test_narrator_override_binds_transcript_to_effective_wav(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                first, donor, unknown = (
+                    root / name for name in ("first.wav", "donor.wav", "unknown.wav")
+                )
+                for sample, source in enumerate((first, donor, unknown)):
+                    with wave.open(str(source), "wb") as output:
+                        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                        output.writeframes(bytes((sample, 0)) * 2400)
+                registry = CharacterVoiceRegistry(
+                    [
+                        CharacterVoice(
+                            "Narrator",
+                            "Narrator",
+                            references=(first, unknown),
+                            reference_transcript="Words from the first recording.",
+                        ),
+                    ]
+                )
+                # Runtime assignments can supply references absent from the catalog.
+                registry.assignments["assigned"] = CharacterVoice(
+                    "Donor",
+                    "Donor",
+                    references=(donor,),
+                    reference_transcript="  Words from the donor recording.  ",
+                )
+                model = _ConditioningModel()
+                fake_torch = SimpleNamespace(inference_mode=nullcontext)
+                with (
+                    patch("vntts.qwen_backend.sys.platform", platform),
+                    patch.dict("sys.modules", {"torch": fake_torch}),
+                ):
+                    backend = QwenTTSVoiceRouterBackend(
+                        registry,
+                        narrator_reference=donor,
+                        model_factory=lambda _name, lazy=False: model,
+                        persistent_audio_cache_directory=root / "cache",
+                    )
+                    request = SynthesisRequest(
+                        voice="Narrator",
+                        text="A new line.",
+                        cache_policy=SynthesisCachePolicy.BYPASS,
+                    )
+                    key = backend.synthesis_key(request)
+                    self.assertEqual(
+                        key,
+                        backend._persistent_cache_key("narrator", request.text, donor),
+                    )
+                    for character in ("Narrator", "Unknown character"):
+                        backend.render(
+                            SynthesisRequest(
+                                voice=character,
+                                text=request.text,
+                                cache_policy=SynthesisCachePolicy.BYPASS,
+                            )
+                        ).collect()
+                    self.assertEqual(
+                        model.conditionings,
+                        [(str(donor), "Words from the donor recording.")] * 2,
+                    )
+                    backend.narrator_reference = unknown
+                    self.assertNotEqual(key, backend.synthesis_key(request))
+                    backend.render(request).collect()
+                    self.assertEqual(model.conditionings[-1], (str(unknown), None))
+                    if platform == "win32":
+                        self.assertFalse(model.prompts[0]["x_vector_only_mode"])
+                        self.assertTrue(model.prompts[-1]["x_vector_only_mode"])
+
+    def test_audio_cache_tracks_reference_content_and_transcript(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                reference = root / "reference.wav"
+
+                def write_reference(sample):
+                    with wave.open(str(reference), "wb") as output:
+                        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                        output.writeframes(bytes((sample, 0)) * 2400)
+
+                def registry(transcript):
+                    return CharacterVoiceRegistry(
+                        [
+                            CharacterVoice(
+                                "Narrator",
+                                "Shared speaker",
+                                references=(reference,),
+                                reference_transcript=transcript,
+                            )
+                        ]
+                    )
+
+                write_reference(0)
+                model = _ConditioningModel()
+                with (
+                    patch("vntts.qwen_backend.sys.platform", platform),
+                    patch.dict(
+                        "sys.modules",
+                        {"torch": SimpleNamespace(inference_mode=nullcontext)},
+                    ),
+                ):
+                    backend = QwenTTSVoiceRouterBackend(
+                        registry("Original words."),
+                        narrator_reference=reference,
+                        model_factory=lambda _name, lazy=False: model,
+                        persistent_audio_cache_directory=root / "cache",
+                        persistent_audio_cache_max_entries=0,
+                    )
+                    request = SynthesisRequest(voice="Narrator", text="A new line.")
+                    original_key = backend.synthesis_key(request)
+                    backend.render(request).collect()
+                    self.assertEqual(
+                        backend.render(request).collect().diagnostics.cache_source,
+                        "memory-cache",
+                    )
+                    backend.registry = registry("Corrected words.")
+                    self.assertNotEqual(original_key, backend.synthesis_key(request))
+                    backend.render(request).collect()
+                    corrected_key = backend.synthesis_key(request)
+                    write_reference(1)
+                    self.assertNotEqual(corrected_key, backend.synthesis_key(request))
+                    backend.render(request).collect()
+                    self.assertEqual(
+                        model.conditionings,
+                        [
+                            (str(reference), "Original words."),
+                            (str(reference), "Corrected words."),
+                            (str(reference), "Corrected words."),
+                        ],
+                    )
+                    if platform == "win32":
+                        self.assertEqual(len(model.prompts), len(model.conditionings))
+
+    def test_named_voices_keep_selected_transcript_and_speaker_identity(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            reference = root / "reference.wav"
+            with wave.open(str(reference), "wb") as output:
+                output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                output.writeframes(b"\0\0" * 2400)
+            voices = CharacterVoiceRegistry(
+                [
+                    CharacterVoice(
+                        name,
+                        "Shared speaker",
+                        references=(reference,),
+                        reference_transcript=transcript,
+                    )
+                    for name, transcript in (
+                        ("First", "First words."),
+                        ("Second", "Second words."),
+                    )
+                ]
+            )
+            model = _ConditioningModel()
+            with patch("vntts.qwen_backend.sys.platform", "darwin"):
+                backend = QwenTTSVoiceRouterBackend(
+                    voices,
+                    model_factory=lambda _name, lazy=False: model,
+                    persistent_audio_cache_directory=root / "cache",
+                )
+                with patch.object(voices, "unique_voices", side_effect=AssertionError):
+                    for character in ("First", "Second"):
+                        with patch.object(
+                            backend,
+                            "_resolve_conditioning",
+                            wraps=backend._resolve_conditioning,
+                        ) as resolve:
+                            prepared = backend.prepare(character, "A new line.")
+                        resolve.assert_called_once_with(character)
+                        self.assertEqual(prepared.voice_key, "Shared speaker")
+                        self.assertEqual(
+                            prepared.prompt_audio_codes[1], f"{character} words."
+                        )
+                        backend.render(
+                            SynthesisRequest(voice=character, text="A new line.")
+                        ).collect()
+            self.assertEqual(
+                model.conditionings,
+                [(str(reference), "First words."), (str(reference), "Second words.")],
+            )
+
+    def test_preparation_uses_one_conditioning_snapshot_for_prompt_and_cache(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            reference = root / "reference.wav"
+            with wave.open(str(reference), "wb") as output:
+                output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                output.writeframes(b"\0\0" * 2400)
+            voice = CharacterVoice(
+                "Narrator",
+                "Narrator",
+                references=(reference,),
+                reference_transcript="Original words.",
+            )
+            with patch("vntts.qwen_backend.sys.platform", "darwin"):
+                backend = QwenTTSVoiceRouterBackend(
+                    CharacterVoiceRegistry([voice]),
+                    narrator_reference=reference,
+                    model_factory=lambda _name, lazy=False: _ConditioningModel(),
+                    persistent_audio_cache_directory=root / "cache",
+                )
+                request = SynthesisRequest(voice="Narrator", text="A new line.")
+                key = backend.synthesis_key(request)
+                original = backend._persistent_conditioning_key
+
+                def change_registry(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    backend.registry = CharacterVoiceRegistry(
+                        [
+                            CharacterVoice(
+                                "Narrator", "Narrator", references=(reference,)
+                            )
+                        ]
+                    )
+                    return result
+
+                with patch.object(
+                    backend, "_persistent_conditioning_key", side_effect=change_registry
+                ):
+                    prepared = backend.prepare("Narrator", request.text)
+                self.assertEqual(prepared.persistent_cache_key, key)
+                self.assertEqual(
+                    prepared.prompt_audio_codes, (str(reference), "Original words.")
                 )
 
     def test_offline_reference_carries_optional_transcript(self):

@@ -70,6 +70,7 @@ class PreparationCatalogTest(unittest.TestCase):
             self.assertIsNone(catalog.load_job("a" * 24))
             self.assertEqual(catalog.jobs(), ())
             self.assertIsNone(catalog.selection("b" * 64))
+            self.assertEqual(catalog.story_sources(), ())
             self.assertEqual(catalog.input_directories(), ())
             self.assertIsNone(catalog.input_document(root / "input"))
             self.assertFalse(root.exists())
@@ -104,7 +105,7 @@ class PreparationCatalogTest(unittest.TestCase):
                 }
                 self.assertNotIn("document", columns)
                 self.assertEqual(
-                    connection.execute("PRAGMA user_version").fetchone(), (3,)
+                    connection.execute("PRAGMA user_version").fetchone(), (4,)
                 )
                 self.assertEqual(
                     connection.execute(
@@ -112,6 +113,46 @@ class PreparationCatalogTest(unittest.TestCase):
                     ).fetchall(),
                     [(line,) for line in job.selected_line_ids],
                 )
+
+    def test_story_source_registration_upgrades_v3_and_preserves_jobs_and_selections(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            content = inspect_story_index(write_story_index(root / "content"))
+            external = write_story_index(root / "external")
+            store = PregenerationJobStore(root / "jobs")
+            job = store.create_or_resume(content, ("main-1",))
+            store.save_selection(content, ())
+            with closing(sqlite3.connect(store.catalog.path)) as connection:
+                connection.execute("DROP TABLE story_sources")
+                connection.execute("PRAGMA user_version = 3")
+                connection.commit()
+
+            self.assertEqual(store.source_story_indexes(), (content.story_index,))
+            with (
+                patch.object(
+                    catalog_module,
+                    "_STORY_SOURCES_SCHEMA",
+                    "CREATE TABLE wrong_story_sources (path TEXT PRIMARY KEY) STRICT",
+                ),
+                self.assertRaises(PregenerationSetupError),
+            ):
+                store.remember_story_source(external)
+            with closing(sqlite3.connect(store.catalog.path)) as connection:
+                self.assertEqual(
+                    connection.execute("PRAGMA user_version").fetchone(), (3,)
+                )
+
+            store.remember_story_source(external)
+            store.remember_story_source(external)
+            restarted = PregenerationJobStore(store.root)
+
+            self.assertEqual(restarted.load(job.job_id), job)
+            self.assertEqual(restarted.selection_for_content(content), ())
+            self.assertEqual(
+                restarted.source_story_indexes(), (content.story_index, external)
+            )
 
     def test_existing_json_is_refused_without_reading_or_changing_it(self):
         with TemporaryDirectory() as temporary:
@@ -252,7 +293,7 @@ class PreparationCatalogTest(unittest.TestCase):
                         "Unsupported preparation catalog schema",
                     ) as caught:
                         operation()
-                    self.assertIn(f"{version} (expected 3)", str(caught.exception))
+                    self.assertIn(f"{version} (expected 4)", str(caught.exception))
                     self.assertIn(str(catalog.path), str(caught.exception))
                     self.assertIn("including generated audio", str(caught.exception))
                     self.assertEqual(catalog.path.read_bytes(), original)

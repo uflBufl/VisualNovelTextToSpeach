@@ -85,7 +85,6 @@ class RuntimeControlState:
     paused: bool = False
     speaking: bool = False
     queued: bool = False
-    replayable: bool = False
     output_interrupted: bool = False
     output_available: bool = True
     transition: str | None = None
@@ -757,6 +756,12 @@ class ControlDashboard(QMainWindow):
         control_status.addWidget(self.prepare_reading_button)
         control_status.addWidget(self.reading_state, 1)
         controls_layout.addLayout(control_status)
+        self.reading_notice = QLabel()
+        self.reading_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.reading_notice.setWordWrap(True)
+        self.reading_notice.setAccessibleName("Reading continuation notice")
+        self.reading_notice.hide()
+        controls_layout.addWidget(self.reading_notice)
         controls_layout.addWidget(self.action_reason)
         reading_actions.addWidget(self.compact_button)
         reading_actions.addStretch()
@@ -885,6 +890,8 @@ class ControlDashboard(QMainWindow):
     def reading_report(self) -> str:
         """Return current reading diagnostics for the support dialog on demand."""
         parts = [f"Reading: {self.reading_state.text()}"]
+        if self.reading_notice.text():
+            parts.append(self.reading_notice.text())
         if not self.story_context.isHidden():
             parts.append(
                 f"Story: {self.story_title.text()}\nPosition: {self.sequence_position.text()}"
@@ -1474,6 +1481,8 @@ class ControlDashboard(QMainWindow):
 
     def set_runtime_controls(self, state: RuntimeControlState) -> None:
         self._set_line_audio(state)
+        self.reading_notice.setText(state.reading_notice)
+        self.reading_notice.setVisible(bool(state.reading_notice))
         self._recognition_allowed = (
             state.ready
             and state.live

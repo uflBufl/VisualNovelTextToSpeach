@@ -1238,24 +1238,6 @@ def _recognize_psm6_text_data(
     return text, data
 
 
-def recognize_speaker(
-    image: Image.Image,
-    voice_registry: VoiceRegistry | None,
-    recognize_data: OcrDataRecognizer,
-) -> tuple[str, OCRLine] | None:
-    data = recognize_data(
-        image,
-        config=tesseract_config(6),
-        output_type=pytesseract.Output.DICT,
-    )
-    return recognize_speaker_from_data(
-        data,
-        voice_registry,
-        image_width=image.width,
-        image_height=image.height,
-    )
-
-
 def recognize_speaker_from_data(
     data: OcrData,
     voice_registry: VoiceRegistry | None = None,

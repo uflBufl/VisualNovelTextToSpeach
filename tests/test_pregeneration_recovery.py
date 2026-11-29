@@ -1,18 +1,24 @@
 import os
 import stat
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
 
 from tests.generation_state_fixtures import replace_generation_state
-from tests.pregeneration_fixtures import InProcessPocketGenerator, fixture
+from tests.pregeneration_fixtures import (
+    InProcessPocketGenerator,
+    InterruptingPocketGenerator,
+    fixture,
+)
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.authoring import generation_state
+from vntts.authoring import generation_manifest, generation_state
 from vntts.authoring.generation_failures import failure_record
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.speech_quality import SpeechQuality, SpeechSilenceValidationError
@@ -780,6 +786,162 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             ("b",),
         )
         self.assertEqual(generator.generate.call_count, 1)
+
+    def test_continue_restores_only_unavailable_wavs_and_can_resume_interruption(self):
+        for damage in ("missing", "corrupt"):
+            for interrupt in (False, True):
+                with (
+                    self.subTest(damage=damage, interrupt=interrupt),
+                    TemporaryDirectory() as directory,
+                ):
+                    root = Path(directory)
+                    _job, generation_input, saved, items = fixture(
+                        root, names=("damaged", "fallback", "good")
+                    )
+                    generation_input = replace(
+                        generation_input,
+                        ready_items=3,
+                        narrator_fallback_roles=("Narrator",),
+                    )
+                    plan_root = root / "plan"
+                    plan_root.mkdir()
+                    _unused, _result, plan = inputs(plan_root)
+                    plan = replace(plan, synthesis_backend="pocket-tts")
+                    before = generation_state.load_generation_state(
+                        saved.state, generation_input.queue
+                    )
+                    damaged_id = items[0]["queue_id"]
+                    good_id = items[2]["queue_id"]
+                    audio = saved.output / before["items"][damaged_id]["path"]
+                    good_audio = saved.output / before["items"][good_id]["path"]
+                    good_bytes = good_audio.read_bytes()
+                    if damage == "missing":
+                        audio.unlink()
+                    else:
+                        audio.unlink()
+                        audio.write_bytes(b"broken WAV")
+                    generator = InterruptingPocketGenerator(interrupt=interrupt)
+                    worker = OfflineRecoveryWorker(generator)
+                    if interrupt:
+                        generator.rendered_texts.append("previous dialogue")
+                        with self.assertRaises(OfflineGenerationError):
+                            worker.generate_and_recover(generation_input, plan)
+                        pending = generation_state.load_generation_state(
+                            saved.state, generation_input.queue, validate_files=False
+                        )
+                        self.assertEqual(
+                            generation_state.generation_item_status(
+                                pending["items"][damaged_id]
+                            ),
+                            "cancelled",
+                        )
+                        generator.rendered_texts.pop(0)
+                        generator.interrupt = False
+                    result = worker.generate_and_recover(generation_input, plan)
+                    after = generation_state.load_generation_state(
+                        result.generation.state, generation_input.queue
+                    )
+                    self.assertEqual(after["items"][damaged_id]["status"], "approved")
+                    self.assertGreater(
+                        after["items"][damaged_id]["attempts"],
+                        before["items"][damaged_id]["attempts"],
+                    )
+                    for preserved in (items[1]["queue_id"], good_id):
+                        self.assertEqual(
+                            after["items"][preserved], before["items"][preserved]
+                        )
+                    self.assertEqual(good_audio.read_bytes(), good_bytes)
+                    self.assertIsNone(after["active"])
+                    self.assertFalse((saved.output / ".generation-lease.json").exists())
+                    self.assertEqual(
+                        generator.rendered_texts,
+                        [items[0]["text"]] * (2 if interrupt else 1),
+                    )
+                    previous_requests = list(generator.rendered_texts)
+                    worker.generate_and_recover(generation_input, plan)
+                    self.assertEqual(generator.rendered_texts, previous_requests)
+
+    def test_unavailable_audio_admission_preserves_invalid_authority_and_access_errors(
+        self,
+    ):
+        for problem in (
+            "access",
+            "path",
+            "identity",
+            "schema",
+            "queue",
+            "checksum",
+            "missing-with-invalid-checksum",
+        ):
+            with self.subTest(problem=problem), TemporaryDirectory() as directory:
+                _job, source, result, items = fixture(Path(directory))
+                state = generation_state.load_generation_state(
+                    result.state, source.queue
+                )
+                if problem == "path":
+                    state["items"][items[0]["queue_id"]]["path"] = "../outside.wav"
+                elif problem == "identity":
+                    state["items"][items[0]["queue_id"]]["text_sha256"] = "0" * 64
+                elif problem == "schema":
+                    state["schema_version"] = 999
+                elif problem in {"checksum", "missing-with-invalid-checksum"}:
+                    item = state["items"][items[0]["queue_id"]]
+                    item["file_sha256"] = "invalid"
+                    if problem == "missing-with-invalid-checksum":
+                        (result.output / item["path"]).unlink()
+                replace_generation_state(result.state, state)
+                if problem == "queue":
+                    source.queue.write_bytes(source.queue.read_bytes() + b"\n")
+                before = result.state.read_bytes()
+                access = (
+                    patch(
+                        "vntts.authoring.generation_manifest.read_regular_bytes",
+                        side_effect=PermissionError("access denied"),
+                    )
+                    if problem == "access"
+                    else nullcontext()
+                )
+                with access, self.assertRaises(OfflineGenerationError):
+                    OfflineGenerationWorker().recover_unavailable_audio(source)
+                self.assertEqual(result.state.read_bytes(), before)
+                self.assertFalse((result.output / ".generation-lease.json").exists())
+
+    def test_cancelled_audio_admission_does_not_commit_partial_invalidation(self):
+        for already_cancelled in (False, True):
+            with (
+                self.subTest(already_cancelled=already_cancelled),
+                TemporaryDirectory() as directory,
+            ):
+                _job, source, result, items = fixture(Path(directory))
+                state = generation_state.load_generation_state(
+                    result.state, source.queue
+                )
+                (result.output / state["items"][items[0]["queue_id"]]["path"]).unlink()
+                before = result.state.read_bytes()
+                cancellation = Event()
+                if already_cancelled:
+                    cancellation.set()
+                original = generation_manifest._verified_success_payload
+
+                def cancel_during_audit(*arguments):
+                    try:
+                        return original(*arguments)
+                    finally:
+                        cancellation.set()
+
+                with (
+                    patch.object(
+                        generation_manifest,
+                        "_verified_success_payload",
+                        side_effect=cancel_during_audit,
+                    ),
+                    self.assertRaises(OfflineGenerationError),
+                ):
+                    OfflineGenerationWorker().recover_unavailable_audio(
+                        source, cancellation
+                    )
+                self.assertEqual(result.state.read_bytes(), before)
+                self.assertFalse((result.output / ".generation-lease.json").exists())
 
     def test_resume_without_manifest_starts_only_the_missing_dialogue(self):
         with TemporaryDirectory() as temporary_directory:

@@ -23,7 +23,8 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.application_directories import get_local_data_directory
 from vntts.cleanup import cleanup_on_exit, temporary_directory
-from vntts.json_types import is_json_object
+from vntts.document_identity import file_sha256, is_lowercase_sha256
+from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import open_regular_candidate, read_regular_text
 from vntts.voice_library import (
     VoiceBinding,
@@ -34,6 +35,8 @@ from vntts.voice_library import (
 )
 
 default_voice_choice_id = "default"
+REFERENCE_SELECTION_EXTENSION = "vntts.authoring.reference_selection"
+REFERENCE_SELECTION_SCHEMA_VERSION = 1
 pocket_tts_preset_voices = (
     "alba",
     "anna",
@@ -67,6 +70,28 @@ pocket_tts_preset_voices = (
 def reference_admission_policy(speech_backend: str) -> str:
     """MOSS generation conditions on audio without a reference transcript."""
     return "audio-only" if speech_backend == "moss-tts" else "transcript-bound"
+
+
+def _unbound_selected_transcript_character(selection: object) -> str | None:
+    """Older selection manifests kept the transcript of the original first WAV."""
+    if not isinstance(selection, dict) or not has_schema_version(
+        selection, REFERENCE_SELECTION_SCHEMA_VERSION
+    ):
+        return None
+    character = selection.get("character")
+    selected = selection.get("selected_reference")
+    candidates = selection.get("candidate_references")
+    if (
+        isinstance(character, str)
+        and isinstance(selected, str)
+        and isinstance(candidates, list)
+        and candidates
+        and isinstance(candidates[0], dict)
+        and isinstance(candidates[0].get("path"), str)
+        and candidates[0]["path"] != selected
+    ):
+        return character
+    return None
 
 
 @dataclass(frozen=True)
@@ -131,6 +156,9 @@ class CharacterVoiceRegistry:
     ) -> CharacterVoiceRegistry:
         if not isinstance(manifest, dict):
             raise VoiceManifestError("Voice manifest must be a JSON object")
+        unbound_transcript = _unbound_selected_transcript_character(
+            manifest.get(REFERENCE_SELECTION_EXTENSION)
+        )
         source_characters: list[str | None] = []
         for raw in manifest["voices"]:
             source = raw.get("vntts.source_character")
@@ -154,7 +182,8 @@ class CharacterVoiceRegistry:
                 source_character=source_character,
                 reference_transcript=(
                     str(raw["vntts.reference_transcript"]).strip()
-                    if isinstance(raw.get("vntts.reference_transcript"), str)
+                    if entry.character != unbound_transcript
+                    and isinstance(raw.get("vntts.reference_transcript"), str)
                     and raw["vntts.reference_transcript"].strip()
                     else None
                 ),
@@ -315,6 +344,31 @@ def voice_binding_source_id(binding: VoiceBinding | None) -> str | None:
     return f"character:voicelibrary{identity.hexdigest()[:16]}"
 
 
+def voice_binding_matches_references(
+    binding: VoiceBinding, checksums: tuple[str, ...]
+) -> bool:
+    """Match owned WAVs or the verified original audio they were converted from."""
+    return checksums in (
+        binding.source_sha256s,
+        voice_binding_original_references(binding),
+    )
+
+
+def voice_binding_original_references(binding: VoiceBinding) -> tuple[str, ...] | None:
+    evidence = binding.provenance.get("evidence")
+    original = (
+        evidence.get("source_reference_sha256s") if isinstance(evidence, dict) else None
+    )
+    if (
+        bool(binding.source_sha256s)
+        and isinstance(original, list)
+        and len(original) == len(binding.source_sha256s)
+        and all(is_lowercase_sha256(checksum) for checksum in original)
+    ):
+        return tuple(original)
+    return None
+
+
 def discover_voice_source(
     library: VoiceLibrary,
     registry: CharacterVoiceRegistry,
@@ -431,6 +485,13 @@ def remember_voice_binding(
             only_if_unbound=only_if_unbound,
             rollback=rollback,
         )
+    if expected_reference_sha256s is None and any(
+        reference.suffix.casefold() != ".wav" for reference in voice.references
+    ):
+        expected_reference_sha256s = tuple(
+            file_sha256(reference, error_type=VoiceManifestError)
+            for reference in voice.references
+        )
     selected_checksums = discover_voice_source(
         library,
         registry,
@@ -449,6 +510,11 @@ def remember_voice_binding(
         "speaker": voice.speaker,
         "evidence": evidence,
     }
+    if (
+        expected_reference_sha256s is not None
+        and expected_reference_sha256s != selected_checksums
+    ):
+        source_evidence["source_reference_sha256s"] = list(expected_reference_sha256s)
     if source_excerpts:
         source_evidence["source_excerpts"] = list(source_excerpts)
     if reference_transcript is not None:

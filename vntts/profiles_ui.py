@@ -21,9 +21,9 @@ from PySide6.QtWidgets import (
 from vntts_artifacts.game_pack import GamePackError
 
 from vntts.action_icons import set_action_icon
-from vntts.ocr import get_dialog_region, get_ocr_regions
+from vntts.ocr import CAPTURE_COORDINATE_SPACE, get_dialog_region, get_ocr_regions
 from vntts.ocr_corrections import OCRCorrectionStore
-from vntts.profiles import GameProfile, GameProfileStore
+from vntts.profiles import GameProfile, GameProfileStore, resolve_story_region
 from vntts.settings import AppSettings
 from vntts.ui_text import copy_text_button, make_text_copyable, set_labeled_text
 
@@ -198,18 +198,31 @@ class GameProfilesDialog(QDialog):
         if name is None:
             return
         active = self.store.get(self.original_settings.active_profile_id)
-        if active is not None:
-            region = active.dialog_region
-            ocr_regions = active.ocr_regions
-        else:
-            region = get_dialog_region()
-            ocr_regions = get_ocr_regions(region)
         try:
+            if active is not None:
+                region = active.dialog_region
+                ocr_regions = active.ocr_regions
+            else:
+                region = get_dialog_region()
+                ocr_regions = get_ocr_regions(region)
+            story_region = (
+                resolve_story_region(self.original_settings, self.store)
+                if active is None or not active.needs_recalibration
+                else None
+            )
+            if story_region is not None and not story_region.contains(region):
+                story_region = None
             profile = self.store.create(
                 name,
                 self.original_settings,
                 region=region,
                 ocr_regions=ocr_regions,
+                story_region=story_region,
+                coordinate_space=(
+                    active.coordinate_space
+                    if active is not None
+                    else CAPTURE_COORDINATE_SPACE
+                ),
             )
         except (OSError, ValueError) as error:
             if isinstance(error, OSError):

@@ -34,6 +34,10 @@ from vntts.path_safety import read_regular_bytes
 from vntts.voices import pocket_tts_preset_voices
 
 
+class GeneratedAudioUnavailableError(BulkGenerationError):
+    """Saved audio is absent or its bytes no longer represent the saved WAV."""
+
+
 @dataclass(frozen=True)
 class AudioQuality:
     duration_seconds: float
@@ -408,9 +412,12 @@ def _validated_success_analysis(
     if analysis_version is not None:
         speech = _speech_quality_cache.get((checksum, allow_short, analysis_version))
     if quality is None or analysis_version is not None and speech is None:
-        quality, samples = inspect_generated_wav_with_samples(
-            io.BytesIO(payload), allow_short_audio_event=allow_short
-        )
+        try:
+            quality, samples = inspect_generated_wav_with_samples(
+                io.BytesIO(payload), allow_short_audio_event=allow_short
+            )
+        except BulkGenerationError as error:
+            raise GeneratedAudioUnavailableError(str(error)) from error
         _audio_quality_cache.put(key, quality)
         if analysis_version is not None:
             speech = measure_generated_speech_samples(
@@ -441,17 +448,21 @@ def validate_success_file_with_samples(
 def _verified_success_payload(
     queue_id: str, result: _GenerationResult, audio: Path
 ) -> tuple[bytes, str]:
-    if not audio.is_file():
-        raise BulkGenerationError(f"Generated WAV is missing for {queue_id!r}: {audio}")
     try:
         payload = read_regular_bytes(audio)
+    except FileNotFoundError as error:
+        raise GeneratedAudioUnavailableError(
+            f"Generated WAV is missing for {queue_id!r}: {audio}"
+        ) from error
     except OSError as error:
         raise BulkGenerationError(
             f"Generated output is not a readable PCM16 mono WAV: {error}"
         ) from error
     checksum = hashlib.sha256(payload).hexdigest()
     if checksum != result.get("file_sha256"):
-        raise BulkGenerationError(f"Generated WAV checksum mismatch for {queue_id!r}")
+        raise GeneratedAudioUnavailableError(
+            f"Generated WAV checksum mismatch for {queue_id!r}"
+        )
     return payload, checksum
 
 

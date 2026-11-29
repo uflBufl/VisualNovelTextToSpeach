@@ -7,12 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
 from tests.audio_output_fixtures import FakeAudioOutput
+from tests.test_live import AutoAdvanceFakeFrameHarness
 from vntts.controller import AppController
 from vntts.controller_components import (
     LiveSessionComponent,
     RuntimeLifecycleComponent,
 )
+from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.generated_audio import GeneratedAudioFallbackBackend
+from vntts.live_game_voice import LiveGameVoiceReferences
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
@@ -41,6 +44,23 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.live_reader.start.assert_called_once_with(paused=True)
         controller.story_cursor.reset.assert_not_called()
         controller.speech_backend.set_live_mode_active.assert_called_once_with(True)
+
+    def test_restoring_paused_ocr_reading_keeps_the_visible_dialogue_mode(self):
+        controller = AppController(AppSettings())
+        reader = Mock()
+        controller.live_reader = reader
+
+        def start(*, paused):
+            self.assertTrue(paused)
+            self.assertTrue(controller.allow_unscoped_live_reading)
+            return reader.is_running
+
+        reader.start.side_effect = start
+        for running in (True, False):
+            with self.subTest(running=running):
+                reader.is_running = running
+                self.assertEqual(controller.start_live_from_ocr(paused=True), running)
+                self.assertEqual(controller.allow_unscoped_live_reading, running)
 
     def test_keyboard_resume_waits_for_available_output(self):
         for available in (False, True):
@@ -344,6 +364,75 @@ class ControllerComponentsTest(unittest.TestCase):
 
         controller.live_reader.resume_after_emergency.assert_not_called()
         controller.schedule_dialog_read.assert_not_called()
+
+    def test_read_once_after_emergency_uses_fresh_voice_cancellation(self):
+        controller = AppController(AppSettings())
+        harness = AutoAdvanceFakeFrameHarness()
+        reader = harness.reader
+        controller.live_reader = reader
+        reader.prepare_chunk = controller._prepare_live_chunk
+        voice = LiveGameVoiceReferences(Mock())
+        voice._resolved["alice"] = None
+        line = SimpleNamespace(speaker="Alice", text="Hello", line_id="line")
+        controller.prepared_audio_snapshot = SimpleNamespace(
+            catalogs=[
+                SimpleNamespace(
+                    game_id="reverse1999",
+                    store=SimpleNamespace(line_for_id=lambda _: line),
+                    live_voice_references=voice,
+                )
+            ]
+        )
+        controller.automatic_prepared_reading = True
+        controller.chapter_voice_preloader = Mock(current_match=None)
+        controller.chapter_voice_preloader.resolve_complete_among.return_value = (
+            line,
+            "exact",
+        )
+        backend = Mock()
+        backend.name = "pocket-tts"
+        backend.registry = CharacterVoiceRegistry()
+        backend.prepare_route = None
+        backend.prepare_playback.return_value = PreparedPlayback(
+            object(), None, None, None, "test"
+        )
+        controller.speech_backend = backend
+        controller.schedule_dialog_read = Mock(
+            side_effect=lambda: controller._enqueue_dialog("Alice", "Hello"),
+            is_running=False,
+        )
+        reader.emergency_stop()
+        old_stop = reader.stop_event
+        with (
+            patch("vntts.controller.pocket_model_ready", return_value=True),
+            patch.object(
+                controller, "_canonical_observed_character", return_value="Alice"
+            ),
+            patch.object(
+                controller, "_resolve_early_indexed_dialogue", return_value=None
+            ),
+            patch.object(
+                controller, "_dialog_observed", return_value=("Alice", "Hello")
+            ),
+            patch.object(controller, "_offer_unknown_speaker_mapping"),
+        ):
+            self.assertTrue(LiveSessionComponent(controller).read_once())
+            harness.speech_executor.run_next().result()
+            backend.prepare_playback.assert_called_once_with("Alice", "Hello")
+            harness.playback_executor.run_next().result()
+            self.assertTrue(LiveSessionComponent(controller).repeat_last_speech())
+            harness.speech_executor.run_next().result()
+            self.assertEqual(backend.prepare_playback.call_count, 2)
+            reader.emergency_stop()
+            voice._resolved.clear()
+            with patch.object(
+                voice, "_prepare", side_effect=lambda *_: reader.emergency_stop()
+            ):
+                self.assertTrue(LiveSessionComponent(controller).read_once())
+                harness.speech_executor.run_next().result()
+        self.assertTrue(old_stop.is_set())
+        self.assertIsInstance(harness.errors[-1], DecoderSetupCancelled)
+        self.assertEqual(backend.prepare_playback.call_count, 2)
 
     def test_emergency_stop_cancels_pending_one_time_read(self):
         controller = Mock(story_cursor_lock=RLock())

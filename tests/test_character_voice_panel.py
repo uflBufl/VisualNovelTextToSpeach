@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import ANY, Mock
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
@@ -18,9 +20,11 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.authoring.pcm_playback import PcmClip, PlaybackSnapshot  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionReference  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 
 
 class CharacterVoicePanelTest(unittest.TestCase):
@@ -68,7 +72,104 @@ class CharacterVoicePanelTest(unittest.TestCase):
         )
         return plan, group, candidate
 
-    def test_current_preview_uses_saved_plan_and_shared_phrase_without_approving_candidate(
+    def test_saved_voice_matches_its_original_reference_after_conversion(self):
+        plan, _group, candidate = self.configure_current()
+        source_checksums = ("f" * 64,)
+        self.panel.set_current_voice(
+            plan,
+            "Saved character voice",
+            original_reference_sha256s=source_checksums,
+        )
+        original = replace(candidate, reference_sha256s=source_checksums)
+        self.assertTrue(self.panel.matches_saved_voice(original))
+        self.assertTrue(self.panel.matches_saved_voice(candidate))
+
+    def test_selected_reference_saves_without_preview_phrase_or_playback(self):
+        self.panel.refresh_save_action()
+        self.assertFalse(self.panel.a_use.isEnabled())
+        candidate = replace(self.group.candidates[0], source_id="character:second")
+        group = replace(
+            self.group,
+            candidates=(*self.group.candidates, candidate),
+            candidate_inventory=(*self.group.candidate_inventory, candidate),
+        )
+        self.panel.start(replace(self.plan, groups=(group,)), group_id=group.group_id)
+        self.panel.reference_table.setCurrentIndex(
+            self.panel.reference_proxy.mapFromSource(
+                self.panel.reference_model.index(1, 0)
+            )
+        )
+        self.panel.preview_text.clear()
+        self.assertTrue(self.panel.a_use.isEnabled())
+        self.panel.use_a()
+        self.assertFalse(self.panel.a_use.isEnabled())
+        self.panel.use_a()
+        self.run_tasks()
+        self.decisions.remember_many.assert_called_once_with(
+            ((group, candidate.source_id),)
+        )
+        self.service.generate.assert_not_called()
+        self.service.reference_audio.assert_not_called()
+        self.panel.player.play_bytes.assert_not_called()
+
+    def test_save_during_preview_cancels_audio_and_persists_selected_reference(self):
+        self.configure_current()
+        selection = self.panel.current_selection
+        self.panel.play_a()
+        request = self.panel._preview_request
+        self.assertTrue(self.panel.a_use.isEnabled())
+        self.panel.use_a()
+        self.assertTrue(request.cancellation.is_set())
+        self.assertFalse(self.panel.a_use.isEnabled())
+        self.run_tasks()
+        self.decisions.remember_many.assert_called_once_with(
+            ((selection[1], selection[2]),)
+        )
+        self.panel.player.play_bytes.assert_not_called()
+
+    def test_async_current_playback_errors_stay_with_current_voice(self):
+        for original in (False, True):
+            for failure in ("output", "stop"):
+                with self.subTest(original=original, failure=failure):
+                    pcm = Mock()
+                    pcm.load_bytes.return_value = PcmClip(
+                        np.zeros((4, 1), dtype=np.float32), 24_000
+                    )
+                    pcm.play.return_value = 1
+                    player = QtPcmPlayer(player_factory=lambda: pcm)
+                    self.addCleanup(player.deleteLater)
+                    self.panel.player = player
+                    self.panel._connect_player()
+                    self.configure_current()
+                    preview = self.service.generate.return_value
+                    self.service.reference_audio.return_value = VoiceAuditionReference(
+                        preview.path, preview.path.read_bytes()
+                    )
+                    selection = self.panel.current_selection
+                    action = (
+                        self.panel.current_original
+                        if original
+                        else self.panel.current_play
+                    )
+                    action.click()
+                    self.run_tasks()
+                    message = "Audio output disconnected"
+                    if failure == "output":
+                        pcm.snapshot.return_value = PlaybackSnapshot(
+                            1, 0, 4, False, False, False, False, message
+                        )
+                        player._poll()
+                    else:
+                        pcm.stop.side_effect = RuntimeError(message)
+                        player.stop()
+                    self.assertIn(message, self.panel.current_status.toPlainText())
+                    self.assertEqual(self.panel.status.toPlainText(), "")
+                    self.assertEqual(self.panel.current_selection, selection)
+                    self.assertTrue(self.panel.a_use.isEnabled())
+                    self.assertIsNone(self.panel._playing_source)
+                    self.panel.stop_playback()
+
+    def test_current_preview_uses_saved_plan_and_shared_phrase_preserving_selection(
         self,
     ):
         plan, group, candidate = self.configure_current()
@@ -85,9 +186,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
             progress=ANY,
         )
         self.assertEqual(self.panel.current_selection, selection)
-        self.assertFalse(self.panel.a_use.isEnabled())
-        self.assertIsNone(self.panel._accepted_choice)
-        self.assertEqual(self.panel._auditioned, {})
+        self.assertTrue(self.panel.a_use.isEnabled())
         self.assertEqual(self.panel.current_play.text(), "Preview")
         self.assertEqual(self.panel.a_play.text(), "Preview")
         self.assertFalse(self.panel.current_play.icon().isNull())
@@ -204,19 +303,17 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.assertEqual(self.service.generate.call_args.args[2], saved.source_id)
         self.panel.player.play_bytes.assert_called_once()
         self.panel.player.stop.assert_not_called()
-        self.assertFalse(self.panel.a_use.isEnabled())
+        self.assertTrue(self.panel.a_use.isEnabled())
 
-    def test_current_audition_preserves_candidate_acceptance_and_uses_one_player(self):
+    def test_current_audition_preserves_selection_and_uses_one_player(self):
         self.configure_current()
         self.panel.play_a()
         self.run_tasks()
-        accepted = self.panel._accepted_choice
-        heard = dict(self.panel._auditioned)
+        selection = self.panel.current_selection
         self.panel.current_play.click()
         self.run_tasks()
-        self.assertEqual(self.panel._accepted_choice, accepted)
+        self.assertEqual(self.panel.current_selection, selection)
         self.assertTrue(self.panel.a_use.isEnabled())
-        self.assertEqual(self.panel._auditioned, heard)
         self.assertEqual(self.panel.player.play_bytes.call_count, 2)
         self.assertEqual(self.panel.a_play.text(), "Preview")
         self.panel.current_play.click()
@@ -249,7 +346,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
                 self.panel._previews.clear()
                 self.panel.player.reset_mock()
 
-    def test_current_original_uses_saved_guard_and_cannot_approve_candidate(self):
+    def test_current_original_uses_saved_guard_and_preserves_candidate_selection(self):
         plan, group, candidate = self.configure_current()
         guard = Mock()
         self.panel.set_current_voice(plan, "Saved", playback_guard=guard)
@@ -266,7 +363,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         )
         guard.assert_called_once_with()
         self.assertEqual(self.panel._playing_source, "current-original")
-        self.assertFalse(self.panel.a_use.isEnabled())
+        self.assertTrue(self.panel.a_use.isEnabled())
 
     def test_current_original_late_completion_cannot_play_after_switch_cancel_or_shutdown(
         self,
@@ -297,17 +394,17 @@ class CharacterVoicePanelTest(unittest.TestCase):
                 self.run_tasks()
                 self.panel.player.reset_mock()
 
-    def test_current_checksum_and_guard_failures_preserve_candidate_acceptance(self):
+    def test_current_checksum_and_guard_failures_preserve_candidate_selection(self):
         plan, _group, _candidate = self.configure_current()
         self.panel.play_a()
         self.run_tasks()
-        accepted = self.panel._accepted_choice
+        selection = self.panel.current_selection
         guard = Mock(side_effect=ValueError("Saved voice changed"))
         self.panel.set_current_voice(plan, "Saved", playback_guard=guard)
         self.panel.play_current()
         self.run_tasks()
         self.assertIn("Saved voice changed", self.panel.current_status.toPlainText())
-        self.assertEqual(self.panel._accepted_choice, accepted)
+        self.assertEqual(self.panel.current_selection, selection)
         self.assertTrue(self.panel.a_use.isEnabled())
         self.panel.set_current_voice(plan, "Saved")
         self.service.generate.return_value.audio_sha256 = "0" * 64
@@ -316,7 +413,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.assertIn(
             "changed after validation", self.panel.current_status.toPlainText()
         )
-        self.assertEqual(self.panel._accepted_choice, accepted)
+        self.assertEqual(self.panel.current_selection, selection)
         self.assertEqual(self.panel.player.play_bytes.call_count, 1)
 
     def test_shared_phrase_survives_candidate_restart_and_saved_error_is_visible(self):
@@ -474,7 +571,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.panel.preview_text.setPlainText(edited)
         self.run_tasks()
         self.service.generate.assert_called_once()
-        self.assertFalse(self.panel.a_use.isEnabled())
+        self.assertTrue(self.panel.a_use.isEnabled())
         self.panel.a_play.click()
         self.run_tasks()
         self.assertTrue(self.panel.a_use.isEnabled())
@@ -555,6 +652,6 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.assertNotEqual(
             old_candidate.reference_transcript, candidate.reference_transcript
         )
-        self.assertFalse(self.panel.a_use.isEnabled())
+        self.assertTrue(self.panel.a_use.isEnabled())
         self.assertTrue(changes)
         self.decisions.remember_many.assert_not_called()

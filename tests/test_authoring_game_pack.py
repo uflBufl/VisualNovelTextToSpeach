@@ -21,7 +21,10 @@ from vntts_artifacts.generated_audio import (
 )
 from vntts_artifacts.live_sequence import write_live_sequence_plan
 from vntts_artifacts.story_index import write_story_index_document
-from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
+from vntts_artifacts.voice_generation_queue import (
+    VoiceGenerationQueue,
+    write_voice_generation_queue,
+)
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
 import vntts.authoring.game_pack as game_pack_module
@@ -41,7 +44,9 @@ from vntts.authoring.bulk_generation import (
     _canonical_sha256,
     run_bulk_generation,
 )
+from vntts.authoring.cli import create_parser
 from vntts.authoring.cli import main as authoring_main
+from vntts.authoring.cli_generation import run_generation
 from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.game_pack import FinalGamePackError, publish_final_game_pack
 from vntts.authoring.generation_fallback import (
@@ -2197,6 +2202,107 @@ class AuthoringGamePackTest(unittest.TestCase):
                 publish(fixture, root / "final-pack")
 
             self.assertFalse((root / "final-pack").exists())
+
+    def test_restored_reference_only_requires_a_match_if_captured_during_generation(
+        self,
+    ):
+        for available_at_generation in (False, True):
+            with (
+                self.subTest(available_at_generation=available_at_generation),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                fixture = prepare_authoring_fixture(root, names=("one",))
+                unrelated = fixture["reference"].with_name("other.wav")
+                voices = json.loads(fixture["voices"].read_text(encoding="utf-8"))
+                voices["voices"].append(
+                    {
+                        "character": "Other role",
+                        "speaker": "other",
+                        "references": ["references/other.wav"],
+                    }
+                )
+                write_voice_manifest(fixture["voices"], voices)
+                queue = VoiceGenerationQueue.load(fixture["queue"])
+                write_voice_generation_queue(
+                    fixture["queue"],
+                    {
+                        **queue.metadata,
+                        "source_voice_manifest_sha256": sha256_file(fixture["voices"]),
+                    },
+                    fixture["items"],
+                )
+                arguments = create_parser().parse_args(
+                    [
+                        "generate",
+                        "--queue",
+                        str(fixture["queue"]),
+                        "--voice-manifest",
+                        str(fixture["voices"]),
+                        "--output",
+                        str(root / "fresh-output"),
+                        "--backend",
+                        "pocket-tts",
+                        "--narrator-character",
+                        "Hero",
+                        "--retries",
+                        "0",
+                    ]
+                )
+
+                def backend_factory(*_args, **_kwargs):
+                    backend = SyntheticRenderer()
+                    backend.name = "pocket-tts"
+                    return backend
+
+                if available_at_generation:
+                    write_pcm16_wav(unrelated, audio_samples(), 16_000)
+                result = run_generation(arguments, backend_factory=backend_factory)
+                fixture["state"] = result.state
+                item = fixture["items"][0]
+                review_generation_item(result.state, item["queue_id"], "approved")
+                approved = generation_database.read_state(result.state)["items"][
+                    item["queue_id"]
+                ]
+                write_pcm16_wav(unrelated, audio_samples() * 0.5, 16_000)
+                resumed = run_generation(arguments, backend_factory=backend_factory)
+                self.assertEqual(resumed.generated, 0)
+                self.assertEqual(
+                    generation_database.read_state(result.state)["items"][
+                        item["queue_id"]
+                    ],
+                    approved,
+                )
+
+                if available_at_generation:
+                    with self.assertRaisesRegex(
+                        FinalGamePackError, "other.wav.*synthesis controls"
+                    ):
+                        publish(fixture, root / "pack")
+                else:
+                    self.assertTrue(publish(fixture, root / "pack").manifest.is_file())
+
+    def test_pack_requires_a_control_for_the_approved_lines_voice(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = prepare_authoring_fixture(root, names=("one",))
+            result = run_bulk_generation(
+                fixture["queue"],
+                root / "missing-control-output",
+                SyntheticRenderer(),
+                provider="synthetic",
+                model="synthetic-v1",
+                generation_profile="stable",
+                control_files={"voice_manifest": fixture["voices"]},
+            )
+            fixture["state"] = result.state
+            review_generation_item(
+                result.state, fixture["items"][0]["queue_id"], "approved"
+            )
+            with self.assertRaisesRegex(
+                FinalGamePackError, "hero.wav.*synthesis controls"
+            ):
+                publish(fixture, root / "missing-control-pack")
 
     def test_rejects_unbound_queue_and_state_without_control_inventory(self):
         with TemporaryDirectory() as directory:

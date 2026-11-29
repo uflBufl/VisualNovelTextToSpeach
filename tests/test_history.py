@@ -2,6 +2,7 @@ import json
 import os
 import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -20,7 +21,7 @@ from PySide6.QtCore import (  # noqa: E402
 )
 from PySide6.QtGui import QCloseEvent, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
 from vntts.audio_output import PcmAdmissionRejected, resolve_audio_output  # noqa: E402
@@ -225,6 +226,31 @@ class DialogueHistoryDialogTest(unittest.TestCase):
         dialog.current_voice_button.click()
         self.wait_for(lambda: not dialog.replay_runner.active)
         voice.assert_called_once_with("Marcus", "Hello.")
+
+    def test_interrupted_original_and_current_voice_can_be_retried(self):
+        history = DialogueHistory()
+        entry = history.add("Marcus", "Hello.")
+        history.retain_audio(entry.id, None, ReplayAudio(np.ones(3, np.float32), 24000))
+        interrupted: Future[bool] = Future()
+        interrupted.set_result(False)
+        voice = Mock(side_effect=(interrupted, True))
+        recording = Mock(side_effect=(False, True))
+        dialog = self.create_dialog(history, voice, play_recording=recording)
+
+        for button in (dialog.replay_button, dialog.current_voice_button):
+            with self.subTest(button=button.text()):
+                button.click()
+                self.wait_for(lambda: not dialog.replay_runner.active)
+                self.assertEqual(
+                    dialog.status.toPlainText(),
+                    "Speech was interrupted for Marcus. Try again.",
+                )
+                self.assertTrue(button.isEnabled())
+                button.click()
+                self.wait_for(lambda: not dialog.replay_runner.active)
+                self.assertEqual(
+                    dialog.status.toPlainText(), "Speech finished for Marcus."
+                )
 
     def test_line_without_recording_can_only_be_read_aloud(self):
         history = DialogueHistory()
@@ -646,6 +672,7 @@ class DialogueHistoryDialogTest(unittest.TestCase):
             "failed-stop",
             "unsupported-after-finish",
             "unsupported-after-failure",
+            "unsupported-after-interrupted",
         ):
             with self.subTest(outcome=outcome):
                 history = DialogueHistory()
@@ -665,6 +692,8 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                     replay_release.wait(3)
                     if outcome == "unsupported-after-failure":
                         raise RuntimeError("voice file missing")
+                    if outcome == "unsupported-after-interrupted":
+                        return False
 
                 self.addCleanup(stop_release.set)
                 self.addCleanup(replay_release.set)
@@ -702,6 +731,8 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                     self.assertEqual(
                         dialog.status.toPlainText(), "Speech finished for Marcus."
                     )
+                elif outcome == "unsupported-after-interrupted":
+                    self.assertIn("Speech was interrupted", dialog.status.toPlainText())
                 elif outcome == "unsupported-after-failure":
                     self.assertIn(
                         "Could not speak as Marcus", dialog.status.toPlainText()
@@ -924,6 +955,36 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                     },
                 ],
             )
+
+    def test_export_confirms_before_overwriting_a_different_destination(self):
+        history = DialogueHistory()
+        history.add("Ada", "New dialogue.")
+        dialog = self.create_dialog(history, Mock())
+        with TemporaryDirectory() as directory:
+            selected = Path(directory) / "notes.backup"
+            destination = Path(f"{selected}.txt")
+            destination.write_text("Existing text", encoding="utf-8")
+            answer = QMessageBox.StandardButton.No
+
+            def confirm(prompt):
+                self.assertIn(str(destination.absolute()), prompt.text())
+                return answer
+
+            with (
+                patch(
+                    "vntts.history_ui.QFileDialog.getSaveFileName",
+                    return_value=(str(selected), "Text files (*.txt)"),
+                ),
+                patch("vntts.qt_dialogs.QMessageBox.exec", confirm),
+            ):
+                dialog.export_history()
+                self.assertEqual(
+                    destination.read_text(encoding="utf-8"), "Existing text"
+                )
+
+                answer = QMessageBox.StandardButton.Yes
+                dialog.export_history()
+                self.assertIn("New dialogue.", destination.read_text(encoding="utf-8"))
 
     def test_refresh_keeps_scroll_until_the_selected_line_expires(self):
         history = DialogueHistory(maximum_entries=40)

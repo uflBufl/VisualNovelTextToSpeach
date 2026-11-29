@@ -55,27 +55,9 @@ class LiveConfiguration(TypedDict):
 
 default_hotkey = default_hotkey_for_key("h")
 default_live_hotkey = default_hotkey_for_key("l")
-default_pause_hotkey = default_hotkey_for_key("p")
-default_skip_hotkey = default_hotkey_for_key("s")
-default_repeat_hotkey = default_hotkey_for_key("r")
-default_clear_queue_hotkey = default_hotkey_for_key("x")
-default_emergency_stop_hotkey = default_hotkey_for_key("e")
 hotkey_settings: dict[str, tuple[str, str, str]] = {
     "read": ("VNTTS_HOTKEY", "read_hotkey", default_hotkey),
     "live": ("VNTTS_LIVE_HOTKEY", "live_hotkey", default_live_hotkey),
-    "pause": ("VNTTS_PAUSE_HOTKEY", "pause_hotkey", default_pause_hotkey),
-    "skip": ("VNTTS_SKIP_HOTKEY", "skip_hotkey", default_skip_hotkey),
-    "repeat": ("VNTTS_REPEAT_HOTKEY", "repeat_hotkey", default_repeat_hotkey),
-    "clear queue": (
-        "VNTTS_CLEAR_QUEUE_HOTKEY",
-        "clear_queue_hotkey",
-        default_clear_queue_hotkey,
-    ),
-    "emergency stop": (
-        "VNTTS_EMERGENCY_STOP_HOTKEY",
-        "emergency_stop_hotkey",
-        default_emergency_stop_hotkey,
-    ),
 }
 default_live_interval_ms = 200
 default_live_stability_frames = 2
@@ -109,26 +91,6 @@ def get_hotkey(settings: AppSettings | None = None) -> str:
 
 def get_live_hotkey(settings: AppSettings | None = None) -> str:
     return get_configured_hotkey("live", settings)
-
-
-def get_pause_hotkey(settings: AppSettings | None = None) -> str:
-    return get_configured_hotkey("pause", settings)
-
-
-def get_skip_hotkey(settings: AppSettings | None = None) -> str:
-    return get_configured_hotkey("skip", settings)
-
-
-def get_repeat_hotkey(settings: AppSettings | None = None) -> str:
-    return get_configured_hotkey("repeat", settings)
-
-
-def get_clear_queue_hotkey(settings: AppSettings | None = None) -> str:
-    return get_configured_hotkey("clear queue", settings)
-
-
-def get_emergency_stop_hotkey(settings: AppSettings | None = None) -> str:
-    return get_configured_hotkey("emergency stop", settings)
 
 
 def validate_hotkey(hotkey: str, default: str, label: str) -> str:

@@ -38,6 +38,30 @@ from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
 class ControlDashboardTest(unittest.TestCase):
+    def test_reading_notice_survives_status_updates_and_clears_with_runtime_state(self):
+        dashboard = ControlDashboard(AppSettings())
+        dashboard.show_reading()
+        notice = "Automatic continuation paused. Advance in the game. <retry>"
+        dashboard.set_runtime_controls(
+            RuntimeControlState(ready=True, live=True, reading_notice=notice)
+        )
+        dashboard.set_status("Speaking current dialogue")
+        dashboard.set_runtime_controls(
+            RuntimeControlState(
+                ready=True, live=True, speaking=True, reading_notice=notice
+            )
+        )
+        self.assertEqual(dashboard.reading_notice.text(), notice)
+        self.assertEqual(dashboard.reading_notice.textFormat(), Qt.TextFormat.PlainText)
+        self.assertFalse(dashboard.reading_notice.isHidden())
+        self.assertTrue(dashboard.reading_notice.accessibleName())
+        self.assertIn(notice, dashboard.reading_report())
+        dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+        self.assertTrue(dashboard.reading_notice.isHidden())
+        self.assertEqual(dashboard.reading_notice.text(), "")
+        self.assertNotIn(notice, dashboard.reading_report())
+        dashboard.deleteLater()
+
     def test_game_window_picker_refreshes_without_switching_until_user_activates(self):
         game = WindowInfo(7, "Game", 100)
         provider = Mock(return_value=[game])
@@ -2321,11 +2345,6 @@ class ControlDashboardTest(unittest.TestCase):
                 "queued",
                 RuntimeControlState(ready=True, queued=True),
                 (False, True, True),
-            ),
-            (
-                "replayable",
-                RuntimeControlState(ready=True, replayable=True),
-                (True, True, False),
             ),
         )
         for name, state, expected in cases:

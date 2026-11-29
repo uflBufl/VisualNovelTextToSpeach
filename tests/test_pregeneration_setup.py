@@ -1853,6 +1853,125 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(dialog.selection_settings_toggle.isChecked())
             self.assertTrue(dialog.source_status.isVisibleTo(dialog))
 
+    def test_reimport_remembers_selection_after_closing_and_reopening(self):
+        for changed in (False, True):
+            for already_saved in (False, True):
+                with (
+                    self.subTest(changed=changed, already_saved=already_saved),
+                    TemporaryDirectory() as directory,
+                ):
+                    root = Path(directory)
+                    path = write_story_index(root / "content")
+                    original = inspect_story_index(path)
+                    jobs = PregenerationJobStore(root / "jobs")
+                    dialog = OfflineAudioPreparationDialog(
+                        AppSettings(),
+                        discovery=lambda: ContentDiscovery((original,)),
+                        job_store=jobs,
+                        thread_pool=ManualThreadPool(),
+                    )
+                    self.addCleanup(dialog.deleteLater)
+                    dialog.select_all_button.click()
+                    selected = dialog.selected_story_ids()
+                    if already_saved:
+                        self.assertTrue(dialog._save_story_selection_drafts())
+                    if changed:
+                        write_story_index(root / "content", generated_text="Updated.")
+                    updated = inspect_story_index(path)
+
+                    dialog._select_content(updated, "Updated stories")
+                    dialog.reject()
+
+                    self.assertEqual(jobs.selection_for_content(updated), selected)
+                    reopened = OfflineAudioPreparationDialog(
+                        AppSettings(),
+                        discovery=lambda: ContentDiscovery((updated,)),
+                        job_store=jobs,
+                        thread_pool=ManualThreadPool(),
+                    )
+                    self.addCleanup(reopened.deleteLater)
+                    self.assertEqual(reopened.selected_story_ids(), selected)
+                    reopened.reject()
+
+    def test_browsed_source_and_selection_survive_refresh_and_reopening(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = write_story_index(root / "content")
+            jobs = PregenerationJobStore(root / "jobs")
+            importer = Mock()
+            importer.availability.return_value = ImporterAvailability(False, "Offline")
+            pool = ManualThreadPool()
+            with patch.dict(
+                os.environ, {"R1999_EXTRACTOR_DATA": str(root / "absent-extractor")}
+            ):
+                dialog = OfflineAudioPreparationDialog(
+                    AppSettings(), job_store=jobs, importer=importer, thread_pool=pool
+                )
+                self.addCleanup(dialog.deleteLater)
+                self.application.processEvents()
+                self.run_next_task(pool)
+                with patch(
+                    "vntts.pregeneration_ui.QFileDialog.getOpenFileName",
+                    return_value=(str(path), ""),
+                ):
+                    dialog.browse()
+                dialog.select_all_button.click()
+                selected = dialog.selected_story_ids()
+                self.assertTrue(selected)
+                original_checksum = dialog.current_content().story_index_sha256
+                write_story_index(root / "content", generated_text="Refreshed line.")
+
+                dialog.refresh()
+                self.run_next_task(pool)
+
+                self.assertEqual(dialog.current_content().story_index, path)
+                self.assertNotEqual(
+                    dialog.current_content().story_index_sha256, original_checksum
+                )
+                self.assertEqual(dialog.selected_story_ids(), selected)
+                dialog.reject()
+                self.assertEqual(jobs.source_story_indexes(), (path,))
+                reopened = OfflineAudioPreparationDialog(
+                    AppSettings(), job_store=jobs, importer=importer, thread_pool=pool
+                )
+                self.addCleanup(reopened.deleteLater)
+                self.application.processEvents()
+                self.run_next_task(pool)
+                self.assertEqual(reopened.current_content().story_index, path)
+                self.assertEqual(reopened.selected_story_ids(), selected)
+                self.assertEqual(jobs.jobs_for_content(reopened.current_content()), ())
+                reopened.reject()
+
+    def test_browsed_source_stays_usable_when_remembering_it_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = write_story_index(root / "content")
+            jobs = PregenerationJobStore(root / "jobs")
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery(()),
+                job_store=jobs,
+                thread_pool=ManualThreadPool(),
+            )
+            self.addCleanup(dialog.deleteLater)
+            with (
+                patch(
+                    "vntts.pregeneration_ui.QFileDialog.getOpenFileName",
+                    return_value=(str(path), ""),
+                ),
+                patch.object(
+                    jobs, "remember_story_source", side_effect=OSError("read only")
+                ),
+            ):
+                dialog.browse()
+
+            dialog.select_all_button.click()
+            self.assertTrue(dialog.selected_story_ids())
+            self.assertIn(
+                "Unable to remember this source: read only", dialog.source_status.text()
+            )
+            dialog.reject()
+
     def test_manual_game_folder_can_replace_discovery_while_it_is_loading(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

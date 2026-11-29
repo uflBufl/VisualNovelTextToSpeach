@@ -1088,6 +1088,215 @@ class VoicePackManagerTest(unittest.TestCase):
             thread.join(2)
             self.assertFalse(thread.is_alive())
 
+    def test_implicit_pack_import_preserves_collisions_and_reserves_custom(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = VoicePackManager(root / "managed")
+            source_pack = root / "custom"
+            source_pack.mkdir()
+            reference = source_pack / "voice.wav"
+            reference.write_bytes(b"imported")
+            source_manifest = source_pack / "manifest.json"
+            source_manifest.write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {
+                                "character": "Imported",
+                                "speaker": "imported",
+                                "reference": "voice.wav",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            first = manager.import_pack(source_manifest)
+            self.assertEqual(first.parent.name, "custom-imported")
+            self.assertFalse((manager.storage_root / "custom").exists())
+            local = manager.import_voice("Local", [reference])
+            local_payload = local.read_bytes()
+            original = first.read_bytes()
+            original_reference = (
+                CharacterVoiceRegistry.from_file(first).resolve("Imported").reference
+            )
+            second = manager.import_pack(source_manifest, pack_name="")
+
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.read_bytes(), original)
+            self.assertEqual(original_reference.read_bytes(), b"imported")
+            self.assertEqual(local.read_bytes(), local_payload)
+            manager.validate(first)
+            manager.validate(second)
+            manager.validate(local)
+
+    def test_new_m4a_imports_fail_without_mutating_an_existing_library(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = VoicePackManager(root / "managed")
+            original = root / "voice.wav"
+            original.write_bytes(b"old")
+            local = manager.import_voice("Local", [original])
+            before = local.read_bytes()
+            reference = root / "voice.m4a"
+            reference.write_bytes(b"m4a")
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {
+                                "character": "Imported",
+                                "speaker": "imported",
+                                "reference": reference.name,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for import_audio in (
+                lambda: manager.import_voice("Imported", [reference]),
+                lambda: manager.import_pack(manifest, pack_name="custom"),
+            ):
+                with self.assertRaisesRegex(
+                    VoiceManifestError, "convert this audio to WAV"
+                ):
+                    import_audio()
+                self.assertEqual(local.read_bytes(), before)
+                manager.validate(local)
+
+    def test_concurrent_implicit_pack_imports_keep_separate_destinations(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "voice.wav").write_bytes(b"voice")
+            manifest = source / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {
+                                "character": "Imported",
+                                "speaker": "imported",
+                                "reference": "voice.wav",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manager = VoicePackManager(root / "managed")
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                imported = tuple(
+                    executor.map(manager.import_pack, (manifest, manifest))
+                )
+
+            self.assertNotEqual(*imported)
+            for output in imported:
+                self.assertEqual(manager.validate(output), output)
+
+    def test_imported_playable_formats_can_be_assigned_with_original_checksums(self):
+        import numpy as np
+        import soundfile as sf
+
+        from vntts.voice_library import VoiceLibrary, VoiceLibraryError
+        from vntts.voices import (
+            registry_with_voice_library,
+            remember_voice_binding,
+            voice_binding_matches_references,
+        )
+
+        for extension, audio_format, subtype in (
+            ("flac", "FLAC", "PCM_16"),
+            ("ogg", "OGG", "VORBIS"),
+            ("mp3", "MP3", "MPEG_LAYER_III"),
+        ):
+            with self.subTest(extension=extension), TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source"
+                source.mkdir()
+                reference = source / f"voice.{extension}"
+                sf.write(
+                    reference,
+                    np.sin(np.arange(2400) * 0.1) * 0.25,
+                    24_000,
+                    format=audio_format,
+                    subtype=subtype,
+                )
+                original = reference.read_bytes()
+                manifest = source / "manifest.json"
+                manifest.write_text(
+                    json.dumps(
+                        {
+                            "voices": [
+                                {
+                                    "character": "Imported",
+                                    "speaker": "imported",
+                                    "reference": reference.name,
+                                }
+                            ]
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                manager = VoicePackManager(root / "managed")
+                manifests = (
+                    manager.import_voice("Imported", [reference]),
+                    manager.import_pack(manifest),
+                    manifest,  # References from existing imports use the same admission path.
+                )
+                library = VoiceLibrary(root / "library")
+                for index, imported in enumerate(manifests):
+                    registry = CharacterVoiceRegistry.from_file(imported)
+                    selected = registry.resolve("Imported")
+                    expected = file_sha256(selected.reference)
+                    binding = remember_voice_binding(
+                        library,
+                        registry,
+                        "Role",
+                        "character:imported",
+                        expected_reference_sha256s=(expected,) if index else None,
+                    )
+                    projected = registry_with_voice_library(registry, library)
+                    owned_reference = projected.resolve("Role").reference
+                    self.assertEqual(owned_reference.suffix, ".wav")
+                    samples, sample_rate = sf.read(owned_reference)
+                    self.assertGreater(samples.size, 0)
+                    self.assertEqual(sample_rate, 24_000)
+                    self.assertEqual(
+                        binding.source_sha256, file_sha256(owned_reference)
+                    )
+                    self.assertTrue(
+                        voice_binding_matches_references(binding, (expected,))
+                    )
+                    self.assertTrue(
+                        voice_binding_matches_references(
+                            binding, binding.source_sha256s
+                        )
+                    )
+                    self.assertFalse(
+                        voice_binding_matches_references(binding, ("0" * 64,))
+                    )
+                    self.assertEqual(
+                        binding.provenance["evidence"]["source_reference_sha256s"],
+                        [expected],
+                    )
+                    with self.assertRaisesRegex(VoiceLibraryError, "reference changed"):
+                        remember_voice_binding(
+                            library,
+                            registry,
+                            "Other role",
+                            "character:imported",
+                            expected_reference_sha256s=("0" * 64,),
+                        )
+                    self.assertIsNone(library.binding("Other role"))
+                self.assertEqual(reference.read_bytes(), original)
+
     def test_import_voice_preserves_invalid_existing_manifest(self):
         for payload in (b"{", b'{"version":3,"voices":[]}'):
             with self.subTest(payload=payload), TemporaryDirectory() as directory:

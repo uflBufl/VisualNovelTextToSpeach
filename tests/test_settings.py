@@ -625,6 +625,30 @@ class SettingsTest(unittest.TestCase):
         config.assert_called_once_with(app_name, appauthor=False, roaming=True)
         data.assert_called_once_with(app_name, appauthor=False)
 
+    def test_legacy_transport_hotkeys_are_ignored(self):
+        legacy = {
+            "read_hotkey": "<ctrl>+r",
+            "pause_hotkey": "<ctrl>+p",
+            "skip_hotkey": "<ctrl>+s",
+            "repeat_hotkey": "<ctrl>+e",
+            "clear_queue_hotkey": "<ctrl>+x",
+            "emergency_stop_hotkey": "<ctrl>+q",
+        }
+        settings = AppSettings.from_mapping(legacy)
+        self.assertEqual(settings.read_hotkey, "<ctrl>+r")
+        self.assertTrue(
+            all(not hasattr(settings, key) for key in legacy if key != "read_hotkey")
+        )
+        environment = {
+            f"VNTTS_{key.upper()}": "invalid" for key in legacy if key != "read_hotkey"
+        }
+        warnings = []
+        self.assertEqual(
+            settings.with_environment_overrides(environment, warn=warnings.append),
+            settings,
+        )
+        self.assertEqual(warnings, [])
+
     @patch("vntts.pregeneration_voices.pocket_model_ready", lambda: True)
     def test_settings_round_trip_as_json(self):
         with TemporaryDirectory() as temporary_directory:
@@ -633,11 +657,6 @@ class SettingsTest(unittest.TestCase):
                 onboarding_completed=True,
                 xtts_terms_accepted=True,
                 read_hotkey="<ctrl>+r",
-                pause_hotkey="<ctrl>+p",
-                skip_hotkey="<ctrl>+s",
-                repeat_hotkey="<ctrl>+e",
-                clear_queue_hotkey="<ctrl>+x",
-                emergency_stop_hotkey="<ctrl>+q",
                 ocr_minimum_confidence=72,
                 retain_uncertain_frames=True,
                 ocr_diagnostics_directory="custom/ocr-diagnostics",

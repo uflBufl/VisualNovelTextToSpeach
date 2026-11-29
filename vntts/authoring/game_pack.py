@@ -213,8 +213,9 @@ class _GeneratedAudioStage:
 
 @dataclass(frozen=True)
 class _VoiceControlRequirements:
+    manifest_path: Path
     required_paths: VoiceControlPaths
-    narrator_reference_bindings: dict[str, set[tuple[Path, str]]]
+    reference_bindings: dict[str, set[tuple[Path, str]]]
 
 
 @dataclass(frozen=True)
@@ -532,6 +533,7 @@ def _validate_staged_voice_controls(
         paths.voice_manifest,
         voice_document,
         voice_entries,
+        controls.inventory,
         failure_reference_binding_path=paths.failure_reference_binding,
         failure_reference_document=controls.failure_reference_document,
     )
@@ -1543,6 +1545,7 @@ def _verify_voice_control_provenance(
     voice_manifest_path: Path,
     voice_document: JsonDocument,
     voice_entries: Sequence[_VoiceEntry],
+    inventory: Inventory,
     *,
     failure_reference_binding_path: Path | None = None,
     failure_reference_document: JsonDocument | None = None,
@@ -1550,7 +1553,9 @@ def _verify_voice_control_provenance(
     migrated = reviewed_waveform_publication_queue_ids(state)
     queue_by_id = {item.queue_id: item for item in queue.items}
     registry = _synthesis_controls_registry(state, migrated)
-    requirements = _voice_control_requirements(voice_manifest_path, voice_entries)
+    requirements = _voice_control_requirements(
+        voice_manifest_path, voice_entries, inventory
+    )
     overrides = _voice_override_controls(
         voice_document,
         queue_by_id,
@@ -1559,7 +1564,7 @@ def _verify_voice_control_provenance(
         failure_reference_document,
     )
     migrated_selection = _migrated_narrator_selection(
-        state, voice_manifest_path, requirements.narrator_reference_bindings
+        state, voice_manifest_path, requirements.reference_bindings
     )
     selections: set[tuple[str, str]] = set()
     for queue_id, result in _state_items(state).items():
@@ -1598,11 +1603,14 @@ def _synthesis_controls_registry(
 
 
 def _voice_control_requirements(
-    voice_manifest_path: Path, voice_entries: Sequence[_VoiceEntry]
+    voice_manifest_path: Path,
+    voice_entries: Sequence[_VoiceEntry],
+    inventory: Inventory,
 ) -> _VoiceControlRequirements:
+    manifest = voice_manifest_path.resolve()
     required_paths: VoiceControlPaths = {
-        voice_manifest_path.resolve(): (
-            _source_sha256(voice_manifest_path, "voice manifest"),
+        manifest: (
+            _capture_control(manifest, inventory, "voice manifest"),
             lambda role: role == "voice_manifest",
         )
     }
@@ -1610,9 +1618,9 @@ def _voice_control_requirements(
     source_root = voice_manifest_path.parent.resolve()
     for entry in voice_entries:
         _add_voice_entry_control_requirements(
-            entry, source_root, required_paths, bindings
+            entry, source_root, required_paths, bindings, inventory
         )
-    return _VoiceControlRequirements(required_paths, bindings)
+    return _VoiceControlRequirements(manifest, required_paths, bindings)
 
 
 def _add_voice_entry_control_requirements(
@@ -1620,19 +1628,20 @@ def _add_voice_entry_control_requirements(
     source_root: Path,
     required_paths: VoiceControlPaths,
     bindings: dict[str, set[tuple[Path, str]]],
+    inventory: Inventory,
 ) -> None:
+    references = set()
     for configured in entry.references:
         relative = _safe_relative(configured, "Voice reference")
         source = _contained_source(source_root, relative, "voice reference")
-        digest = _source_sha256(source, "voice reference")
+        digest = _capture_control(source, inventory, "voice reference")
         required_paths[source] = (
             digest,
             lambda role: role.startswith("voice_reference:"),
         )
-        for name in (entry.character, *entry.aliases):
-            bindings.setdefault(normalize_character_name(name), set()).add(
-                (source, digest)
-            )
+        references.add((source, digest))
+    for name in (entry.character, *entry.aliases):
+        bindings.setdefault(normalize_character_name(name), set()).update(references)
 
 
 def _voice_override_controls(
@@ -1755,12 +1764,6 @@ def _verify_state_voice_controls(
 ) -> set[tuple[str, str]]:
     controls = _state_synthesis_controls(queue_id, result, registry)
     controls_by_path = _control_paths(controls)
-    _verify_control_paths(
-        requirements.required_paths,
-        controls_by_path,
-        queue_id,
-        "Voice input",
-    )
     binding_present = (
         failure_reference_binding_path is not None
         and failure_reference_binding_path.resolve() in controls_by_path
@@ -1773,20 +1776,57 @@ def _verify_state_voice_controls(
             "Failure-reference input",
             include_path=False,
         )
+    item = queue_by_id[queue_id]
     _verify_source_reference_binding(
         queue_id,
         result,
-        queue_by_id[queue_id],
+        item,
         overrides,
         binding_present,
     )
-    return _verify_narrator_controls(
+    narrator_selections = _verify_narrator_controls(
         queue_id,
         result,
-        queue_by_id[queue_id],
+        item,
         controls,
-        requirements.narrator_reference_bindings,
+        requirements.reference_bindings,
     )
+    requested = synthesis_character_for_line(item.speaker, item.voice_character)
+    selected = overrides.combined.get(queue_id)
+    if (
+        selected is None
+        and narrator_selections
+        and (result.get("synthesis_fallback") is not None or requested == "Narrator")
+    ):
+        selected = next(iter(narrator_selections))[0]
+    _verify_control_paths(
+        _item_voice_control_paths(
+            requirements, selected or requested, controls_by_path
+        ),
+        controls_by_path,
+        queue_id,
+        "Voice input",
+    )
+    return narrator_selections
+
+
+def _item_voice_control_paths(
+    requirements: _VoiceControlRequirements,
+    character: str,
+    controls_by_path: Mapping[Path, object],
+) -> VoiceControlPaths:
+    references = requirements.reference_bindings.get(
+        normalize_character_name(character)
+    )
+    if references is None:
+        return requirements.required_paths
+    # A previously absent reference for another role has no checksum to compare.
+    required = {requirements.manifest_path, *(path for path, _digest in references)}
+    return {
+        path: control
+        for path, control in requirements.required_paths.items()
+        if path in required or path in controls_by_path
+    }
 
 
 def _state_synthesis_controls(
@@ -1826,7 +1866,7 @@ def _control_paths(
     paths: dict[Path, dict[str, object]] = {}
     for control in controls:
         path = control.get("path")
-        if control.get("kind") == "file" and isinstance(path, str):
+        if isinstance(path, str):
             paths[Path(path).expanduser().resolve()] = control
     return paths
 
@@ -1843,6 +1883,7 @@ def _verify_control_paths(
         control = controls_by_path.get(path)
         if (
             control is None
+            or control.get("kind") != "file"
             or not _control_role_matches(control, role_matches)
             or control.get("sha256") != digest
         ):

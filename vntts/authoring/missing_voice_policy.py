@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
+from vntts_artifacts import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.json_types import has_schema_version
+from vntts.voices import (
+    CharacterVoice,
+    CharacterVoiceRegistry,
+    pocket_tts_preset_voices,
+    synthesis_character_for_line,
+)
 
 MISSING_VOICE_POLICY_VERSION = 1
 BLOCK_MISSING_VOICE = "block"
@@ -98,3 +107,49 @@ class MissingVoicePolicy:
         if self.mode != NARRATOR_ROLES:
             return False
         return any(normalize_character_name(value) == key for value in self.roles)
+
+
+def generation_voice_configured(
+    backend: str | None, speaker: str, references: Sequence[object]
+) -> bool:
+    return bool(references) or (
+        backend == "pocket-tts" and speaker in pocket_tts_preset_voices
+    )
+
+
+def generation_voice_ready(
+    voice: CharacterVoice | None,
+    backend: str | None,
+    reference_available: Callable[[Path], bool] = Path.is_file,
+) -> bool:
+    return (
+        voice is not None
+        and generation_voice_configured(backend, voice.speaker, voice.references)
+        and all(reference_available(path) for path in voice.references)
+    )
+
+
+def narrator_fallback_overrides(
+    queue: VoiceGenerationQueue,
+    registry: CharacterVoiceRegistry,
+    narrator_voice: CharacterVoice | None,
+    policy: MissingVoicePolicy,
+    backend: str,
+    reference_available: Callable[[Path], bool] = Path.is_file,
+) -> dict[str, str]:
+    if not generation_voice_ready(narrator_voice, backend, reference_available):
+        return {}
+    requested_characters = dict.fromkeys(
+        synthesis_character_for_line(item.speaker, item.voice_character)
+        for item in queue.items
+    )
+    overrides = {}
+    for requested in requested_characters:
+        if requested == "Narrator" or not policy.applies_to(requested):
+            continue
+        voice = registry.resolve(requested)
+        if voice is None or not generation_voice_configured(
+            backend, voice.speaker, voice.references
+        ):
+            overrides[requested] = "Narrator"
+    return overrides

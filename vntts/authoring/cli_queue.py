@@ -33,6 +33,17 @@ def configure_parsers(
         queue.add_argument("--story-index", type=Path, required=True)
         queue.add_argument("--voice-manifest", type=Path, required=True)
         queue.add_argument(
+            "--backend",
+            choices=(
+                "pocket-tts",
+                "chatterbox-nano",
+                "moss-tts",
+                "qwen-tts",
+                "coqui-xtts",
+            ),
+            help="Check voice availability for the planned speech backend",
+        )
+        queue.add_argument(
             "--collection",
             action="append",
             dest="collection_ids",
@@ -73,6 +84,7 @@ def handle(arguments: argparse.Namespace) -> int:
         else tuple(arguments.collection_ids),
         unknown_action=arguments.unknown_action,
         delivery_policy=arguments.delivery_policy,
+        backend=arguments.backend,
         partial_source_audio_only=arguments.partial_source_audio_only,
     )
     payload: dict[str, object] = {"summary": plan.summary.to_dict()}

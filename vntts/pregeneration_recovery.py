@@ -402,13 +402,20 @@ class OfflineRecoveryWorker:
                 generation_input, voice_plan, cancel_event
             )
             return OfflineRecoveryResult(generation, 0, 0, generation.failed, ())
+        recover_audio = getattr(type(self.generator), "recover_unavailable_audio", None)
+        if callable(recover_audio):
+            recover_audio(self.generator, generation_input, cancel_event)
         current: OfflineGenerationResult | None
         try:
             current = self.generator.inspect(generation_input)
         except OfflineGenerationError:
-            current, statuses = _saved_generation_state(generation_input)
+            current, statuses = _saved_generation_state(
+                generation_input, validate_files=not callable(recover_audio)
+            )
         else:
-            statuses = _generation_queue_statuses(current, generation_input)
+            statuses = _generation_queue_statuses(
+                current, generation_input, validate_files=not callable(recover_audio)
+            )
         attempted = recovered = live_fallbacks = 0
         remaining: Counter[str] = Counter()
         pending = OrderedDict.fromkeys(queue_ids)
@@ -562,11 +569,14 @@ def _ordered_generation_queue_ids(
 def _generation_queue_statuses(
     generation_result: OfflineGenerationResult,
     generation_input: PregenerationInput,
+    *,
+    validate_files: bool = True,
 ) -> dict[str, str]:
     try:
         state = load_generation_state(
             generation_result.state,
             generation_input.queue,
+            validate_files=validate_files,
         )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
@@ -587,13 +597,17 @@ def _generation_queue_statuses(
 
 def _saved_generation_state(
     generation_input: PregenerationInput,
+    *,
+    validate_files: bool = True,
 ) -> tuple[OfflineGenerationResult | None, dict[str, str]]:
     output = runtime_generation_state_path(generation_input).parent
     state_path = generation_state_path(output)
     if not state_path.is_file():
         return None, {}
     try:
-        state = load_generation_state(state_path, generation_input.queue)
+        state = load_generation_state(
+            state_path, generation_input.queue, validate_files=validate_files
+        )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
             f"Unable to resume offline generation: {error}"

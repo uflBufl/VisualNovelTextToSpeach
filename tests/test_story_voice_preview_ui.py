@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from tests.native_clip_fixtures import FakeClipController  # noqa: E402
 from tests.pregeneration_fixtures import (  # noqa: E402
+    FakeBackend,
     ambiguous_fixture,
     clean_wav_bytes,
 )
@@ -28,7 +29,9 @@ from vntts.authoring.pcm_playback import PersistentPcmPlayer  # noqa: E402
 from vntts.pregeneration_audition import (  # noqa: E402
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionError,
+    VoiceAuditionPreviewService,
 )
+from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
@@ -384,6 +387,67 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.player.play_bytes.assert_called_once_with(
             self.preview.path.read_bytes(), source=str(self.preview.path)
         )
+
+    def test_stale_ready_preview_is_validated_in_worker_and_reused(self):
+        for ready_owner in ("foreground", "service", "preparation"):
+            with self.subTest(ready_owner=ready_owner):
+                root = self.root / ready_owner
+                plan, group, _manifest = ambiguous_fixture(root)
+                source = group.candidates[0].source_id
+                backend = FakeBackend("moss-tts")
+                service = VoiceAuditionPreviewService(
+                    root / "previews",
+                    backend_factory=lambda *_args, **_kwargs: backend,
+                )
+                owner = VoiceAuditionCoordinator(service)
+                self.addCleanup(owner.close)
+                sessions = {
+                    name: owner.session()
+                    for name in ("foreground", "service", "preparation")
+                }
+                ready = sessions[ready_owner].generate(
+                    plan, group, source, text=COMPARISON_PREVIEW_TEXT
+                )
+                metadata = ready.path.stat()
+                os.utime(
+                    ready.path,
+                    ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1_000_000_000),
+                )
+                player = Mock()
+                preview = StoryVoicePreview(
+                    sessions["service"],
+                    self.dialog,
+                    player=player,
+                    thread_pool=self.pool,
+                )
+                self.addCleanup(preview.close)
+                preview.session = sessions["foreground"]
+                preview.preparation_session = sessions["preparation"]
+
+                with (
+                    patch.object(service, "lookup", wraps=service.lookup) as lookup,
+                    patch.object(
+                        service,
+                        "generate",
+                        side_effect=AssertionError("regenerated ready audio"),
+                    ),
+                ):
+                    preview.play(plan, group, source, COMPARISON_PREVIEW_TEXT)
+
+                    lookup.assert_not_called()
+                    player.play_bytes.assert_not_called()
+                    self.assertEqual(len(self.pool.tasks), 1)
+                    self.run_tasks()
+                    lookup.assert_called_once()
+                    player.play_bytes.assert_called_once_with(
+                        ready.path.read_bytes(), source=str(ready.path)
+                    )
+
+                    preview.play(plan, group, source, COMPARISON_PREVIEW_TEXT)
+
+                    self.assertEqual(self.pool.tasks, [])
+                    lookup.assert_called_once()
+                    self.assertEqual(player.play_bytes.call_count, 2)
 
     def test_leaving_summary_cancels_background_work_without_autoplay(self):
         session = Mock(supports_prefetch=True)

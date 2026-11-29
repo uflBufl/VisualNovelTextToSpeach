@@ -388,6 +388,14 @@ class SharedAudioStore:
                     "The shared WAV store and audio source must support hard links on the same filesystem"
                 ) from error
         _regular(destination)
+        if not source.samefile(destination) and _digest(destination) != digest:
+            # Replace the store name only: other outputs may still link the old inode.
+            temporary = objects / f".{digest}.{uuid4().hex}.repair"
+            try:
+                os.link(source, temporary)
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
         _sync_regular_file(destination)
         _sync_directory(objects)
         with self._catalog(create=True) as connection:

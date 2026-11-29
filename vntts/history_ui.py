@@ -2,6 +2,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from threading import Event
 from time import perf_counter
 from uuid import uuid4
@@ -32,7 +33,7 @@ from vntts.audio_output import PcmAdmission, pcm_admission_context
 from vntts.history import DialogueHistory, DialogueHistoryEntry
 from vntts.playback import ReplayAudio
 from vntts.playback_observer import observe_playback_start, playback_preparation_context
-from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.qt_dialogs import CloseGuardedDialog, confirm_export_destination
 from vntts.support import record_background_operation
 
 _PREPARATION_LABELS = {
@@ -73,6 +74,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self._stop_unsupported = False
         self._spoken_character = ""
         self._playing_status = ""
+        self._replay_result: object = None
         self._replay_error: Exception | None = None
         self._playing = False
         self._play_request = 0
@@ -337,6 +339,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             return
         self._stop_unsupported = False
         self._spoken_character = entry.character
+        self._replay_result = None
         self._replay_error = None
         self._playing = False
         self._play_request += 1
@@ -402,7 +405,9 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             ):
                 result = operation()
                 if isinstance(result, Future):
-                    return result.result()
+                    result = result.result()
+                if result is False:
+                    outcome = "interrupted"
                 return result
         except Exception:
             outcome = "failed"
@@ -416,7 +421,8 @@ class DialogueHistoryDialog(CloseGuardedDialog):
                 **timings,
             )
 
-    def _replay_finished(self, _result: object, error: Exception | None) -> None:
+    def _replay_finished(self, result: object, error: Exception | None) -> None:
+        self._replay_result = result
         self._replay_error = error
         self._playing = False
         self._update_speech_controls(self.current_entry())
@@ -432,6 +438,10 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             self.status.setPlainText(
                 f"Could not speak as {self._spoken_character}: {error}. "
                 "Check voice settings, then try again."
+            )
+        elif result is False:
+            self.status.setPlainText(
+                f"Speech was interrupted for {self._spoken_character}. Try again."
             )
         else:
             self.status.setPlainText(f"Speech finished for {self._spoken_character}.")
@@ -483,7 +493,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             )
             return
         if _result is False:
-            self._replay_finished(None, self._replay_error)
+            self._replay_finished(self._replay_result, self._replay_error)
             return
         self.replay_runner.cancel()
         self._playing = False
@@ -509,9 +519,14 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         )
         if not path:
             return
-        if not path.lower().endswith((".txt", ".json")):
-            path += ".json" if "JSON" in selected_filter else ".txt"
+        selected = Path(path).expanduser()
+        destination = selected
+        if selected.suffix.casefold() not in {".txt", ".json"}:
+            suffix = ".json" if "JSON" in selected_filter else ".txt"
+            destination = Path(f"{selected}{suffix}")
+        if not confirm_export_destination(self, selected, destination):
+            return
         try:
-            self.history.export(path)
+            self.history.export(destination)
         except OSError as error:
             QMessageBox.warning(self, "Unable to export history", str(error))

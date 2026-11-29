@@ -29,9 +29,11 @@ from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
+from vntts.coqui_models import COQUI_MODEL_SOURCES  # noqa: E402
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.game_pack import GamePackError, apply_game_pack  # noqa: E402
+from vntts.model_assets import ModelAssetManager  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
@@ -79,6 +81,24 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         self.assertEqual(results["Capture source"].status, "error")
         self.capture_worker_probe.assert_called_once_with(cancellation=None)
         self.window_target.assert_not_called()
+
+    def test_readiness_checks_configured_ocr_language(self):
+        diagnostics = OnboardingDiagnostics(
+            audio_probe=lambda: "Speakers",
+            permission_status_provider=granted_permissions,
+        )
+        failure = RuntimeError("Missing language data: jpn")
+        with (
+            patch("pytesseract.get_tesseract_version", return_value="5.5.0"),
+            patch(
+                "vntts.ocr_worker.recognize_dialog_image_result", side_effect=failure
+            ) as recognize,
+            self.assertLogs("vntts.onboarding", level="ERROR"),
+        ):
+            results = diagnostics.run(AppSettings(ocr_language="jpn"))
+        result = next(result for result in results if result.name == "Tesseract OCR")
+        self.assertEqual((result.status, result.message), ("error", str(failure)))
+        self.assertEqual(recognize.call_args.kwargs["language"], "jpn")
 
     def test_missing_or_incompatible_component_has_build_guidance_and_can_recover(self):
         build_command = "uv run --no-project python scripts/build.py"
@@ -391,6 +411,27 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             result for result in results if result.name == "Speech model"
         )
         self.assertEqual(model_result.status, "warning")
+
+    def test_xtts_readiness_distinguishes_partial_valid_and_damaged_models(self):
+        model = "tts_models/multilingual/multi-dataset/xtts_v2"
+        settings = AppSettings(speech_backend="coqui-xtts", tts_model=model)
+        with TemporaryDirectory() as directory:
+            assets = ModelAssetManager(storage_root=Path(directory))
+            path = assets.model_path(model)
+            path.mkdir(parents=True)
+            (path / "model.pth.part").write_bytes(b"partial download")
+            diagnostics = OnboardingDiagnostics()
+            with patch("vntts.onboarding.ModelAssetManager", return_value=assets):
+                result = diagnostics._check_model(settings)
+                self.assertEqual(result.status, "warning")
+                self.assertIn("incomplete", result.message)
+
+                for filename in COQUI_MODEL_SOURCES[model].files:
+                    (path / filename).write_bytes(b"downloaded data")
+                self.assertEqual(diagnostics._check_model(settings).status, "ok")
+
+                (path / "model.pth").write_bytes(b"same size data!")
+                self.assertEqual(diagnostics._check_model(settings).status, "warning")
 
     def test_missing_voice_reference_is_an_error(self):
         with TemporaryDirectory() as temporary_directory:

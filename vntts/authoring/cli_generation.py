@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from collections.abc import Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -43,14 +44,18 @@ from vntts.authoring.generation_fallback import (
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.generation_state import LIVE_FALLBACK_REASONS
-from vntts.authoring.missing_voice_policy import MissingVoicePolicy
+from vntts.authoring.missing_voice_policy import (
+    MissingVoicePolicy,
+    generation_voice_ready,
+    narrator_fallback_overrides,
+)
 from vntts.authoring.source_reference_bindings import (
     SourceReferenceBindingError,
     queue_voice_overrides_from_manifest,
 )
 from vntts.cleanup import temporary_directory
 from vntts.cli import print_json
-from vntts.document_identity import sha256_file
+from vntts.document_identity import file_sha256, sha256_file
 from vntts.path_safety import read_regular_bytes
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.synthesis import SynthesisCancellation
@@ -58,7 +63,6 @@ from vntts.tts_benchmark import create_backend
 from vntts.voices import (
     CharacterVoiceRegistry,
     load_voice_manifest,
-    pocket_tts_preset_voices,
     synthesis_character_for_line,
 )
 
@@ -404,54 +408,39 @@ def _queue_voice_overrides(
     return overrides
 
 
-def _synthesis_character_overrides(
-    policy_queue: VoiceGenerationQueue,
-    registry: CharacterVoiceRegistry,
-    missing_policy: MissingVoicePolicy,
-) -> dict[str, str]:
-    overrides = {}
-    requested_characters = dict.fromkeys(
-        synthesis_character_for_line(item.speaker, item.voice_character)
-        for item in policy_queue.items
-    )
-    for requested in requested_characters:
-        voice = registry.resolve(requested)
-        if (
-            requested != "Narrator"
-            and (
-                voice is None
-                or not voice.references
-                or any(not reference.is_file() for reference in voice.references)
-            )
-            and missing_policy.applies_to(requested)
-        ):
-            overrides[requested] = "Narrator"
-    return overrides
-
-
 def _add_voice_reference_controls(
     control_files: dict[str, tuple[Path, str]],
     registry: CharacterVoiceRegistry,
     expected_workspace_controls: dict[Path, str] | None,
-) -> None:
+) -> dict[Path, str]:
+    references = {
+        path: path.resolve()
+        for voice in registry.unique_voices()
+        for path in voice.references
+    }
+    checksums = {}
     for index, reference in enumerate(
-        sorted(
-            {
-                path.resolve()
-                for voice in registry.unique_voices()
-                for path in voice.references
-            },
-            key=str,
-        ),
+        sorted(set(references.values()), key=str),
         start=1,
     ):
-        reference_sha256 = sha256_control_path(reference)
+        if expected_workspace_controls is None:
+            try:
+                reference.lstat()
+            except FileNotFoundError:
+                continue
+        reference_sha256 = file_sha256(reference, error_type=BulkGenerationError)
         if (
             expected_workspace_controls is not None
             and expected_workspace_controls.get(reference) != reference_sha256
         ):
             raise BulkGenerationError(f"Workspace voice reference changed: {reference}")
         control_files[f"voice_reference:{index:04d}"] = (reference, reference_sha256)
+        checksums[reference] = reference_sha256
+    return {
+        path: checksums[resolved]
+        for path, resolved in references.items()
+        if resolved in checksums
+    }
 
 
 def _add_runtime_binding_controls(
@@ -484,7 +473,7 @@ def _generation_control_files(
     expected_workspace_controls: dict[Path, str] | None,
     voice_manifest: Path,
     manifest_sha256: str,
-) -> dict[str, tuple[Path, str]]:
+) -> tuple[dict[str, tuple[Path, str]], dict[Path, str]]:
     if (
         expected_workspace_controls is not None
         and expected_workspace_controls.get(voice_manifest) != manifest_sha256
@@ -493,7 +482,9 @@ def _generation_control_files(
             "Workspace voice manifest changed before backend construction"
         )
     control_files = {"voice_manifest": (voice_manifest, manifest_sha256)}
-    _add_voice_reference_controls(control_files, registry, expected_workspace_controls)
+    reference_checksums = _add_voice_reference_controls(
+        control_files, registry, expected_workspace_controls
+    )
     _add_runtime_binding_controls(control_files, runtime_binding)
     if expected_workspace_controls is not None:
         observed_paths = {Path(value[0]).resolve() for value in control_files.values()}
@@ -509,39 +500,34 @@ def _generation_control_files(
                 model_path,
                 sha256_control_path(model_path),
             )
-    return control_files
+    return control_files, reference_checksums
 
 
 def _narrator_reference(
     arguments: argparse.Namespace,
     registry: CharacterVoiceRegistry,
     control_files: dict[str, tuple[Path, str]],
+    reference_checksums: Mapping[Path, str],
 ) -> Path | str | None:
     narrator_voice = registry.resolve(arguments.narrator_character)
-    reference = (
-        narrator_voice.references[0]
-        if narrator_voice is not None and narrator_voice.references
-        else (
-            narrator_voice.speaker
-            if arguments.backend == "pocket-tts"
-            and narrator_voice is not None
-            and narrator_voice.speaker in pocket_tts_preset_voices
-            else "alba"
-            if arguments.backend == "pocket-tts" and narrator_voice is None
-            else None
-        )
-    )
-    if narrator_voice is not None and narrator_voice.references:
-        narrator_reference_path = narrator_voice.references[0]
+    if narrator_voice is not None and generation_voice_ready(
+        narrator_voice, arguments.backend, reference_checksums.__contains__
+    ):
+        if not narrator_voice.references:
+            return narrator_voice.speaker
+        reference = narrator_voice.references[0]
         control_files[f"narrator_selection:{arguments.narrator_character}"] = (
-            narrator_reference_path,
-            sha256_control_path(narrator_reference_path),
+            reference,
+            reference_checksums[reference],
         )
-    if arguments.backend in {"moss-tts", "qwen-tts"} and reference is None:
+        return reference
+    if arguments.backend == "pocket-tts" and narrator_voice is None:
+        return "alba"
+    if arguments.backend in {"moss-tts", "qwen-tts"}:
         raise BulkGenerationError(
             f"Narrator voice {arguments.narrator_character!r} has no reference"
         )
-    return reference
+    return None
 
 
 def _ready_spoken_item(
@@ -553,6 +539,7 @@ def _ready_spoken_item(
     projection_ids: tuple[object, ...],
     synthesis_overrides: dict[str, str],
     queue_overrides: dict[str, str],
+    reference_available: Callable[[Path], bool] = Path.is_file,
 ) -> bool:
     if not (is_spoken_queue_item(item) or item.queue_id in projection_ids):
         return False
@@ -563,10 +550,8 @@ def _ready_spoken_item(
     )
     if character == "Narrator":
         return narrator_reference is not None
-    voice = registry.resolve(character)
-    return voice is not None and (
-        bool(voice.references)
-        or (backend == "pocket-tts" and voice.speaker in pocket_tts_preset_voices)
+    return generation_voice_ready(
+        registry.resolve(character), backend, reference_available
     )
 
 
@@ -587,7 +572,7 @@ def _run_bulk_generation(
     cancellation: SynthesisCancellation,
     startup_progress: object,
     registry: CharacterVoiceRegistry,
-    policy_queue: VoiceGenerationQueue,
+    reference_available: Callable[[Path], bool],
     narrator_reference: Path | str | None,
     control_files: dict[str, tuple[Path, str]],
     workspace_output_identity: dict[str, str | int] | None,
@@ -652,6 +637,7 @@ def _run_bulk_generation(
                     projection_ids=projection_ids,
                     synthesis_overrides=synthesis_overrides,
                     queue_overrides=queue_overrides,
+                    reference_available=reference_available,
                 ),
                 seed=arguments.seed,
                 control_files=control_files,
@@ -727,10 +713,7 @@ def run_generation(
     queue_overrides = _queue_voice_overrides(
         manifest_document, manifest_entries, policy_queue, runtime_binding
     )
-    synthesis_overrides = _synthesis_character_overrides(
-        policy_queue, registry, missing_policy
-    )
-    control_files = _generation_control_files(
+    control_files, reference_checksums = _generation_control_files(
         arguments,
         registry,
         runtime_binding,
@@ -738,14 +721,24 @@ def run_generation(
         voice_manifest,
         manifest_sha256,
     )
-    narrator_reference = _narrator_reference(arguments, registry, control_files)
+    narrator_reference = _narrator_reference(
+        arguments, registry, control_files, reference_checksums
+    )
+    synthesis_overrides = narrator_fallback_overrides(
+        policy_queue,
+        registry,
+        registry.resolve(arguments.narrator_character),
+        missing_policy,
+        arguments.backend,
+        reference_checksums.__contains__,
+    )
     return _run_bulk_generation(
         arguments,
         backend_factory or create_backend,
         cancellation,
         startup_progress,
         registry,
-        policy_queue,
+        reference_checksums.__contains__,
         narrator_reference,
         control_files,
         workspace_output_identity,

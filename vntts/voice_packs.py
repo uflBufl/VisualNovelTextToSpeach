@@ -2,7 +2,8 @@ import json
 import logging
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
@@ -19,13 +20,13 @@ from vntts.document_identity import file_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import copy_regular_file, open_regular_binary
 from vntts.settings import get_local_data_directory
+from vntts.voice_library import supported_audio_extensions
 from vntts.voices import (
     CharacterVoiceRegistry,
     VoiceManifestError,
     normalize_character_name,
 )
 
-supported_audio_extensions = {".flac", ".m4a", ".mp3", ".ogg", ".wav"}
 _VOICE_MANIFEST_READ_LIMIT = 16 * 1024 * 1024
 
 
@@ -159,12 +160,10 @@ class VoicePackManager:
     ) -> Path:
         source_path = Path(source_manifest).expanduser().resolve()
         registry = CharacterVoiceRegistry.from_file(source_path)
-        pack_name = pack_name or source_path.parent.name
-        pack_path = self.storage_root / slugify(pack_name, fallback="asset")
-        self._check_pack_path(pack_path)
-        lock_path = pack_path.with_name(f".{pack_path.name}.import.lock")
-        with exclusive_advisory_lock(lock_path, blocking=True):
-            self._check_pack_path(pack_path)
+        with self._pack_import_destination(
+            pack_name or source_path.parent.name,
+            replace=bool(pack_name),
+        ) as pack_path:
             references_path = pack_path / "references"
             references_path.mkdir(parents=True, exist_ok=True)
 
@@ -203,6 +202,26 @@ class VoicePackManager:
                 pack_path, output_manifest, {"version": 2, "voices": entries}, copied
             )
             return output_manifest
+
+    @contextmanager
+    def _pack_import_destination(self, name: str, *, replace: bool) -> Iterator[Path]:
+        slug = slugify(name, fallback="asset")
+        # Add voice owns custom even before the first local voice is saved.
+        if not replace and slug == "custom":
+            slug = "custom-imported"
+        candidate = slug
+        suffix = 2
+        while True:
+            pack_path = self.storage_root / candidate
+            lock_path = pack_path.with_name(f".{candidate}.import.lock")
+            with exclusive_advisory_lock(lock_path, blocking=True):
+                if not replace and (pack_path.exists() or pack_path.is_symlink()):
+                    candidate = f"{slug}-{suffix}"
+                    suffix += 1
+                    continue
+                self._check_pack_path(pack_path)
+                yield pack_path
+                return
 
     @staticmethod
     def _copy_reference(source: Path, destination: Path) -> None:
@@ -396,7 +415,8 @@ class VoicePackManager:
             raise VoiceManifestError(f"Voice reference does not exist: {reference}")
         if reference.suffix.casefold() not in supported_audio_extensions:
             raise VoiceManifestError(
-                f"Unsupported voice reference format: {reference.suffix}"
+                f"Unsupported voice reference format: {reference.suffix}. "
+                "Choose WAV, FLAC, OGG or MP3, or convert this audio to WAV."
             )
 
     @staticmethod

@@ -88,6 +88,8 @@ from vntts.voices import (
     registry_with_voice_library,
     remember_voice_binding,
     voice_binding_label,
+    voice_binding_matches_references,
+    voice_binding_original_references,
     voice_binding_source_id,
     voice_source_label,
 )
@@ -916,9 +918,15 @@ class GameNarratorDialog(QDialog):
             )
         else:
             plan, label, authorities = cast(CurrentVoice, result)
+            binding = authorities[-1][1]
             self.voice_panel.set_current_voice(
                 plan,
                 label,
+                original_reference_sha256s=(
+                    voice_binding_original_references(binding)
+                    if binding is not None
+                    else None
+                ),
                 playback_guard=partial(
                     self._check_current_voice_authority, authorities
                 ),
@@ -963,9 +971,8 @@ class GameNarratorDialog(QDialog):
             self.voice_library.reference_paths(current)
             selection = self.voice_panel.current_selection
             candidate = selection[1].narrator_candidate if selection else None
-            if (
-                candidate is not None
-                and candidate.reference_sha256s != current.source_sha256s
+            if candidate is not None and not voice_binding_matches_references(
+                current, candidate.reference_sha256s
             ):
                 raise ValueError(
                     "Narrator reference changed. Select its source again before playback."
@@ -1010,9 +1017,8 @@ class GameNarratorDialog(QDialog):
         self.voice_library.reference_paths(binding)
         selection = self.voice_panel.current_selection
         candidate = selection[1].candidates[0] if selection else None
-        if (
-            candidate is not None
-            and candidate.reference_sha256s != binding.source_sha256s
+        if candidate is not None and not voice_binding_matches_references(
+            binding, candidate.reference_sha256s
         ):
             raise ValueError(
                 "Saved reference changed. Select its source again before playback."
@@ -1050,7 +1056,9 @@ class GameNarratorDialog(QDialog):
             return not self.voice_panel.matches_saved_voice(candidate)
         # Missing saved audio is not itself an edit; different references can replace it.
         if binding is not None and binding.source_sha256s:
-            return candidate.reference_sha256s != binding.source_sha256s
+            return not voice_binding_matches_references(
+                binding, candidate.reference_sha256s
+            )
         return source != saved
 
     def _settings_choice_changed(self) -> None:

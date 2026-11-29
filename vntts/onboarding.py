@@ -8,6 +8,7 @@ from typing import Literal, TypeGuard
 
 from vntts.auto_advance_policy import auto_advance_allowed
 from vntts.cleanup import cleanup_on_exit
+from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.hotkeys import (
     HotkeyValidationError,
     macos_hotkey_limitation,
@@ -73,7 +74,7 @@ class OnboardingDiagnostics:
         self.tesseract_probe = tesseract_probe
         self.audio_probe = audio_probe or probe_audio_output
         self.capture_worker_probe = capture_worker_probe
-        self.model_path_resolver = model_path_resolver or get_model_cache_path
+        self.model_path_resolver = model_path_resolver
         self.permission_status_provider = (
             permission_status_provider or get_macos_permission_status
         )
@@ -104,7 +105,7 @@ class OnboardingDiagnostics:
                     "Fix Capture component and run checks again.",
                 )
             ),
-            lambda: self._check_tesseract(cancellation=cancellation),
+            lambda: self._check_tesseract(settings, cancellation=cancellation),
             lambda: self._check_audio(cancellation=cancellation),
             lambda: self._check_model(settings, cancellation=cancellation),
             lambda: self._check_voice_manifest(settings, cancellation=cancellation),
@@ -357,11 +358,13 @@ class OnboardingDiagnostics:
         return DiagnosticResult("Capture source", "ok", description)
 
     def _check_tesseract(
-        self, *, cancellation: Cancellation = None
+        self, settings: AppSettings, *, cancellation: Cancellation = None
     ) -> DiagnosticResult:
         try:
             version = (
-                probe_tesseract(cancellation=cancellation)
+                probe_tesseract(
+                    language=settings.ocr_language, cancellation=cancellation
+                )
                 if self.tesseract_probe is None
                 else self.tesseract_probe()
             )
@@ -459,14 +462,30 @@ class OnboardingDiagnostics:
                 "Speech model", "error", "No model configured", "settings"
             )
         try:
-            model_path = self.model_path_resolver(model_name)
+            if (
+                self.model_path_resolver is None
+                and settings.speech_backend == "coqui-xtts"
+                and model_name in COQUI_MODEL_SOURCES
+            ):
+                assets = ModelAssetManager()
+                model_path = assets.model_path(model_name)
+                if model_path.is_dir() and not assets.is_ready(model_name):
+                    return DiagnosticResult(
+                        "Speech model",
+                        "warning",
+                        "Cached files are incomplete or failed validation; the model "
+                        "will be checked or downloaded before the final test",
+                    )
+            else:
+                resolve_path = self.model_path_resolver or get_model_cache_path
+                model_path = Path(resolve_path(model_name))
         except Exception as error:
             check_runtime_cancelled(cancellation)
             logging.getLogger(__name__).exception(
                 "Readiness speech model probe failed for %s", model_name
             )
             return DiagnosticResult("Speech model", "error", str(error), "settings")
-        if Path(model_path).is_dir():
+        if model_path.is_dir():
             return DiagnosticResult("Speech model", "ok", f"Cached at {model_path}")
         return DiagnosticResult(
             "Speech model",
@@ -540,7 +559,9 @@ class OnboardingDiagnostics:
         )
 
 
-def probe_tesseract(*, cancellation: Cancellation = None) -> object:
+def probe_tesseract(
+    *, language: str = "eng", cancellation: Cancellation = None
+) -> object:
     import pytesseract
     from PIL import Image
 
@@ -557,6 +578,7 @@ def probe_tesseract(*, cancellation: Cancellation = None) -> object:
     # Verify the shared library as well as the executable and warm the OCR owner.
     recognize_dialog_image_result(
         Image.new("L", (32, 32), 255),
+        language=language,
         minimum_confidence=0,
         timeout=15,
         cancelled=cancelled,

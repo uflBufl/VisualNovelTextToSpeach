@@ -2672,6 +2672,14 @@ class MainTest(unittest.TestCase):
             "Hello.",
         )
 
+    def test_controller_reports_interrupted_voice_preview(self):
+        controller = AppController(AppSettings(), tts_factory=Mock())
+        controller.speech_backend = StubTypedPlaybackBackend(
+            PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+        )
+
+        self.assertIs(controller._preview_voice("Marcus", "Hello."), False)
+
     def test_controller_lists_pocket_presets_and_assigns_one_immediately(self):
         voice_root = TemporaryDirectory()
         self.addCleanup(voice_root.cleanup)

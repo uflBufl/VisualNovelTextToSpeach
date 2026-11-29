@@ -39,6 +39,7 @@ from vntts.authoring.delivery import (
     DeliveryAnnotationError,
     apply_delivery_policy,
 )
+from vntts.authoring.missing_voice_policy import generation_voice_configured
 from vntts.authoring.publication import publication_errors
 from vntts.chapter_voice_preload import (
     _source_audio_covers_full_line,
@@ -140,6 +141,7 @@ def plan_generation_queue(
     collection_ids: tuple[str, ...] | None = None,
     unknown_action: str | None = None,
     delivery_policy: str | None = None,
+    backend: str | None = None,
     partial_source_audio_only: bool = False,
     generated_at: str | None = None,
 ) -> GenerationQueuePlan:
@@ -190,9 +192,10 @@ def plan_generation_queue(
     valid_reference = cache(_valid_local_reference)
 
     @cache
-    def has_local_reference(paths: tuple[Path, ...]) -> bool:
+    def voice_ready(entry: VoiceManifestEntry) -> bool:
+        paths = reference_paths[entry]
         return (
-            bool(paths)
+            generation_voice_configured(backend, entry.speaker, paths)
             and all(path.is_file() for path in paths)
             and all(valid_reference(path) for path in paths)
         )
@@ -259,7 +262,11 @@ def plan_generation_queue(
         if action == "generate":
             if audio_event_plan is not None:
                 audio_event_composition += 1
-            elif entry is not None and has_local_reference(reference_paths[entry]):
+            elif (
+                voice_ready(entry)
+                if entry is not None
+                else backend == "pocket-tts" and requested_character == "Narrator"
+            ):
                 ready += 1
             else:
                 missing_reference += 1
@@ -408,6 +415,7 @@ def inspect_generation_queue(
     collection_ids: tuple[str, ...] | None = None,
     unknown_action: str | None = None,
     delivery_policy: str | None = None,
+    backend: str | None = None,
     partial_source_audio_only: bool = False,
     generated_at: str | None = None,
 ) -> GenerationQueuePlan:
@@ -446,6 +454,7 @@ def inspect_generation_queue(
         collection_ids=collection_ids,
         unknown_action=unknown_action,
         delivery_policy=delivery_policy,
+        backend=backend,
         partial_source_audio_only=partial_source_audio_only,
         generated_at=generated_at,
     )

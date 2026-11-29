@@ -92,6 +92,7 @@ from vntts.authoring.generation_state import (
 from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicy,
     MissingVoicePolicyError,
+    narrator_fallback_overrides,
 )
 from vntts.authoring.offline_fallback_authority import (
     OfflineFallbackAuthority,
@@ -2443,8 +2444,8 @@ def _workspace_generation_provenance(
     )
     narrator = _required_text(workspace.get("narrator_character"), "Narrator character")
     narrator_voice = registry.resolve(narrator)
-    synthesis_character_overrides = _narrator_fallback_overrides(
-        queue, registry, narrator_voice, missing_voice_policy
+    synthesis_character_overrides = narrator_fallback_overrides(
+        queue, registry, narrator_voice, missing_voice_policy, backend
     )
     controls = _workspace_generation_controls(
         directory,
@@ -2488,39 +2489,6 @@ def _workspace_generation_provenance(
         }
     )
     return fingerprint
-
-
-def _narrator_fallback_overrides(
-    queue: VoiceGenerationQueue,
-    registry: CharacterVoiceRegistry,
-    narrator_voice: CharacterVoice | None,
-    policy: MissingVoicePolicy,
-) -> dict[str, str]:
-    narrator_ready = (
-        narrator_voice is not None
-        and bool(narrator_voice.references)
-        and all(reference.is_file() for reference in narrator_voice.references)
-    )
-    overrides: dict[str, str] = {}
-    requested_characters = dict.fromkeys(
-        synthesis_character_for_line(item.speaker, item.voice_character)
-        for item in queue.items
-    )
-    for requested in requested_characters:
-        voice = registry.resolve(requested)
-        missing = (
-            voice is None
-            or not voice.references
-            or any(not reference.is_file() for reference in voice.references)
-        )
-        if (
-            requested != "Narrator"
-            and missing
-            and policy.applies_to(requested)
-            and narrator_ready
-        ):
-            overrides[requested] = "Narrator"
-    return overrides
 
 
 def _workspace_generation_controls(

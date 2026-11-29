@@ -51,7 +51,7 @@ from vntts.generated_audio import (
     PendingGeneratedAudioRoute,
     RouteDecision,
 )
-from vntts.live import IncrementalDialogTracker, LivePipelineMetrics
+from vntts.live import IncrementalDialogTracker
 from vntts.live_snapshot import read_live_snapshot
 from vntts.live_speech import play_typed_text, raise_playback_failure
 from vntts.model_assets import ModelDownloadCancelled
@@ -1869,10 +1869,6 @@ class DiagnosticsComponent:
     def latest(self) -> DiagnosticSnapshot | None:
         with self.controller.diagnostic_lock:
             return self.controller.last_diagnostic
-
-    def pipeline_metrics(self) -> LivePipelineMetrics | None:
-        reader = self.controller.live_reader
-        return None if reader is None else reader.get_pipeline_metrics()
 
     def inspect_current_dialog(
         self, *, notify: bool = True, publish: bool = True

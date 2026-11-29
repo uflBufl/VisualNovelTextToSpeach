@@ -715,10 +715,6 @@ class LiveDialogReader:
             queued = bool(
                 active_futures or self.paused_chunks or bool(self.deferred_chunks)
             )
-            replayable = bool(
-                self.last_spoken_chunk is not None
-                and self.suppressed_generation != self.active_generation
-            )
             chunk = self.current_chunk
             if chunk is not None and not self.is_playback_current(chunk):
                 chunk = None
@@ -747,7 +743,6 @@ class LiveDialogReader:
                     else ""
                 ),
                 "queued": queued,
-                "replayable": replayable,
                 "output_interrupted": interrupted,
             }
 
@@ -1041,6 +1036,7 @@ class LiveDialogReader:
         *,
         line_id: str | None = None,
         auto_advance_block_reason: str | None = None,
+        one_shot: bool = False,
     ) -> bool:
         with self.state_lock:
             if self.is_shutting_down:
@@ -1052,7 +1048,13 @@ class LiveDialogReader:
             if auto_advance_block_reason is not None:
                 self.auto_advance_blocked_generation = generation
                 self.auto_advance_block_reason = auto_advance_block_reason
-        self._schedule([SpeechChunk(generation, character, text, line_id=line_id)])
+        self._schedule(
+            [
+                SpeechChunk(
+                    generation, character, text, line_id=line_id, one_shot=one_shot
+                )
+            ]
+        )
         return True
 
     def bind_current_frame_route(self) -> bool:
@@ -1135,6 +1137,7 @@ class LiveDialogReader:
                 explicit_replay=True,
                 resumed_part=resumed_part,
                 prepared_audio=chunk.prepared_audio,
+                one_shot=chunk.one_shot,
             )
 
     def clear_queue(self, *, reason: str = "clear-queue") -> bool:
@@ -1164,10 +1167,16 @@ class LiveDialogReader:
         had_deferred_chunk = bool(self.deferred_chunks)
         self.paused_chunks = []
         self.deferred_chunks.clear()
-        self.cancelled_chunk_ids.update(
-            chunk.playback_id for chunk in self.accepted_chunks.values()
-        )
+        cancelled_chunks = tuple(self.accepted_chunks.values())
+        self.cancelled_chunk_ids.update(chunk.playback_id for chunk in cancelled_chunks)
         self.accepted_chunks.clear()
+        for cancelled in cancelled_chunks:
+            cleanup.enter_context(
+                cleanup_on_exit(
+                    partial(self.reject_chunk, cancelled),
+                    description="Cancelled speech admission release",
+                )
+            )
         current = self.current_chunk
         has_current_speech = current is not None
         if current is not None:
@@ -2340,10 +2349,6 @@ class LiveDialogReader:
             except Exception:
                 # Display feedback must not interrupt recognition or speech.
                 pass
-
-    def _accept_routed_frame(self, fingerprint: FrameFingerprint) -> None:
-        with self.state_lock:
-            self._accept_routed_frame_locked(fingerprint)
 
     def _accept_routed_frame_locked(
         self, fingerprint: FrameFingerprint, frame: Frame | None = None

@@ -160,6 +160,7 @@ from vntts.prepared_playback import PreparedPlaybackStore
 from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
+from vntts.qt_dialogs import confirm_export_destination
 from vntts.readiness_ui import ReadinessDialog
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
@@ -219,6 +220,7 @@ from vntts.support import (
     configure_pregeneration_support,
     preserve_previous_session,
     record_background_operation,
+    support_bundle_path,
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
@@ -1662,20 +1664,6 @@ class SettingsDialog(QDialog):
         self.resize(
             min(760, available_width),
             min(600, available_height),
-        )
-
-    def browse_screenshot_directory(self) -> None:
-        self._browse_path(
-            self.screenshot_directory,
-            "Screenshot directory",
-            directory=True,
-        )
-
-    def browse_ocr_diagnostics_directory(self) -> None:
-        self._browse_path(
-            self.ocr_diagnostics_directory,
-            "OCR diagnostics directory",
-            directory=True,
         )
 
     def choose_narrator(self) -> None:
@@ -3514,7 +3502,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.voice_auditions.suspend()
         self.set_speech_paused(self.controller.toggle_speech_pause())
 
-    def toggle_live(self, *, window_checked: bool = False) -> bool:
+    def toggle_live(
+        self, *, window_checked: bool = False, from_ocr: bool = False
+    ) -> bool:
         if self._shutting_down:
             return False
         state = self._runtime_control_state()
@@ -3545,6 +3535,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.controller.settings
         ):
             return False
+        if from_ocr:
+            return self._start_live_from_ocr()
         return self._start_live_with_available_scope()
 
     def choose_sequence_position(self) -> bool:
@@ -3639,6 +3631,18 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_auditions.suspend()
         running = self.controller.toggle_live()
         self.signals.live_changed.emit(running)
+        return running
+
+    def _start_live_from_ocr(self) -> bool:
+        self.voice_auditions.suspend()
+        running = bool(self.controller.start_live_from_ocr())
+        self.signals.live_changed.emit(running)
+        self.set_status(
+            "Reading visible dialogue. Prepared recordings remain available "
+            "for later matching lines."
+            if running
+            else "Live reading could not start from the visible dialogue."
+        )
         return running
 
     def _start_live_with_available_scope(
@@ -3907,16 +3911,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if clicked is continue_button:
             if not can_read_visible_dialogue:
                 return self._identify_live_scope_then_start()
-            self.voice_auditions.suspend()
-            running = bool(self.controller.start_live_from_ocr())
-            self.signals.live_changed.emit(running)
-            self.set_status(
-                "Reading visible dialogue. Prepared recordings remain available "
-                "for later matching lines."
-                if running
-                else "Live reading could not start from the visible dialogue."
-            )
-            return running
+            return self._start_live_from_ocr()
         if clicked is stories_button:
             self.dashboard.show_stories()
             self.set_status(
@@ -4467,8 +4462,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.onboarding_wizard.activateWindow()
             return
 
-        dialogue_region = self.controller._capture_region()
-        story_region = self.controller._story_region()
+        try:
+            dialogue_region = self.controller._capture_region()
+            story_region = self.controller._story_region()
+        except CaptureRegionNeedsCalibration:
+            dialogue_region = None
+            story_region = None
         wizard = OnboardingWizard(
             self.settings,
             remembered_capture_areas=remembered_capture_areas(
@@ -6339,14 +6338,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         state = self._runtime_control_state()
         if self._needs_modal_stop(state):
+            from_ocr = self.controller.allow_unscoped_live_reading is True
             self._stop_live_then(
-                lambda: self._open_history_dialog(state.live, paused=state.paused),
+                lambda: self._open_history_dialog(
+                    state.live, paused=state.paused, from_ocr=from_ocr
+                ),
                 "Stopping reading before opening History...",
             )
             return
         self._open_history_dialog(False)
 
-    def _open_history_dialog(self, resume_live: bool, *, paused: bool = False) -> None:
+    def _open_history_dialog(
+        self, resume_live: bool, *, paused: bool = False, from_ocr: bool = False
+    ) -> None:
         if self._shutting_down:
             return
         generation = self._lifecycle_generation
@@ -6366,10 +6370,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ):
                 if paused:
                     if self._reading_window_available(self.controller.settings):
-                        running = self.controller.resume_paused_live()
+                        running = (
+                            self.controller.start_live_from_ocr(paused=True)
+                            if from_ocr
+                            else self.controller.resume_paused_live()
+                        )
                         self.signals.live_changed.emit(running)
                 else:
-                    self.toggle_live()
+                    self.toggle_live(from_ocr=from_ocr)
 
     def export_support_bundle(self) -> None:
         if (
@@ -6390,7 +6398,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             "vntts-support.zip",
             "ZIP archives (*.zip)",
         )
-        if not path:
+        destination = support_bundle_path(path) if path else None
+        if destination is None or not confirm_export_destination(
+            None, Path(path).expanduser(), destination
+        ):
             if self.support_dialog is not None:
                 self.support_dialog.set_export_result(
                     None,
@@ -6413,7 +6424,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         diagnostic = self.controller.get_latest_diagnostic()
         if self.support_dialog is not None:
             self.support_dialog.set_export_started()
-        self.support_export_runner.start(self._build_support_bundle, path, diagnostic)
+        self.support_export_runner.start(
+            self._build_support_bundle, str(destination), diagnostic
+        )
 
     def _build_support_bundle(
         self,
@@ -6423,10 +6436,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         | SavedDiagnosticSession
         | None = None,
     ) -> str:
+        active_settings = getattr(self.controller, "settings", None)
         return str(
             SupportBundleBuilder(
                 self.settings,
                 self.support_log,
+                active_settings=active_settings
+                if isinstance(active_settings, AppSettings)
+                else None,
                 diagnostic=diagnostic,
                 diagnostic_session=diagnostic_session,
                 generation_timelines=self.generation_timelines,
@@ -6673,7 +6690,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 )
             ),
             queued=bool(snapshot.get("queued", False)),
-            replayable=bool(snapshot.get("replayable", False)),
             output_interrupted=bool(snapshot.get("output_interrupted", False)),
             output_available=system_output_available(),
             transition=(

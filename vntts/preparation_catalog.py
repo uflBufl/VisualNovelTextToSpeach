@@ -14,7 +14,7 @@ from vntts.audio_store import _sync_directory, _sync_regular_file
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 
 _APPLICATION_ID = 0x564E5043
-_VERSION = 3
+_VERSION = 4
 _JOB_FIELDS = (
     "job_id",
     "created_at",
@@ -105,7 +105,9 @@ _PENDING_SCHEMA = (
     "CREATE TABLE input_publications (directory TEXT PRIMARY KEY REFERENCES "
     "generation_inputs(directory) ON DELETE CASCADE, staging TEXT NOT NULL) STRICT"
 )
-_SCHEMA = (*_SCHEMA, _PENDING_SCHEMA)
+_SCHEMA_V3 = (*_SCHEMA, _PENDING_SCHEMA)
+_STORY_SOURCES_SCHEMA = "CREATE TABLE story_sources (path TEXT PRIMARY KEY) STRICT"
+_SCHEMA = (*_SCHEMA_V3, _STORY_SOURCES_SCHEMA)
 
 
 class PreparationCatalogError(ValueError):
@@ -120,14 +122,15 @@ def _verify_catalog(connection: sqlite3.Connection) -> None:
     ).fetchall()
     if application != _APPLICATION_ID:
         raise PreparationCatalogError("Not a VNTTS preparation catalog")
-    if version != _VERSION:
+    if version not in (3, _VERSION):
         raise PreparationCatalogError(
             f"Unsupported preparation catalog schema {version} (expected {_VERSION}). "
             "Existing recordings have not been changed. Open it with a compatible "
             "version, or back up the complete preparation directory, including "
             "generated audio, before starting with an empty directory."
         )
-    if {row["sql"] for row in objects} != set(_SCHEMA):
+    schema = _SCHEMA_V3 if version == 3 else _SCHEMA
+    if {row["sql"] for row in objects} != set(schema):
         raise PreparationCatalogError("Preparation catalog schema changed")
 
 
@@ -414,6 +417,30 @@ class PreparationCatalog:
             connection.executemany(
                 "INSERT INTO content_selection_stories VALUES (?, ?, ?)",
                 ((checksum, ordinal, story) for ordinal, story in enumerate(stories)),
+            )
+
+    def story_sources(self) -> tuple[str, ...]:
+        with self._connection() as connection:
+            if (
+                connection is None
+                or connection.execute("PRAGMA user_version").fetchone()[0] == 3
+            ):
+                return ()
+            return tuple(
+                row[0]
+                for row in connection.execute(
+                    "SELECT path FROM story_sources ORDER BY path"
+                )
+            )
+
+    def remember_story_source(self, path: str) -> None:
+        with self._connection(write=True) as connection:
+            assert connection is not None
+            if connection.execute("PRAGMA user_version").fetchone()[0] == 3:
+                connection.execute(_STORY_SOURCES_SCHEMA)
+                connection.execute(f"PRAGMA user_version = {_VERSION}")
+            connection.execute(
+                "INSERT INTO story_sources VALUES (?) ON CONFLICT DO NOTHING", (path,)
             )
 
     def save_plan(

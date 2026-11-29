@@ -238,6 +238,65 @@ class PregenerationResourcesTest(unittest.TestCase):
                 before,
             )
 
+    def test_generation_rechecks_space_after_failure_and_between_sessions(self):
+        with TemporaryDirectory() as directory:
+            job, inputs, result, items = fixture(Path(directory))
+            state = read_state(result.state)
+            del state["items"][items[1]["queue_id"]]
+            replace_generation_state(result.state, state)
+            plan = VoicePlan(
+                job_id=job.job_id,
+                created_at=job.created_at,
+                story_index_sha256=inputs.story_index_sha256,
+                voice_manifest=None,
+                voice_manifest_sha256=None,
+                synthesis_backend="pocket-tts",
+                synthesis_model=None,
+                synthesis_language="en",
+                synthesis_profile="default",
+                pocket_voice_cloning=False,
+                synthesis_controls_sha256="d" * 64,
+                groups=(),
+            )
+            worker = OfflineGenerationWorker(command=("worker",))
+            with (
+                patch(
+                    "vntts.pregeneration_generation.shutil.disk_usage",
+                    return_value=SimpleNamespace(free=10**12),
+                ) as disk,
+                patch.object(worker, "_execute", return_value=result) as execute,
+            ):
+                with worker.generation_session(inputs, plan):
+                    worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                    worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                    self.assertEqual(disk.call_count, 1)
+                disk.return_value = SimpleNamespace(free=0)
+                with worker.generation_session(inputs, plan):
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "Not enough free disk space"
+                    ):
+                        worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                disk.return_value = SimpleNamespace(free=10**12)
+                with worker.generation_session(inputs, plan):
+                    execute.side_effect = OfflineGenerationError("failed")
+                    with self.assertRaisesRegex(OfflineGenerationError, "failed"):
+                        worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                    disk.return_value = SimpleNamespace(free=0)
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "Not enough free disk space"
+                    ):
+                        worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                with worker.generation_session(inputs, plan):
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "Not enough free disk space"
+                    ):
+                        worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                with self.assertRaisesRegex(
+                    OfflineGenerationError, "Not enough free disk space"
+                ):
+                    worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                self.assertEqual(execute.call_count, 3)
+
     def test_pack_stops_before_staging_when_audio_copy_will_not_fit(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

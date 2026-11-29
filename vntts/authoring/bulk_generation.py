@@ -108,13 +108,14 @@ from vntts.authoring.generation_lease import (
     BulkGenerationSourceChangedError as BulkGenerationSourceChangedError,
 )
 from vntts.authoring.generation_manifest import AudioQuality as AudioQuality
-from vntts.authoring.generation_manifest import RecordedVoice as RecordedVoice
 from vntts.authoring.generation_manifest import (
+    GeneratedAudioUnavailableError,
     approved_manifest_entries,
     inspect_generated_wav_with_samples,
     snapshot_recorded_voices,
     validate_success_file,
 )
+from vntts.authoring.generation_manifest import RecordedVoice as RecordedVoice
 from vntts.authoring.generation_manifest import (
     inspect_generated_wav as inspect_generated_wav,
 )
@@ -188,6 +189,7 @@ from vntts.authoring.generation_state import (
     generation_state_file,
     load_stable_generation_queue,
     read_generation_state_document,
+    validate_success_item,
     write_generation_state,
 )
 from vntts.authoring.generation_state import (
@@ -223,6 +225,7 @@ from vntts.authoring.generation_state import (
 from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicy,
     MissingVoicePolicyError,
+    generation_voice_configured,
 )
 from vntts.authoring.publication import no_replace_destination
 from vntts.authoring.silence_evidence import (
@@ -317,7 +320,6 @@ from vntts.synthesis import (
     normalize_short_trailing_ellipsis as normalize_short_trailing_ellipsis,
 )
 from vntts.voices import (
-    pocket_tts_preset_voices,
     synthesis_character_for_line,
     voice_manifest_entries_at_path,
 )
@@ -770,7 +772,7 @@ def _assert_missing_voice_overrides_match_manifest(
         )
     entries = _fallback_manifest_entries(manifest_control)
     indexed = _voice_manifest_entries_by_name(entries)
-    _assert_fallback_roles_have_no_references(character_overrides, indexed)
+    _assert_fallback_roles_are_unconfigured(character_overrides, indexed, provider)
     _assert_fallback_narrator_has_reference(narrator_character, provider, indexed)
 
 
@@ -812,14 +814,19 @@ def _voice_manifest_entries_by_name(
     return indexed
 
 
-def _assert_fallback_roles_have_no_references(
-    character_overrides: Mapping[str, str], indexed: Mapping[str, VoiceManifestEntry]
+def _assert_fallback_roles_are_unconfigured(
+    character_overrides: Mapping[str, str],
+    indexed: Mapping[str, VoiceManifestEntry],
+    provider: str,
 ) -> None:
     for requested in character_overrides:
         entry = indexed.get(requested)
-        if entry is not None and entry.references:
+        if entry is not None and generation_voice_configured(
+            provider, entry.speaker, entry.references
+        ):
+            configured = "references" if entry.references else "Pocket preset"
             raise BulkGenerationError(
-                f"Narrator fallback role {requested!r} still has configured references"
+                f"Narrator fallback role {requested!r} still has configured {configured}"
             )
 
 
@@ -829,10 +836,8 @@ def _assert_fallback_narrator_has_reference(
     indexed: Mapping[str, VoiceManifestEntry],
 ) -> None:
     narrator = indexed.get(normalize_character_name(narrator_character))
-    if narrator is None or not (
-        narrator.references
-        or provider == "pocket-tts"
-        and narrator.speaker in pocket_tts_preset_voices
+    if narrator is None or not generation_voice_configured(
+        provider, narrator.speaker, narrator.references
     ):
         raise BulkGenerationError(
             f"Narrator character {narrator_character!r} has no configured reference"
@@ -3106,6 +3111,46 @@ def _load_or_create_state(
     return state
 
 
+def recover_unavailable_generation_audio(
+    state_path: Path, queue_path: Path, *, check_cancelled: Callable[[], None]
+) -> None:
+    """Make unavailable saved WAVs resumable without changing valid outcomes."""
+    check_cancelled()
+    queue, queue_sha256 = load_stable_generation_queue(queue_path)
+    output = state_path.parent
+    with _GenerationLease(
+        output, queue_sha256, process_checker=process_is_alive
+    ) as lease:
+        state = _load_or_create_state(state_path, output, queue, queue_sha256)
+        items = _state_items(state)
+        changed: list[str] = []
+        for item in queue.items:
+            check_cancelled()
+            existing = items.get(item.queue_id)
+            if existing is None or existing.get("status") not in {
+                "generated",
+                "approved",
+            }:
+                continue
+            try:
+                validate_success_item(item.queue_id, existing, output, item)
+            except GeneratedAudioUnavailableError as error:
+                failure = _failure_record(error, text=item.text)
+                failure["kind"] = "generated_audio_unavailable"
+                recovered = dict(existing)
+                recovered.update(
+                    status="failed", failure=failure, last_error=str(error)
+                )
+                recovered.pop("review_status", None)
+                items[item.queue_id] = recovered
+                changed.append(item.queue_id)
+        check_cancelled()
+        _record_interrupted_generation_job(state, state_path, lease.interrupted_process)
+        if changed:
+            lease.assert_owned()
+            write_generation_state(state_path, state, changed_items=tuple(changed))
+
+
 _validate_success_file = validate_success_file
 
 
@@ -3240,12 +3285,17 @@ def _reconcile_interrupted_attempt(
         raise BulkGenerationError("Generation state items are malformed")
     existing_value = items.get(queue_id, {})
     existing = existing_value if _is_json_document(existing_value) else {}
-    if (
-        cancellation is not None
-        and active.get("phase") == "retrying"
-        and existing.get("status") not in {"live_fallback", "omitted"}
-    ):
-        if (
+    if existing.get("status") not in {
+        "generated",
+        "approved",
+        "live_fallback",
+        "omitted",
+    }:
+        if active.get("phase") != "retrying":
+            items[queue_id] = _interrupted_generation_result(
+                active, existing, cancellation
+            )
+        elif (
             generation_item_status(existing) != "failed"
             or existing.get("attempts") != active.get("total_attempts")
             or any(
@@ -3260,21 +3310,8 @@ def _reconcile_interrupted_attempt(
             )
         ):
             raise BulkGenerationError(
-                "Retrying cancellation has no matching completed failure"
+                "Interrupted retry has no matching completed failure"
             )
-        state["active"] = None
-        write_generation_state(state_path, state)
-        return
-    if existing.get("status") not in {
-        "generated",
-        "approved",
-        "live_fallback",
-        "omitted",
-    }:
-        interrupted_result = _interrupted_generation_result(
-            active, existing, cancellation
-        )
-        items[queue_id] = interrupted_result
     state["active"] = None
     write_generation_state(state_path, state)
 

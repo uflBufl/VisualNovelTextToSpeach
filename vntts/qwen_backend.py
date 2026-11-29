@@ -19,6 +19,7 @@ from vntts.speech_backend import (
     _moss_streaming_options,
     _MossGeneratedChunk,
     _MossTTSModelFactory,
+    _MossVoiceConditioning,
     moss_generation_limits,
 )
 from vntts.speech_backend_contract import SpeechBackendCapabilities
@@ -284,21 +285,24 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 raise TTSConfigurationError("Qwen Base reference encoder is missing")
 
     def _resolve_prompt_codes(self, character: str) -> tuple[str, object]:
-        voice_key, source = self._resolve_voice_source(character)
-        voice = self.registry.resolve(character)
-        transcript = (
-            getattr(voice, "reference_transcript", None) or ""
-        ).strip() or None
+        return self._resolve_conditioning_prompt(
+            character, self._resolve_conditioning(character)
+        )
+
+    def _resolve_conditioning_prompt(
+        self, character: str, conditioning: _MossVoiceConditioning
+    ) -> tuple[str, object]:
+        voice_key, source = conditioning.voice_key, conditioning.source
+        transcript = conditioning.reference_transcript
         if sys.platform == "win32":
-            identity = f"{voice_key}:{source}:{transcript}"
-            prompt = self.prompt_audio_codes.get(identity)
+            prompt = self.prompt_audio_codes.get(conditioning.cache_identity)
             if prompt is None:
                 prompt = self.model.create_voice_clone_prompt(
                     ref_audio=str(source),
                     ref_text=transcript,
                     x_vector_only_mode=transcript is None,
                 )
-                self.prompt_audio_codes[identity] = prompt
+                self.prompt_audio_codes[conditioning.cache_identity] = prompt
             return voice_key, prompt
         return voice_key, (str(source), transcript)
 
@@ -313,6 +317,56 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         )
         return str(voice_key), Path(source)
 
+    def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
+        voice_key, source = self._resolve_voice_source(character)
+        voice = self.registry.resolve(character)
+        if (
+            voice is not None
+            and voice.references
+            and Path(voice.references[0]).expanduser().resolve() == source
+        ):
+            transcript = (voice.reference_transcript or "").strip() or None
+        else:
+            transcript = self._reference_transcript(source)
+        return self._reference_conditioning(voice_key, source, transcript)
+
+    def _reference_transcript(
+        self, source: Path, *, voice_key: str | None = None
+    ) -> str | None:
+        candidates = [
+            voice
+            for voice in (
+                *self.registry.unique_voices(),
+                *(
+                    voice
+                    for voice in self.registry.assignments.values()
+                    if voice is not None
+                ),
+            )
+            if voice.references
+            and Path(voice.references[0]).expanduser().resolve() == source
+        ]
+        preferred = [voice for voice in candidates if voice.speaker == voice_key]
+        transcripts = {
+            voice.reference_transcript.strip()
+            for voice in preferred or candidates
+            if voice.reference_transcript and voice.reference_transcript.strip()
+        }
+        # Ambiguous metadata cannot safely condition an exact reference transcript.
+        return next(iter(transcripts)) if len(transcripts) == 1 else None
+
+    def _reference_conditioning(
+        self, voice_key: str, source: Path, transcript: str | None
+    ) -> _MossVoiceConditioning:
+        identity = self.persistent_cache_keys.key(
+            voice_key="qwen-conditioning-v2",
+            source=source,
+            text="",
+            speed=1.0,
+            reference_transcript=transcript,
+        )
+        return _MossVoiceConditioning(voice_key, source, identity, transcript)
+
     def _persistent_cache_key(
         self,
         voice_key: str,
@@ -323,29 +377,32 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         generation_profile: str | None = None,
         generation_options: Mapping[str, float] | None = None,
     ) -> str:
-        candidates = (
-            *self.registry.unique_voices(),
-            *(
-                voice
-                for voice in self.registry.assignments.values()
-                if voice is not None
-            ),
+        # Legacy callers do not carry the selected voice's resolved binding.
+        source = source.expanduser().resolve()
+        transcript = self._reference_transcript(source, voice_key=voice_key)
+        conditioning = self._reference_conditioning(voice_key, source, transcript)
+        return self._persistent_conditioning_key(
+            conditioning,
+            text,
+            seed=seed,
+            generation_profile=generation_profile,
+            generation_options=generation_options,
         )
-        transcript = next(
-            (
-                voice.reference_transcript
-                for voice in candidates
-                if voice.references
-                and Path(voice.references[0]).resolve() == source
-                and voice.reference_transcript
-            ),
-            None,
-        )
-        transcript = (transcript or "").strip() or None
+
+    def _persistent_conditioning_key(
+        self,
+        conditioning: _MossVoiceConditioning,
+        text: str,
+        *,
+        seed: int | None = None,
+        generation_profile: str | None = None,
+        generation_options: Mapping[str, float] | None = None,
+    ) -> str:
+        transcript = conditioning.reference_transcript
         max_seconds = moss_generation_limits(text)[1]
         return self.persistent_cache_keys.key(
-            voice_key=voice_key,
-            source=source,
+            voice_key=conditioning.cache_identity,
+            source=conditioning.source,
             text=text,
             speed=self.speed,
             reference_transcript=transcript,

@@ -130,6 +130,18 @@ class _VoiceAuditionPreviewer(Protocol):
 
 
 class _PrefetchVoiceAuditionPreviewer(_VoiceAuditionPreviewer, Protocol):
+    def generate(
+        self,
+        plan: VoicePlan,
+        group: VoiceGroup,
+        candidate_source_id: str,
+        *,
+        text: str | None = None,
+        cancel_event: Event | None = None,
+        progress: Callable[[str], object] | None = None,
+        automatic: bool = False,
+    ) -> _PreviewAudio: ...
+
     def peek(
         self,
         plan: VoicePlan,
@@ -222,7 +234,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._candidate_offset = 0
         self._candidate_entries: tuple[CandidateEntry, ...] = ()
         self._initialize_preview_state(thread_pool)
-        self._accepted_choice: str | None = None
         self._sample_text: str | None = None
         self._pending_decisions: list[PendingDecision] = []
         self._save_succeeded = False
@@ -233,6 +244,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._show_portraits = False
         self._playing_source: str | None = None
         self._current_voice: tuple[VoicePlan, VoiceGroup, VoiceCandidate] | None = None
+        self._current_original_reference_sha256s: tuple[str, ...] | None = None
         self._current_playback_guard: Callable[[], None] | None = None
         self._current_previews: dict[str | None, _PreviewAudio] = {}
         self._original_request: (
@@ -462,6 +474,7 @@ class VoiceAuditionPanel(QGroupBox):
         label: str,
         *,
         playback_guard: Callable[[], None] | None = None,
+        original_reference_sha256s: tuple[str, ...] | None = None,
         error: str | None = None,
     ) -> None:
         self.candidate_voice_label.setVisible(
@@ -471,6 +484,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._cancel_preview_request()
         self._stop_player()
         self._current_voice = None
+        self._current_original_reference_sha256s = original_reference_sha256s
         self._current_previews.clear()
         self._current_playback_guard = playback_guard
         self._set_playback_status("", current_voice=True)
@@ -719,7 +733,6 @@ class VoiceAuditionPanel(QGroupBox):
         self.decision_runner.finished.connect(self._decision_finished)
         self._previews: dict[PreviewKey, _PreviewAudio] = {}
         self._preview_errors: dict[PreviewKey, str] = {}
-        self._auditioned: dict[PreviewKey, str] = {}
         self._preview_request: _PreviewRequest | None = None
         self._queued_preview_request = None
 
@@ -872,9 +885,6 @@ class VoiceAuditionPanel(QGroupBox):
         if not request.current_voice:
             self._preview_errors.pop((request.candidate.source_id, request.text), None)
         self._stop_player()
-        if not request.current_voice:
-            self._accepted_choice = None
-            self.refresh_save_action()
         self._set_playback_status(
             "Preparing preview; it will play automatically. You can browse other voices.",
             current_voice=request.current_voice,
@@ -901,29 +911,16 @@ class VoiceAuditionPanel(QGroupBox):
             and not self._terminal_emitted
             and not self._pending_decisions
             and not self.decision_runner.active
+            and self.current_selection is not None
             and (self.can_save_selection is None or self.can_save_selection())
         )
-        self.a_use.setEnabled(
-            selection_can_be_saved and self._accepted_choice is not None
-        )
-        hint = ""
-        if (
-            selection_can_be_saved
-            and self._accepted_choice is None
-            and self._candidate_entries
-            and (self.a_original.isEnabled() or self.a_play.isEnabled())
-        ):
-            hint = (
-                "Play Original or Preview to enable Save."
-                if self._current_entry()[0].reference_sha256s
-                else "Play Preview to enable Save."
-            )
-        self.a_use.setToolTip(hint)
+        self.a_use.setEnabled(selection_can_be_saved)
 
     def use_a(self) -> None:
         self.refresh_save_action()
-        if self.a_use.isEnabled() and self._accepted_choice is not None:
-            self._record_choice(self._accepted_choice)
+        selection = self.current_selection
+        if self.a_use.isEnabled() and selection is not None:
+            self._record_choice(selection[2])
 
     def cancel(self) -> None:
         if self._terminal_emitted:
@@ -969,8 +966,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._candidate_offset = 0
         self._cancel_preview_request()
         self._previews = {}
-        self._auditioned.clear()
-        self._accepted_choice = None
         group = self.current_group()
         self.reference_browser.setEnabled(True)
         self._show_portrait(group)
@@ -983,7 +978,7 @@ class VoiceAuditionPanel(QGroupBox):
             self._candidate_entries = ()
             self.reference_model.removeRows(0, self.reference_model.rowCount())
             self.a_box.hide()
-            self._accepted_choice, label = self._policy_choice
+            _choice, label = self._policy_choice
             self.candidate_voice_label.setText(label)
             self.candidate_voice_label.show()
             self.a_use.setText("Save")
@@ -1114,7 +1109,8 @@ class VoiceAuditionPanel(QGroupBox):
         saved = self._current_voice[2]
         backend = self._current_voice[0].synthesis_backend
         return (
-            candidate.reference_sha256s == saved.reference_sha256s
+            candidate.reference_sha256s
+            in (saved.reference_sha256s, self._current_original_reference_sha256s)
             and (
                 bool(candidate.reference_sha256s)
                 and backend != "coqui-xtts"
@@ -1236,11 +1232,10 @@ class VoiceAuditionPanel(QGroupBox):
         self._advice_error = None
         self._content_checks.clear()
         if self._candidate_entries:
-            self._accepted_choice = None
             self.a_play.setEnabled(bool(text))
             self.recommendation.hide()
             self._set_status("")
-            self._restore_auditioned_choice()
+            self.refresh_save_action()
             self._text_refresh_timer.start()
         self._refresh_current_actions()
 
@@ -1287,7 +1282,6 @@ class VoiceAuditionPanel(QGroupBox):
             for value, entry_choice, fallback in self._candidate_entries
         )
         self._previews.clear()
-        self._auditioned.clear()
         self._preview_errors.clear()
         self._content_checks.clear()
         self._advice_attempted.clear()
@@ -1299,7 +1293,6 @@ class VoiceAuditionPanel(QGroupBox):
 
     def _show_current_candidate(self) -> None:
         self._stop_player()
-        self._accepted_choice = None
         candidate, _choice, _narrator = self._current_entry()
         self.candidate_voice_label.setText(_candidate_name(candidate))
         self.candidate_voice_label.show()
@@ -1337,7 +1330,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self.game_phrase_button.setEnabled(bool(self._game_phrases))
         self._refresh_reference_advice()
-        self._restore_auditioned_choice()
+        self.refresh_save_action()
         preview_error = self._preview_errors.get(self._preview_key(candidate))
         self._set_status(
             f"Preview failed for {_candidate_name(candidate)}: {preview_error}\n"
@@ -1352,23 +1345,6 @@ class VoiceAuditionPanel(QGroupBox):
 
         self._refresh_saved_reference()
         self.selectionChanged.emit()
-
-    def _restore_auditioned_choice(self) -> None:
-        if (
-            self._accepted_choice is None
-            and self._pending_playback_source is None
-            and (
-                self._preview_request is None
-                or self._preview_request.cancellation.is_set()
-            )
-        ):
-            candidate, choice, _ = self._current_entry()
-            heard_sha256 = self._auditioned.get(self._preview_key(candidate))
-            if heard_sha256 is not None:
-                preview = self._ready_preview(candidate)
-                if preview is not None and preview.audio_sha256 == heard_sha256:
-                    self._accepted_choice = choice
-        self.refresh_save_action()
 
     def _preview_finished(
         self, preview: _PreviewAudio | None, error: Exception | None
@@ -1423,7 +1399,6 @@ class VoiceAuditionPanel(QGroupBox):
         )
         self.a_play.setEnabled(True)
         self.a_original.setEnabled(bool(candidate.reference_sha256s))
-        self._accepted_choice = None
         self.refresh_save_action()
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self.game_phrase_button.setEnabled(bool(self._game_phrases))
@@ -1486,9 +1461,6 @@ class VoiceAuditionPanel(QGroupBox):
         self, preview: _PreviewAudio, *, current_voice: bool = False
     ) -> None:
         self._set_playing_source("current-preview" if current_voice else "preview")
-        if not current_voice:
-            self._accepted_choice = None
-            self.refresh_save_action()
         try:
             guard = (
                 self._current_playback_guard if current_voice else self.playback_guard
@@ -1502,7 +1474,6 @@ class VoiceAuditionPanel(QGroupBox):
             else:
                 key = self._preview_key(self._current_entry()[0])
                 self._previews.pop(key, None)
-                self._auditioned.pop(key, None)
             self._set_playing_source(None)
             self._set_playback_status(
                 f"Unable to play generated preview "
@@ -1520,15 +1491,8 @@ class VoiceAuditionPanel(QGroupBox):
             else:
                 key = self._preview_key(self._current_entry()[0])
                 self._previews.pop(key, None)
-                self._auditioned.pop(key, None)
             self._set_playing_source(None)
             return
-        if not current_voice:
-            self._accepted_choice = self._current_entry()[1]
-            self._auditioned[self._preview_key(self._current_entry()[0])] = (
-                preview.audio_sha256
-            )
-            self.refresh_save_action()
         if not self._audio_playing:
             self._set_playback_status(
                 "Starting the generated preview...", current_voice=current_voice
@@ -1852,7 +1816,6 @@ class VoiceAuditionPanel(QGroupBox):
                 (check.preview_identity, check.audio_sha256)
                 for check in (checks or {}).values()
             )
-        self._restore_auditioned_choice()
         self._refresh_runtime()
 
     def _cancel_advice(self) -> None:
@@ -1908,9 +1871,6 @@ class VoiceAuditionPanel(QGroupBox):
         )
         self._cancel_preview_request()
         self._stop_player()
-        if not current_voice:
-            self._accepted_choice = None
-            self.refresh_save_action()
         self._set_playback_status(
             "Preparing original reference...", current_voice=current_voice
         )
@@ -1985,9 +1945,6 @@ class VoiceAuditionPanel(QGroupBox):
         if player.play_bytes(reference.payload, source=str(reference.path)) is None:
             self._set_playing_source(None)
             return
-        if not current_voice:
-            self._accepted_choice = self._current_entry()[1]
-            self.refresh_save_action()
 
     def _record_choice(self, source_id: str) -> None:
         if self._pending_decisions or self.decision_runner.active:
@@ -2136,9 +2093,6 @@ class VoiceAuditionPanel(QGroupBox):
             if current_voice
             else self.candidate_voice_label.text()
         )
-        if not current_voice:
-            self._accepted_choice = None
-            self.refresh_save_action()
         self._set_playing_source(None)
         self._set_playback_status(
             f"Unable to play voice sample ({voice}): {message}",

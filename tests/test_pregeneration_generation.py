@@ -553,6 +553,40 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             )
             self.assertEqual(arguments[arguments.index("--retries") + 1], "0")
 
+    def test_unavailable_audio_resume_refreshes_cache_even_after_cancellation(self):
+        unavailable = {
+            "status": "failed",
+            "failure": {"kind": "generated_audio_unavailable"},
+        }
+        cancelled = {
+            "status": "failed",
+            "failure": {"kind": "cancelled", "previous_failure": unavailable},
+        }
+        for saved in (unavailable, cancelled):
+            with self.subTest(saved=saved), TemporaryDirectory() as directory:
+                inputs, plan = generation_inputs(
+                    Path(directory), backend="moss-tts", model="model-id"
+                )
+                result = OfflineGenerationResult(
+                    inputs.output_directory,
+                    inputs.output_directory / "generation-state.sqlite3",
+                    0,
+                    1,
+                    0,
+                )
+                worker = OfflineGenerationWorker(command=("worker",))
+                with (
+                    patch(
+                        "vntts.pregeneration_generation.load_generation_state",
+                        return_value={"items": {"one": saved}},
+                    ),
+                    patch.object(worker, "_execute", return_value=result) as execute,
+                ):
+                    worker.repair(
+                        inputs, plan, result, action="safe_resume", queue_ids=("one",)
+                    )
+                self.assertIn("--regenerate-existing", execute.call_args.args[0])
+
     def test_progress_reports_generated_and_already_playable_story_lines(self):
         with TemporaryDirectory() as directory:
             inputs, _plan = generation_inputs(Path(directory))

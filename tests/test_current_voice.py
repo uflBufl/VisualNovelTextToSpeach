@@ -7,11 +7,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import soundfile
+
 from vntts.controller_components import VoiceAssignmentComponent
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry, remember_voice_binding
 
 
 def recording(
@@ -84,6 +86,23 @@ class CurrentVoiceTests(unittest.TestCase):
         self.library.select("Ada", route="voice", source_sha256s=(old,))
         returned = CurrentVoiceSnapshot.capture(self.library, self.settings, changed)
         self.assertTrue(returned.matches(entry))
+
+    def test_converted_voice_matches_prepared_audio_from_its_original_reference(self):
+        reference = self.root / "recording.flac"
+        soundfile.write(reference, [0.1, -0.1] * 200, 24_000)
+        original_hash = hashlib.sha256(reference.read_bytes()).hexdigest()
+        registry = CharacterVoiceRegistry(
+            [CharacterVoice("Ada", "donor", references=(reference,))]
+        )
+        binding = remember_voice_binding(self.library, registry, "Ada", "character:ada")
+        self.assertNotEqual(binding.source_sha256s, (original_hash,))
+        snapshot = CurrentVoiceSnapshot.capture(self.library, self.settings)
+        self.assertTrue(snapshot.matches(recording("Ada", binding.source_sha256s)))
+        entry = recording("Ada", ("c" * 64,))
+        self.assertFalse(snapshot.matches(entry))
+        self.assertTrue(
+            snapshot.matches(entry, reference_source_sha256s=(original_hash,))
+        )
 
     def test_narrator_change_preserves_independent_roles(self):
         ada = self.bind("Ada", b"\0\0" * 10)

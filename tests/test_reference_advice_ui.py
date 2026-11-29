@@ -204,7 +204,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 f.panel._content_checks[f.candidates[1].source_id].advice.status,
                 "no_asr_mismatch",
             )
-            self.assertFalse(f.panel.a_use.isEnabled())
+            self.assertTrue(f.panel.a_use.isEnabled())
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
             buttons = {button.text() for button in f.panel.findChildren(QPushButton)}
@@ -213,7 +213,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             f.panel.play_a()
             f.player.play_bytes.assert_called_once()
             self.assertTrue(f.panel.a_use.isEnabled())
-            self.assertEqual(f.panel._accepted_choice, f.candidates[0].source_id)
+            self.assertEqual(f.panel.current_selection[2], f.candidates[0].source_id)
 
     def test_font_scaled_playback_buttons_keep_their_size_and_alignment(self):
         with TemporaryDirectory() as directory:
@@ -325,7 +325,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             )
             self.select_reference(f, 0)
             self.assertEqual(f.panel._current_entry()[0], candidates[0])
-            self.assertIsNone(f.panel._accepted_choice)
+            self.assertTrue(f.panel.a_use.isEnabled())
             f.decisions.remember_many.assert_not_called()
 
     def test_content_check_starts_with_selected_reference(self):
@@ -429,7 +429,9 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 self.assertEqual(f.player.stop.call_count, stops)
                 f.player.play_bytes.assert_called_once()
                 self.assertTrue(f.panel.a_use.isEnabled())
-                self.assertEqual(f.panel._accepted_choice, f.candidates[0].source_id)
+                self.assertEqual(
+                    f.panel.current_selection[2], f.candidates[0].source_id
+                )
                 self.assertEqual(
                     f.panel.a_original.accessibleName()
                     if original

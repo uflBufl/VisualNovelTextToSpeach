@@ -1269,9 +1269,15 @@ class PregenerationJobStore:
             )
         return directories
 
+    def remember_story_source(self, path: PathInput) -> None:
+        self._catalog_call(
+            self.catalog.remember_story_source, str(Path(path).expanduser().resolve())
+        )
+
     def source_story_indexes(self) -> tuple[Path, ...]:
         sources = (
-            Path(job.catalog_story_index).expanduser() for job in self._saved_jobs()
+            *(Path(job.catalog_story_index).expanduser() for job in self._saved_jobs()),
+            *(Path(path) for path in self._catalog_call(self.catalog.story_sources)),
         )
         return tuple(dict.fromkeys(source for source in sources if source.is_file()))
 

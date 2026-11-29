@@ -11,6 +11,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +26,7 @@ from vntts.authoring.bulk_generation import (
     GenerationProgressItem,
     capture_generation_cancellation,
     reconcile_generation_cancellation,
+    recover_unavailable_generation_audio,
 )
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
@@ -246,7 +248,9 @@ class OfflineGenerationWorker:
         self._incremental_progress: (
             tuple[str, _IncrementalGenerationProgress] | None
         ) = None
-        self._disk_checked_inputs: set[str] = set()
+        self._disk_checked_inputs: ContextVar[set[str] | None] = ContextVar(
+            "disk_checked_inputs", default=None
+        )
         self._backend_session: _GenerationBackendSession | None = None
         self._backend_session_lock = Lock()
 
@@ -255,6 +259,17 @@ class OfflineGenerationWorker:
         self, generation_input: PregenerationInput, voice_plan: VoicePlan
     ) -> Iterator[None]:
         """Keep MLX startup outside the per-line durable recovery boundary."""
+        token = self._disk_checked_inputs.set(set())
+        try:
+            with self._backend_generation_session(generation_input, voice_plan):
+                yield
+        finally:
+            self._disk_checked_inputs.reset(token)
+
+    @contextmanager
+    def _backend_generation_session(
+        self, generation_input: PregenerationInput, voice_plan: VoicePlan
+    ) -> Iterator[None]:
         if (
             not self.retain_isolated_backend
             or self.backend_factory is None
@@ -307,6 +322,24 @@ class OfflineGenerationWorker:
         *,
         queue_ids: object = None,
     ) -> OfflineGenerationResult:
+        try:
+            return self._generate(
+                generation_input, voice_plan, cancel_event, queue_ids=queue_ids
+            )
+        except BaseException:
+            checked = self._disk_checked_inputs.get()
+            if checked is not None:
+                checked.discard(generation_input.identity)
+            raise
+
+    def _generate(
+        self,
+        generation_input: PregenerationInput,
+        voice_plan: VoicePlan,
+        cancel_event: _Cancellation | None = None,
+        *,
+        queue_ids: object = None,
+    ) -> OfflineGenerationResult:
         self._check_generation_session(generation_input, voice_plan)
         _preflight_generation_authority(generation_input)
         if queue_ids is None:
@@ -314,9 +347,11 @@ class OfflineGenerationWorker:
                 current = self.inspect(generation_input)
                 if current.total == generation_input.progress_items:
                     return current
-        if generation_input.identity not in self._disk_checked_inputs:
+        checked = self._disk_checked_inputs.get()
+        if checked is None or generation_input.identity not in checked:
             _ensure_remaining_disk_space(generation_input)
-            self._disk_checked_inputs.add(generation_input.identity)
+            if checked is not None:
+                checked.add(generation_input.identity)
         output = _generation_output(generation_input)
         selected = None if queue_ids is None else _queue_ids(queue_ids)
         projection_ids = set(generation_input.audio_event_projection_queue_ids)
@@ -445,6 +480,34 @@ class OfflineGenerationWorker:
                 f"Offline generation result is invalid: {error}"
             ) from error
         return _load_result(output, generation_input)
+
+    def recover_unavailable_audio(
+        self,
+        generation_input: PregenerationInput,
+        cancel_event: _Cancellation | None = None,
+    ) -> None:
+        """Audit saved Stories audio before resuming its per-line generation."""
+
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise OfflineGenerationCancelled(
+                    "Offline speech generation was cancelled"
+                )
+
+        check_cancelled()
+        _preflight_generation_authority(generation_input)
+        state = generation_state_path(_generation_output(generation_input))
+        if not state.is_file():
+            return
+        try:
+            recover_unavailable_generation_audio(
+                state, generation_input.queue, check_cancelled=check_cancelled
+            )
+        except (BulkGenerationError, OSError, ValueError) as error:
+            raise OfflineGenerationError(
+                f"Unable to resume offline generation: {error}"
+            ) from error
+        self.refresh_progress(generation_input)
 
     def inspect_progress(
         self, generation_input: PregenerationInput
@@ -1116,6 +1179,15 @@ def _cancelled_repair_options(
             resume_options = ["--inline-pause-ms", str(repair["pause_ms"])]
     else:
         option, retries = _repair_option(action)
+    failure = saved.get("failure")
+    if isinstance(failure, dict) and failure.get("kind") == "cancelled":
+        previous = failure.get("previous_failure")
+        failure = previous.get("failure") if isinstance(previous, dict) else None
+    if (
+        isinstance(failure, dict)
+        and failure.get("kind") == "generated_audio_unavailable"
+    ):
+        resume_options.append("--regenerate-existing")
     return option, retries, resume_options
 
 

@@ -18,7 +18,11 @@ from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary, VoiceLibraryReadSnapshot
-from vntts.voices import pocket_tts_preset_voices, synthesis_character_for_line
+from vntts.voices import (
+    pocket_tts_preset_voices,
+    synthesis_character_for_line,
+    voice_binding_original_references,
+)
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,7 @@ class RecordedReferenceSources:
 class CurrentVoiceIdentity:
     reference_sha256s: tuple[str, ...]
     speaker: str | None = None
+    original_reference_sha256s: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -113,7 +118,11 @@ class CurrentVoiceSnapshot:
         elif binding is not None and binding.route == "voice":
             if binding.source_sha256s:
                 # Cloning backends synthesize from the first reference in the pool.
-                identity = CurrentVoiceIdentity(binding.source_sha256s[:1])
+                original = voice_binding_original_references(binding)
+                identity = CurrentVoiceIdentity(
+                    binding.source_sha256s[:1],
+                    original_reference_sha256s=original[:1] if original else None,
+                )
             elif binding.source_id and binding.source_id.startswith("preset:"):
                 speaker = binding.source_id.removeprefix("preset:")
                 identity = (
@@ -172,7 +181,10 @@ class CurrentVoiceSnapshot:
             if reference_source_sha256s is not None
             else tuple(recorded["reference_sha256s"])
         )
-        if references != current.reference_sha256s:
+        if references not in (
+            current.reference_sha256s,
+            current.original_reference_sha256s,
+        ):
             return False
         if not current.reference_sha256s and recorded["speaker"] != current.speaker:
             return False

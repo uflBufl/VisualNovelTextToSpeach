@@ -414,7 +414,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel._reference_transcript_edited()
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
 
-    def test_save_gate_applies_to_audition_policy_and_restored_actions(self):
+    def test_save_gate_applies_to_selection_policy_and_restored_actions(self):
         for mode in ("original", "generated", "cached", "policy"):
             with self.subTest(mode=mode), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -447,12 +447,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     self.assertEqual(panel.a_use.toolTip(), "")
                     allowed.return_value = True
                     panel.refresh_save_action()
-                    hint = "Play Original or Preview to enable Save."
-                    self.assertEqual(panel.a_use.toolTip(), hint)
-                    self.assertNotIn(hint, panel.status.toPlainText())
-                    self.assertNotIn(
-                        hint, [label.text() for label in panel.findChildren(QLabel)]
-                    )
+                    self.assertTrue(panel.a_use.isEnabled())
+                    self.assertEqual(panel.a_use.toolTip(), "")
                     allowed.return_value = False
                     panel.refresh_save_action()
                     self.assertEqual(panel.a_use.toolTip(), "")
@@ -460,12 +456,12 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     if mode != "cached":
                         self.finish_task(pool.tasks.pop())
 
-                self.assertIsNotNone(panel._accepted_choice)
+                self.assertIsNotNone(panel.current_selection)
                 self.assertFalse(panel.a_use.isEnabled())
                 self.assertEqual(panel.a_use.toolTip(), "")
                 if mode in {"generated", "cached"}:
                     panel._show_current_candidate()
-                    self.assertIsNotNone(panel._accepted_choice)
+                    self.assertIsNotNone(panel.current_selection)
                     self.assertFalse(panel.a_use.isEnabled())
                 panel._set_decision_actions(False)
                 panel._set_decision_actions(True)
@@ -490,7 +486,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 allowed.return_value = True
                 panel._playback_failed("Playback failed")
                 panel.refresh_save_action()
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
 
     def test_save_gate_cannot_restore_actions_after_cancel_or_shutdown(self):
         for stop, policy in (
@@ -512,9 +508,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 self.addCleanup(panel.shutdown)
                 panel.can_save_selection = lambda: True
                 panel.start(plan, group_id=group.group_id)
-                self.assertEqual(
-                    panel.a_use.toolTip(), "Play Original or Preview to enable Save."
-                )
+                self.assertEqual(panel.a_use.toolTip(), "")
                 if policy:
                     panel.start_policy(
                         plan,
@@ -734,7 +728,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             while pool.tasks:
                 self.finish_task(pool.tasks.pop(0))
             player.play_bytes.assert_not_called()
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
 
             ready = {
                 group.candidates[0].source_id: first,
@@ -766,7 +760,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel._set_decision_actions(False)
             self.assertFalse(panel.a_play.isEnabled())
 
-    def test_cached_sample_is_playable_during_render_but_needs_audition(self):
+    def test_cached_sample_is_playable_during_render_and_selection_is_saveable(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             plan, group, _manifest = ambiguous_fixture(root)
@@ -787,7 +781,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel._refresh_runtime()
             self.assertEqual(panel.a_play.text(), "Preview")
             self.assertEqual(panel.a_play.accessibleName(), "Play voice preview")
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             panel.play_a()
             player.play_bytes.assert_called_once()
             self.assertTrue(panel.a_use.isEnabled())
@@ -819,7 +813,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             pool.tasks.pop().run()
             self.application.processEvents()
             player.play_bytes.assert_not_called()
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
 
     def test_shutdown_panel_replaces_injected_shared_session_before_restart(self):
         with TemporaryDirectory() as directory:
@@ -1409,7 +1403,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     failed.assert_not_called()
                     self.assertFalse(panel.retry_save_button.isVisible())
 
-    def test_cached_preview_playback_failure_cannot_accept_the_voice(self):
+    def test_cached_preview_playback_failure_preserves_saveable_selection(self):
         for failure in ("changed", "missing", "unplayable"):
             with self.subTest(failure=failure), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -1437,11 +1431,10 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     player.play_bytes.return_value = None
                 player.reset_mock()
                 panel.a_play.click()
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 panel.preview_text.setPlainText(group.alternate_sample_text)
                 panel.preview_text.setPlainText(group.sample_text)
-                self.assertFalse(panel.a_use.isEnabled())
-                panel.a_use.click()
+                self.assertTrue(panel.a_use.isEnabled())
                 decisions.remember_many.assert_not_called()
                 self.assertEqual(pool.tasks, [])
                 if failure != "unplayable":
@@ -1450,7 +1443,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 else:
                     player.play_bytes.return_value = object()
                     panel.a_play.click()
-                    self.assertFalse(panel.a_use.isEnabled())
+                    self.assertTrue(panel.a_use.isEnabled())
                     pool.run_next()
                     self.application.processEvents()
                     self.assertTrue(panel.a_use.isEnabled())
@@ -1482,7 +1475,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.start(plan, group_id=group.group_id)
             panel.a_original.click()
             player.play_bytes.assert_not_called()
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             service.reference_audio.assert_not_called()
             pool.run_next()
             self.application.processEvents()
@@ -1553,7 +1546,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 panel.a_original.click()
                 self.assertTrue(panel.original_runner.active)
                 self.assertEqual(panel.a_original.text(), "Original")
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 service.reference_audio.assert_not_called()
                 # UI actions remain usable while the disk task has not finished.
                 if action == "stop":
@@ -1574,7 +1567,6 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 pool.run_next()
                 self.application.processEvents()
                 player.play_bytes.assert_not_called()
-                self.assertIsNone(panel._accepted_choice)
                 while pool.tasks:
                     pool.run_next()
                     self.application.processEvents()
@@ -1672,10 +1664,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             alternative = unresolved.candidate_inventory[1]
             select_reference(panel, 1)
             self.assertTrue(reference_text(panel).startswith("2"))
-            self.assertFalse(panel.a_use.isEnabled())
-            self.assertEqual(
-                panel.a_use.toolTip(), "Play Original or Preview to enable Save."
-            )
+            self.assertTrue(panel.a_use.isEnabled())
+            self.assertEqual(panel.a_use.toolTip(), "")
             panel.a_original.click()
             self.finish_task(pool.tasks.pop())
             preview_service.reference_audio.assert_called_once_with(
@@ -1748,7 +1738,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
 
             panel.start(plan, group_id=plan.groups[0].group_id)
             panel.a_play.click()
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             self.assertTrue(panel.reference_table.isEnabled())
             self.assertTrue(panel.preview_text.isEnabled())
             pool.tasks.pop().run()
@@ -1850,7 +1840,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     (panel.a_original if original else panel.a_play).click()
                 self.assertFalse(panel.active)
                 self.assertIn(message, panel.status.toPlainText())
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 service.generate.assert_not_called()
                 service.reference_audio.assert_not_called()
                 self.assertIsInstance(panel.player, QtPcmPlayer)
@@ -1886,7 +1876,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 self.finish_task(pool.tasks.pop())
                 self.assertFalse(panel.active)
                 self.assertIsNone(panel._playing_source)
-                self.assertFalse(panel.a_use.isEnabled())
+                self.assertTrue(panel.a_use.isEnabled())
                 self.assertIn("worker protocol mismatch", panel.status.toPlainText())
                 self.assertEqual(panel.a_play.text(), "Preview")
                 self.assertNotIn("Stop", panel.a_original.text())
@@ -1914,7 +1904,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.start(plan, group_id=group.group_id)
             panel.a_original.click()
             self.finish_task(pool.tasks.pop())
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             player.play_bytes.return_value = object()
             panel.a_original.click()
             self.finish_task(pool.tasks.pop())
@@ -2136,7 +2126,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.finish_task(pool.tasks.pop())
             self.assertEqual(pool.tasks, [])
             select_reference(panel, 1)
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             select_reference(panel, 0)
             panel.a_play.click()
             self.assertTrue(panel.a_use.isEnabled())
@@ -2149,7 +2139,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             )
             self.assertTrue(panel.isHidden())
 
-    def test_failed_alternate_phrase_keeps_selected_voice_unaccepted(self):
+    def test_failed_alternate_phrase_keeps_selected_voice_saveable(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             plan, group, _manifest = ambiguous_fixture(root)
@@ -2184,7 +2174,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(
                 previews.generate.call_args.args[2], group.candidates[1].source_id
             )
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             self.assertIn("failed", panel.status.toPlainText())
             decisions.remember_many.assert_not_called()
 
@@ -2268,7 +2258,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 reason="preview failed",
                 traceback_tail=ANY,
             )
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             self.assertIn("failed", panel.status.toPlainText())
             decisions.remember_many.assert_not_called()
             select_reference(panel, 1)
@@ -2326,17 +2316,17 @@ class VoiceAuditionPanelTest(unittest.TestCase):
 
             phrase = "Only this custom phrase should be spoken."
             panel.preview_text.setPlainText(phrase)
-            self.assertEqual(panel.a_use.toolTip(), "Play Preview to enable Save.")
+            self.assertEqual(panel.a_use.toolTip(), "")
             panel.a_play.click()
             self.finish_task(pool.tasks.pop())
             self.assertIn("engine unavailable", panel.status.toPlainText())
             self.assertEqual(panel.preview_text.toPlainText(), phrase)
             self.assertTrue(panel.preview_text.isEnabled())
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             player.play_bytes.assert_not_called()
 
             panel.a_play.click()
-            self.assertFalse(panel.a_use.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
             self.finish_task(pool.tasks.pop())
             self.assertEqual(
                 [

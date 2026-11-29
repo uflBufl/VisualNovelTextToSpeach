@@ -269,6 +269,7 @@ class PregenerationInputStore:
                 queue_plan = inspect_generation_queue(
                     story_path,
                     voice_path,
+                    backend=plan.synthesis_backend,
                     unknown_action="resolve_audio",
                     generated_at=job.created_at,
                 )
