@@ -1,11 +1,5 @@
 # TODO
 
-## Reader-first desktop experience
-
-- [ ] Validate the [Reading journey](docs/reader-experience.md) with first-time
-      and returning players. Ask them to choose a window, hear a line, switch
-      games, stop, and find the page-turn setting without guidance.
-
 ## Active - Support 31 Reading and recorder defects
 
 Evidence: `vntts-support (31).zip` and diagnostic session
@@ -219,10 +213,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       select only a qualified stack from detected hardware. Exercise absent runtime,
       interrupted download, retry and restart on clean macOS and Windows. Users
       must not choose Python or CUDA wheels manually.
-
-## Deferred
-
-- [ ] Prepare the application for distribution.
 
 ## Dialogue history on Windows
 
