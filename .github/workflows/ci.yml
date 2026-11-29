@@ -119,7 +119,18 @@ jobs:
         run: uv run --frozen mypy
 
       - name: Run unit tests
+        id: macos_unit_tests
+        env:
+          VNTTS_TEST_FAILURE_DIR: ${{ runner.temp }}/macos-unittest-failures
         run: uv run --frozen python scripts/run_ci_unittests.py discover -s tests
+
+      - name: Upload failed macOS unittest shard
+        if: failure() && steps.macos_unit_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-unittest-failures
+          path: ${{ runner.temp }}/macos-unittest-failures/
+          if-no-files-found: ignore
 
   windows-unit-tests:
     runs-on: windows-latest

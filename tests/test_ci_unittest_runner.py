@@ -15,6 +15,7 @@ from scripts.run_ci_unittests import (
     _flatten_suite,
     _isolate_module,
     _report_test_failures,
+    _run_discovered_shards,
     _run_exact_test_file,
     _run_shard,
     _run_sharded_full_discovery,
@@ -35,6 +36,65 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
         test_ids = [test.id() for test in _flatten_suite(suite)]
         self.assertEqual(len(test_ids), len(set(test_ids)))
+
+    @unittest.skipUnless(sys.platform == "darwin", "exercises a native macOS shard")
+    def test_failed_shard_bundle_replays_original_test_order(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            failures = root / "failures"
+            (root / "shard_probe.py").write_text(
+                "import unittest\n"
+                "class Probe(unittest.TestCase):\n"
+                "    def test_z(self): pass\n"
+                "    def test_a(self): self.fail('ordered replay probe')\n",
+                encoding="utf-8",
+            )
+            ids = ["shard_probe.Probe.test_z", "shard_probe.Probe.test_a"]
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "VNTTS_TEST_FAILURE_DIR": str(failures),
+                        "PYTHONPATH": os.pathsep.join(
+                            (str(root), os.environ.get("PYTHONPATH", ""))
+                        ),
+                        "GITHUB_ACTIONS": "",
+                    },
+                ),
+                redirect_stdout(StringIO()),
+                redirect_stderr(StringIO()),
+            ):
+                self.assertEqual(
+                    _run_discovered_shards("Darwin", ids[:1], require_all=False), 0
+                )
+                self.assertFalse(failures.exists())
+                self.assertEqual(
+                    _run_discovered_shards("Darwin", ids, require_all=False), 1
+                )
+                (bundle,) = failures.iterdir()
+                inventory = bundle / "test-ids.json"
+                self.assertEqual(json.loads(inventory.read_text()), ids)
+                replay = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "scripts.run_ci_unittests",
+                        "--exact-test-ids-file",
+                        str(inventory),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(replay.returncode, 1)
+                for transcript in (
+                    (bundle / "unittest.log").read_text(),
+                    replay.stderr,
+                ):
+                    self.assertLess(
+                        transcript.index("test_z ("), transcript.index("test_a (")
+                    )
+                    self.assertIn("AssertionError: ordered replay probe", transcript)
 
     def test_partition_assigns_every_test_exactly_once(self):
         values = [
@@ -128,8 +188,8 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                     ),
                 ),
                 patch(
-                    "scripts.run_ci_unittests.run_process",
-                    return_value=Mock(returncode=0),
+                    "scripts.run_ci_unittests._run_shard_process",
+                    return_value=(123, 0),
                 ) as run,
             ):
                 self.assertEqual(
@@ -410,7 +470,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 "scripts.run_ci_unittests.partition_ui_test_ids",
                 return_value=(("app-id",), (), (), ()),
             ),
-            patch("scripts.run_ci_unittests.run_process", side_effect=primary),
+            patch("scripts.run_ci_unittests._run_shard_process", side_effect=primary),
             patch(
                 "scripts.run_ci_unittests.tempfile.TemporaryFile",
                 side_effect=transcript,
@@ -432,6 +492,8 @@ class CiUnitTestRunnerTest(unittest.TestCase):
     def test_macos_shard_timeout_fails_instead_of_hanging(self):
         run = Mock(side_effect=subprocess.TimeoutExpired(("python",), 60))
         with (
+            TemporaryDirectory() as failure_dir,
+            patch.dict(os.environ, {"VNTTS_TEST_FAILURE_DIR": failure_dir}),
             patch.object(
                 unittest.defaultTestLoader,
                 "discover",
@@ -447,7 +509,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 ),
             ),
             patch(
-                "scripts.run_ci_unittests.run_process",
+                "scripts.run_ci_unittests._run_shard_process",
                 run,
             ),
         ):
@@ -466,14 +528,16 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 output = StringIO()
                 errors = StringIO()
 
-                def run(command, *, stdout, **_kwargs):
+                def run(command, stdout, timeout):
                     os.write(stdout.fileno(), b"FAIL: test_cp1252\ncaf\xe9\n")
                     if timed_out:
                         raise subprocess.TimeoutExpired(command, 60)
-                    return subprocess.CompletedProcess(command, 1)
+                    return 123, 1
 
                 with (
-                    patch("scripts.run_ci_unittests.run_process", side_effect=run),
+                    patch(
+                        "scripts.run_ci_unittests._run_shard_process", side_effect=run
+                    ),
                     patch.dict(os.environ, {"GITHUB_ACTIONS": "1"}),
                     redirect_stdout(output),
                     redirect_stderr(errors),
@@ -622,19 +686,23 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 "    print('SHARD_MAIN_RETURNED:', result.code, flush=True)\n"
             )
 
-            def run_child(command, **options):
-                return subprocess.run(
+            def run_child(command, stdout, timeout):
+                return 123, subprocess.run(
                     [sys.executable, "-u", "-c", script, *command[4:]],
                     cwd=Path(__file__).resolve().parents[1],
                     env={**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"},
-                    **options,
-                )
+                    timeout=timeout,
+                    stdout=stdout,
+                    stderr=subprocess.STDOUT,
+                ).returncode
 
             transcript = StringIO()
             with (
                 patch.dict(SHARD_TIMEOUTS["Windows"], {"qt-assets": 4}),
                 patch.dict(os.environ, {"GITHUB_ACTIONS": ""}),
-                patch("scripts.run_ci_unittests.run_process", side_effect=run_child),
+                patch(
+                    "scripts.run_ci_unittests._run_shard_process", side_effect=run_child
+                ),
                 redirect_stdout(transcript),
                 redirect_stderr(StringIO()),
             ):
