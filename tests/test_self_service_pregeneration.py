@@ -570,8 +570,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 saved,
             )
 
-    def test_quit_button_finishes_idle_embedded_preparation(self):
-        for action in ("button", "window", "tray"):
+    def test_quit_finishes_idle_embedded_preparation(self):
+        for action in ("window", "tray"):
             with self.subTest(action=action), TemporaryDirectory() as directory:
                 root = Path(directory)
                 dialog = OfflineAudioPreparationDialog(
@@ -599,9 +599,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         tray.open_pregeneration()
                         tray.dashboard.show_reading()
                         self.application.processEvents()
-                        if action == "button":
-                            tray.dashboard.quit_button.click()
-                        elif action == "window":
+                        if action == "window":
                             tray.dashboard.close()
                         else:
                             tray.quit_action.trigger()
@@ -652,7 +650,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     narrator.voice_panel.a_play.click()
                     self.assertTrue(narrator.voice_panel.active)
                     tray.dashboard.show_reading()
-                    tray.dashboard.quit_button.click()
+                    tray.quit_action.trigger()
                     quit_application.assert_not_called()
                     self.assertTrue(narrator.cancellation.is_set())
                     pool.tasks.pop(0).run()
@@ -890,7 +888,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.application.processEvents()
                 controller.start.assert_not_called()
                 with patch.object(self.application, "quit") as quit_application:
-                    tray.dashboard.quit_button.click()
+                    tray.quit_action.trigger()
                     quit_application.assert_not_called()
                     self.assertTrue(dialog.voice_cancel_event.is_set())
                     pool.tasks.pop(0).run()

@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialogButtonBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton  # noqa: E402
 
 from vntts.macos_ui import MacOSPermissionsDialog, privacy_urls  # noqa: E402
 
@@ -29,7 +29,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         accessibility_controls = form.itemAt(3).widget()
         screen_label = form.labelForField(screen_controls)
         accessibility_label = form.labelForField(accessibility_controls)
-        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.error_panel.isHidden())
+        self.assertTrue(dialog.request_status.isHidden())
         self.assertTrue(dialog.note.isHidden())
         self.assertAlmostEqual(
             screen_label.geometry().center().y(),
@@ -76,7 +77,7 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         self.assertEqual(dialog.screen_status.text(), "Not granted")
         self.assertEqual(dialog.accessibility_status.text(), "Could not check")
         self.assertTrue(dialog.note.isHidden())
-        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.error_panel.isHidden())
         self.assertTrue(dialog.request_accessibility_button.isHidden())
 
         dialog.request_screen()
@@ -101,16 +102,19 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
             },
             url_opener=url_opener,
         )
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.application.processEvents()
+        size_before = dialog.size()
 
         dialog.open_settings("accessibility")
+        self.application.processEvents()
 
         opened_url = url_opener.call_args.args[0]
         self.assertEqual(opened_url.toString(), privacy_urls["accessibility"])
-        self.assertEqual(
-            dialog.operation_status.toPlainText(),
-            "Accessibility: System Settings opened. Status will refresh on return.",
-        )
-        dialog.deleteLater()
+        self.assertTrue(dialog.error_panel.isHidden())
+        self.assertEqual(dialog.size(), size_before)
 
     def test_request_preserves_permission_state_during_pending_and_failure(self):
         dialog_holder = {}
@@ -120,8 +124,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
             self.assertFalse(dialog.request_screen_button.isEnabled())
             self.assertEqual(dialog.screen_status.text(), "Not granted")
             self.assertEqual(
-                dialog.operation_status.toPlainText(),
-                "Requesting Screen Recording permission...",
+                dialog.request_status.text(),
+                "Requesting permission…",
             )
             raise RuntimeError("native request failed")
 
@@ -137,10 +141,13 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         dialog.request_screen()
 
         self.assertTrue(dialog.request_screen_button.isEnabled())
+        self.assertTrue(dialog.request_status.isHidden())
         self.assertEqual(
-            dialog.operation_status.toPlainText(),
-            "Screen Recording: request failed. Try Open Settings.\nnative request failed",
+            dialog.error_title.text(),
+            "Could not request Screen Recording permission",
         )
+        self.assertEqual(dialog.error_details.toPlainText(), "native request failed")
+        self.assertIn("Open Settings", dialog.error_guidance.text())
         self.assertEqual(dialog.accessibility_status.text(), "Not granted")
         self.assertEqual(
             dialog.screen_status.accessibleName(),
@@ -166,7 +173,7 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
 
         self.assertEqual(dialog.screen_status.text(), "Granted")
         self.assertFalse(dialog.note.isHidden())
-        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.error_panel.isHidden())
         self.assertEqual(status_provider.call_count, 2)
         dialog.deleteLater()
 
@@ -181,7 +188,7 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         self.application.processEvents()
 
         self.assertEqual(dialog.screen_status.text(), "Not granted")
-        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.error_panel.isHidden())
         self.assertFalse(dialog.note.isHidden())
         self.assertIn("If you changed Screen Recording", dialog.note.text())
 
@@ -200,11 +207,10 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         )
         self.assertTrue(dialog.request_screen_button.isHidden())
         self.assertTrue(dialog.request_accessibility_button.isHidden())
-        self.assertIn(
-            "Could not check permissions", dialog.operation_status.toPlainText()
-        )
+        self.assertEqual(dialog.error_title.text(), "Could not check permissions")
+        self.assertIn("Refresh status", dialog.error_guidance.text())
         self.assertEqual(
-            dialog.operation_status.toPlainText().count("status unavailable"), 1
+            dialog.error_details.toPlainText().count("status unavailable"), 1
         )
         dialog.deleteLater()
 
@@ -242,24 +248,130 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
                     },
                     url_opener=opener,
                 )
-                dialog.open_settings("accessibility")
+                self.addCleanup(dialog.deleteLater)
+                self.addCleanup(dialog.close)
+                dialog.show()
+                self.application.processEvents()
+                QTest.mouseClick(
+                    dialog.open_accessibility_button, Qt.MouseButton.LeftButton
+                )
                 self.assertEqual(dialog.accessibility_status.text(), "Granted")
                 self.assertTrue(dialog.request_accessibility_button.isHidden())
-                self.assertIn(
-                    "Accessibility: could not open",
-                    dialog.operation_status.toPlainText(),
+                self.assertEqual(
+                    dialog.error_title.text(),
+                    "Could not open Accessibility settings",
+                )
+                self.assertIn("System Settings", dialog.error_guidance.text())
+                self.assertEqual(
+                    dialog.error_details.isHidden(), not isinstance(failure, Exception)
                 )
                 self.assertFalse(dialog._refresh_on_activate)
+                QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+                self.assertFalse(dialog.error_panel.isHidden())
+                QTest.mouseClick(
+                    dialog.open_accessibility_button, Qt.MouseButton.LeftButton
+                )
+                self.assertFalse(dialog.error_panel.isHidden())
+                self.assertEqual(opener.call_count, 2)
                 opener.side_effect = None
                 opener.return_value = True
-                dialog.open_settings("accessibility")
-                self.assertIn(
-                    "System Settings opened", dialog.operation_status.toPlainText()
+                QTest.mouseClick(
+                    dialog.open_accessibility_button, Qt.MouseButton.LeftButton
                 )
-                self.assertNotIn(
-                    "could not open", dialog.operation_status.toPlainText()
+                self.assertTrue(dialog.error_panel.isHidden())
+                self.assertEqual(dialog.error_details.toPlainText(), "")
+                self.assertTrue(dialog._refresh_on_activate)
+
+    def test_request_failure_stays_visible_until_same_request_succeeds(self):
+        for permission, title in (
+            ("screen_capture", "Screen Recording"),
+            ("accessibility", "Accessibility"),
+        ):
+            with self.subTest(permission=permission):
+                request = Mock(side_effect=RuntimeError("native request failed"))
+                statuses = {"screen_capture": False, "accessibility": False}
+                dialog = MacOSPermissionsDialog(
+                    status_provider=lambda: statuses,
+                    screen_request=request
+                    if permission == "screen_capture"
+                    else Mock(),
+                    accessibility_request=(
+                        request if permission == "accessibility" else Mock()
+                    ),
                 )
-                dialog.deleteLater()
+                self.addCleanup(dialog.deleteLater)
+                self.addCleanup(dialog.close)
+                dialog.show()
+                self.application.processEvents()
+                button = (
+                    dialog.request_screen_button
+                    if permission == "screen_capture"
+                    else dialog.request_accessibility_button
+                )
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.assertEqual(
+                    dialog.error_title.text(), f"Could not request {title} permission"
+                )
+                QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+                self.assertFalse(dialog.error_panel.isHidden())
+
+                def retry():
+                    self.assertFalse(dialog.error_panel.isHidden())
+                    self.assertEqual(
+                        dialog.error_details.toPlainText(), "native request failed"
+                    )
+                    self.assertFalse(dialog.request_status.isHidden())
+                    raise RuntimeError("native request failed again")
+
+                request.side_effect = retry
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.assertEqual(
+                    dialog.error_details.toPlainText(), "native request failed again"
+                )
+                request.side_effect = None
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.assertTrue(dialog.error_panel.isHidden())
+                self.assertTrue(dialog.request_status.isHidden())
+
+                request.side_effect = RuntimeError("native request failed")
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                self.assertFalse(dialog.error_panel.isHidden())
+                statuses[permission] = True
+                QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+                self.assertTrue(dialog.error_panel.isHidden())
+
+    def test_short_diagnostic_fits_without_scrollbar_or_extra_retry_button(self):
+        provider = Mock(return_value={"screen_capture": False, "accessibility": False})
+        dialog = MacOSPermissionsDialog(status_provider=provider)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.application.processEvents()
+        height_without_error = dialog.height()
+        provider.side_effect = RuntimeError("status unavailable")
+
+        QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+        self.application.processEvents()
+
+        self.assertFalse(dialog.error_panel.isHidden())
+        self.assertFalse(dialog.error_details.isHidden())
+        self.assertTrue(dialog.error_details.isReadOnly())
+        self.assertEqual(dialog.error_details.toPlainText(), "status unavailable")
+        self.assertEqual(dialog.error_details.verticalScrollBar().maximum(), 0)
+        self.assertLess(
+            dialog.error_details.height(),
+            dialog.error_details.fontMetrics().lineSpacing() * 3,
+        )
+        self.assertGreater(dialog.height(), height_without_error)
+        self.assertNotIn(
+            "Try again", [button.text() for button in dialog.findChildren(QPushButton)]
+        )
+
+        provider.side_effect = None
+        QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+        self.application.processEvents()
+        self.assertTrue(dialog.error_panel.isHidden())
+        self.assertEqual(dialog.height(), height_without_error)
 
     def test_pending_request_guards_other_actions_and_restores_controls_on_failure(
         self,
@@ -278,9 +390,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
             QApplication.sendEvent(dialog, QEvent(QEvent.Type.WindowActivate))
             self.application.processEvents()
             self.assertEqual(provider.call_count, 1)
-            self.assertIn(
-                "Requesting Screen Recording", dialog.operation_status.toPlainText()
-            )
+            self.assertFalse(dialog.request_status.isHidden())
+            self.assertEqual(dialog.request_status.text(), "Requesting permission…")
             raise RuntimeError("native request failed")
 
         dialog = MacOSPermissionsDialog(
@@ -296,7 +407,11 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         self.assertTrue(dialog.permission_fields.isEnabled())
         self.assertTrue(dialog.refresh_button.isEnabled())
         self.assertFalse(dialog._request_active)
-        self.assertIn("request failed", dialog.operation_status.toPlainText())
+        self.assertEqual(
+            dialog.error_title.text(),
+            "Could not request Screen Recording permission",
+        )
+        self.assertEqual(dialog.error_details.toPlainText(), "native request failed")
         dialog.deleteLater()
 
     def test_long_error_stays_scrollable_and_clears_after_refresh(self):
@@ -311,23 +426,24 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         dialog.show()
         self.application.processEvents()
         self.assertLessEqual(dialog.width(), 640)
-        self.assertGreater(dialog.operation_status.verticalScrollBar().maximum(), 0)
-        self.assertIn(error, dialog.operation_status.toPlainText())
-        dialog.operation_status.setFocus()
-        scrollbar = dialog.operation_status.verticalScrollBar()
+        self.assertTrue(dialog.error_details.isReadOnly())
+        self.assertGreater(dialog.error_details.verticalScrollBar().maximum(), 0)
+        self.assertIn(error, dialog.error_details.toPlainText())
+        dialog.error_details.setFocus()
+        scrollbar = dialog.error_details.verticalScrollBar()
         for _ in range(40):
-            QTest.keyClick(dialog.operation_status, Qt.Key.Key_PageDown)
+            QTest.keyClick(dialog.error_details, Qt.Key.Key_PageDown)
             if scrollbar.value() == scrollbar.maximum():
                 break
         self.assertEqual(scrollbar.value(), scrollbar.maximum())
-        QTest.keySequence(dialog.operation_status, QKeySequence.StandardKey.SelectAll)
-        QTest.keySequence(dialog.operation_status, QKeySequence.StandardKey.Copy)
+        QTest.keySequence(dialog.error_details, QKeySequence.StandardKey.SelectAll)
+        QTest.keySequence(dialog.error_details, QKeySequence.StandardKey.Copy)
         self.assertEqual(
-            self.application.clipboard().text(), dialog.operation_status.toPlainText()
+            self.application.clipboard().text(), dialog.error_details.toPlainText()
         )
-        dialog.refresh()
-        self.assertEqual(dialog.operation_status.toPlainText(), "")
-        self.assertTrue(dialog.operation_status.isHidden())
+        QTest.mouseClick(dialog.refresh_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(dialog.error_details.toPlainText(), "")
+        self.assertTrue(dialog.error_panel.isHidden())
         self.assertTrue(dialog.note.isHidden())
         self.assertEqual(dialog.screen_status.text(), "Granted")
         self.assertEqual(dialog.accessibility_status.text(), "Could not check")
@@ -377,7 +493,7 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         calls_before_refresh = provider.call_count
         QTest.keyClick(dialog.refresh_button, Qt.Key.Key_Space)
         self.assertEqual(provider.call_count, calls_before_refresh + 1)
-        self.assertEqual(dialog.operation_status.toPlainText(), "")
+        self.assertEqual(dialog.error_details.toPlainText(), "")
         QTest.keyClick(controls[-1], Qt.Key.Key_Space)
         self.assertFalse(dialog.isVisible())
         dialog.deleteLater()

@@ -35,7 +35,7 @@
         {"id": "dashboard.auto-advance-manual", "title": "Manual story mode", "state": "Manual story mode explains why automatic key presses are unavailable"},
         {"id": "dashboard.auto-advance-unavailable-compact", "title": "Auto advance unavailable at compact size", "state": "The disabled reason remains readable with larger text and a narrow window"},
         {"id": "dashboard.auto-advance-focus", "title": "Auto advance keyboard focus", "state": "Keyboard focus remains visible on the checkbox with larger text"},
-        {"id": "dashboard.auto-advance-settings-route", "title": "Auto advance settings route", "state": "Settings remains directly reachable from Reading at compact size with Tools collapsed"},
+        {"id": "dashboard.auto-advance-settings-route", "title": "Auto advance settings route", "state": "Settings remains directly reachable from the header at compact size"},
         {"id": "dashboard.reading-waiting", "title": "Waiting for dialogue", "state": "Live mode is active while no line is speaking"},
         {"id": "dashboard.reading-paused", "title": "Reading paused", "state": "Speaker recovery can pause speech while Stop reading remains available"},
         {"id": "dashboard.reading-stopped", "title": "Reading stopped", "state": "Capture is off while previous dialogue remains visible"},
@@ -46,7 +46,7 @@
         {"id": "dashboard.reading-long-capture", "title": "Long capture title at compact size", "state": "Long speaker, dialogue and selected capture title remain readable together at larger text size"},
         {"id": "dashboard.reading-long-values-scrolled", "title": "Long source details after scrolling", "state": "Voice and audio source remain readable below long dialogue, and the long capture title wraps beside the controls"},
         {"id": "dashboard.story-position-manual", "title": "Manual story position available", "state": "The position override remains available before a mismatch in manual mode"},
-        {"id": "dashboard.setup-expanded", "title": "Tools expanded", "state": "Settings opens directly while Tools shows readiness, support and quit actions"}
+        {"id": "dashboard.capture-commands", "title": "Capture and application commands", "state": "Game setup and OCR sit beside the capture source, and Settings and Help stay above the tabs"}
       ]
     },
     {
@@ -352,16 +352,16 @@
         {"id": "macos-permissions.unavailable", "title": "Permission status unavailable", "state": "Uncertain system state is not shown as denial or success"},
         {"id": "macos-permissions.capture-ready", "title": "Capture allowed without auto advance", "state": "Screen Recording is granted while optional Accessibility remains denied"},
         {"id": "macos-permissions.accessibility-unknown", "title": "Optional status unknown", "state": "Unknown Accessibility does not turn the granted Screen Recording state into a failure"},
-        {"id": "macos-permissions.requesting", "title": "Request pending", "state": "The named request is visible and competing actions are unavailable"},
+        {"id": "macos-permissions.requesting", "title": "Request pending", "state": "The footer shows the pending request while competing actions are unavailable"},
         {"id": "macos-permissions.status-failure", "title": "Status check failed", "state": "One complete error accompanies unknown statuses and an explicit refresh action"},
         {"id": "macos-permissions.request-failure", "title": "Native request failed", "state": "The known permission state remains visible alongside the failed action and its recovery"},
         {"id": "macos-permissions.settings-failure", "title": "Settings failed to open", "state": "A named action error preserves the last permission state"},
-        {"id": "macos-permissions.settings-opened", "title": "Settings opened", "state": "The user knows that status will refresh on return"},
+        {"id": "macos-permissions.settings-opened", "title": "Settings opened", "state": "The dialog retains its size and refreshes permission status on return"},
         {"id": "macos-permissions.compact-status-failure", "title": "Long failure with larger text", "state": "The complete error remains readable without widening permission rows or losing footer actions"},
-        {"id": "macos-permissions.compact-requesting", "title": "Pending request with larger text", "state": "The named request and disabled competing actions remain legible at enlarged text"},
+        {"id": "macos-permissions.compact-requesting", "title": "Pending request with larger text", "state": "The pending status and footer actions remain legible at enlarged text"},
         {"id": "macos-permissions.compact-request-failure", "title": "Failed request with larger text", "state": "Full errors can be scrolled while recovery actions remain visible"},
         {"id": "macos-permissions.compact-settings-failure", "title": "Settings failure with larger text", "state": "The manual recovery path remains visible with enlarged text"},
-        {"id": "macos-permissions.compact-settings-opened", "title": "Settings opened with larger text", "state": "Return and refresh guidance remains readable with enlarged text"},
+        {"id": "macos-permissions.compact-settings-opened", "title": "Settings opened with larger text", "state": "Opening System Settings leaves the compact permission layout in place"},
         {"id": "macos-permissions.compact", "title": "Compact permission recovery", "state": "Both permission paths remain usable with larger text"}
       ]
     },

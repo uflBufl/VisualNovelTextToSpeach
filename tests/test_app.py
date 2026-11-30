@@ -25,7 +25,7 @@ from PySide6.QtCore import (  # noqa: E402
     QThreadPool,
     QTimer,
 )
-from PySide6.QtGui import QAccessible, QAction, QFont  # noqa: E402
+from PySide6.QtGui import QAccessible, QAction, QFont, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -1289,33 +1289,66 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray_destroyed, [True])
         controller.shutdown.assert_called_once_with()
 
-    def test_dashboard_tools_keep_setup_and_ocr_commands_without_a_menu_bar(self):
-        tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=Mock()),
-        )
+    def test_dashboard_groups_commands_by_purpose_without_a_menu_bar(self):
+        with patch.object(TrayApplication, "open_assets") as open_libraries:
+            tray = TrayApplication(
+                self.application,
+                AppSettings(),
+                controller_factory=Mock(return_value=Mock()),
+            )
         dashboard = tray.dashboard
         self.assertIsNone(dashboard.menuWidget())
-        dashboard.setup_more_button.click()
-        menus = {
-            button.text(): button.menu()
-            for button in dashboard.setup_secondary_content.findChildren(QPushButton)
-            if button.menu() is not None
-        }
         self.assertEqual(
-            menus["Game setup"].actions(),
-            [
-                tray.setup_action,
-                tray.profiles_action,
-                tray.assets_action,
-                tray.cancel_configuration_action,
-            ],
+            dashboard.game_setup_menu.actions(),
+            [tray.setup_action, tray.profiles_action, tray.cancel_configuration_action],
         )
         self.assertEqual(
-            menus["OCR"].actions(), [tray.corrections_action, tray.ocr_review_action]
+            dashboard.ocr_menu.actions(),
+            [tray.calibrate_action, tray.corrections_action, tray.ocr_review_action],
         )
-        self.assertIs(dashboard.history_button.defaultAction(), tray.history_action)
+        self.assertEqual(
+            dashboard.help_menu.actions(), [tray.readiness_action, tray.support_action]
+        )
+        self.assertIsInstance(dashboard.history_button, QPushButton)
+        self.assertEqual(
+            dashboard.history_button.iconSize(), dashboard.read_button.iconSize()
+        )
+        self.assertEqual(
+            dashboard.history_button.iconSize(), dashboard.compact_button.iconSize()
+        )
+        tray.assets_action.setEnabled(True)
+        dashboard.voice_libraries_button.click()
+        open_libraries.assert_called_once_with()
+        tray.assets_action.setEnabled(False)
+        self.assertFalse(dashboard.voice_libraries_button.isEnabled())
+
+    def test_macos_application_menu_uses_native_settings_and_quit_actions(self):
+        with patch("vntts.app.sys.platform", "darwin"):
+            tray = TrayApplication(
+                self.application,
+                AppSettings(),
+                controller_factory=Mock(return_value=Mock()),
+            )
+        self.assertIsNone(tray.dashboard.menuWidget())
+        self.assertIsNone(tray._application_menu_bar.parent())
+        self.assertEqual(
+            tray.settings_action.menuRole(), QAction.MenuRole.PreferencesRole
+        )
+        self.assertEqual(tray.quit_action.menuRole(), QAction.MenuRole.QuitRole)
+        self.assertEqual(
+            tray.settings_action.shortcut(),
+            QKeySequence(QKeySequence.StandardKey.Preferences),
+        )
+        self.assertEqual(
+            tray.quit_action.shortcut(), QKeySequence(QKeySequence.StandardKey.Quit)
+        )
+        menu_actions = [
+            action
+            for menu in tray._application_menu_bar.findChildren(type(tray.menu))
+            for action in menu.actions()
+        ]
+        self.assertIn(tray.settings_action, menu_actions)
+        self.assertIn(tray.quit_action, menu_actions)
 
     def test_dashboard_history_button_uses_the_existing_history_handler(self):
         with patch.object(TrayApplication, "open_history") as open_history:
@@ -3136,7 +3169,8 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             self.assertTrue(control.isEnabled())
         self.assertFalse(tray.assets_action.isEnabled())
-        self.assertFalse(tray.dashboard.setup_primary_button.isEnabled())
+        self.assertFalse(tray.dashboard.voice_libraries_button.isEnabled())
+        self.assertFalse(tray.readiness_action.isEnabled())
 
         tray.narrator_dialog = Mock()
         tray._apply_controller_action_state()

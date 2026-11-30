@@ -292,7 +292,6 @@ class ControlDashboard(QMainWindow):
     readiness_requested = Signal()
     audio_setup_requested = Signal()
     voices_requested = Signal()
-    diagnostics_requested = Signal()
     settings_requested = Signal()
     compact_requested = Signal()
     check_dialogue_area_requested = Signal()
@@ -316,12 +315,11 @@ class ControlDashboard(QMainWindow):
         self._build_status_widgets()
         reading_actions = self._build_action_buttons()
         self._build_sequence_widgets()
-        setup_group = self._build_setup_group()
         card = self._build_dialogue_card()
         reading_page = self._build_reading_page(card, reading_actions)
         stories_page = self._build_stories_page()
         voices_page = self._build_voices_page()
-        self._build_shell(reading_page, stories_page, voices_page, setup_group)
+        self._build_shell(reading_page, stories_page, voices_page)
         self._finish_setup(settings)
 
     def _initialize_state(self, settings: AppSettings) -> None:
@@ -475,11 +473,8 @@ class ControlDashboard(QMainWindow):
 
         reading_actions = QHBoxLayout()
         reading_actions.addWidget(self.read_button)
-        self.history_button = QToolButton()
-        self.history_button.setText("History")
-        self.history_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
+        self.history_button = QPushButton("History")
+        set_action_icon(self.history_button, "list")
         self.history_button.setEnabled(False)
         reading_actions.addWidget(self.history_button)
         self.prepare_reading_button = QPushButton("Set up and start")
@@ -510,72 +505,29 @@ class ControlDashboard(QMainWindow):
         self.sequence_position.setTextFormat(Qt.TextFormat.PlainText)
         self.sequence_position.setAccessibleName("Current story position")
 
-    def _build_setup_group(self) -> QWidget:
-        setup_group = QWidget()
-        setup = QVBoxLayout(setup_group)
-        setup.setContentsMargins(0, 0, 0, 0)
-        setup_primary = QHBoxLayout()
-        self.setup_primary_button = QPushButton("Check readiness")
-        set_action_icon(self.setup_primary_button, "circle-check")
-        self.setup_primary_button.setAccessibleDescription(
-            "Check readiness and open the direct fix for any setup problem"
-        )
-        self.setup_primary_button.clicked.connect(self.readiness_requested.emit)
-        self.loading_blocked_buttons.append(self.setup_primary_button)
-        self.setup_more_button = QPushButton("Tools")
-        set_action_icon(self.setup_more_button, "list")
-        self.setup_more_button.setCheckable(True)
-        self.setup_more_button.setAccessibleDescription(
-            "Show or hide setup, OCR, support, and application tools"
-        )
-        setup_primary.addWidget(self.setup_more_button)
-        setup_primary.addStretch()
-        setup.addLayout(setup_primary)
-        self.setup_secondary_content = QWidget()
-        secondary = QVBoxLayout(self.setup_secondary_content)
-        secondary.setContentsMargins(0, 0, 0, 0)
-        setup_secondary = QHBoxLayout()
-        secondary.addLayout(setup_secondary)
-        setup_secondary.addWidget(self.setup_primary_button)
-        self.setup_buttons = [self.setup_primary_button, self.setup_more_button]
-        for label, icon, signal in (
-            ("Narrator voice", "audio-lines", self.voices_requested),
-            ("Support and logs", "circle-help", self.diagnostics_requested),
-            ("Settings", "settings", self.settings_requested),
-        ):
-            button = QPushButton(label)
-            set_action_icon(button, icon)
-            button.clicked.connect(signal.emit)
-            if label == "Settings":
-                setup_primary.insertWidget(0, button)
-            elif label != "Narrator voice":
-                setup_secondary.addWidget(button)
-            self.setup_buttons.append(button)
-            if label != "Support and logs":
-                self.loading_blocked_buttons.append(button)
-            if label == "Narrator voice":
-                self.narrator_voice_button = button
-            elif label == "Settings":
-                self.settings_button = button
-        self.quit_button = QPushButton("Quit VNTTS")
-        set_action_icon(self.quit_button, "log-out")
-        self.quit_button.clicked.connect(self.request_quit)
-        setup_secondary.addWidget(self.quit_button)
-        setup_secondary.addStretch()
-        self.tool_menus = QHBoxLayout()
-        self.tool_menus.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        secondary.addLayout(self.tool_menus)
-        self.setup_buttons.append(self.quit_button)
-        setup.addWidget(self.setup_secondary_content)
-        self.setup_more_button.toggled.connect(self._set_setup_expanded)
-        return setup_group
-
-    def add_tool_menu(self, title: str, actions: Sequence[QAction]) -> None:
+    @staticmethod
+    def _command_menu(title: str) -> tuple[QPushButton, QMenu]:
         button = QPushButton(title)
         menu = QMenu(button)
-        menu.addActions(actions)
         button.setMenu(menu)
-        self.tool_menus.addWidget(button)
+        return button, menu
+
+    @staticmethod
+    def bind_command(button: QPushButton, action: QAction) -> None:
+        button.clicked.connect(action.trigger)
+        action.enabledChanged.connect(button.setEnabled)
+        button.setEnabled(action.isEnabled())
+
+    def _add_navigation_actions(self, layout: QHBoxLayout) -> None:
+        self.settings_button = QPushButton("Settings")
+        set_action_icon(self.settings_button, "settings")
+        self.settings_button.clicked.connect(self.settings_requested.emit)
+        self.loading_blocked_buttons.append(self.settings_button)
+        self.help_button, self.help_menu = self._command_menu("Help")
+        set_action_icon(self.help_button, "circle-help")
+        layout.addSpacing(8)
+        layout.addWidget(self.settings_button)
+        layout.addWidget(self.help_button)
 
     def _build_dialogue_card(self) -> QGroupBox:
         card = QGroupBox("Current dialogue")
@@ -724,8 +676,15 @@ class ControlDashboard(QMainWindow):
         self.game_window.activated.connect(self._request_game_window)
         self.capture_source_label = QLabel("Capture source")
         self.capture_source_label.setBuddy(self.game_window)
+        self.game_setup_button, self.game_setup_menu = self._command_menu("Game setup")
+        self.ocr_button, self.ocr_menu = self._command_menu("OCR")
+        capture_heading = QHBoxLayout()
+        capture_heading.addWidget(self.capture_source_label)
+        capture_heading.addStretch()
+        capture_heading.addWidget(self.game_setup_button)
+        capture_heading.addWidget(self.ocr_button)
         primary_actions = QGridLayout()
-        primary_actions.addWidget(self.capture_source_label, 0, 2)
+        primary_actions.addLayout(capture_heading, 0, 2)
         primary_actions.addWidget(self.live_button, 1, 0)
         primary_actions.addWidget(self.pause_button, 1, 1)
         primary_actions.addWidget(self.game_window, 1, 2)
@@ -799,8 +758,11 @@ class ControlDashboard(QMainWindow):
             value.setAccessibleName(title)
             speech_configuration.addRow(title, value)
         voices_layout.addWidget(self.speech_configuration)
-        self.narrator_voice_button.setText("Edit voices...")
+        self.narrator_voice_button = QPushButton("Edit voices...")
+        set_action_icon(self.narrator_voice_button, "audio-lines")
+        self.narrator_voice_button.clicked.connect(self.voices_requested.emit)
         self.narrator_voice_button.setDefault(True)
+        self.loading_blocked_buttons.append(self.narrator_voice_button)
         voice_actions = QHBoxLayout()
         voice_actions.addWidget(self.narrator_voice_button)
         self.copy_speech_configuration_button = copy_text_button(
@@ -815,6 +777,10 @@ class ControlDashboard(QMainWindow):
         self.copy_speech_configuration_button.setAccessibleName("Copy speech settings")
         self.copy_speech_configuration_button.setAutoDefault(False)
         voice_actions.addWidget(self.copy_speech_configuration_button)
+        self.voice_libraries_button = QPushButton("Voice libraries...")
+        set_action_icon(self.voice_libraries_button, "download")
+        self.voice_libraries_button.setEnabled(False)
+        voice_actions.addWidget(self.voice_libraries_button)
         voice_actions.addStretch()
         voices_layout.addLayout(voice_actions)
         voices_layout.addStretch()
@@ -825,7 +791,6 @@ class ControlDashboard(QMainWindow):
         reading_page: QWidget,
         stories_page: QWidget,
         voices_page: QWidget,
-        setup_group: QWidget,
     ) -> None:
         self.sections = QTabWidget()
         self.sections.setAccessibleName("Main application sections")
@@ -859,6 +824,16 @@ class ControlDashboard(QMainWindow):
         copy_policy.setRetainSizeWhenHidden(True)
         self.copy_status_button.setSizePolicy(copy_policy)
         status_row.addWidget(self.copy_status_button)
+        self._add_navigation_actions(status_row)
+        for button in (
+            self.audio_setup_button,
+            self.copy_status_button,
+            self.settings_button,
+            self.help_button,
+        ):
+            policy = button.sizePolicy()
+            policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+            button.setSizePolicy(policy)
         shell_layout.addLayout(status_row)
         shell_layout.addWidget(self.loading_panel)
         self.voice_edit_status = QPushButton("Voices: unsaved selection - Show")
@@ -872,11 +847,9 @@ class ControlDashboard(QMainWindow):
         self.sections.currentChanged.connect(self._update_status_visibility)
         shell_layout.addWidget(self.voice_edit_status)
         shell_layout.addWidget(self.sections, 1)
-        shell_layout.addWidget(setup_group)
         self.setCentralWidget(shell)
 
     def _finish_setup(self, settings: AppSettings) -> None:
-        self._set_setup_expanded(False)
         self.set_loading(False)
         self.set_ready(False)
         self.set_configuration(settings)
@@ -884,13 +857,14 @@ class ControlDashboard(QMainWindow):
         make_text_copyable(self)
         self.setTabOrder(self.live_button, self.pause_button)
         self.setTabOrder(self.pause_button, self.game_window)
-        self.setTabOrder(self.game_window, self.read_button)
+        self.setTabOrder(self.game_window, self.game_setup_button)
+        self.setTabOrder(self.game_setup_button, self.ocr_button)
+        self.setTabOrder(self.ocr_button, self.read_button)
         self.setTabOrder(self.read_button, self.history_button)
         self.setTabOrder(self.history_button, self.compact_button)
         self.setTabOrder(self.compact_button, self.auto_advance_check)
         self.setTabOrder(self.auto_advance_check, self.dialogue_info_button)
-        self.setTabOrder(self.settings_button, self.setup_more_button)
-        self.setTabOrder(self.setup_more_button, self.setup_primary_button)
+        self.setTabOrder(self.settings_button, self.help_button)
         for form in self.findChildren(QFormLayout):
             form.setFieldGrowthPolicy(
                 QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
@@ -988,18 +962,6 @@ class ControlDashboard(QMainWindow):
     def remove_preparation(self, panel: QWidget) -> None:
         self.stories_stack.removeWidget(panel)
         self.stories_stack.setCurrentIndex(0)
-
-    def _set_setup_expanded(self, expanded: bool) -> None:
-        expanded = bool(expanded)
-        self.setup_more_button.blockSignals(True)
-        self.setup_more_button.setChecked(expanded)
-        self.setup_more_button.setText("Tools")
-        self.setup_more_button.setAccessibleName(
-            "Hide tools" if expanded else "Show tools"
-        )
-        self.setup_more_button.setToolTip(self.setup_more_button.accessibleName())
-        self.setup_more_button.blockSignals(False)
-        self.setup_secondary_content.setVisible(expanded)
 
     def set_configuration(self, settings: AppSettings) -> None:
         self.prepare_reading_button.setText(self._reading_setup_action())
@@ -1679,11 +1641,6 @@ class ControlDashboard(QMainWindow):
         if snapshot.speech_queue_depth:
             parts.append(f"queue {snapshot.speech_queue_depth}")
         self._report["Latest latency"] = ", ".join(parts) or "-"
-
-    def request_quit(self) -> None:
-        self._quitting = True
-        self.close()
-        self.quit_requested.emit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.keep_running_on_close and not self._quitting:

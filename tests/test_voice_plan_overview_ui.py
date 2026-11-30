@@ -621,7 +621,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             QTest.keyClick(button, Qt.Key.Key_Space)
             preview.assert_called_once_with(second.group_id)
 
-    def test_compact_confirmation_keeps_list_and_actions_reachable_with_tools(self):
+    def test_compact_confirmation_keeps_list_and_actions_reachable(self):
         groups = tuple(
             self.saved_group(
                 group_id=str(index),
@@ -645,30 +645,26 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.application.processEvents()
             routes = self.dialog.voice_routes
             ordinary_height = routes.visualItemRect(routes.item(0)).height()
-            for tools_open in (False, True):
-                with self.subTest(scale=scale, tools_open=tools_open):
-                    dashboard.setup_more_button.setChecked(tools_open)
-                    dashboard.resize(620, 440)
-                    for _ in range(3):
-                        self.application.processEvents()
-                    self.assertGreaterEqual(
-                        routes.viewport().height(), 4 * ordinary_height
-                    )
-                    self.assertTrue(self.dialog.content_scroll.isHidden())
-                    for widget in (
-                        routes,
-                        self.dialog.inspect_character_voice,
-                        self.dialog.continue_button,
-                        self.dialog.cancel_button,
-                    ):
-                        self.assertTrue(widget.isVisible())
-                        position = widget.mapTo(dashboard, widget.rect().topLeft())
-                        self.assertTrue(dashboard.rect().contains(position))
-                        self.assertTrue(
-                            dashboard.rect().contains(
-                                widget.mapTo(dashboard, widget.rect().bottomRight())
-                            )
+            with self.subTest(scale=scale):
+                dashboard.resize(620, 440)
+                for _ in range(3):
+                    self.application.processEvents()
+                self.assertGreaterEqual(routes.viewport().height(), 4 * ordinary_height)
+                self.assertTrue(self.dialog.content_scroll.isHidden())
+                for widget in (
+                    routes,
+                    self.dialog.inspect_character_voice,
+                    self.dialog.continue_button,
+                    self.dialog.cancel_button,
+                ):
+                    self.assertTrue(widget.isVisible())
+                    position = widget.mapTo(dashboard, widget.rect().topLeft())
+                    self.assertTrue(dashboard.rect().contains(position))
+                    self.assertTrue(
+                        dashboard.rect().contains(
+                            widget.mapTo(dashboard, widget.rect().bottomRight())
                         )
+                    )
 
     def test_confirmation_is_hidden_when_another_phase_takes_over(self):
         transitions = (

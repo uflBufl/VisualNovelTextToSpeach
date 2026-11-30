@@ -1351,7 +1351,7 @@ class UiCatalogTest(unittest.TestCase):
                     "dashboard.reading-long-capture",
                     "dashboard.reading-long-values-scrolled",
                     "dashboard.story-position-manual",
-                    "dashboard.setup-expanded",
+                    "dashboard.capture-commands",
                 },
             )
             for story_id in (
@@ -1444,7 +1444,7 @@ class UiCatalogTest(unittest.TestCase):
             for story_id in (
                 "dashboard.stories-ready",
                 "dashboard.reading-active",
-                "dashboard.setup-expanded",
+                "dashboard.capture-commands",
                 "voice-editor.narrator",
                 "voice-editor.live-recovery",
                 "voice-editor.one-shot-assignment",

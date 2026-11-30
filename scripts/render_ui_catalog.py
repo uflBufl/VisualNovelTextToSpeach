@@ -2165,9 +2165,6 @@ def _macos_permissions_story(state: str) -> QWidget:
         dialog.resize(560, 320)
     if state == "requesting":
         dialog._set_request_active(True)
-        dialog.operation_status.setPlainText(
-            "Requesting Screen Recording permission..."
-        )
     elif state == "request-failure":
         dialog.request_screen()
     elif state in {"settings-failure", "settings-opened"}:
@@ -2673,7 +2670,7 @@ def _render_stories(
                 audio_source="MOSS fresh generation (voice Believer IV)",
             )
         )
-        dashboard.set_speech_runtime("Compute: Apple GPU · model loaded")
+        dashboard.set_speech_runtime("Compute: Apple GPU")
         dashboard.show_reading()
         return dashboard
 
@@ -2716,9 +2713,10 @@ def _render_stories(
         dashboard.dialogue_info_button.click()
         return dashboard
 
-    def dashboard_setup() -> ControlDashboard:
-        dashboard = dashboard_stories()
-        dashboard.setup_more_button.setChecked(True)
+    def dashboard_capture_commands() -> ControlDashboard:
+        dashboard = dashboard_reading()
+        dashboard.resize(620, 510)
+        dashboard.history_button.setEnabled(True)
         return dashboard
 
     def dashboard_loading() -> ControlDashboard:
@@ -3934,7 +3932,7 @@ def _render_stories(
         "dashboard.reading-long-values": dashboard_long_values,
         "dashboard.reading-long-capture": dashboard_long_capture,
         "dashboard.reading-long-values-scrolled": dashboard_long_values_scrolled,
-        "dashboard.setup-expanded": dashboard_setup,
+        "dashboard.capture-commands": dashboard_capture_commands,
         "compact-controller.sequence-recovery": lambda: _compact_controller_story(
             "sequence-recovery"
         ),

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QFont,
     QKeySequence,
@@ -1481,8 +1481,12 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(
             all(
                 button.isEnabled()
-                for button in dashboard.setup_buttons
-                if button is not dashboard.narrator_voice_button
+                for button in (
+                    dashboard.settings_button,
+                    dashboard.help_button,
+                    dashboard.game_setup_button,
+                    dashboard.ocr_button,
+                )
             )
         )
         self.assertEqual(
@@ -1546,7 +1550,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(
             all(not button.isEnabled() for button in dashboard.loading_blocked_buttons)
         )
-        self.assertTrue(dashboard.quit_button.isEnabled())
+        self.assertTrue(dashboard.help_button.isEnabled())
         self.assertFalse(dashboard.live_button.isEnabled())
         self.assertFalse(dashboard.read_button.isEnabled())
         self.assertFalse(dashboard.pause_button.isEnabled())
@@ -1557,7 +1561,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.reading_state.text(), "Not ready")
         self.assertTrue(dashboard.action_reason.isVisibleTo(dashboard))
         self.assertTrue(dashboard.prepare_audio_button.isEnabled())
-        self.assertTrue(dashboard.setup_primary_button.isEnabled())
+        self.assertTrue(dashboard.game_setup_button.isEnabled())
         self.assertTrue(dashboard.narrator_voice_button.isEnabled())
         dashboard.close()
         dashboard.deleteLater()
@@ -1622,49 +1626,87 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.close()
         dashboard.deleteLater()
 
-    def test_settings_opens_directly_and_tools_disclose_secondary_actions(self):
+    def test_contextual_commands_are_keyboard_accessible_in_a_narrow_window(self):
         dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
         requests = []
-        dashboard.readiness_requested.connect(lambda: requests.append("readiness"))
         dashboard.settings_requested.connect(lambda: requests.append("settings"))
+        dashboard.help_menu.addAction("Support and logs")
+        dashboard.set_status("Reading setup cancelled.")
+        menu_opened = []
+        dashboard.help_menu.aboutToShow.connect(lambda: menu_opened.append(True))
+        dashboard.resize(620, 440)
         dashboard.show()
         self.application.processEvents()
 
-        self.assertFalse(dashboard.setup_primary_button.isVisibleTo(dashboard))
-        self.assertEqual(dashboard.setup_primary_button.text(), "Check readiness")
-        self.assertTrue(dashboard.setup_more_button.isVisibleTo(dashboard))
-        self.assertEqual(dashboard.setup_more_button.text(), "Tools")
-        self.assertFalse(dashboard.setup_secondary_content.isVisibleTo(dashboard))
-
         self.assertTrue(dashboard.settings_button.isVisibleTo(dashboard))
-        self.assertEqual(dashboard.settings_button.text(), "Settings")
-        self.assertEqual(dashboard.setup_more_button.accessibleName(), "Show tools")
-        dashboard.settings_button.setFocus()
-        QTest.keyClick(dashboard.settings_button, Qt.Key.Key_Tab)
-        self.assertIs(self.application.focusWidget(), dashboard.setup_more_button)
-        dashboard.settings_button.click()
-        self.assertFalse(dashboard.setup_secondary_content.isVisibleTo(dashboard))
-        dashboard.setup_more_button.click()
-        self.assertTrue(dashboard.setup_primary_button.isVisibleTo(dashboard))
-        self.assertNotIn(
-            "Calibrate capture", [button.text() for button in dashboard.setup_buttons]
+        self.assertTrue(dashboard.help_button.isVisibleTo(dashboard))
+        tabs = dashboard.sections.tabBar()
+        tabs_top = tabs.mapTo(dashboard, tabs.rect().topLeft()).y()
+        header_buttons = (
+            dashboard.copy_status_button,
+            dashboard.settings_button,
+            dashboard.help_button,
         )
-        dashboard.setup_primary_button.click()
+        settings_top = dashboard.settings_button.mapTo(dashboard, QPoint()).y()
+        for button in header_buttons:
+            self.assertTrue(button.isVisibleTo(dashboard))
+            self.assertEqual(button.mapTo(dashboard, QPoint()).y(), settings_top)
+            self.assertEqual(button.height(), dashboard.settings_button.height())
+            self.assertGreaterEqual(button.height(), button.sizeHint().height())
+            self.assertLess(
+                button.mapTo(dashboard, button.rect().bottomRight()).y(), tabs_top
+            )
+        self.assertFalse(dashboard.game_setup_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.ocr_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.voice_libraries_button.isVisibleTo(dashboard))
+        dashboard.settings_button.setFocus()
+        QTest.keyClick(dashboard.settings_button, Qt.Key.Key_Space)
+        self.assertEqual(requests, ["settings"])
+        QTest.keyClick(dashboard.settings_button, Qt.Key.Key_Tab)
+        self.assertIs(self.application.focusWidget(), dashboard.help_button)
+        QTimer.singleShot(0, dashboard.help_menu.close)
+        QTest.keyClick(dashboard.help_button, Qt.Key.Key_Space)
+        self.assertEqual(menu_opened, [True])
 
-        self.assertEqual(requests, ["settings", "readiness"])
-        self.assertTrue(dashboard.setup_secondary_content.isVisibleTo(dashboard))
-        self.assertEqual(dashboard.setup_more_button.text(), "Tools")
-        self.assertEqual(dashboard.setup_more_button.accessibleName(), "Hide tools")
-        dashboard.setup_more_button.click()
-        self.assertFalse(dashboard.setup_secondary_content.isVisibleTo(dashboard))
-        self.assertTrue(dashboard.settings_button.isVisibleTo(dashboard))
+        dashboard.show_reading()
+        self.application.processEvents()
+        self.assertIs(dashboard.game_setup_button.menu(), dashboard.game_setup_menu)
+        self.assertIs(dashboard.ocr_button.menu(), dashboard.ocr_menu)
+        self.assertIsInstance(dashboard.history_button, type(dashboard.read_button))
+        for widget in (
+            dashboard.game_window,
+            dashboard.game_setup_button,
+            dashboard.ocr_button,
+            dashboard.history_button,
+            dashboard.settings_button,
+            dashboard.help_button,
+        ):
+            self.assertTrue(widget.isVisibleTo(dashboard))
+            self.assertTrue(
+                dashboard.rect().contains(
+                    widget.mapTo(dashboard, widget.rect().topLeft())
+                )
+            )
+            self.assertTrue(
+                dashboard.rect().contains(
+                    widget.mapTo(dashboard, widget.rect().bottomRight())
+                )
+            )
+        dashboard.show_voices()
+        self.application.processEvents()
+        self.assertTrue(dashboard.voice_libraries_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.voice_libraries_button.isEnabled())
+        self.assertFalse(dashboard.game_setup_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.ocr_button.isVisibleTo(dashboard))
         dashboard.set_loading(True)
         self.assertFalse(dashboard.settings_button.isEnabled())
-        self.assertTrue(dashboard.setup_more_button.isEnabled())
+        self.assertTrue(dashboard.help_button.isEnabled())
+        self.assertTrue(dashboard.game_setup_button.isEnabled())
+        self.assertTrue(dashboard.ocr_button.isEnabled())
         dashboard.set_loading(False)
         self.assertTrue(dashboard.settings_button.isEnabled())
-        dashboard.close()
-        dashboard.deleteLater()
 
     def test_sequence_diagnostics_are_available_in_support_report(self):
         dashboard = ControlDashboard(AppSettings())

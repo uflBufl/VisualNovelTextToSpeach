@@ -40,6 +40,7 @@ from PySide6.QtGui import (
     QAction,
     QDesktopServices,
     QIcon,
+    QKeySequence,
     QPainter,
     QPainterPath,
     QPixmap,
@@ -60,6 +61,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMenuBar,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -2551,6 +2553,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.menu.addAction(self.quit_action)
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip(application_name)
+        self._application_menu_bar: QMenuBar | None = None
+        if sys.platform == "darwin":
+            self.settings_action.setMenuRole(QAction.MenuRole.PreferencesRole)
+            self.settings_action.setShortcuts(QKeySequence.StandardKey.Preferences)
+            self.quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+            self.quit_action.setShortcuts(QKeySequence.StandardKey.Quit)
+            self._application_menu_bar = QMenuBar()
+            application_menu = self._application_menu_bar.addMenu(application_name)
+            application_menu.addActions((self.settings_action, self.quit_action))
 
     def _connect_actions(self) -> None:
         self.read_action.triggered.connect(self.read_once)
@@ -2631,18 +2642,22 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.set_sequence_status(sequence_status)
 
     def _connect_dashboard(self) -> None:
-        self.dashboard.history_button.setDefaultAction(self.history_action)
-        self.dashboard.add_tool_menu(
-            "Game setup",
+        self.dashboard.bind_command(self.dashboard.history_button, self.history_action)
+        self.dashboard.bind_command(
+            self.dashboard.voice_libraries_button, self.assets_action
+        )
+        self.dashboard.game_setup_menu.addActions(
             (
                 self.setup_action,
                 self.profiles_action,
-                self.assets_action,
                 self.cancel_configuration_action,
-            ),
+            )
         )
-        self.dashboard.add_tool_menu(
-            "OCR", (self.corrections_action, self.ocr_review_action)
+        self.dashboard.ocr_menu.addActions(
+            (self.calibrate_action, self.corrections_action, self.ocr_review_action)
+        )
+        self.dashboard.help_menu.addActions(
+            (self.readiness_action, self.support_action)
         )
         self.dashboard.game_window_requested.connect(self.choose_capture_source)
         self.dashboard.screen_capture_requested.connect(
@@ -2666,7 +2681,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._previous_dashboard_section = self.dashboard.sections.currentIndex()
         self.dashboard.sections.currentChanged.connect(self._dashboard_section_changed)
         self.dashboard.installEventFilter(self)
-        self.dashboard.diagnostics_requested.connect(self.open_support_center)
         self.dashboard.settings_requested.connect(self.open_settings)
         self.dashboard.compact_requested.connect(self.show_compact_controls)
         self.dashboard.check_dialogue_area_requested.connect(self.calibrate)
@@ -7269,6 +7283,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.menu.close()
         self.tray.deleteLater()
         self.menu.deleteLater()
+        if self._application_menu_bar is not None:
+            self._application_menu_bar.deleteLater()
+            self._application_menu_bar = None
 
     def _close_retained_runtimes(self) -> None:
         self.controller.shutdown_complete.wait()
