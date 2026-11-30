@@ -37,6 +37,7 @@ class WorkflowOwner(QObject):
         self._settings_area_dialog = None
         self.diagnostics_dialog = None
         self.controller = Mock()
+        self.model_setup = Mock()
         self.settings = AppSettings()
         self.set_status = Mock()
         self.show_error = Mock()

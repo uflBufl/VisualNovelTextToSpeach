@@ -22,7 +22,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
-from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
+from tests.pocket_model_fixtures import (
+    installed_speech_models,
+    pocket_model_readiness,
+    public_pocket_model_readiness,
+)  # noqa: E402
 from tests.pregeneration_fixtures import (  # noqa: E402
     InProcessPocketGenerator,
     InterruptingPocketGenerator,
@@ -90,6 +94,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(installed_speech_models())
         self.enterContext(isolated_application_error_log())
         self._voice_library_directory = TemporaryDirectory()
         self._voice_library = VoiceLibrary(
@@ -632,6 +637,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             try:
                 with (
+                    public_pocket_model_readiness(),
                     patch(
                         "vntts.app.OfflineAudioPreparationDialog",
                         return_value=preparation,
@@ -641,6 +647,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 ):
                     tray.open_pregeneration()
                     tray.open_voice_previews()
+                    self.assertIs(tray.narrator_dialog, narrator)
                     narrator.source.setCurrentIndex(narrator.source.findData("preset"))
                     narrator.voice_panel.a_play.click()
                     self.assertTrue(narrator.voice_panel.active)
@@ -920,10 +927,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             chooser.assert_called_once_with(AppSettings(), dialog)
             self.assertIs(dialog.settings, selected)
             self.assertIn("Marius", plain_label_text(dialog.narrator_status))
-            self.assertIn("no account", dialog.pocket_terms.text())
             self.assertTrue(dialog.model_choice.isHidden())
             self.assertFalse(dialog.engine_controls.isHidden())
-            self.assertTrue(dialog.pocket_terms.isHidden())
             self.assertTrue(dialog.pocket_setup.isHidden())
             chooser.side_effect = None
             chooser.return_value = None
@@ -1088,7 +1093,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog.narrator_controls.isHidden())
             self.assertFalse(dialog.engine_controls.isHidden())
             self.assertFalse(dialog.engine_choice.isEnabled())
-            self.assertTrue(dialog.pocket_terms.isHidden())
             dialog.reject()
             dialog.deleteLater()
 
@@ -1583,9 +1587,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertEqual(dialog.job().job_id, selected.job_id)
                 self.assertEqual(dialog.job().estimate.original_audio_lines, 0)
                 self.assertEqual(dialog.job().status, "prepared")
-                self.assertIn(
-                    "Original game audio: 1 in this selection",
-                    plain_label_text(dialog.progress_coverage),
+                self.assertEqual(
+                    dialog.progress_outcome_values["Original game audio"].text(), "1"
                 )
             finally:
                 dialog.reject()
@@ -1623,7 +1626,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 dialog.progress_phase.text(),
                 "Ready with live speech for remaining lines",
             )
-            self.assertTrue(dialog.pocket_terms.isHidden())
             self.assertEqual(dialog.continue_button.text(), "Use prepared audio")
             self.assertTrue(dialog.progress_bar.isHidden())
             dialog.continue_button.click()

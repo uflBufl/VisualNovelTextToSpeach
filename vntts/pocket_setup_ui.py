@@ -1,30 +1,38 @@
 """One-time preparation of the original Pocket model."""
 
+from math import ceil
 from threading import Event
+from time import monotonic
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QShowEvent
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFontDatabase, QShowEvent
 from PySide6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 from shiboken6 import isValid
 
+from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.pocket_model import pocket_model_ready, prepare_pocket_model
+from vntts.ui_text import copy_text
+
+if TYPE_CHECKING:
+    from vntts.model_download_ui import ModelSetup
 
 
 class _SetupSignals(QObject):
-    progress = Signal(str)
-    authorize = Signal(str, str)
+    progress = Signal(str, object)
+    authorize = Signal(str, str, int)
 
 
-def _emit(signals: _SetupSignals, signal: str, *arguments: str) -> None:
+def _emit(signals: _SetupSignals, signal: str, *arguments: object) -> None:
     # A cancelled worker can outlive its dialog or QApplication.
     if isValid(signals):
         try:
@@ -34,27 +42,47 @@ def _emit(signals: _SetupSignals, signal: str, *arguments: str) -> None:
                 raise
 
 
-class _PocketSetupDialog(QDialog):
-    ready = Signal()
+class PocketCloningPanel(QWidget):
+    settled = Signal(bool)
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(
+        self, parent: QWidget, *, status: QLabel, progress: QProgressBar
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Prepare Pocket voice cloning")
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._owner = parent.window()
-        self._owner.installEventFilter(self)
+        self.status = status
+        self.progress = progress
+        self.cancel_event = Event()
+        self.continue_event = Event()
+        self._signals: _SetupSignals | None = None
         self._url = ""
-        self.status = QLabel("Preparing the original Pocket model...")
-        self.status.setWordWrap(True)
-        self.status.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
+        self._code_value = ""
+        self._code_deadline = 0.0
+        self._restart_pending = False
+        self._copied_codes: set[str] = set()
         self.code = QLabel()
-        self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        code_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        code_font.setBold(True)
+        self.code.setFont(code_font)
+        self.code.setTextFormat(Qt.TextFormat.PlainText)
+        self.code.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
         self.code.setAccessibleName("Hugging Face sign-in code")
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
+        self.code.hide()
+        self.copy_button = QToolButton()
+        set_action_icon(self.copy_button, "copy")
+        self.copy_button.setToolTip("Copy sign-in code")
+        self.copy_button.setAccessibleName("Copy sign-in code")
+        self.copy_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.copy_button.clicked.connect(self._copy_code)
+        self.copy_button.hide()
+        self.countdown = QLabel()
+        self.countdown.setAccessibleName("Sign-in code time remaining")
+        self.countdown.hide()
+        self._code_timer = QTimer(self)
+        self._code_timer.setInterval(1000)
+        self._code_timer.timeout.connect(self._update_countdown)
         self.browser_button = QPushButton("Open browser")
         self.browser_button.clicked.connect(self._open_browser)
         self.browser_button.hide()
@@ -64,35 +92,41 @@ class _PocketSetupDialog(QDialog):
         self.retry_button = QPushButton("Retry")
         self.retry_button.clicked.connect(self._retry)
         self.retry_button.hide()
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.clicked.connect(self.close)
         buttons = QHBoxLayout()
         buttons.addWidget(self.browser_button)
         buttons.addWidget(self.continue_button)
         buttons.addWidget(self.retry_button)
         buttons.addStretch()
-        buttons.addWidget(self.cancel_button)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.status)
-        layout.addWidget(self.code)
-        layout.addWidget(self.progress)
+        layout.setContentsMargins(0, 0, 0, 0)
+        code_row = QHBoxLayout()
+        code_row.addWidget(self.code)
+        code_row.addWidget(self.copy_button)
+        code_row.addStretch()
+        code_row.addWidget(self.countdown)
+        layout.addLayout(code_row)
         layout.addLayout(buttons)
         self.runner = LatestTaskRunner(self)
         self.runner.finished.connect(self._finished)
-        self._start()
 
-    def _start(self) -> None:
+    @property
+    def active(self) -> bool:
+        return self.runner.active
+
+    def start(self) -> None:
+        if self.runner.active:
+            return
+        self._restart_pending = False
+        self._copied_codes.clear()
         self.cancel_event = Event()
         self.continue_event = Event()
         self.destroyed.connect(self.cancel_event.set)
-        self._url = ""
+        self._clear_authorization()
         self.status.setText("Preparing the original Pocket model...")
-        self.code.clear()
+        self.progress.setRange(0, 0)
         self.progress.show()
-        self.browser_button.hide()
-        self.continue_button.hide()
-        self.retry_button.hide()
-        self.cancel_button.setText("Cancel")
+        self.retry_button.setEnabled(True)
+        self.retry_button.setText("Retry")
         signals = _SetupSignals()
         signals.progress.connect(self._progress)
         signals.authorize.connect(self._authorize)
@@ -101,99 +135,172 @@ class _PocketSetupDialog(QDialog):
             prepare_pocket_model,
             cancel_event=self.cancel_event,
             continue_event=self.continue_event,
-            progress=lambda message: _emit(signals, "progress", message),
-            authorize=lambda url, code: _emit(signals, "authorize", url, code),
+            progress=lambda message, percent=None: _emit(
+                signals, "progress", message, percent
+            ),
+            authorize=lambda url, code, expires_in: _emit(
+                signals, "authorize", url, code, expires_in
+            ),
         )
 
     def _retry(self) -> None:
-        if self.cancel_event.is_set() or self.runner.active:
+        if self._restart_pending:
             return
         self.cancel_event.set()
-        self._start()
+        self._clear_authorization()
+        if self.runner.active:
+            self._restart_pending = True
+            self.retry_button.setEnabled(False)
+            self.status.setText("Stopping the previous sign-in attempt...")
+            self.progress.show()
+        else:
+            self.start()
 
-    def _progress(self, message: str) -> None:
+    def _progress(self, message: str, percent: int | None) -> None:
         if (
             self.sender() is self._signals
             and self.runner.active
             and not self.cancel_event.is_set()
         ):
+            self._clear_authorization()
             self.status.setText(message)
+            if percent is None:
+                self.progress.setRange(0, 0)
+            else:
+                self.progress.setRange(0, 100)
+                self.progress.setValue(percent)
+            self.progress.show()
 
-    def _authorize(self, url: str, code: str) -> None:
+    def _authorize(self, url: str, code: str, expires_in: int) -> None:
         if (
             self.sender() is not self._signals
             or not self.runner.active
             or self.cancel_event.is_set()
         ):
             return
+        if code and code in self._copied_codes:
+            return
+        self._clear_authorization()
         self._url = url
-        self.code.setText(f"Sign-in code: {code}" if code else "")
+        self._code_value = code
+        self.code.setText(code)
+        self.code.setVisible(bool(code))
+        self.progress.hide()
         self.status.setText(
-            "Sign in to Hugging Face in your browser using this code."
+            "Sign in to Hugging Face in your browser."
             if code
             else "Accept the original Pocket model terms in your browser, then continue."
         )
         self.continue_button.setVisible(not code)
+        if code:
+            self.copy_button.show()
+            self.retry_button.setText("Get new code")
+            self.retry_button.show()
+            self._code_deadline = monotonic() + expires_in
+            self._update_countdown()
+            if not self._code_value:
+                return
+            self._code_timer.start()
+            self._copied_codes.add(code)
+            self._copy_code()
         self.browser_button.show()
         self._open_browser()
 
+    def _clear_authorization(self) -> None:
+        self._code_timer.stop()
+        self._url = ""
+        self._code_value = ""
+        self.code.clear()
+        self.code.hide()
+        self.countdown.clear()
+        self.countdown.hide()
+        self.copy_button.hide()
+        self.browser_button.hide()
+        self.continue_button.hide()
+        self.retry_button.hide()
+
+    def _copy_code(self) -> None:
+        if self._code_value:
+            self._update_countdown()
+        if self._code_value and not self.cancel_event.is_set():
+            copy_text(self._code_value, self.copy_button)
+
+    def _update_countdown(self) -> None:
+        if not self._code_value:
+            return
+        remaining = max(0, ceil(self._code_deadline - monotonic()))
+        if not remaining:
+            self._clear_authorization()
+            self.status.setText("The sign-in code expired. Get a new code to continue.")
+            self.progress.hide()
+            self.retry_button.setText("Get new code")
+            self.retry_button.show()
+            return
+        minutes, seconds = divmod(remaining, 60)
+        self.countdown.setText(f"Expires in {minutes}:{seconds:02d}")
+        self.countdown.show()
+
     def _open_browser(self) -> None:
+        if self._code_value:
+            self._update_countdown()
         if self._url and not QDesktopServices.openUrl(QUrl(self._url)):
             self.status.setText(
                 f"Unable to open your browser. Open this address to continue: {self._url}"
             )
 
     def _continue(self) -> None:
-        self.continue_button.hide()
+        self._clear_authorization()
         self.continue_event.set()
         self.status.setText("Checking access and preparing the original model...")
+        self.progress.setRange(0, 0)
+        self.progress.show()
 
     def _finished(self, _result: object, error: Exception | None) -> None:
+        if self._restart_pending:
+            self.start()
+            return
         if self.cancel_event.is_set():
+            self.progress.hide()
+            self.settled.emit(False)
             return
         self.progress.hide()
-        self.browser_button.hide()
-        self.continue_button.hide()
-        self.code.clear()
-        self.cancel_button.setText("Close")
+        self._clear_authorization()
+        self.retry_button.setText("Retry")
+        ready = error is None and pocket_model_ready()
         if error is not None:
             self.status.setText(f"Unable to prepare Pocket voice cloning: {error}")
             self.retry_button.show()
-        elif pocket_model_ready():
+        elif ready:
             self.status.setText("Pocket voice cloning is ready on this computer.")
-            self.ready.emit()
         else:
             self.status.setText(
                 "Pocket setup did not finish. Retry to prepare voice cloning."
             )
             self.retry_button.show()
+        self.settled.emit(ready)
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self._owner and event.type() in (
-            QEvent.Type.Close,
-            QEvent.Type.Hide,
-        ):
-            self.close()
-        return super().eventFilter(watched, event)
-
-    def closeEvent(self, event: QCloseEvent) -> None:
+    def cancel(self) -> None:
+        self._restart_pending = False
         self.cancel_event.set()
-        self.runner.cancel()
-        super().closeEvent(event)
-
-    def reject(self) -> None:
-        self.cancel_event.set()
-        self.runner.cancel()
-        super().reject()
+        self._clear_authorization()
 
 
 class PocketSetupControl(QWidget):
     readyChanged = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        model_setup: "ModelSetup | None" = None,
+        catalog_only: bool = False,
+    ) -> None:
         super().__init__(parent)
         self._ready = False
-        self._dialog: _PocketSetupDialog | None = None
+        self.model_setup = model_setup
+        self.catalog_only = catalog_only
+        if model_setup is not None:
+            model_setup.pocket_cloning_installed.connect(self.refresh)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.button = QPushButton("Prepare voice cloning...")
@@ -202,6 +309,11 @@ class PocketSetupControl(QWidget):
             "the original model once. Built-in voices need no account."
         )
         self.button.clicked.connect(self._open_setup)
+        if catalog_only:
+            self.button.setText("Settings > Models")
+            self.button.setAccessibleDescription(
+                "Prepare voice cloning in Settings > Models"
+            )
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.status, 1)
@@ -219,7 +331,9 @@ class PocketSetupControl(QWidget):
         self.status.setText(
             "Voice cloning is ready."
             if ready
-            else "Built-in voices are ready. Prepare the original model to clone voices."
+            else "This reference voice needs Pocket voice cloning."
+            if self.catalog_only
+            else "Clone voices from a reference recording."
         )
         self.button.setEnabled(not ready)
         if changed:
@@ -230,14 +344,12 @@ class PocketSetupControl(QWidget):
         super().showEvent(event)
 
     def _open_setup(self) -> None:
-        if (
-            self._dialog is not None
-            and isValid(self._dialog)
-            and not self._dialog.cancel_event.is_set()
-        ):
-            self._dialog.show()
-            self._dialog.raise_()
-            return
-        self._dialog = _PocketSetupDialog(self)
-        self._dialog.ready.connect(self.refresh)
-        self._dialog.show()
+        if self.model_setup is None:
+            from vntts.model_download_ui import ModelSetup
+
+            self.model_setup = ModelSetup.for_standalone_editor()
+            self.model_setup.pocket_cloning_installed.connect(self.refresh)
+        if self.catalog_only:
+            self.model_setup.open_catalog()
+        else:
+            self.model_setup.open_pocket_cloning(self.window(), self.refresh)

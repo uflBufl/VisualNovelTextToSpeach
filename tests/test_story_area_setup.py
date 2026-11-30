@@ -77,7 +77,6 @@ class StoryAreaSetupTest(unittest.TestCase):
             capture_region=self.dialogue,
             **kwargs,
         )
-        wizard.diagnostics_page.runner.start = Mock()
         self.addCleanup(wizard.deleteLater)
         self.addCleanup(wizard.reject)
         wizard.show_page(wizard.pages.index(wizard.calibration_page))
@@ -690,7 +689,8 @@ class StoryAreaSetupTest(unittest.TestCase):
     def test_missing_area_remediation_opens_selection_instead_of_installation_help(
         self,
     ):
-        wizard = self.wizard()
+        wizard = OnboardingWizard(self.settings)
+        self.addCleanup(wizard.deleteLater)
         page = wizard.diagnostics_page
         page._checks_finished(
             (

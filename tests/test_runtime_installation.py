@@ -973,6 +973,39 @@ class RuntimeInstallationTest(unittest.TestCase):
         ):
             probe_speech_runtime("pocket-tts", paths)
 
+    def test_probe_caches_imports_only_for_managed_source_runtimes(self):
+        managed = self.prepared_runtime()
+        external = self.make_environment(self.root / "external")
+        for paths, bundle, cache_imports in (
+            (managed, None, True),
+            (external, None, False),
+            (managed, self.root / "bundle", False),
+        ):
+            root, interpreter, site = paths
+            output = BytesIO()
+            _write_frame(
+                output,
+                {
+                    "type": "runtime_health",
+                    "backend": "pocket-tts",
+                    "interpreter": str(interpreter),
+                    "prefix": str(root),
+                    "runtime_site": str(site),
+                },
+            )
+            with (
+                self.subTest(runtime=root, bundle=bundle),
+                patch("vntts.speech_worker.get_bundle_root", return_value=bundle),
+                patch(
+                    "vntts.runtime_preparation.run_runtime_command",
+                    return_value=output.getvalue(),
+                ) as run,
+            ):
+                probe_speech_runtime("pocket-tts", paths)
+                command = run.call_args.args[0]
+                self.assertIn("-I", command)
+                self.assertEqual("-B" not in command, cache_imports)
+
     def test_pocket_lock_is_cpu_only(self):
         project = Path(__file__).resolve().parents[1] / "backends/pocket-tts"
         lock = tomllib.loads((project / "uv.lock").read_text(encoding="utf-8"))

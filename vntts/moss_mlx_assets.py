@@ -26,7 +26,11 @@ def open_asset(
 ) -> Iterator[Path]:
     from mlx_audio.utils import _is_local_path
 
+    from vntts.speech_catalog import cached_remote_model
+
     directory = Path(source).expanduser()
+    if not directory.exists():
+        directory = cached_remote_model(source) or directory
     asset = f"MOSS {kind} {source}"
     try:
         if not directory.exists() and not _is_local_path(source):

@@ -148,6 +148,47 @@ class VoiceAuditionQueueTest(unittest.TestCase):
         service.warmup.assert_called_once()
         self.assertEqual(service.warmup.call_args.args[0].tts_model, "second")
 
+    def test_landing_and_editor_share_pocket_startup_until_its_owner_leaves(self):
+        service = Mock()
+        owner = VoiceAuditionCoordinator(service)
+        self.addCleanup(owner.close)
+        session = owner.session()
+        settings = AppSettings(speech_backend="pocket-tts")
+        started = Event()
+
+        def load(_settings, *, cancel_event):
+            started.set()
+            cancel_event.wait(5)
+
+        service.warmup.side_effect = load
+        session.warmup(settings)
+        self.assertTrue(started.wait(5))
+        cancellation = service.warmup.call_args.kwargs["cancel_event"]
+        session.warmup(settings)
+        owner.session().cancel_warmup()
+        self.assertFalse(cancellation.is_set())
+        session.cancel_warmup()
+        self.assertTrue(cancellation.is_set())
+        self.wait(owner)
+        service.warmup.assert_called_once()
+        service.generate.assert_not_called()
+
+    def test_play_of_another_model_interrupts_speculative_pocket_startup(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _, _, owner = self.fixture(Path(directory))
+            session = owner.session()
+            started = Event()
+
+            def load(_settings, *, cancel_event):
+                started.set()
+                cancel_event.wait(5)
+
+            with patch.object(owner.service, "warmup", side_effect=load) as warmup:
+                session.warmup(AppSettings(speech_backend="pocket-tts"))
+                self.assertTrue(started.wait(5))
+                session.generate(plan, group, group.candidates[0].source_id)
+                self.assertTrue(warmup.call_args.kwargs["cancel_event"].is_set())
+
     def fixture(self, root):
         plan, group, manifest = ambiguous_fixture(root)
         group = replace(group, alternate_sample_text="A different preview phrase.")

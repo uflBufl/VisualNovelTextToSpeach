@@ -1,6 +1,7 @@
 import json
 import unittest
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -12,6 +13,7 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     OCRError,
     ScreenCaptureError,
+    ShortDialogueModelRequired,
     analyze_dialog_snapshot,
     capture_dialog,
     capture_live_frame,
@@ -156,6 +158,64 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.source.close.assert_called_once()
         self.target.close()
         self.assertEqual(self.source.close.call_count, 2)
+
+    def test_standard_dialogue_skips_story_detection_and_resolves_the_line_once(self):
+        raw = OCRResult("Ada", "Hello.", 98, "standard", 1)
+        story, resolve = Mock(), Mock(side_effect=lambda result: result)
+        with patch(
+            "vntts.dialog_capture.recognize_screenshot_result", return_value=raw
+        ) as recognize:
+            _, _, result = analyze_dialog_snapshot(
+                "unused",
+                capture_target=self.target,
+                region=self.region,
+                prefer_dialogue=True,
+                frame_selector=story,
+                result_resolver=resolve,
+            )
+        self.assertIs(result, raw)
+        recognize.assert_called_once()
+        resolve.assert_called_once_with(raw)
+        story.assert_not_called()
+
+    def test_empty_dialogue_checks_the_same_frame_for_a_story_caption(self):
+        empty = OCRResult("Narrator", "", 0, "standard", 1)
+        caption = OCRResult("Narrator", "Evening.", 97, "caption", 1)
+        story = Mock(
+            side_effect=lambda frame: replace(frame, recognized_result=caption)
+        )
+        with patch(
+            "vntts.dialog_capture.recognize_screenshot_result", return_value=empty
+        ) as recognize:
+            _, _, result = analyze_dialog_snapshot(
+                "unused",
+                capture_target=self.target,
+                region=self.region,
+                prefer_dialogue=True,
+                frame_selector=story,
+            )
+        self.assertIs(result, caption)
+        recognize.assert_called_once()
+        story.assert_called_once()
+        self.source.capture.assert_called_once()
+
+    def test_unread_short_dialogue_requests_its_recognizer_before_story_detection(self):
+        short = OCRResult("Narrator", "", 0, "standard", 1, sparse_model_needed=True)
+        story = Mock()
+        with (
+            patch(
+                "vntts.dialog_capture.recognize_screenshot_result", return_value=short
+            ),
+            self.assertRaises(ShortDialogueModelRequired),
+        ):
+            analyze_dialog_snapshot(
+                "unused",
+                capture_target=self.target,
+                region=self.region,
+                prefer_dialogue=True,
+                frame_selector=story,
+            )
+        story.assert_not_called()
 
     def test_missing_or_minimized_target_records_failure_without_desktop_fallback(self):
         for windows, error_type in (

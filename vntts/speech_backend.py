@@ -596,7 +596,18 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                     f"{runtime_site_packages}. Reinstall it with "
                     "`uv sync --project backends/chatterbox-nano`."
                 ) from error
-            model_factory = ChatterboxTurboTTS.from_pretrained
+            from vntts.speech_catalog import CHATTERBOX_REPO, cached_remote_model
+
+            prepared = cached_remote_model(CHATTERBOX_REPO)
+            model_factory = (
+                (
+                    lambda *, device, nano: ChatterboxTurboTTS.from_local(
+                        prepared, device, nano=nano
+                    )
+                )
+                if prepared is not None
+                else ChatterboxTurboTTS.from_pretrained
+            )
         if torch_module is None:
             torch_module = _load_torch_module()
         self.torch_module = torch_module
@@ -1173,6 +1184,7 @@ class PocketTTSVoiceRouterBackend:
         stream_prefill_seconds = _finite_streaming_seconds(
             stream_prefill_seconds, "stream_prefill_seconds"
         )
+        prepared_presets: dict[str, Path] = {}
         if model_factory is None:
             runtime_site_packages = activate_pocket_tts_runtime(runtime_directory)
             try:
@@ -1183,9 +1195,26 @@ class PocketTTSVoiceRouterBackend:
                     f"{runtime_site_packages}. Reinstall it with "
                     "`uv sync --project backends/pocket-tts`."
                 ) from error
-            model_factory = TTSModel.load_model
+            from vntts.pocket_model import load_prepared_pocket_model
+
+            model, prepared_presets = load_prepared_pocket_model(
+                TTSModel.load_model, explicit_runtime=runtime_directory is not None
+            )
             state_exporter = export_model_state
-        self.model = model_factory()
+        else:
+            model = model_factory()
+        self.model = model
+        self._prepared_presets = prepared_presets
+        self._model_identity = None
+        if prepared_presets:
+            from vntts.pocket_model import MODEL_REVISION, PUBLIC_REVISION
+
+            revision = (
+                MODEL_REVISION
+                if getattr(self.model, "has_voice_cloning", False)
+                else PUBLIC_REVISION
+            )
+            self._model_identity = f"pocket-tts:english:{revision}"
         self.registry = registry
         self.narrator_speaker = "Pocket TTS default"
         self.narrator_reference = narrator_reference or "alba"
@@ -1239,6 +1268,7 @@ class PocketTTSVoiceRouterBackend:
             backend=self.name,
             model=self.model,
             sample_rate=self.sample_rate,
+            model_identity=self._model_identity,
         )
         self.set_volume(volume)
         self.set_speed(1.0)
@@ -1778,13 +1808,14 @@ class PocketTTSVoiceRouterBackend:
                 return voice_key, state
 
         try:
-            state = self.model.get_state_for_audio_prompt(str(reference))
+            state = self.model.get_state_for_audio_prompt(
+                str(self._prepared_presets.get(str(reference), reference))
+            )
         except Exception as error:
             message = str(error)
             if "accept the terms" in message and "voice cloning" in message:
                 raise TTSConfigurationError(
-                    "Pocket TTS voice cloning is not prepared. Choose Prepare voice cloning... "
-                    "in Settings to connect Hugging Face and download the original model."
+                    "Add voice cloning to Pocket TTS in Settings > Models to use a recording."
                 ) from error
             raise TTSConfigurationError(
                 f"Pocket TTS could not prepare voice {voice_key!r}: {message}"
@@ -1799,7 +1830,7 @@ class PocketTTSVoiceRouterBackend:
         )
 
     def _voice_state_cache_path(self, voice_key: str, source: str | Path) -> Path:
-        model_identity = (
+        model_identity = self._model_identity or (
             f"{type(self.model).__module__}.{type(self.model).__qualname__}:"
             f"{self.sample_rate}"
         )

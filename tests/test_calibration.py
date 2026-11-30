@@ -283,6 +283,24 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.application.processEvents()
         self.assertNotIn("Late phrase.", review.result_text.toPlainText())
 
+    def test_missing_story_assets_do_not_open_a_speech_model_download(self):
+        from vntts.text_detection import StoryTextModelRequired
+
+        setup, recognize = Mock(), Mock()
+        review = CalibrationReviewDialog(
+            Image.new("RGB", (800, 450)),
+            story_area=True,
+            story_preview=recognize,
+            model_setup=setup,
+        )
+        self.addCleanup(review.deleteLater)
+        review._recognition_finished(None, StoryTextModelRequired("Missing detector"))
+        setup.request_ready.assert_not_called()
+        self.assertIn("Missing detector", review.result_text.toPlainText())
+        review.reject()
+        self.assertFalse(review.runner.active)
+        recognize.assert_not_called()
+
     def test_story_selection_must_keep_dialogue_and_only_save_after_confirmation(self):
         saved = []
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.25)

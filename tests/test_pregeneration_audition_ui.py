@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 
+from tests.pocket_model_fixtures import installed_speech_models  # noqa: E402
 from tests.pregeneration_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
@@ -2398,6 +2399,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.enterContext(installed_speech_models())
         self._voice_library_directory = TemporaryDirectory()
         self._voice_library_patch = patch(
             "vntts.pregeneration_ui.application_voice_library",

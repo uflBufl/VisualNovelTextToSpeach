@@ -229,15 +229,12 @@ class MainTest(unittest.TestCase):
         )
         self.enterContext(pocket_model_readiness(False))
         prepare = patch(
-            "vntts.controller_components.prepare_sparse_ocr_model",
+            "vntts.controller_components.cached_sparse_ocr_model",
             return_value=Path("models/short-text.onnx"),
         )
         prepare.start()
         self.addCleanup(prepare.stop)
-        for name in ("warm_up_sparse_ocr", "configure_sparse_ocr"):
-            owner = patch(f"vntts.controller_components.{name}")
-            owner.start()
-            self.addCleanup(owner.stop)
+        self.enterContext(patch("vntts.controller_components.configure_sparse_ocr"))
 
     def test_observation_displays_full_long_text_without_recording_history(self):
         dialogs = []
@@ -1327,6 +1324,49 @@ class MainTest(unittest.TestCase):
         voice_router.warm_up.assert_not_called()
         self.assertTrue(any("voice warm-up skipped" in status for status in statuses))
         controller.shutdown()
+
+    def test_controller_disables_implicit_model_downloads_only_when_requested_by_gui(
+        self,
+    ):
+        from vntts.controller_components import RuntimeLifecycleComponent
+
+        for backend_name in (
+            "coqui-xtts",
+            "chatterbox-nano",
+            "pocket-tts",
+            "moss-tts",
+            "qwen-tts",
+        ):
+            for allow_downloads in (True, False):
+                with self.subTest(
+                    backend=backend_name, allow_downloads=allow_downloads
+                ):
+                    backend = Mock()
+                    factory = Mock(return_value=backend)
+                    controller = AppController(
+                        AppSettings(
+                            speech_backend=backend_name,
+                            tts_model="tts_models/multilingual/multi-dataset/xtts_v2"
+                            if backend_name == "coqui-xtts"
+                            else None,
+                        ),
+                        allow_model_downloads=allow_downloads,
+                        tts_factory=factory,
+                        chatterbox_backend_factory=factory,
+                        pocket_backend_factory=factory,
+                        moss_backend_factory=factory,
+                        qwen_backend_factory=factory,
+                        model_asset_manager_factory=Mock(),
+                    )
+                    controller.voice_registry_initializer = Mock(return_value=Mock())
+                    lifecycle = RuntimeLifecycleComponent(controller)
+                    self.assertTrue(
+                        lifecycle._initialize_backend(backend_name == "coqui-xtts")
+                    )
+                    self.assertEqual(
+                        factory.call_args.kwargs.get("allow_download", True),
+                        allow_downloads,
+                    )
 
     def test_controller_loads_only_chatterbox_when_selected(self):
         backend = Mock()
@@ -2570,6 +2610,10 @@ class MainTest(unittest.TestCase):
         controller = AppController(AppSettings(), tts_factory=Mock())
         image = Image.new("RGB", (100, 100))
         result = OCRResult("Marcus", "Draft dialogue.", 95.0, "balanced", 1)
+        first, draft = (WindowInfo(handle, "Game", 42) for handle in (11, 12))
+        saved_target = WindowCaptureTarget(first.title)
+        saved_target.bind_window(first)
+        controller.capture_target = saved_target
         for story_region in (None, story):
             with (
                 self.subTest(story_region=story_region),
@@ -2584,11 +2628,17 @@ class MainTest(unittest.TestCase):
             ):
                 self.assertEqual(
                     controller.test_current_dialog(
-                        prepare_live=Mock(), region=dialogue, story_region=story_region
+                        prepare_live=Mock(),
+                        region=dialogue,
+                        story_region=story_region,
+                        window=draft,
                     ),
                     ("Marcus", "Draft dialogue."),
                 )
                 options = analyze.call_args.kwargs
+                self.assertEqual(options["capture_target"].selected_window, draft)
+                self.assertIs(controller.capture_target, saved_target)
+                self.assertEqual(saved_target.selected_window, first)
                 self.assertEqual(options["region"], dialogue)
                 self.assertIsNone(options["ocr_regions"])
                 persisted_dialogue.assert_not_called()
@@ -2597,7 +2647,9 @@ class MainTest(unittest.TestCase):
                     self.assertIsNone(options["frame_selector"])
                 else:
                     options["frame_selector"](image)
-                    select.assert_called_once_with(image, story_region=story)
+                    select.assert_called_once_with(
+                        image, story_region=story, require_model=True
+                    )
 
         controller.settings = controller.settings.updated(discover_text_layouts=True)
         discovery = Mock()

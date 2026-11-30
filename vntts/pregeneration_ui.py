@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -60,7 +61,7 @@ from vntts.game_content_importer import (
 )
 from vntts.game_narrator import load_original_reference, narrator_preview_plan
 from vntts.generation_database import state_path as generation_state_path
-from vntts.model_download_ui import QwenModelSetup
+from vntts.model_download_ui import InstalledModelPicker, ModelSetup
 from vntts.person_link_suggestions import PersonLinkSuggestion
 from vntts.playback_button import set_playback_button_state
 from vntts.pocket_model import pocket_model_ready
@@ -135,7 +136,6 @@ from vntts.prepared_sequence_status import (
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
-from vntts.release_backends import speech_backend_options
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
@@ -371,12 +371,12 @@ class OfflineAudioPreparationDialog(QDialog):
         automatic_activation: bool = False,
         thread_pool: QThreadPool | None = None,
         voice_library: VoiceLibrary | None = None,
-        model_setup: QwenModelSetup | None = None,
+        model_setup: ModelSetup | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
-        self.model_setup = model_setup
+        self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self._playback_settings = playback_settings
         self.voice_library = voice_library or application_voice_library()
         self.automatic_activation = automatic_activation
@@ -418,6 +418,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._build_buttons()
         self._build_layout(narrator_row, source_row, story_filters, selection_actions)
         self._finish_setup()
+        self.model_setup.models_changed.connect(self._models_changed)
 
     def _initialize_task_runners(
         self,
@@ -560,19 +561,13 @@ class OfflineAudioPreparationDialog(QDialog):
     def _build_voice_controls(
         self, game_narrator_chooser: Callable[..., AppSettings | None] | None
     ) -> QHBoxLayout:
-        self.engine_choice = QComboBox()
+        self.engine_choice = InstalledModelPicker()
+        self.engine_choice.opening.connect(self._refresh_engine_choices)
         self.engine_choice.setAccessibleName("Offline generation engine")
-        for label, backend, available in speech_backend_options(
-            self.settings.offline_speech_backend
-        ):
-            self.engine_choice.addItem(label, backend)
-            model = self.engine_choice.model()
-            if isinstance(model, QStandardItemModel):
-                model.item(self.engine_choice.count() - 1).setEnabled(available)
-        self.engine_choice.setCurrentIndex(
-            max(0, self.engine_choice.findData(self.settings.offline_speech_backend))
-        )
+        self.engine_choice.setPlaceholderText("Choose a downloaded model")
+        self._refresh_engine_choices()
         self.model_choice = QLineEdit(self.settings.offline_tts_model or "")
+        self.model_choice.setReadOnly(True)
         self.model_choice.setPlaceholderText("Default model for this engine")
         self.model_choice.setAccessibleName("Offline generation model")
         self.model_choice.setEnabled(
@@ -590,6 +585,9 @@ class OfflineAudioPreparationDialog(QDialog):
         engine_row.addWidget(QLabel("Generate with"))
         engine_row.addWidget(self.engine_choice, 1)
         engine_row.addWidget(self.model_choice, 1)
+        self.models_button = QPushButton("Settings > Models")
+        self.models_button.clicked.connect(self.model_setup.open_catalog)
+        engine_row.addWidget(self.models_button)
         self.engine_controls.show()
 
         self.narrator_status = QLabel()
@@ -616,22 +614,11 @@ class OfflineAudioPreparationDialog(QDialog):
         narrator_row.addWidget(self.game_narrator_button)
         self._refresh_narrator_status()
 
-        self.pocket_setup = PocketSetupControl(self)
+        self.pocket_setup = PocketSetupControl(
+            self, model_setup=self.model_setup, catalog_only=True
+        )
         self.pocket_setup.readyChanged.connect(self._pocket_ready_changed)
-        self.pocket_terms = QLabel(
-            'Accept the <a href="https://huggingface.co/kyutai/pocket-tts">Pocket '
-            "model terms</a> and sign in to Hugging Face to clone game voices. "
-            "Built-in voices need no account."
-        )
-        self.pocket_terms.setWordWrap(True)
-        self.pocket_terms.setOpenExternalLinks(True)
-        uses_pocket = (
-            game_narrator_chooser is None
-            and resolve_pregeneration_settings(self.settings).speech_backend
-            == "pocket-tts"
-        )
-        self.pocket_setup.setVisible(uses_pocket)
-        self.pocket_terms.setVisible(uses_pocket)
+        self._update_pocket_setup_visibility()
 
         return narrator_row
 
@@ -828,9 +815,23 @@ class OfflineAudioPreparationDialog(QDialog):
         phase_font.setBold(True)
         phase_font.setPointSizeF(phase_font.pointSizeF() * 1.2)
         self.progress_phase.setFont(phase_font)
-        self.progress_scope = QLabel()
-        self.progress_scope.setWordWrap(True)
-        self.progress_scope.setAccessibleName("Preparation scope")
+        self.progress_game_title = QLabel(wordWrap=True)
+        self.progress_game_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.progress_game_title.setStyleSheet("font-weight: 600;")
+        self.progress_scope = QWidget()
+        scope_layout = QHBoxLayout(self.progress_scope)
+        scope_layout.setContentsMargins(0, 0, 0, 0)
+        scope_layout.setSpacing(12)
+        scope_layout.addWidget(QLabel("Selected"))
+        self.progress_selected_stories = QLabel()
+        self.progress_selected_chapters = QLabel()
+        for label, name in (
+            (self.progress_selected_stories, "Selected stories"),
+            (self.progress_selected_chapters, "Selected chapters"),
+        ):
+            label.setAccessibleName(name)
+            scope_layout.addWidget(label)
+        scope_layout.addStretch()
         self.progress_configuration = QLabel()
         self.progress_configuration.setWordWrap(True)
         self.progress_configuration.setAccessibleName("Locked generation configuration")
@@ -860,9 +861,29 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel and resume consequence"
         )
         self.progress_cancel_consequence.setWordWrap(True)
-        self.progress_coverage = QLabel()
-        self.progress_coverage.setAccessibleName("Final offline audio coverage")
-        self.progress_coverage.setWordWrap(True)
+        self.progress_outcomes = QWidget()
+        self.progress_outcomes_form = QFormLayout(self.progress_outcomes)
+        self.progress_outcomes_form.setContentsMargins(0, 0, 0, 0)
+        self.progress_outcomes_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.progress_outcomes_form.setRowWrapPolicy(
+            QFormLayout.RowWrapPolicy.WrapLongRows
+        )
+        self.progress_outcomes_form.setVerticalSpacing(3)
+        self.progress_outcome_values: dict[str, QLabel] = {}
+        for caption in (
+            "Story lines",
+            "Original game audio",
+            "Prepared",
+            "Failed",
+            "Fallback or omitted",
+            "Live fallback",
+            "Omissions",
+        ):
+            value = QLabel()
+            value.setAccessibleName(caption)
+            self.progress_outcomes_form.addRow(caption, value)
+            self.progress_outcome_values[caption] = value
+        self._set_progress_outcomes({})
         self._build_progress_story_readiness()
         self.play_ready_button = QPushButton("Read")
         set_action_icon(self.play_ready_button, "play")
@@ -923,15 +944,16 @@ class OfflineAudioPreparationDialog(QDialog):
         progress_layout = QVBoxLayout(self.progress_panel)
         progress_layout.setContentsMargins(8, 8, 8, 8)
         progress_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        progress_layout.addWidget(self.progress_game_title)
+        progress_layout.addWidget(self.progress_scope)
         progress_layout.addWidget(self.progress_phase)
         progress_layout.addWidget(self.resume_status)
-        progress_layout.addWidget(self.progress_scope)
         progress_layout.addWidget(self.progress_bar)
         progress_layout.addWidget(self.progress_counts)
         progress_layout.addWidget(self.progress_timing)
+        progress_layout.addWidget(self.progress_outcomes)
         progress_layout.addWidget(self.progress_story_readiness_label)
         progress_layout.addWidget(self.progress_story_readiness)
-        progress_layout.addWidget(self.progress_coverage)
         self.failures_panel = PreparationFailuresPanel(
             self, thread_pool=self.progress_runner.thread_pool
         )
@@ -1307,7 +1329,6 @@ class OfflineAudioPreparationDialog(QDialog):
         settings_layout.addWidget(self.engine_controls)
         settings_layout.addLayout(narrator_row)
         settings_layout.addWidget(self.pocket_setup)
-        settings_layout.addWidget(self.pocket_terms)
         settings_layout.addWidget(self.change_voices)
 
         self.selection_details = QWidget()
@@ -1346,14 +1367,34 @@ class OfflineAudioPreparationDialog(QDialog):
         self.selection_details_toggle = QPushButton("Preparation details")
         self.selection_details_toggle.setCheckable(True)
         self.selection_details_toggle.setAutoDefault(False)
-        self.selection_configuration = QLabel()
+        self.selection_configuration = QWidget()
         self.selection_configuration.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
+        configuration_layout = QGridLayout(self.selection_configuration)
+        configuration_layout.setContentsMargins(0, 0, 0, 0)
+        configuration_layout.setHorizontalSpacing(14)
+        configuration_layout.setVerticalSpacing(2)
+        self.selection_configuration_values: list[QLabel] = []
+        for column, caption in enumerate(("Narrator", "Engine", "Model")):
+            heading = QLabel(caption)
+            heading_font = heading.font()
+            heading_font.setBold(True)
+            heading.setFont(heading_font)
+            configuration_layout.addWidget(heading, 0, column)
+            value = QLabel()
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            value.setAccessibleName(caption)
+            configuration_layout.addWidget(value, 1, column, Qt.AlignmentFlag.AlignTop)
+            configuration_layout.setColumnStretch(
+                column, 2 if caption == "Model" else 1
+            )
+            self.selection_configuration_values.append(value)
         options_row = QHBoxLayout()
         options_row.addWidget(self.selection_settings_toggle)
         options_row.addWidget(self.selection_details_toggle)
-        options_row.addWidget(self.selection_configuration, 1)
+        options_row.addStretch()
 
         self._build_selection_options(source_row, narrator_row)
         self.selection_panel = QWidget()
@@ -1361,6 +1402,7 @@ class OfflineAudioPreparationDialog(QDialog):
         selection_layout.setContentsMargins(0, 0, 0, 0)
         selection_layout.setSpacing(4)
         selection_layout.addLayout(options_row)
+        selection_layout.addWidget(self.selection_configuration)
         selection_layout.addWidget(self.selection_options_scroll)
         selection_layout.addLayout(story_filters)
         selection_layout.addWidget(self.story_filter_status)
@@ -1490,6 +1532,12 @@ class OfflineAudioPreparationDialog(QDialog):
         character = item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(character, str) or not character:
             return
+        if not self._generation_engine_available():
+            self.model_setup.open_catalog()
+            return
+        self._open_character_voice(character)
+
+    def _open_character_voice(self, character: str) -> None:
         self._stop_summary_preview()
         self._stop_narrator_reference()
         if self.game_narrator_chooser is not None:
@@ -1628,9 +1676,10 @@ class OfflineAudioPreparationDialog(QDialog):
                 if plan.synthesis_language in {None, "en", "English"}
                 else group.sample_text
             )
-            if self.model_setup and not self.model_setup.ready_for_use(
-                plan.synthesis_backend
+            if not self.model_setup.is_ready_for_use(
+                plan.synthesis_backend, model_name=plan.synthesis_model
             ):
+                self.model_setup.open_catalog()
                 return
             self.summary_voice_preview.play(plan, group, source, text)
         except (OSError, ValueError) as error:
@@ -1936,6 +1985,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if voice_changed:
             self._voice_plan_before_edit = self._voice_plan
         self.settings = settings
+        self._refresh_engine_choices()
         self._cancel_story_audio_check()
         self._story_audio_changed()
         with (
@@ -1976,6 +2026,8 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _engine_changed(self) -> None:
         backend = self.engine_choice.currentData()
+        if backend is None:
+            return
         self.settings = self.settings.updated(
             offline_speech_backend=backend,
             offline_tts_model=None,
@@ -1984,8 +2036,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.model_choice.clear()
         self.model_choice.setEnabled(backend in {"coqui-xtts", "moss-tts"})
         self.model_choice.setVisible(backend in {"coqui-xtts", "moss-tts"})
-        self.pocket_setup.setVisible(backend == "pocket-tts")
-        self.pocket_terms.setVisible(backend == "pocket-tts")
+        self._update_pocket_setup_visibility()
         self._voice_plan = None
         self._refresh_narrator_status()
         self._selection_changed()
@@ -2000,12 +2051,23 @@ class OfflineAudioPreparationDialog(QDialog):
         return (
             self.settings.offline_speech_backend != "coqui-xtts"
             or self.settings.xtts_terms_accepted
-        ) and any(
-            backend == self.settings.offline_speech_backend and available
-            for _label, backend, available in speech_backend_options(
-                self.settings.offline_speech_backend
-            )
+        ) and self.settings.offline_speech_backend in self.model_setup.ready_models(
+            resolve_pregeneration_settings(self.settings)
         )
+
+    def _refresh_engine_choices(self) -> None:
+        self.engine_choice.set_models(
+            self.model_setup.ready_models(
+                resolve_pregeneration_settings(self.settings)
+            ),
+            self.settings.offline_speech_backend,
+        )
+
+    def _models_changed(self) -> None:
+        self._refresh_engine_choices()
+        self.pocket_setup.refresh()
+        if not self.has_pending_work():
+            self._selection_changed()
 
     def _pocket_ready_changed(self, _ready: bool) -> None:
         if (
@@ -2043,15 +2105,27 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.narrator_status.setToolTip(self._full_narrator_configuration())
         if hasattr(self, "selection_configuration"):
-            self.selection_configuration.setText(
-                engine_model_label(
-                    settings.speech_backend,
-                    settings.tts_model,
-                    pocket_cloning=pocket_model_ready(),
-                    compact=True,
-                )
-            )
+            for label, (_, value) in zip(
+                self.selection_configuration_values,
+                speech_configuration_rows(settings, narrator=narrator),
+                strict=True,
+            ):
+                label.setText(value)
             self.selection_configuration.setToolTip(self._full_narrator_configuration())
+        if hasattr(self, "pocket_setup"):
+            self._update_pocket_setup_visibility()
+
+    def _update_pocket_setup_visibility(self) -> None:
+        settings = resolve_pregeneration_settings(self.settings)
+        custom_reference = bool(settings.tts_speaker_wav) or any(
+            binding.route == "voice" and binding.source_sha256s
+            for binding in self.voice_library.bindings()
+        )
+        self.pocket_setup.setVisible(
+            settings.speech_backend == "pocket-tts"
+            and bool(custom_reference)
+            and not self.pocket_setup.is_ready
+        )
 
     def _narrator_configuration_values(self) -> tuple[AppSettings, str | None]:
         settings = resolve_pregeneration_settings(self.settings)
@@ -2072,9 +2146,9 @@ class OfflineAudioPreparationDialog(QDialog):
             )
         return settings, narrator
 
-    def _narrator_configuration(self, *, compact: bool = False) -> str:
+    def _narrator_configuration(self) -> str:
         settings, narrator = self._narrator_configuration_values()
-        return speech_configuration_label(settings, narrator=narrator, compact=compact)
+        return speech_configuration_label(settings, narrator=narrator)
 
     def _update_confirmed_narrator(self) -> None:
         settings, narrator = self._narrator_configuration_values()
@@ -2162,13 +2236,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setDefault(True)
         self.cancel_button.setAutoDefault(True)
         self.step.setText("Step 2 of 4 - Choose and confirm voices")
-        local_voice_controls = self.game_narrator_chooser is None
-        show_terms = (
-            local_voice_controls
-            and self.settings.offline_speech_backend == "pocket-tts"
-        )
-        self.pocket_setup.setVisible(show_terms)
-        self.pocket_terms.setVisible(show_terms)
+        self._update_pocket_setup_visibility()
         self.content_scroll.verticalScrollBar().setValue(0)
         try:
             choices = self._voice_choices(plan)
@@ -2224,7 +2292,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _prepare_summary_previews(self, plan: VoicePlan) -> None:
         self._narrator_choice_changed()
         if self.model_setup and not self.model_setup.is_ready_for_use(
-            plan.synthesis_backend
+            plan.synthesis_backend, model_name=plan.synthesis_model
         ):
             return
         labels = self._voice_selection_labels(plan.groups)
@@ -3410,7 +3478,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.prepare_again.hide()
         self.voice_confirmation.hide()
         self.pocket_setup.hide()
-        self.pocket_terms.hide()
         self.selection_panel.hide()
         self.content_scroll.show()
         self.content_scroll.verticalScrollBar().setValue(0)
@@ -3451,17 +3518,19 @@ class OfflineAudioPreparationDialog(QDialog):
                 for selection in selections
             }
         )
-        scope = (
-            f"{content.display_name} · {story_count} selected {'story' if story_count == 1 else 'stories'}"
-            if content
-            else ""
-        )
         chapter_count = sum(
             selection.parent_story_id is not None for selection in selections
         )
-        if chapter_count:
-            scope += f" · {chapter_count} selected {'chapter' if chapter_count == 1 else 'chapters'}"
-        self.progress_scope.setText(scope)
+        self.progress_game_title.setText(content.display_name if content else "")
+        self.progress_game_title.setVisible(content is not None)
+        self.progress_scope.setVisible(content is not None)
+        self.progress_selected_stories.setText(
+            f"{story_count} {'story' if story_count == 1 else 'stories'}"
+        )
+        self.progress_selected_chapters.setText(
+            f"{chapter_count} {'chapter' if chapter_count == 1 else 'chapters'}"
+        )
+        self.progress_selected_chapters.setVisible(bool(chapter_count))
         self._refresh_story_statuses()
         self._emit_task_progress()
 
@@ -3491,6 +3560,11 @@ class OfflineAudioPreparationDialog(QDialog):
                 for value in (
                     self.progress_phase.text(),
                     plain_label_text(self.progress_counts),
+                    *(
+                        f"{caption}: {label.text()}"
+                        for caption, label in self.progress_outcome_values.items()
+                        if label.text()
+                    ),
                     self.resume_status.text() if not self.has_pending_work() else "",
                 )
                 if value
@@ -3551,17 +3625,15 @@ class OfflineAudioPreparationDialog(QDialog):
     def _show_waiting_phase(
         self, phase: str, detail: str, cancel_consequence: str
     ) -> None:
+        self._clear_progress_counts()
         self._show_phase(phase, detail, cancel_consequence)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("")
         self.progress_bar.setAccessibleName("Preparation progress")
         self.progress_counts.setAccessibleName("Preparation progress counts")
-        self.progress_counts.clear()
-        self.progress_counts.hide()
         self.progress_timing.clear()
         self.progress_timing.hide()
         self._set_progress_runtime("")
-        self.progress_coverage.clear()
         self._render_progress_story_readiness()
         if self.planning_voices:
             self._voice_progress_started_at = monotonic()
@@ -3578,17 +3650,29 @@ class OfflineAudioPreparationDialog(QDialog):
         failed: int = 0,
         other: int = 0,
     ) -> None:
-        text = f"{completed} of {total} lines processed"
+        outcomes: dict[str, int] = {}
         if failed or other:
-            outcomes = [f"Prepared: {generated}"]
+            outcomes["Prepared"] = generated
             if failed:
-                outcomes.append(f"Failed: {failed}")
+                outcomes["Failed"] = failed
             if other:
-                outcomes.append(f"Live fallback or omitted: {other}")
-            text += "\n" + " · ".join(outcomes)
+                outcomes["Fallback or omitted"] = other
+        self._set_progress_outcomes(outcomes)
         self.progress_counts.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_counts.setText(text)
+        self.progress_counts.setText(f"{completed} of {total} lines processed")
         self.progress_counts.show()
+
+    def _set_progress_outcomes(self, values: dict[str, int]) -> None:
+        for caption, label in self.progress_outcome_values.items():
+            present = caption in values
+            label.setText(str(values[caption]) if present else "")
+            self.progress_outcomes_form.setRowVisible(label, present)
+        self.progress_outcomes.setVisible(bool(values))
+
+    def _clear_progress_counts(self) -> None:
+        self.progress_counts.clear()
+        self.progress_counts.hide()
+        self._set_progress_outcomes({})
 
     def _set_progress_timing(self, value: str) -> None:
         self.progress_timing.setText(value)
@@ -3606,6 +3690,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._progress_changed_at = monotonic()
         self._progress_error = None
         self._set_progress_runtime("Generation device: waiting for the worker.")
+        self._clear_progress_counts()
         self._show_phase(
             "Generating offline audio",
             "",
@@ -3616,9 +3701,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setAccessibleDescription(cancel_detail)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("")
-        self.progress_counts.clear()
-        self.progress_counts.hide()
-        self.progress_coverage.clear()
         self.play_ready_button.show()
         self.play_ready_button.setEnabled(False)
         self._poll_generation_progress()
@@ -3853,8 +3935,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.selection_panel.hide()
         if self._generation_result is not None:
             self._render_generation_result(self._generation_result)
-        self.progress_counts.clear()
-        self.progress_counts.hide()
+        self._clear_progress_counts()
         self._set_progress_runtime("")
         self.progress_timing.clear()
         self.progress_timing.hide()
@@ -3880,19 +3961,16 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_phase_detail(self.resume_status.text() + " " + notice)
         self.progress_bar.hide()
         self._render_progress_story_readiness()
-        coverage_rows = [
-            ("Original game audio", f"{original} in this selection"),
-            ("Prepared", f"{approved} in the saved pack"),
-            (
-                "Story lines",
-                str(story_lines or self._job.estimate.selected_lines),
-            ),
-        ]
+        coverage = {
+            "Original game audio": original,
+            "Prepared": approved,
+            "Story lines": story_lines or self._job.estimate.selected_lines,
+        }
         if live_fallbacks:
-            coverage_rows.insert(2, ("Live fallback", str(live_fallbacks)))
+            coverage["Live fallback"] = live_fallbacks
         if omissions:
-            coverage_rows.append(("Omissions", f"{omissions} explicit"))
-        set_labeled_text(self.progress_coverage, coverage_rows)
+            coverage["Omissions"] = omissions
+        self._set_progress_outcomes(coverage)
         self.continue_button.setText("Use prepared audio")
         set_action_icon(self.continue_button, "check")
         self.continue_button.setAccessibleDescription(
@@ -4972,7 +5050,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 (
                     (
                         "Preparation",
-                        "Choose an available generation engine before preparing stories."
+                        "Choose a downloaded generation model. Open Settings > Models to prepare it."
                         if self.settings.offline_speech_backend != "coqui-xtts"
                         or self.settings.xtts_terms_accepted
                         else "Accept the XTTS model terms in Settings before preparing stories.",
@@ -5398,8 +5476,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_phase_detail("")
             self.progress_bar.setRange(0, 0)
             self.progress_bar.setFormat("")
-            self.progress_counts.clear()
-            self.progress_counts.hide()
+            self._clear_progress_counts()
             self._voice_progress_updated_at = monotonic()
             self._refresh_voice_progress_timing()
             self._emit_task_progress()
@@ -5780,9 +5857,13 @@ class OfflineAudioPreparationDialog(QDialog):
         if (
             self.model_setup
             and self._voice_plan is not None
-            and not self.model_setup.ready_for_use(self._voice_plan.synthesis_backend)
+            and not self.model_setup.is_ready_for_use(
+                self._voice_plan.synthesis_backend,
+                model_name=self._voice_plan.synthesis_model,
+            )
         ):
             self._show_voice_confirmation(self._voice_plan)
+            self.model_setup.open_catalog()
             return
         try:
             self.input_store.confirm(self._generation_input)
@@ -6058,12 +6139,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _set_import_controls(self, enabled: bool) -> None:
         self._refresh_story_statuses()
         if enabled and not self.selection_panel.isHidden():
-            show_terms = (
-                self.game_narrator_chooser is None
-                and self.settings.offline_speech_backend == "pocket-tts"
-            )
-            self.pocket_setup.setVisible(show_terms)
-            self.pocket_terms.setVisible(show_terms)
+            self._update_pocket_setup_visibility()
         self.engine_choice.setEnabled(enabled)
         self.model_choice.setEnabled(
             enabled

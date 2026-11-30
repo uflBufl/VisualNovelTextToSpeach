@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import logging
@@ -9,7 +10,6 @@ import math
 import os
 import platform
 import queue
-import struct
 import subprocess
 import sys
 import threading
@@ -59,7 +59,8 @@ from vntts.runtime_paths import (
     get_bundle_root,
     resolve_speech_runtime_root,
 )
-from vntts.runtime_preparation import Cancellation
+from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
+from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.speech_backend import (
     ChatterboxNanoVoiceRouterBackend,
     MossTTSVoiceRouterBackend,
@@ -70,6 +71,14 @@ from vntts.speech_backend import (
     resolve_pocket_voice_source,
     validate_speed,
     validate_volume,
+)
+from vntts.speech_worker_bootstrap import (
+    FRAME_LENGTH,
+    WritableBinaryStream,
+    report_failure,
+)
+from vntts.speech_worker_bootstrap import (
+    write_frame as _write_frame,
 )
 from vntts.speech_worker_messages import (
     FrameDocument,
@@ -103,13 +112,12 @@ if TYPE_CHECKING:
     from vntts.runtime_ownership import RuntimeUse
     from vntts.speech_backend_contract import SpeechBackend
 
-_FRAME_LENGTH = struct.Struct(">I")
 _BOOTSTRAP = (
     "import sys;"
     "source=sys.argv.pop(1);"
     "source and sys.path.insert(0,source);"
-    "from vntts.speech_worker import worker_main;"
-    "raise SystemExit(worker_main())"
+    "from vntts.speech_worker_bootstrap import main;"
+    "raise SystemExit(main())"
 )
 _COMMON_REQUIRED_MODULES = (
     "numpy",
@@ -200,12 +208,6 @@ class _LineReadableBinaryStream(Protocol):
     def readline(self, size: int = -1) -> bytes: ...
 
 
-class _WritableBinaryStream(Protocol):
-    def write(self, data: bytes) -> object: ...
-
-    def flush(self) -> object: ...
-
-
 class _ProcessControls(Protocol):
     def poll(self) -> int | None: ...
 
@@ -217,7 +219,7 @@ class _ProcessControls(Protocol):
 
 
 class WorkerProcess(_ProcessControls, Protocol):
-    stdin: _WritableBinaryStream | None
+    stdin: WritableBinaryStream | None
     stdout: _ReadableBinaryStream | None
     stderr: _LineReadableBinaryStream | None
 
@@ -316,13 +318,6 @@ def _required_float(document: Mapping[str, object], field: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise TTSConfigurationError(f"Speech worker {field} must be a number")
     return float(value)
-
-
-def _document_path(document: Mapping[str, object], field: str) -> Path:
-    value = document.get(field, "")
-    if not isinstance(value, (str, Path)):
-        raise TypeError("expected str, bytes or os.PathLike object")
-    return Path(value)
 
 
 def _chunk_shape(document: Mapping[str, object]) -> tuple[int, ...]:
@@ -488,23 +483,6 @@ def _is_worker_process(value: object) -> TypeGuard[WorkerProcess]:
     return True
 
 
-def _write_frame(
-    stream: _WritableBinaryStream,
-    document: Mapping[str, object],
-    payload: bytes = b"",
-) -> None:
-    header = json.dumps(
-        {**document, "payload_bytes": len(payload)},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    stream.write(_FRAME_LENGTH.pack(len(header)))
-    stream.write(header)
-    if payload:
-        stream.write(payload)
-    stream.flush()
-
-
 def _read_exact(stream: _ReadableBinaryStream, size: int) -> bytes | None:
     chunks: list[bytes] = []
     remaining = size
@@ -518,10 +496,10 @@ def _read_exact(stream: _ReadableBinaryStream, size: int) -> bytes | None:
 
 
 def _read_frame(stream: _ReadableBinaryStream) -> WorkerFrame | None:
-    prefix = _read_exact(stream, _FRAME_LENGTH.size)
+    prefix = _read_exact(stream, FRAME_LENGTH.size)
     if prefix is None:
         return None
-    header_size = _FRAME_LENGTH.unpack(prefix)[0]
+    header_size = FRAME_LENGTH.unpack(prefix)[0]
     if not 0 < header_size <= 1_000_000:
         raise ValueError("Speech worker emitted an invalid frame header")
     header_bytes = _read_exact(stream, header_size)
@@ -624,17 +602,21 @@ def probe_speech_runtime(
             "runtime_site": str(site),
         },
     )
+    bundle_root = get_bundle_root()
     use: RuntimeUse | None = runtime_use or claim_runtime(backend, root)
     try:
+        # Cache the imports during Models preparation for later playback.
+        # Bundled and externally managed runtimes must stay read-only.
+        bytecode_flags = [] if use is not None and bundle_root is None else ["-B"]
         output = run_runtime_command(
             [
                 str(interpreter),
                 "-I",
-                "-B",
+                *bytecode_flags,
                 "-u",
                 "-c",
                 _BOOTSTRAP,
-                "" if get_bundle_root() else str(Path(__file__).resolve().parents[1]),
+                "" if bundle_root else str(Path(__file__).resolve().parents[1]),
             ],
             cancellation=cancellation,
             input_bytes=request.getvalue(),
@@ -646,17 +628,36 @@ def probe_speech_runtime(
             use.close()
     frame = _read_frame(BytesIO(output))
     health: FrameDocument = frame[0] if frame else {}
-    if (
-        health.get("type") != "runtime_health"
-        or health.get("backend") != backend
-        or _document_path(health, "interpreter").resolve() != interpreter.resolve()
-        or _document_path(health, "prefix").resolve() != root.resolve()
-        or _document_path(health, "runtime_site").resolve() != site.resolve()
-    ):
+    if health.get("type") != "runtime_health":
         raise TTSConfigurationError(
             "Speech runtime verification failed; installation was not accepted."
         )
+    _validate_worker_runtime(health, backend, paths)
     return health
+
+
+def _validate_worker_runtime(
+    health: FrameDocument, backend: str, paths: RuntimePaths
+) -> None:
+    if health.get("backend") != backend:
+        raise SpeechRuntimeError(
+            "Speech runtime verification failed: unexpected backend."
+        )
+    root, interpreter, site = paths
+    for key, expected in (
+        ("interpreter", interpreter),
+        ("prefix", root),
+        ("runtime_site", site),
+    ):
+        reported = health.get(key)
+        if (
+            not isinstance(reported, str)
+            or not reported
+            or Path(reported).resolve() != expected.resolve()
+        ):
+            raise SpeechRuntimeError(
+                f"Speech runtime verification failed: unexpected {key}."
+            )
 
 
 def _serialize_voice(voice: CharacterVoice) -> VoiceDocument:
@@ -840,7 +841,7 @@ def _backend_runtime_metadata(backend: object) -> FrameDocument:
 
 @contextmanager
 def _observe_worker_preparation(
-    command: FrameDocument, output: _WritableBinaryStream
+    command: FrameDocument, output: WritableBinaryStream
 ) -> Generator[None, None, None]:
     if command.get("observe_preparation") is not True:
         yield
@@ -868,7 +869,7 @@ def _observe_worker_preparation(
 def worker_main(
     *,
     input_stream: _ReadableBinaryStream | None = None,
-    output_stream: _WritableBinaryStream | None = None,
+    output_stream: WritableBinaryStream | None = None,
     backend_classes: Mapping[str, object] | None = None,
     required_modules: Mapping[str, Sequence[str]] | None = None,
 ) -> int:
@@ -876,6 +877,7 @@ def worker_main(
     protocol_in = input_stream or sys.stdin.buffer
     backend_classes = backend_classes or _BACKEND_CLASSES
     required_modules = required_modules or _REQUIRED_MODULES
+    checking_runtime = False
     try:
         initialized = _read_frame(protocol_in)
         if initialized is None:
@@ -885,8 +887,10 @@ def worker_main(
             raise TTSConfigurationError("Speech worker expected initialization")
         backend_name = _required_text(document, "backend")
         runtime_site = Path(_required_text(document, "runtime_site")).resolve()
+        checking_runtime = True
         with redirect_stdout(sys.stderr):
             modules = _module_health(runtime_site, required_modules[backend_name])
+        checking_runtime = False
         if document["type"] == "runtime_probe":
             _write_frame(
                 protocol_out,
@@ -1083,22 +1087,7 @@ def worker_main(
                 if fatal:
                     return 1
     except Exception as error:
-        # Native loaders may try a system library after the packaged DLL fails.
-        # Keep the first failure in the installer's stderr without dumping frames.
-        details = "".join(traceback.format_exception(error, limit=0)).strip()
-        print(f"Speech worker failed: {details}", file=sys.stderr)
-        try:
-            _write_frame(
-                protocol_out,
-                {
-                    "type": "fatal",
-                    "error": str(error),
-                    "error_type": type(error).__name__,
-                },
-            )
-        except Exception:
-            pass
-        return 1
+        return report_failure(protocol_out, error, checking_runtime=checking_runtime)
 
 
 def _worker_timeout_seconds(value: float, name: str) -> float:
@@ -1165,6 +1154,8 @@ class IsolatedSpeechBackend:
             if backend in {"moss-tts", "qwen-tts"}
             else "default"
         )
+        if backend == "pocket-tts":
+            self.generation_profile = "default"
         self.model_name = str(worker_options.get("model_name") or backend)
         self.audio_output: AudioOutput | None = audio_output
         self.clock = clock
@@ -1228,21 +1219,36 @@ class IsolatedSpeechBackend:
             return
         from vntts.runtime_installation import ensure_speech_runtime
 
+        check_runtime_cancelled(cancellation)
         if self.name == "qwen-tts" and self.startup_progress is not None:
             self.startup_progress("Checking Qwen3-TTS runtime...")
         directory = self._runtime_directory
-        if not self.allow_download:
-            directory = resolve_speech_runtime_paths(self.name, directory)[0]
-        if self.name == "qwen-tts" and sys.platform != "win32" and directory is None:
-            directory = ensure_speech_runtime(
-                "moss-tts", cancellation=cancellation, progress=self.startup_progress
-            )[0]
-        self.runtime_root, self.interpreter, self.runtime_site = ensure_speech_runtime(
-            self.name,
-            runtime_directory=directory,
-            cancellation=cancellation,
-            progress=self.startup_progress,
-        )
+        if self.name == "qwen-tts":
+            from vntts.qwen_model import ensure_qwen_runtime, resolve_qwen_runtime_paths
+
+            paths = (
+                ensure_qwen_runtime(
+                    runtime_directory=directory,
+                    cancellation=cancellation,
+                    progress=self.startup_progress,
+                )
+                if self.allow_download
+                else resolve_qwen_runtime_paths(directory)
+            )
+        elif self.allow_download:
+            paths = ensure_speech_runtime(
+                self.name,
+                runtime_directory=directory,
+                cancellation=cancellation,
+                progress=self.startup_progress,
+            )
+        else:
+            # The playback worker verifies imports itself before loading weights.
+            try:
+                paths = resolve_speech_runtime_paths(self.name, directory)
+            except (OSError, TTSConfigurationError) as error:
+                raise SpeechRuntimeError(str(error)) from error
+        self.runtime_root, self.interpreter, self.runtime_site = paths
         self._runtime_prepared = True
 
     def load_in_background(
@@ -1502,16 +1508,13 @@ class IsolatedSpeechBackend:
         if message.get("type") != "health":
             details = "\n".join(self._stderr)
             reason = message.get("error") or details or str(message)
-            raise TTSConfigurationError(
-                f"{self.name} isolated worker failed health check: {reason}"
-            )
-        if (
-            Path(_required_text(message, "interpreter")).resolve()
-            != self.interpreter.resolve()
-        ):
-            raise TTSConfigurationError("Speech worker used an unexpected interpreter")
-        if Path(_required_text(message, "prefix")).resolve() != self.runtime_root:
-            raise TTSConfigurationError("Speech worker used an unexpected environment")
+            message_text = f"{self.name} isolated worker failed health check: {reason}"
+            if message.get("runtime_error") is True:
+                raise SpeechRuntimeError(message_text)
+            raise TTSConfigurationError(message_text)
+        _validate_worker_runtime(
+            message, self.name, (self.runtime_root, self.interpreter, self.runtime_site)
+        )
         self.health = message
         self.sample_rate = _required_integer(message, "sample_rate")
 
@@ -1522,6 +1525,8 @@ class IsolatedSpeechBackend:
         if not self.allow_download:
             environment["HF_HUB_OFFLINE"] = "1"
             environment["TRANSFORMERS_OFFLINE"] = "1"
+            if self.name == "pocket-tts":
+                environment["VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY"] = "1"
         try:
             candidate = self.process_factory(
                 command,
@@ -1540,6 +1545,15 @@ class IsolatedSpeechBackend:
                     description="Speech runtime launch reset",
                     primary_error=error,
                 )
+            if isinstance(error, OSError) and error.errno in {
+                errno.ENOENT,
+                errno.EACCES,
+                errno.EPERM,
+                errno.ENOEXEC,
+            }:
+                raise SpeechRuntimeError(
+                    f"Cannot start the {self.name} interpreter: {error}"
+                ) from error
             raise
         if not _is_worker_process(candidate):
             configuration_error = TTSConfigurationError(
@@ -2512,9 +2526,9 @@ class RetainedWorkerRuntime:
         }
         model_cache = None
         if self.backend == "pocket-tts":
-            from vntts.pocket_model import pocket_model_cache
+            from vntts.pocket_model import pocket_model_cache, pocket_public_model_cache
 
-            cache = pocket_model_cache()
+            cache = pocket_model_cache() or pocket_public_model_cache()
             model_cache = str(cache) if cache is not None else None
         return json.dumps(
             [_serialize_registry(registry), stable_options, model_cache],
@@ -2567,15 +2581,16 @@ def create_qwen_worker_backend(
         raise TTSConfigurationError("Speech worker startup progress is invalid")
     validate_volume(options.get("volume", 1.0))
     if "runtime_directory" not in options and options.get("defer_startup") is not True:
-        from vntts.runtime_installation import ensure_speech_runtime
+        from vntts.qwen_model import ensure_qwen_runtime, resolve_qwen_runtime_paths
 
         if progress is not None:
             progress("Preparing Qwen3-TTS runtime...")
-        options["runtime_directory"] = ensure_speech_runtime(
-            "qwen-tts" if sys.platform == "win32" else "moss-tts",
-            cancellation=cancellation,
-            progress=progress,
-        )[0]
+        paths = (
+            ensure_qwen_runtime(cancellation=cancellation, progress=progress)
+            if options.get("allow_download", True)
+            else resolve_qwen_runtime_paths()
+        )
+        options["runtime_directory"] = paths[0]
     return _isolated_backend_constructor("qwen-tts", registry, **options)
 
 

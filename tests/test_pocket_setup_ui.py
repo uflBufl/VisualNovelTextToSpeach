@@ -1,22 +1,29 @@
 import os
 import unittest
 from threading import Event, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QThread  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QDialog,
+    QLabel,
+    QProgressBar,
+    QToolButton,
+    QVBoxLayout,
+)
 from shiboken6 import isValid  # noqa: E402
 
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
+from vntts.pocket_setup_ui import PocketCloningPanel  # noqa: E402
 
 
-class PocketSetupControlTest(unittest.TestCase):
+class PocketCloningPanelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
@@ -29,248 +36,281 @@ class PocketSetupControlTest(unittest.TestCase):
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=self.pool)
         )
         self.browser = self.enterContext(
-            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl")
+            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl", return_value=True)
         )
-        self.control = PocketSetupControl()
-        self.addCleanup(self._delete_control)
+        self.clipboard = Mock()
+        self.enterContext(
+            patch("vntts.ui_text.QApplication.clipboard", return_value=self.clipboard)
+        )
+        self.prepare = self.enterContext(
+            patch("vntts.pocket_setup_ui.prepare_pocket_model")
+        )
+        self.enterContext(patch("vntts.pocket_setup_ui.monotonic", return_value=100))
+        self.owner = QDialog()
+        self.status = QLabel()
+        self.progress = QProgressBar()
+        self.panel = PocketCloningPanel(
+            self.owner, status=self.status, progress=self.progress
+        )
+        layout = QVBoxLayout(self.owner)
+        layout.addWidget(self.status)
+        layout.addWidget(self.progress)
+        layout.addWidget(self.panel)
+        self.addCleanup(self._delete_owner)
 
-    def test_browser_retry_and_terms_continue_without_blocking_the_ui(self):
-        terms = Event()
-        browser_calls = []
-        sign_in_url = "https://huggingface.co/device"
-        terms_url = "https://huggingface.co/kyutai/pocket-tts"
-        changes = []
-        self.control.readyChanged.connect(changes.append)
+    def test_uses_shared_status_and_progress_and_waits_for_explicit_start(self):
+        self.assertEqual(self.pool.tasks, [])
+        self.assertFalse(self.panel.active)
+        self.assertIs(self.panel.status, self.status)
+        self.assertIs(self.panel.progress, self.progress)
+        self.assertIsInstance(self.panel.copy_button, QToolButton)
+        self.assertEqual(self.panel.copy_button.text(), "")
+        self.assertFalse(self.panel.copy_button.icon().isNull())
+        self.assertEqual(self.panel.copy_button.toolTip(), "Copy sign-in code")
+        self.assertEqual(self.panel.copy_button.accessibleName(), "Copy sign-in code")
 
-        def open_browser(url):
-            browser_calls.append((url.toString(), QThread.currentThread()))
-            return len(browser_calls) > 1
+    def test_copies_raw_new_code_before_browser_once_and_manual_copy_remains(self):
+        events = []
+        self.clipboard.setText.side_effect = lambda text: events.append(("copy", text))
+        self.browser.side_effect = lambda url: (
+            events.append(("browser", url.toString(), QThread.currentThread())) or True
+        )
+        callbacks = self._start()
+        with patch("vntts.pocket_setup_ui.monotonic", return_value=100):
+            callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 65)
+        deadline = self.panel._code_deadline
+        self.assertEqual(
+            events,
+            [
+                ("copy", "ABCD-EFGH"),
+                ("browser", "https://huggingface.co/device", self.application.thread()),
+            ],
+        )
+        self.assertEqual(self.panel.countdown.text(), "Expires in 1:05")
+        self.assertEqual(self.panel.code.text(), "ABCD-EFGH")
+        self.assertTrue(self.progress.isHidden())
+        self.assertEqual(self.panel.retry_button.text(), "Get new code")
+        self.assertFalse(self.panel.retry_button.isHidden())
+        self.assertFalse(self.panel.copy_button.isHidden())
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 65)
+        self.clipboard.setText.assert_called_once_with("ABCD-EFGH")
+        self.panel.browser_button.click()
+        self.assertEqual(self.panel._code_deadline, deadline)
+        self.clipboard.setText.assert_called_once_with("ABCD-EFGH")
+        self.panel.copy_button.click()
+        self.assertEqual(self.clipboard.setText.call_args.args, ("ABCD-EFGH",))
+        self.assertEqual(self.clipboard.setText.call_count, 2)
 
-        self.browser.side_effect = open_browser
+    def test_browser_failure_keeps_pending_code_actions(self):
+        self.browser.return_value = False
+        callbacks = self._start()
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        self.assertIn("https://huggingface.co/device", self.status.text())
+        self.assertFalse(self.panel.copy_button.isHidden())
+        self.assertFalse(self.panel.retry_button.isHidden())
+        self.assertFalse(self.panel.browser_button.isHidden())
+        self.assertFalse(self.panel.countdown.isHidden())
+        self.panel.browser_button.click()
+        self.clipboard.setText.assert_called_once_with("ABCD-EFGH")
 
-        def prepare(*, cancel_event, continue_event, progress, authorize):
-            progress("Waiting for browser sign-in")
-            authorize(sign_in_url, "ABCD-EFGH")
-            self.assertTrue(terms.wait(3))
-            authorize(terms_url, "")
-            self.assertTrue(continue_event.wait(3))
-            self.assertFalse(cancel_event.is_set())
-            progress("Downloading original model")
-            self.readiness.return_value = True
+    def test_countdown_expires_and_offers_fresh_code_without_stale_actions(self):
+        callbacks = self._start()
+        with patch("vntts.pocket_setup_ui.monotonic", return_value=100):
+            callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 65)
+        with patch("vntts.pocket_setup_ui.monotonic", return_value=102):
+            self.panel._update_countdown()
+        self.assertEqual(self.panel.countdown.text(), "Expires in 1:03")
+        with patch("vntts.pocket_setup_ui.monotonic", return_value=165):
+            self.panel._update_countdown()
+        self.assertFalse(self.panel.cancel_event.is_set())
+        self.assertIn("expired", self.status.text())
+        self._assert_no_code_actions()
+        self.assertFalse(self.panel.retry_button.isHidden())
+        self.assertEqual(self.panel.retry_button.text(), "Get new code")
+        self.assertFalse(self.panel._code_timer.isActive())
+        self.pool.run_next()
+        self.panel.retry_button.click()
+        self.assertTrue(self.panel.active)
+        self.assertFalse(self.panel.cancel_event.is_set())
 
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
-            self.control.button.click()
-            dialog = self.control._dialog
-            self.assertTrue(dialog.isModal())
-            thread = Thread(target=self.pool.run_next)
-            thread.start()
-            try:
-                self._wait_until(lambda: "Unable to open" in dialog.status.text())
-                self.assertIn(sign_in_url, dialog.status.text())
-                self.assertFalse(dialog.browser_button.isHidden())
-                dialog.browser_button.click()
-                self.assertIn("ABCD-EFGH", dialog.code.text())
-                self.assertTrue(dialog.continue_button.isHidden())
-                terms.set()
-                self._wait_until(lambda: not dialog.continue_button.isHidden())
-                dialog.continue_button.click()
-                self._wait_until(lambda: not dialog.runner.active)
-            finally:
-                terms.set()
-                dialog.continue_event.set()
-                thread.join(3)
-                self.assertFalse(thread.is_alive())
-            self.assertTrue(self.control.is_ready)
-            self.assertFalse(self.control.button.isEnabled())
-            self.assertEqual(changes, [True])
-            self.assertEqual(
-                browser_calls,
-                [
-                    (url, self.application.thread())
-                    for url in (sign_in_url, sign_in_url, terms_url)
-                ],
-            )
-            dialog.close()
-
-    def test_deleting_owner_cancels_inflight_setup_and_ignores_late_auth(self):
-        started = Event()
-        finished = Event()
-
-        def prepare(*, cancel_event, continue_event, progress, authorize):
-            started.set()
-            if cancel_event.wait(3):
-                authorize("https://huggingface.co/device", "late-code")
-                progress("late update")
-                finished.set()
-
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
-            self.control.button.click()
-            cancel_event = self.control._dialog.cancel_event
-            thread = Thread(target=self.pool.run_next)
-            thread.start()
-            try:
-                self.assertTrue(started.wait(3))
-                self.control.deleteLater()
-                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-                self.assertTrue(cancel_event.is_set())
-                self.assertTrue(finished.wait(3))
-            finally:
-                cancel_event.set()
-                thread.join(3)
-            self.assertFalse(thread.is_alive())
-            self.application.processEvents()
-            self.browser.assert_not_called()
-
-    def test_closing_owner_cancels_pending_setup(self):
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model"):
-            self.control.show()
-            self.control.button.click()
-            dialog = self.control._dialog
-            self.control.close()
-            self.assertTrue(dialog.cancel_event.is_set())
-            self.assertFalse(dialog.runner.active)
-            self.pool.run_next()
-            self.application.processEvents()
-            self.browser.assert_not_called()
-
-    def test_failure_can_be_retried_in_same_dialog_with_fresh_events(self):
-        attempts = []
-        changes = []
-        self.control.readyChanged.connect(changes.append)
+    def test_renew_waits_for_worker_retirement_and_ignores_all_old_signals(self):
+        release = Event()
+        old_callbacks = []
+        retired = Event()
+        settled = []
+        self.panel.settled.connect(lambda: settled.append(True))
 
         def prepare(**arguments):
-            attempts.append(arguments)
-            if len(attempts) == 1:
-                arguments["continue_event"].set()
-                raise ValueError("Account does not have model access")
-            self.assertFalse(arguments["cancel_event"].is_set())
-            self.assertFalse(arguments["continue_event"].is_set())
-            self.readiness.return_value = True
+            old_callbacks.append(arguments)
+            arguments["authorize"]("https://huggingface.co/device", "OLD-CODE", 60)
+            try:
+                self.assertTrue(arguments["cancel_event"].wait(3))
+                self.assertTrue(release.wait(3))
+                arguments["authorize"]("https://huggingface.co/device", "LATE-CODE", 60)
+                arguments["progress"]("late download", 99)
+            finally:
+                retired.set()
 
-        with patch(
-            "vntts.pocket_setup_ui.prepare_pocket_model",
-            side_effect=prepare,
-        ):
-            self.control.button.click()
-            dialog = self.control._dialog
-            self.pool.run_next()
-            self.application.processEvents()
-            self.assertIn("does not have model access", dialog.status.text())
-            self.assertFalse(self.control.is_ready)
-            self.assertFalse(dialog.retry_button.isHidden())
-            self.assertEqual(dialog.cancel_button.text(), "Close")
-            self.control.button.click()
-            self.assertIs(self.control._dialog, dialog)
-            dialog.retry_button.click()
-            self.assertTrue(attempts[0]["cancel_event"].is_set())
-            self.assertIsNot(dialog.cancel_event, attempts[0]["cancel_event"])
-            self.assertIsNot(dialog.continue_event, attempts[0]["continue_event"])
-            self.assertTrue(dialog.retry_button.isHidden())
-            self.assertFalse(dialog.progress.isHidden())
-            self.assertEqual(dialog.cancel_button.text(), "Cancel")
-            self.pool.run_next()
-            self.application.processEvents()
-            self.assertTrue(self.control.is_ready)
-            self.assertFalse(self.control.button.isEnabled())
-            self.assertTrue(dialog.retry_button.isHidden())
-            self.assertEqual(changes, [True])
-            dialog.close()
-
-    def test_retry_ignores_queued_progress_and_auth_from_failed_attempt(self):
-        attempts = []
-
-        def prepare(**arguments):
-            attempts.append(arguments)
-            raise ValueError("The sign-in code expired")
-
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
-            self.control.button.click()
-            dialog = self.control._dialog
-            self.pool.run_next()
-            self.application.processEvents()
-            callbacks = attempts[0]
-            failure_message = dialog.status.text()
-            callbacks["progress"]("late progress after failure")
-            callbacks["authorize"]("https://huggingface.co/device", "OLD-CODE")
-            self.assertEqual(dialog.status.text(), failure_message)
-            self.browser.assert_not_called()
-
-            def publish_stale_updates():
-                callbacks["progress"]("stale progress")
-                callbacks["authorize"]("https://huggingface.co/device", "OLD-CODE")
-
-            thread = Thread(target=publish_stale_updates)
-            thread.start()
+        self.prepare.side_effect = prepare
+        self.panel.start()
+        thread = Thread(target=self.pool.run_next)
+        thread.start()
+        try:
+            self._wait_until(lambda: self.panel._code_value == "OLD-CODE")
+            old_cancel = self.panel.cancel_event
+            old_continue = self.panel.continue_event
+            self.panel.retry_button.click()
+            self.assertTrue(old_cancel.is_set())
+            self.assertTrue(self.panel.active)
+            self.assertEqual(self.pool.tasks, [])
+            self.assertEqual(settled, [])
+            self.assertIn("Stopping", self.status.text())
+            self._assert_no_code_actions()
+            self.panel._retry()
+            self.assertEqual(self.pool.tasks, [])
+            release.set()
             thread.join(3)
             self.assertFalse(thread.is_alive())
-            dialog.retry_button.click()
-            self.application.processEvents()
+            self._wait_until(lambda: bool(self.pool.tasks))
+            self.assertTrue(retired.is_set())
+            self.assertIsNot(self.panel.cancel_event, old_cancel)
+            self.assertIsNot(self.panel.continue_event, old_continue)
+            self.assertEqual(settled, [])
+            old_callbacks[0]["authorize"]("https://huggingface.co/device", "STALE", 60)
+            old_callbacks[0]["progress"]("stale status", 99)
             self.assertEqual(
-                dialog.status.text(), "Preparing the original Pocket model..."
+                self.status.text(), "Preparing the original Pocket model..."
             )
-            self.assertEqual(dialog.code.text(), "")
-            self.assertTrue(dialog.browser_button.isHidden())
-            self.browser.assert_not_called()
-            dialog.close()
+            self.assertEqual(self.browser.call_count, 1)
+            self.prepare.side_effect = None
+            self.readiness.return_value = True
             self.pool.run_next()
+            self.assertEqual(settled, [True])
+        finally:
+            release.set()
+            self.panel.cancel()
+            thread.join(3)
 
-    def test_incomplete_setup_offers_retry_without_reopening(self):
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model"):
-            self.control.button.click()
-            dialog = self.control._dialog
-            self.pool.run_next()
-            self.application.processEvents()
-            self.assertIn("did not finish", dialog.status.text())
-            self.assertFalse(dialog.retry_button.isHidden())
-            dialog.retry_button.click()
-            self.assertTrue(dialog.runner.active)
-            dialog.close()
-            self.pool.run_next()
+    def test_terms_download_and_ready_clear_code_and_update_shared_progress(self):
+        callbacks = self._start()
+        ready = []
+        self.panel.settled.connect(ready.append)
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        callbacks["authorize"]("https://huggingface.co/kyutai/pocket-tts", "", 0)
+        self._assert_no_code_actions(browser=False)
+        self.assertTrue(self.panel.retry_button.isHidden())
+        self.assertFalse(self.panel.continue_button.isHidden())
+        self.panel.continue_button.click()
+        self.assertTrue(self.panel.continue_event.is_set())
+        self.assertTrue(self.panel.continue_button.isHidden())
+        callbacks["progress"]("Downloading original model", 37)
+        self._assert_no_code_actions()
+        self.assertEqual(self.status.text(), "Downloading original model")
+        self.assertEqual((self.progress.minimum(), self.progress.maximum()), (0, 100))
+        self.assertEqual(self.progress.value(), 37)
+        callbacks["progress"]("Verifying downloaded files")
+        self.assertEqual((self.progress.minimum(), self.progress.maximum()), (0, 0))
+        self.readiness.return_value = True
+        self.pool.run_next()
+        self.assertEqual(ready, [True])
+        self.assertIn("ready", self.status.text())
+        self._assert_no_code_actions()
+        self.assertTrue(self.progress.isHidden())
+        self.assertTrue(self.panel.retry_button.isHidden())
 
-    def test_closing_or_hiding_owner_cancels_retry_and_ignores_late_updates(self):
-        for action in ("close", "hide_owner", "reject"):
-            with self.subTest(action=action):
-                attempts = []
-                changes = []
+    def test_authorization_success_clears_pending_code_before_download(self):
+        callbacks = self._start()
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        callbacks["progress"]("Preparing Pocket model files...", None)
+        self._assert_no_code_actions()
+        self.assertTrue(self.panel.retry_button.isHidden())
+        self.assertFalse(self.panel._code_timer.isActive())
 
-                def prepare(**arguments):
-                    attempts.append(arguments)
-                    if len(attempts) == 1:
-                        raise ValueError("The sign-in code expired")
-                    arguments["progress"]("late progress")
-                    arguments["authorize"]("https://huggingface.co/device", "LATE-CODE")
-                    self.readiness.return_value = True
+    def test_authorization_can_succeed_after_local_countdown_reaches_zero(self):
+        callbacks = self._start()
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        with patch("vntts.pocket_setup_ui.monotonic", return_value=160):
+            self.panel._update_countdown()
+        self.assertFalse(self.panel.cancel_event.is_set())
+        callbacks["progress"]("Preparing Pocket model files...", None)
+        self.assertEqual(self.status.text(), "Preparing Pocket model files...")
+        self.readiness.return_value = True
+        self.pool.run_next()
+        self.assertIn("ready", self.status.text())
 
-                self.control.show()
-                self.control.readyChanged.connect(changes.append)
-                with patch(
-                    "vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare
-                ):
-                    self.control.button.click()
-                    dialog = self.control._dialog
-                    self.pool.run_next()
-                    self.application.processEvents()
-                    dialog.retry_button.click()
-                    cancel_event = dialog.cancel_event
-                    if action == "hide_owner":
-                        self.control.hide()
-                    elif action == "reject":
-                        dialog.reject()
-                    else:
-                        dialog.close()
-                    self.assertTrue(cancel_event.is_set())
-                    self.assertFalse(dialog.runner.active)
-                    self.pool.run_next()
-                    self.application.processEvents()
-                    self.browser.assert_not_called()
-                    self.assertEqual(changes, [])
-                self.control.readyChanged.disconnect(changes.append)
-                self.readiness.return_value = False
-                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    def test_failure_retries_in_place_and_ignores_late_failed_attempt_callbacks(self):
+        callbacks = self._start()
+        self.prepare.side_effect = ValueError("Account does not have model access")
+        self.pool.run_next()
+        self.assertIn("does not have model access", self.status.text())
+        self.assertFalse(self.panel.retry_button.isHidden())
+        failure = self.status.text()
+        callbacks["authorize"]("https://huggingface.co/device", "OLD", 60)
+        callbacks["progress"]("late progress", 10)
+        self.assertEqual(self.status.text(), failure)
+        self.browser.assert_not_called()
+        old_cancel = self.panel.cancel_event
+        self.panel.retry_button.click()
+        self.assertTrue(old_cancel.is_set())
+        self.assertIsNot(self.panel.cancel_event, old_cancel)
+        callbacks["authorize"]("https://huggingface.co/device", "OLD", 60)
+        self.assertEqual(self.status.text(), "Preparing the original Pocket model...")
+        self.browser.assert_not_called()
+        self.prepare.side_effect = None
+        self.pool.run_next()
+        self.assertIn("did not finish", self.status.text())
+        self.assertFalse(self.panel.retry_button.isHidden())
 
-    def _delete_control(self):
-        if isValid(self.control):
-            self.control.deleteLater()
+    def test_cancel_waits_for_real_worker_exit_and_prevents_queued_renew(self):
+        callbacks = self._start()
+        settled = []
+        self.panel.settled.connect(lambda: settled.append(True))
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        self.panel.retry_button.click()
+        self.panel.cancel()
+        self.assertTrue(self.panel.active)
+        self.assertEqual(settled, [])
+        callbacks["progress"]("late download", 50)
+        callbacks["authorize"]("https://huggingface.co/device", "LATE", 60)
+        self.pool.run_next()
+        self.assertFalse(self.panel.active)
+        self.assertEqual(settled, [True])
+        self.assertEqual(self.pool.tasks, [])
+        self._assert_no_code_actions()
+        self.assertEqual(self.browser.call_count, 1)
+
+    def test_deleting_owner_cancels_and_ignores_late_worker_updates(self):
+        callbacks = self._start()
+        cancel_event = self.panel.cancel_event
+        self.owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(cancel_event.is_set())
+        callbacks["authorize"]("https://huggingface.co/device", "LATE", 60)
+        callbacks["progress"]("late download", 50)
+        self.pool.run_next()
+        self.application.processEvents()
+        self.browser.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+
+    def _start(self):
+        self.panel.start()
+        return self.pool.tasks[-1].function.keywords
+
+    def _assert_no_code_actions(self, *, browser=True):
+        self.assertEqual(self.panel.code.text(), "")
+        self.assertTrue(self.panel.code.isHidden())
+        self.assertTrue(self.panel.copy_button.isHidden())
+        self.assertTrue(self.panel.countdown.isHidden())
+        if browser:
+            self.assertTrue(self.panel.browser_button.isHidden())
+
+    def _delete_owner(self):
+        if isValid(self.owner):
+            self.panel.cancel()
+            while self.pool.tasks:
+                self.pool.run_next()
+            self.owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def _wait_until(self, predicate):
         for _ in range(300):

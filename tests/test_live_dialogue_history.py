@@ -21,12 +21,11 @@ class LiveDialogueHistoryTest(unittest.TestCase):
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(
             patch(
-                "vntts.controller_components.prepare_sparse_ocr_model",
+                "vntts.controller_components.cached_sparse_ocr_model",
                 return_value=Path("models/short-text.onnx"),
             )
         )
-        for name in ("warm_up_sparse_ocr", "configure_sparse_ocr"):
-            self.enterContext(patch(f"vntts.controller_components.{name}"))
+        self.enterContext(patch("vntts.controller_components.configure_sparse_ocr"))
         self.controller = AppController(
             AppSettings(audio_source_policy="live-tts-only"),
             tts_factory=Mock(),

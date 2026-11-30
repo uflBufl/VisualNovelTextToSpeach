@@ -15,7 +15,22 @@ from vntts.model_assets import ModelDownloadCancelled
 _STALL_TIMEOUT = 60.0
 
 
-def _download(sender: Connection, source: str, revision: str, cache_dir: Path) -> None:
+def _download(
+    sender: Connection,
+    source: str,
+    revision: str,
+    cache_dir: Path,
+    allow_patterns: list[str] | None,
+    asset: str,
+) -> None:
+    def report(event: AssetProgress) -> None:
+        try:
+            sender.send(event)
+        except OSError:
+            # Hub progress finalizers can outlive the transfer connection.
+            if not sender.closed:
+                raise
+
     with sender:
         try:
             download_snapshot(
@@ -23,11 +38,12 @@ def _download(sender: Connection, source: str, revision: str, cache_dir: Path) -
                 revision=revision,
                 cache_dir=cache_dir,
                 token=False,
-                asset="Qwen3-TTS model",
-                progress=sender.send,
+                asset=asset,
+                allow_patterns=allow_patterns,
+                progress=report,
             )
         except Exception as error:
-            sender.send(type(error).__name__)
+            sender.send((type(error).__name__, str(error)))
         else:
             sender.send(None)
 
@@ -49,6 +65,8 @@ def download_model_snapshot(
     cache_dir: Path,
     cancelled: Event,
     progress: Callable[[AssetProgress], None],
+    allow_patterns: list[str] | None = None,
+    asset: str = "Qwen3-TTS model",
 ) -> None:
     if cancelled.is_set():
         raise ModelDownloadCancelled("Download stopped")
@@ -57,7 +75,7 @@ def download_model_snapshot(
     with receiver, sender:
         process = context.Process(
             target=_download,
-            args=(sender, source, revision, cache_dir),
+            args=(sender, source, revision, cache_dir, allow_patterns, asset),
             name="model-download",
             daemon=True,
         )
@@ -81,6 +99,10 @@ def download_model_snapshot(
                     if event is None:
                         return
                     if not isinstance(event, AssetProgress):
+                        if isinstance(event, tuple) and len(event) == 2:
+                            raise RuntimeError(
+                                f"Model download failed ({event[0]}): {event[1]}"
+                            )
                         raise RuntimeError(f"Model download failed ({event})")
                     current = (
                         event.completed_files or 0,

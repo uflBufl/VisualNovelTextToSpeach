@@ -168,6 +168,7 @@ def valid_numeric_setting(
 
 class AppSettingsChanges(TypedDict, total=False):
     onboarding_completed: bool
+    live_model_selected: bool
     xtts_terms_accepted: bool
     read_hotkey: str
     live_hotkey: str
@@ -254,6 +255,8 @@ def get_settings_path(*, environment: Environment | None = None) -> Path:
 class AppSettings:
     schema_version: int = settings_schema_version
     onboarding_completed: bool = False
+    # Existing profiles already have a live engine. Fresh profiles confirm it in Models.
+    live_model_selected: bool = True
     xtts_terms_accepted: bool = False
     read_hotkey: str = field(default_factory=lambda: default_hotkey("h"))
     live_hotkey: str = field(default_factory=lambda: default_hotkey("l"))
@@ -398,6 +401,7 @@ class AppSettings:
         }
         boolean_fields = (
             "onboarding_completed",
+            "live_model_selected",
             "xtts_terms_accepted",
             "retain_uncertain_frames",
             "warm_up_voices",
@@ -540,6 +544,10 @@ class AppSettings:
         return replace_settings(defaults, **parsed)
 
     @property
+    def effective_tts_profile(self) -> str:
+        return "default" if self.speech_backend == "pocket-tts" else self.tts_profile
+
+    @property
     def effective_speaker_announcement_mode(self) -> str:
         if self.speaker_announcement_mode != "off":
             return self.speaker_announcement_mode
@@ -601,6 +609,8 @@ class AppSettings:
                         )
                         continue
                 values[setting_name] = configured
+                if setting_name == "speech_backend" and configured in speech_backends:
+                    values["live_model_selected"] = True
 
         # Legacy settings had one engine for both paths. Keep its environment
         # overrides linked until the saved live and offline values diverge.
@@ -639,6 +649,16 @@ class AppSettings:
 
     def updated(self, **changes: Unpack[AppSettingsChanges]) -> Self:
         return replace(self, **changes)
+
+    def with_live_model(self, backend: str) -> Self:
+        if backend == self.speech_backend:
+            return self.updated(live_model_selected=True)
+        return self.updated(
+            live_model_selected=True,
+            speech_backend=backend,
+            tts_model=None,
+            tts_profile="default" if backend == "pocket-tts" else "stable",
+        )
 
 
 def restart_required_setting_changes(
@@ -688,7 +708,9 @@ def load_app_settings(
         if on_fallback is not None:
             on_fallback()
         return AppSettings(
-            capture_mode=default_capture_mode, offline_speech_backend="moss-tts"
+            capture_mode=default_capture_mode,
+            offline_speech_backend="moss-tts",
+            live_model_selected=False,
         )
 
     revision: bytes | None = None

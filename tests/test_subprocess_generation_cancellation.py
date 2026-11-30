@@ -76,13 +76,19 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
                     factory.call_args.args[0],
                     (base if bypass else command, "-c", "pass"),
                 )
-                self.assertEqual(
-                    factory.call_args.kwargs.get("env"),
-                    {**environment, "__PYVENV_LAUNCHER__": executable}
-                    if bypass
-                    else None,
+                expected_environment = {
+                    **environment,
+                    "VNTTS_SPEECH_LOCAL_ASSETS_ONLY": "1",
+                    "HF_HUB_OFFLINE": "1",
+                    "TRANSFORMERS_OFFLINE": "1",
+                }
+                if bypass:
+                    expected_environment["__PYVENV_LAUNCHER__"] = executable
+                self.assertTrue(
+                    factory.call_args.kwargs.get("env") == expected_environment,
+                    "GUI generation child must inherit the environment with local-only flags and its venv launcher",
                 )
-                self.assertEqual(os.environ, environment)
+                self.assertTrue(os.environ == environment, "Parent environment changed")
 
     def generate(self, renderer, **options):
         return bulk.run_bulk_generation(

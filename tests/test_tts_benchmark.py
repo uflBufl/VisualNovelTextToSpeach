@@ -133,6 +133,42 @@ class FakeRenderingBackend(FakeBackend):
 
 
 class TTSBenchmarkTest(unittest.TestCase):
+    def test_speech_workers_forward_offline_startup_policy(self):
+        registry = CharacterVoiceRegistry()
+        backend = FakeRenderingBackend()
+        backend.registry = registry
+        for name, factory in (
+            ("pocket-tts", "create_pocket_worker_backend"),
+            ("chatterbox-nano", "create_chatterbox_worker_backend"),
+            ("qwen-tts", "create_qwen_worker_backend"),
+            ("moss-tts", "create_moss_worker_backend"),
+        ):
+            with (
+                self.subTest(backend=name),
+                TemporaryDirectory() as directory,
+                patch(f"vntts.tts_benchmark.{factory}", return_value=backend) as create,
+            ):
+                self.assertIs(
+                    create_backend(name, registry, directory, allow_download=False),
+                    backend,
+                )
+                self.assertFalse(create.call_args.kwargs["allow_download"])
+
+    def test_gui_generation_environment_forces_local_worker_assets(self):
+        registry = CharacterVoiceRegistry()
+        backend = FakeRenderingBackend()
+        backend.registry = registry
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"VNTTS_SPEECH_LOCAL_ASSETS_ONLY": "1"}),
+            patch(
+                "vntts.tts_benchmark.create_chatterbox_worker_backend",
+                return_value=backend,
+            ) as create,
+        ):
+            create_backend("chatterbox-nano", registry, directory)
+        self.assertFalse(create.call_args.kwargs["allow_download"])
+
     def test_checked_in_rhiannon_corpus_has_strict_stable_identity(self):
         samples = Path(__file__).parents[1] / "samples"
         path = samples / "rhiannon-moss-benchmark.json"

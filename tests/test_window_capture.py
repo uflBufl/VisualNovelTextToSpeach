@@ -387,6 +387,21 @@ class WindowCaptureIdentityTest(unittest.TestCase):
         self.assertEqual(self.target.selected_window, self.window)
         self.backend.list_windows.assert_not_called()
 
+    def test_binding_another_same_title_window_releases_the_old_native_session(self):
+        self.target.bind_window(self.window)
+        self.target.capture_native()
+        other = WindowInfo(200, self.window.title, 84)
+        self.backend.get_window.return_value = other
+        self.fingerprint.return_value = {"scheme": "test", "token": "other-process"}
+
+        self.target.bind_window(other)
+        self.worker.close.assert_called_once_with()
+        self.target.capture_native()
+        self.assertEqual(
+            self.create.call_args.args[0],
+            {"kind": "window", "window_id": other.handle, "pid": other.process_id},
+        )
+
     def test_rebind_requires_one_exact_title_and_a_visible_client_area(self):
         self.target.bind_window(self.window)
         self.backend.get_window.return_value = None

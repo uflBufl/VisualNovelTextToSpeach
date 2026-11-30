@@ -1,6 +1,7 @@
 """Qwen's reference transcript must survive routing into its model call."""
 
 import logging
+import os
 import unittest
 import wave
 from contextlib import nullcontext
@@ -24,6 +25,7 @@ from vntts.qwen_backend import (
 )
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_worker import (
+    IsolatedSpeechBackend,
     _registry_from_document,
     _serialize_registry,
     create_qwen_worker_backend,
@@ -332,6 +334,72 @@ class QwenBackendTest(unittest.TestCase):
         self.assertEqual(prepare.call_args.args, ("moss-tts",))
         self.assertEqual(construct.call_args.args, ("qwen-tts", registry))
         self.assertEqual(construct.call_args.kwargs["runtime_directory"], root)
+
+    def test_qwen_offline_factory_resolves_existing_runtime_without_installing(self):
+        root = Path("/tmp/existing-qwen-runtime")
+        with (
+            patch(
+                "vntts.qwen_model.resolve_qwen_runtime_paths",
+                return_value=(root, root / "python", root / "site"),
+            ) as resolve,
+            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+            patch("vntts.speech_worker._isolated_backend_constructor") as construct,
+        ):
+            create_qwen_worker_backend(CharacterVoiceRegistry(), allow_download=False)
+        resolve.assert_called_once_with()
+        install.assert_not_called()
+        self.assertEqual(construct.call_args.kwargs["runtime_directory"], root)
+
+    def test_qwen_deferred_offline_runtime_uses_shared_selection_without_installation(
+        self,
+    ):
+        root = Path("/tmp/existing-qwen-runtime")
+        backend = IsolatedSpeechBackend(
+            "qwen-tts",
+            CharacterVoiceRegistry(),
+            defer_startup=True,
+            allow_download=False,
+        )
+        self.addCleanup(backend.shutdown)
+        with (
+            patch(
+                "vntts.qwen_model.resolve_qwen_runtime_paths",
+                return_value=(root, root / "python", root / "site"),
+            ) as resolve,
+            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+        ):
+            backend._prepare_runtime(None)
+        resolve.assert_called_once_with(None)
+        install.assert_not_called()
+        self.assertEqual(backend.runtime_root, root)
+
+    def test_qwen_runtime_override_matches_for_eager_and_deferred_loading(self):
+        root = Path("/tmp/configured-qwen-runtime")
+        for deferred in (False, True):
+            with (
+                self.subTest(deferred=deferred),
+                patch.dict(os.environ, {"VNTTS_QWEN_RUNTIME": str(root)}),
+                patch("vntts.speech_worker.sys.platform", "darwin"),
+                patch(
+                    "vntts.runtime_installation.ensure_speech_runtime",
+                    return_value=(root, root / "python", root / "site"),
+                ) as ensure,
+            ):
+                if deferred:
+                    backend = IsolatedSpeechBackend(
+                        "qwen-tts", CharacterVoiceRegistry(), defer_startup=True
+                    )
+                    self.addCleanup(backend.shutdown)
+                    backend._prepare_runtime(None)
+                else:
+                    with patch("vntts.speech_worker._isolated_backend_constructor"):
+                        create_qwen_worker_backend(CharacterVoiceRegistry())
+                ensure.assert_called_once_with(
+                    "qwen-tts",
+                    runtime_directory=str(root),
+                    cancellation=None,
+                    progress=None,
+                )
 
     def test_qwen_rejects_invalid_startup_callbacks_before_runtime_install(self):
         registry = CharacterVoiceRegistry()

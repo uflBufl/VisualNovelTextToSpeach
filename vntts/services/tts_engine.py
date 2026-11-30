@@ -1,5 +1,6 @@
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from os import PathLike
 from threading import Lock
 from time import monotonic
@@ -68,6 +69,10 @@ class TTSError(Exception):
 
 class TTSConfigurationError(TTSError, ValueError):
     pass
+
+
+class SpeechRuntimeError(TTSConfigurationError):
+    """The isolated interpreter or its required dependencies failed validation."""
 
 
 class TTSSynthesisError(TTSError, RuntimeError):
@@ -169,12 +174,13 @@ class TTSEngine(SynchronousPcmPlaybackMixin):
         audio_cache_size: int = 32,
         playback_latency: object = "high",
         persisted_voice_cache: bool = True,
+        allow_download: bool = True,
     ) -> None:
         validate_volume(volume)
         if tts_factory is None:
             from vntts.coqui_runtime import ManagedCoquiTTS
 
-            tts_factory = ManagedCoquiTTS
+            tts_factory = partial(ManagedCoquiTTS, allow_download=allow_download)
         if torch_module is None:
             torch_module = _load_torch_module()
         device = torch_module.device(

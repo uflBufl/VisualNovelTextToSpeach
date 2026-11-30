@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from threading import Lock, get_ident
 from typing import Protocol, cast
@@ -238,7 +238,11 @@ class OfflineGenerationWorker:
         self.retain_isolated_backend = retain_isolated_backend
         self._configured_command = tuple(command) if command else None
         self.popen_factory = popen_factory
-        self.backend_factory = backend_factory
+        self.backend_factory = (
+            partial(backend_factory, allow_download=False)
+            if backend_factory is not None
+            else None
+        )
         self._process: subprocess.Popen[str] | None = None
         self._in_process_active = False
         self._startup_status: str | None = None
@@ -761,7 +765,14 @@ class OfflineGenerationWorker:
         with self._progress_lock:
             self._memory_progress_enabled = False
         command = tuple(arguments)
-        options: dict[str, dict[str, str]] = {}
+        options: dict[str, dict[str, str]] = {
+            "env": {
+                **os.environ,
+                "VNTTS_SPEECH_LOCAL_ASSETS_ONLY": "1",
+                "HF_HUB_OFFLINE": "1",
+                "TRANSFORMERS_OFFLINE": "1",
+            }
+        }
         if (
             sys.platform == "win32"
             and not getattr(sys, "frozen", False)
@@ -772,7 +783,7 @@ class OfflineGenerationWorker:
         ):
             # Bypass the venv redirector so Popen owns the PID recorded by generation.
             command = (sys._base_executable, *command[1:])
-            options["env"] = {**os.environ, "__PYVENV_LAUNCHER__": sys.executable}
+            options["env"]["__PYVENV_LAUNCHER__"] = sys.executable
         try:
             process = self.popen_factory(
                 command,

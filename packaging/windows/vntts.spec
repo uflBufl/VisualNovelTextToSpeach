@@ -8,6 +8,7 @@ from PyInstaller.utils.hooks import collect_submodules
 project_root = Path(SPEC).resolve().parents[2]
 sys.path.insert(0, str(project_root / "packaging" / "pyinstaller"))
 from dependency_collection import collect_packaged_dependencies
+from vntts.ocr_assets import stage_recognition_assets
 
 tesseract_directory = Path(os.environ["VNTTS_TESSERACT_DIR"]).resolve()
 espeak_directory = Path(os.environ["VNTTS_ESPEAK_DIR"]).resolve()
@@ -42,6 +43,7 @@ for required_path in (
         raise SystemExit(f"Required speech runtime file is missing: {required_path}")
 
 datas = [(str(english_language_data), "tesseract/tessdata")]
+datas.extend(stage_recognition_assets(project_root / "build" / "ocr-assets"))
 datas.append((str(decoder_directory / "licenses"), "vgmstream/licenses"))
 datas.append((str(speech_runtimes_directory), "speech-runtimes"))
 datas.extend(

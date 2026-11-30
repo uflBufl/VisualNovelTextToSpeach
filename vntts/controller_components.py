@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         _VoiceRouter,
     )
 
+from vntts.asset_integrity import ModelIntegrityError
 from vntts.auto_advance_policy import auto_advance_control_state
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
@@ -54,14 +55,13 @@ from vntts.generated_audio import (
 from vntts.live import IncrementalDialogTracker
 from vntts.live_snapshot import read_live_snapshot
 from vntts.live_speech import play_typed_text, raise_playback_failure
-from vntts.model_assets import ModelDownloadCancelled
-from vntts.ocr import DialogRegion, OCRPreviewCancelled, OCRResult
+from vntts.moss_cpp_installation import MossCppInstallRequired
+from vntts.ocr import DialogRegion, OCRResult
 from vntts.ocr_worker import (
     cancel_pending_ocr,
     close_ocr_worker,
     configure_sparse_ocr,
     open_ocr_worker,
-    warm_up_sparse_ocr,
 )
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.playback import TypedPlaybackBackend as _TypedPlaybackBackend
@@ -72,8 +72,9 @@ from vntts.runtime_config import (
     get_auto_advance_delay_seconds,
     get_tts_configuration,
 )
+from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
-from vntts.sparse_ocr import prepare_sparse_ocr_model
+from vntts.sparse_ocr import cached_sparse_ocr_model
 from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.speech_worker import clear_voice_memory_caches
@@ -93,7 +94,7 @@ from vntts.voices import (
     remember_voice_binding,
     voice_binding_source_id,
 )
-from vntts.window_capture import WindowGeometry
+from vntts.window_capture import WindowCaptureTarget, WindowGeometry, WindowInfo
 
 
 class _LiveToggle(Protocol):
@@ -330,8 +331,13 @@ class RuntimeLifecycleComponent:
                 controller.model_assets.configure_environment()
                 if controller.settings.xtts_terms_accepted:
                     os.environ["COQUI_TOS_AGREED"] = "1"
+                options = (
+                    {}
+                    if controller.allow_model_downloads
+                    else {"allow_download": False}
+                )
                 tts = controller.tts_factory(
-                    **get_tts_configuration(controller.settings)
+                    **get_tts_configuration(controller.settings), **options
                 )
                 if not _is_voice_engine(tts):
                     raise TypeError("XTTS engine does not implement voice routing")
@@ -374,6 +380,8 @@ class RuntimeLifecycleComponent:
                 "narrator_reference": narrator_reference,
                 "volume": controller.settings.output_volume_percent / 100,
             }
+            if not controller.allow_model_downloads:
+                backend_options["allow_download"] = False
             if controller.settings.speech_backend == "pocket-tts":
                 if (
                     not pocket_model_ready()
@@ -412,7 +420,11 @@ class RuntimeLifecycleComponent:
             controller.tts = backend
             return True
         except Exception as error:
-            controller.error_handler(TTSInitializationError(str(error)))
+            controller.error_handler(
+                error
+                if isinstance(error, (MossCppInstallRequired, SpeechRuntimeError))
+                else TTSInitializationError(str(error))
+            )
             return False
 
     def _configure_deferred_startup(
@@ -555,35 +567,18 @@ class RuntimeLifecycleComponent:
             load()
         return False
 
-    def _prepare_sparse_ocr(self) -> None:
-        controller = self.controller
-        configure_sparse_ocr(None)
-        if controller.settings.ocr_language.casefold() not in {"eng", "en"}:
-            return
-        controller.status_handler("Preparing short-text recognition...")
-        try:
-            path = prepare_sparse_ocr_model(
-                controller.model_assets,
-                progress=lambda _percent, message: controller.status_handler(message),
-                cancel_event=controller.shutdown_requested,
-            )
-            configure_sparse_ocr(path)
-            warm_up_sparse_ocr(controller.shutdown_requested.is_set)
-        except ModelDownloadCancelled, OCRPreviewCancelled:
-            raise
-        except Exception as error:
-            configure_sparse_ocr(None)
-            controller.error_handler(
-                RuntimeError(
-                    f"Short-text recognition is unavailable: {error}. "
-                    "Standard text recognition remains available."
-                )
-            )
-            return
+    def _configure_sparse_ocr(self) -> None:
+        model = None
+        if self.controller.settings.ocr_language.casefold() in {"eng", "en"}:
+            try:
+                model = cached_sparse_ocr_model(self.controller.model_assets)
+            except OSError, ModelIntegrityError:
+                pass  # Optional rescue for short lines. Standard OCR works without it.
+        configure_sparse_ocr(model)
 
     def _construct_live_runtime(self) -> Path:
         controller = self.controller
-        self._prepare_sparse_ocr()
+        self._configure_sparse_ocr()
         executor_specs = (
             ("capture_executor", "dialog-capture"),
             ("ocr_executor", "dialog-ocr"),
@@ -722,7 +717,7 @@ class RuntimeLifecycleComponent:
         previous_language = controller.settings.ocr_language
         controller.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
-            self._prepare_sparse_ocr()
+            self._configure_sparse_ocr()
         with controller.speaker_announcement_lock:
             controller.last_visible_speaker_key = None
         controller.chapter_voice_preloader = ChapterVoicePreloader.load_optional(
@@ -1908,33 +1903,46 @@ class DiagnosticsComponent:
         prepare_live: Callable[[], None] | None = None,
         region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
+        window: WindowInfo | None = None,
     ) -> tuple[str, str]:
         controller = self.controller
         if prepare_live is None and not controller.is_ready:
             raise RuntimeError("The speech engine is not ready")
-        frame_selector = None if region is not None else controller._select_text_layout
+        frame_selector = None
         if region is not None and story_region is not None:
             frame_selector = partial(
-                controller._select_text_layout, story_region=story_region
+                controller._select_text_layout,
+                story_region=story_region,
+                require_model=True,
             )
+        if region is None:
+            frame_selector = partial(controller._select_text_layout, require_model=True)
         voice_router = controller.voice_router
-        image, _output, result = analyze_dialog_snapshot(
-            get_screenshot_directory(controller.settings),
-            None if voice_router is None else voice_router.registry,
-            capture_target=controller.capture_target,
-            minimum_confidence=controller.settings.ocr_minimum_confidence,
-            diagnostic_handler=controller._publish_diagnostic,
-            voice_resolver=controller._resolve_voice_label,
-            ocr_language=controller.settings.ocr_language,
-            correction_dictionary=controller.correction_dictionary,
-            region=region if region is not None else controller._capture_region(),
-            ocr_regions=None
-            if region is not None
-            else controller._capture_ocr_regions(),
-            result_resolver=controller._resolve_story_ocr_text,
-            capture_context=capture_context,
-            frame_selector=frame_selector,
-        )
+        with ExitStack() as scope:
+            target = controller.capture_target
+            if window is not None:
+                selected = WindowCaptureTarget(window.title)
+                selected.bind_window(window)
+                scope.callback(selected.close)
+                target = selected
+            image, _output, result = analyze_dialog_snapshot(
+                get_screenshot_directory(controller.settings),
+                None if voice_router is None else voice_router.registry,
+                capture_target=target,
+                minimum_confidence=controller.settings.ocr_minimum_confidence,
+                diagnostic_handler=controller._publish_diagnostic,
+                voice_resolver=controller._resolve_voice_label,
+                ocr_language=controller.settings.ocr_language,
+                correction_dictionary=controller.correction_dictionary,
+                region=region if region is not None else controller._capture_region(),
+                ocr_regions=None
+                if region is not None
+                else controller._capture_ocr_regions(),
+                result_resolver=controller._resolve_story_ocr_text,
+                capture_context=capture_context,
+                frame_selector=frame_selector,
+                prefer_dialogue=True,
+            )
         if result.text and not result.is_readable(
             controller.settings.ocr_minimum_confidence
         ):

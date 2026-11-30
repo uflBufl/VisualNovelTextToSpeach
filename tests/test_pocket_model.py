@@ -12,11 +12,17 @@ import httpx2
 from huggingface_hub.errors import GatedRepoError
 
 from vntts.pocket_model import (
+    PINNED_ASSET_SIZES,
     asset_path,
+    load_prepared_pocket_model,
     model_assets,
     pocket_model_cache,
     pocket_model_ready,
+    pocket_public_assets_status,
+    pocket_public_model_cache,
     prepare_pocket_model,
+    prepare_pocket_public_assets,
+    public_model_assets,
 )
 from vntts.pocket_model_worker import (
     _authorize,
@@ -33,6 +39,10 @@ class PocketModelTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         pocket_model_cache.cache_clear()
         self.addCleanup(pocket_model_cache.cache_clear)
+        self.fixture_asset_sizes = {}
+        self.enterContext(
+            patch("vntts.pocket_model.PINNED_ASSET_SIZES", self.fixture_asset_sizes)
+        )
 
     def config(self):
         return {
@@ -50,17 +60,29 @@ class PocketModelTests(unittest.TestCase):
         )
         return GatedRepoError("private detail", response=response)
 
-    def test_readiness_admits_local_original_assets_once_without_network(self):
-        for asset in model_assets():
-            path = asset_path(self.root, asset)
+    def write_assets(self, root, assets, payload=b"asset"):
+        for asset in assets:
+            path = asset_path(root, asset)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"admitted asset")
-        with patch("vntts.pocket_model.cache_roots", return_value=(self.root,)):
+            path.write_bytes(payload)
+            self.fixture_asset_sizes[asset] = len(payload)
+
+    def test_cloning_readiness_rechecks_cached_original_assets_without_network(self):
+        self.write_assets(self.root, model_assets(), b"admitted asset")
+        with (
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch(
+                "huggingface_hub.HfApi.repo_info", side_effect=AssertionError("network")
+            ),
+            patch.object(
+                Path, "open", side_effect=AssertionError("readiness must only stat")
+            ),
+        ):
             self.assertTrue(pocket_model_ready())
-            with patch.object(
-                Path, "is_file", side_effect=AssertionError("revalidated")
-            ):
-                self.assertTrue(pocket_model_ready())
+            self.assertTrue(pocket_model_ready())
+            original = asset_path(self.root, model_assets()[0])
+            original.unlink()
+            self.assertFalse(pocket_model_ready())
         self.assertTrue(
             all(
                 repo in {"kyutai/pocket-tts", "kyutai/pocket-tts-without-voice-cloning"}
@@ -68,13 +90,347 @@ class PocketModelTests(unittest.TestCase):
             )
         )
 
+    def test_cloning_readiness_rejects_truncated_gated_assets_and_recovers(self):
+        self.write_assets(self.root, model_assets())
+        with patch("vntts.pocket_model.cache_roots", return_value=(self.root,)):
+            self.assertTrue(pocket_model_ready())
+            original = asset_path(self.root, model_assets()[0])
+            original.write_bytes(b"bad")
+            self.assertFalse(pocket_model_ready())
+            original.write_bytes(b"asset")
+            self.assertTrue(pocket_model_ready())
+
+    def test_cloning_readiness_rediscovers_moved_cache(self):
+        old, new = self.root / "old", self.root / "new"
+        self.write_assets(old, model_assets())
+        with patch("vntts.pocket_model.cache_roots", return_value=(old, new)):
+            self.assertTrue(pocket_model_ready())
+            old.rename(new)
+            self.assertTrue(pocket_model_ready())
+            self.assertEqual(pocket_model_cache(), new)
+
+    def test_public_readiness_checks_published_sizes_using_sparse_assets(self):
+        with patch("vntts.pocket_model.PINNED_ASSET_SIZES", PINNED_ASSET_SIZES):
+            for asset in public_model_assets():
+                path = asset_path(self.root, asset)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as output:
+                    output.truncate(PINNED_ASSET_SIZES[asset])
+            with (
+                patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+                patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+                patch(
+                    "huggingface_hub.HfApi.repo_info",
+                    side_effect=AssertionError("network"),
+                ),
+            ):
+                self.assertTrue(pocket_public_assets_status().ready)
+                asset = public_model_assets()[0]
+                with asset_path(self.root, asset).open("r+b") as output:
+                    output.truncate(PINNED_ASSET_SIZES[asset] - 1)
+                self.assertFalse(pocket_public_assets_status().ready)
+
     def test_download_reports_progress_without_terminal_bars(self):
         with patch("vntts.pocket_model_worker._event") as event:
             with _DownloadProgress(total=100, disable=True) as progress:
                 progress.update(25)
                 progress.update(75)
         self.assertIn("100%", event.call_args.kwargs["message"])
+        self.assertEqual(event.call_args.kwargs["percent"], 100)
         self.assertEqual(event.call_args.args, ("progress",))
+
+    def test_sdk_xet_reporter_forwards_real_progress_with_terminal_bars_disabled(self):
+        from huggingface_hub.utils._xet_progress_reporting import (
+            XetDownloadProgressReporter,
+        )
+
+        with (
+            patch("huggingface_hub.utils.tqdm.HF_HUB_DISABLE_PROGRESS_BARS", True),
+            patch("vntts.pocket_model_worker._event") as event,
+            XetDownloadProgressReporter(
+                reconstruction_desc="model: reconstructing file",
+                transfer_desc="model: downloading bytes",
+                total=100,
+                log_level=0,
+                name="huggingface_hub.xet_get",
+                tqdm_class=_DownloadProgress,
+            ) as progress,
+        ):
+            self.assertTrue(progress.reconstruction_bar.disable)
+            self.assertTrue(progress.transfer_bar.disable)
+            progress.update_progress(
+                SimpleNamespace(
+                    total_bytes_completed=20,
+                    total_transfer_bytes_completed=30,
+                    total_bytes_completion_rate=10,
+                    total_transfer_bytes_completion_rate=15,
+                    total_bytes=100,
+                )
+            )
+            event.assert_called_once_with(
+                "progress", message="model: reconstructing file: 20%", percent=20
+            )
+            progress.update_progress(
+                SimpleNamespace(
+                    total_bytes_completed=100,
+                    total_transfer_bytes_completed=40,
+                    total_bytes_completion_rate=10,
+                    total_transfer_bytes_completion_rate=15,
+                    total_bytes=100,
+                )
+            )
+            self.assertEqual(
+                event.call_args_list,
+                [
+                    unittest.mock.call(
+                        "progress",
+                        message="model: reconstructing file: 20%",
+                        percent=20,
+                    ),
+                    unittest.mock.call(
+                        "progress",
+                        message="model: reconstructing file: 100%",
+                        percent=100,
+                    ),
+                ],
+            )
+
+    def test_sdk_http_download_forwards_real_bytes_with_terminal_bars_disabled(self):
+        from contextlib import nullcontext
+
+        from huggingface_hub import file_download
+
+        for total in (100, None):
+            with self.subTest(total=total):
+                response = SimpleNamespace(
+                    status_code=200,
+                    headers={"Content-Length": str(total)} if total is not None else {},
+                    iter_bytes=lambda **_: iter([b"a" * 25, b"b" * 75]),
+                )
+                output = io.BytesIO()
+                with (
+                    patch(
+                        "huggingface_hub.utils.tqdm.HF_HUB_DISABLE_PROGRESS_BARS", True
+                    ),
+                    patch.object(
+                        file_download,
+                        "http_stream_backoff",
+                        return_value=nullcontext(response),
+                    ),
+                    patch.object(file_download, "hf_raise_for_status"),
+                    patch("vntts.pocket_model_worker.monotonic", side_effect=[1, 2]),
+                    patch("vntts.pocket_model_worker._event") as event,
+                ):
+                    file_download.http_get(
+                        "https://huggingface.co/model",
+                        output,
+                        expected_size=total,
+                        displayed_filename="model",
+                        tqdm_class=_DownloadProgress,
+                    )
+                self.assertEqual(output.getvalue(), b"a" * 25 + b"b" * 75)
+                self.assertEqual(
+                    [call.kwargs["percent"] for call in event.call_args_list],
+                    [25, 100] if total else [None, None],
+                )
+                if total is None:
+                    self.assertEqual(
+                        event.call_args.kwargs["message"], "model: 100 bytes"
+                    )
+
+    def test_public_readiness_requires_all_presets_and_detects_removed_assets_offline(
+        self,
+    ):
+        assets = public_model_assets()
+        self.assertTrue(all(repo != "kyutai/pocket-tts" for repo, _, _ in assets))
+        self.write_assets(self.root, assets)
+        with (
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch(
+                "huggingface_hub.HfApi.repo_info", side_effect=AssertionError("network")
+            ),
+        ):
+            status = pocket_public_assets_status()
+            self.assertTrue(status.ready)
+            self.assertEqual(status.snapshot.remaining_bytes, 0)
+            self.assertEqual(status.snapshot.cached_files, len(assets))
+            asset_path(self.root, assets[-1]).unlink()
+            self.assertIsNone(pocket_public_model_cache())
+            self.assertFalse(pocket_public_assets_status().ready)
+
+    def test_public_preparation_pins_only_public_assets_and_forwards_transfer_events(
+        self,
+    ):
+        from vntts.huggingface_assets import AssetProgress
+
+        event = AssetProgress("downloading", "Pocket", 123, 456)
+        self.fixture_asset_sizes.update(PINNED_ASSET_SIZES)
+        progress = Mock()
+        cancelled = Event()
+        with (
+            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch(
+                "vntts.model_download_worker.download_model_snapshot",
+                side_effect=lambda *args, **kwargs: kwargs["progress"](event),
+            ) as download,
+            patch(
+                "vntts.pocket_model.pocket_public_model_cache",
+                side_effect=[None, self.root],
+            ),
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+        ):
+            prepare_pocket_public_assets(cancelled=cancelled, progress=progress)
+        runtime.assert_called_once()
+        for call in download.call_args_list:
+            self.assertEqual(call.args, ("kyutai/pocket-tts-without-voice-cloning",))
+            self.assertEqual(len(call.kwargs["revision"]), 40)
+            self.assertIs(call.kwargs["cancelled"], cancelled)
+            self.assertTrue(call.kwargs["allow_patterns"])
+        progress.assert_any_call(event)
+
+    def test_public_progress_counts_cached_and_resumed_bytes_across_revisions(self):
+        from vntts.huggingface_assets import AssetProgress
+
+        assets = (
+            ("public/pocket", "model", "model.safetensors"),
+            ("public/pocket", "model", "tokenizer.model"),
+            ("public/pocket", "voices", "alba.safetensors"),
+            ("public/pocket", "voices", "anna.safetensors"),
+        )
+        self.fixture_asset_sizes.update(zip(assets, (100, 20, 30, 50), strict=True))
+        for asset, size in zip(assets, (40, 20, 30, 10), strict=True):
+            path = asset_path(self.root, asset)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * size)
+        events = []
+        snapshots = []
+
+        def download(_repo, *, revision, progress, **_kwargs):
+            # The SDK includes the resumed incomplete file in reconstruction,
+            # but skips already complete cached files in every revision.
+            reconstructed = (0, 40, 60, 100) if revision == "model" else (0, 25, 50)
+            for completed in reconstructed:
+                event = AssetProgress(
+                    "downloading",
+                    "Pocket TTS public voices",
+                    completed_bytes=200 + completed,
+                    completed_files=1,
+                    total_files=2,
+                    reconstructed_bytes=completed,
+                )
+                events.append(event)
+                with patch(
+                    "vntts.pocket_model._asset_bytes",
+                    side_effect=AssertionError("progress must not rescan the cache"),
+                ):
+                    progress(event)
+
+        with (
+            patch("vntts.runtime_installation.ensure_speech_runtime"),
+            patch("vntts.pocket_model._existing_cloning_cache", return_value=None),
+            patch(
+                "vntts.pocket_model.pocket_public_model_cache",
+                side_effect=[None, self.root],
+            ),
+            patch("vntts.pocket_model.public_model_assets", return_value=assets),
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch(
+                "vntts.model_download_worker.download_model_snapshot",
+                side_effect=download,
+            ),
+            patch(
+                "huggingface_hub.HfApi.repo_info", side_effect=AssertionError("network")
+            ),
+        ):
+            prepare_pocket_public_assets(cancelled=Event(), progress=snapshots.append)
+
+        self.assertEqual(
+            [snapshot.model_bytes for snapshot in snapshots[:-1]],
+            [(value, 200) for value in (50, 90, 110, 150, 150, 175, 200)],
+        )
+        for event, snapshot in zip(events, snapshots, strict=False):
+            self.assertEqual(snapshot.completed_bytes, event.completed_bytes)
+            self.assertEqual(snapshot.total_bytes, event.total_bytes)
+            self.assertEqual(snapshot.completed_files, event.completed_files)
+            self.assertEqual(snapshot.total_files, event.total_files)
+            self.assertEqual(snapshot.reconstructed_bytes, event.reconstructed_bytes)
+
+    def test_prepared_sdk_load_uses_local_model_tokenizer_and_preset_without_gate(self):
+        import yaml
+
+        config_root = self.root / "sdk-config"
+        config_root.mkdir()
+        (config_root / "english.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "weights_path": "gated",
+                    "weights_path_without_voice_cloning": "fallback",
+                    "flow_lm": {"lookup_table": {"tokenizer_path": "remote"}},
+                }
+            )
+        )
+        self.write_assets(self.root, public_model_assets(), b"public")
+        loaded = []
+
+        def load(*, config):
+            loaded.append(yaml.safe_load(config.read_text()))
+            return SimpleNamespace(has_voice_cloning=True)
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    "pocket_tts": SimpleNamespace(),
+                    "pocket_tts.utils": SimpleNamespace(),
+                    "pocket_tts.utils.config": SimpleNamespace(CONFIGS_DIR=config_root),
+                },
+            ),
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch("vntts.pocket_model.pocket_model_cache", return_value=None),
+        ):
+            model, presets = load_prepared_pocket_model(load)
+        self.assertFalse(model.has_voice_cloning)
+        self.assertIsNone(loaded[0]["weights_path_without_voice_cloning"])
+        self.assertEqual(Path(loaded[0]["weights_path"]).read_bytes(), b"public")
+        self.assertEqual(
+            Path(loaded[0]["flow_lm"]["lookup_table"]["tokenizer_path"]).read_bytes(),
+            b"public",
+        )
+        self.assertEqual(presets["alba"].read_bytes(), b"public")
+
+    def test_offline_sdk_load_cannot_fall_back_to_download_after_assets_disappear(self):
+        from vntts.services.tts_engine import TTSConfigurationError
+
+        load = Mock(return_value=object())
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    "pocket_tts": SimpleNamespace(),
+                    "pocket_tts.utils": SimpleNamespace(),
+                    "pocket_tts.utils.config": SimpleNamespace(CONFIGS_DIR=self.root),
+                },
+            ),
+            patch("vntts.pocket_model._existing_cloning_cache", return_value=None),
+            patch("vntts.pocket_model.pocket_public_model_cache", return_value=None),
+            patch.dict(
+                os.environ,
+                {
+                    "VNTTS_POCKET_TTS_RUNTIME": str(self.root),
+                    "HF_HUB_OFFLINE": "1",
+                    "VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY": "1",
+                },
+            ),
+        ):
+            with self.assertRaisesRegex(TTSConfigurationError, "Settings > Models"):
+                load_prepared_pocket_model(load, explicit_runtime=True)
+            load.assert_not_called()
+            with patch.dict(os.environ, {"VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY": "0"}):
+                model, presets = load_prepared_pocket_model(load, explicit_runtime=True)
+            self.assertIs(model, load.return_value)
+            self.assertEqual(presets, {})
+            load.assert_called_once_with()
 
     def test_legacy_cached_asset_is_reused_without_authorization(self):
         config = self.config()
@@ -134,6 +490,7 @@ class PocketModelTests(unittest.TestCase):
                 return_value={
                     "verification_uri_complete": "https://huggingface.co/oauth/device?user_code=code",
                     "user_code": "code",
+                    "expires_in": 600,
                 },
             ),
             patch(
@@ -150,7 +507,112 @@ class PocketModelTests(unittest.TestCase):
             self.assertNotIn("HF_TOKEN", os.environ)
             self.assertNotIn("HUGGING_FACE_HUB_TOKEN", os.environ)
         save.assert_called_once_with({"access_token": "private-token"})
+        self.assertEqual(
+            event.call_args_list[0],
+            unittest.mock.call(
+                "authorize",
+                url="https://huggingface.co/oauth/device?user_code=code",
+                code="code",
+                expires_in=600,
+            ),
+        )
+        self.assertEqual(
+            event.call_args_list[-1],
+            unittest.mock.call("progress", message="Preparing Pocket model files..."),
+        )
         self.assertNotIn("private-token", repr(event.call_args_list))
+
+    def test_sdk_token_polling_handles_pending_slowdown_and_transient_responses(self):
+        from huggingface_hub.utils import _oauth_device
+
+        session = Mock()
+        session.post.side_effect = [
+            SimpleNamespace(
+                status_code=200, json=lambda: {"error": "authorization_pending"}
+            ),
+            SimpleNamespace(status_code=400, json=lambda: {"error": "slow_down"}),
+            SimpleNamespace(status_code=503),
+            SimpleNamespace(
+                status_code=200, json=Mock(side_effect=ValueError("gateway"))
+            ),
+            SimpleNamespace(
+                status_code=200, json=lambda: {"access_token": "private-token"}
+            ),
+        ]
+        clock = SimpleNamespace(monotonic=Mock(return_value=0), sleep=Mock())
+        info = {
+            "interval": 5,
+            "expires_in": 60,
+            "device_code": "private-device",
+            "user_code": "code",
+            "verification_uri_complete": "https://huggingface.co/oauth/device",
+        }
+        with (
+            patch.object(_oauth_device, "request_device_code", return_value=info),
+            patch.object(_oauth_device, "get_session", return_value=session),
+            patch.object(_oauth_device, "time", clock),
+            patch("huggingface_hub._login._save_oauth_token") as save,
+            patch("vntts.pocket_model_worker._event") as event,
+        ):
+            _authorize()
+        save.assert_called_once_with({"access_token": "private-token"})
+        self.assertEqual(
+            [call.args[0] for call in event.call_args_list], ["authorize", "progress"]
+        )
+        self.assertNotIn("private-device", repr(event.call_args_list))
+        self.assertNotIn("private-token", repr(event.call_args_list))
+        self.assertTrue(
+            all(
+                call.args[0].endswith("/oauth/token")
+                for call in session.post.call_args_list
+            )
+        )
+        self.assertEqual(
+            session.post.call_args.kwargs["data"]["device_code"], "private-device"
+        )
+
+    def test_sdk_denial_expiry_and_deadline_are_terminal_without_saving_a_token(self):
+        from huggingface_hub.errors import DeviceCodeError
+        from huggingface_hub.utils import _oauth_device
+
+        for reason in ("access_denied", "expired_token", "deadline"):
+            with self.subTest(reason=reason):
+                info = {
+                    "interval": 5,
+                    "expires_in": 60,
+                    "device_code": "private-device",
+                    "user_code": "code",
+                    "verification_uri_complete": "https://huggingface.co/oauth/device",
+                }
+                session = Mock()
+                session.post.return_value = SimpleNamespace(
+                    status_code=400, json=lambda: {"error": reason}
+                )
+                clock = SimpleNamespace(
+                    monotonic=Mock(
+                        side_effect=[0, 61] if reason == "deadline" else [0, 0]
+                    ),
+                    sleep=Mock(),
+                )
+                with (
+                    patch.object(
+                        _oauth_device, "request_device_code", return_value=info
+                    ),
+                    patch.object(_oauth_device, "get_session", return_value=session),
+                    patch.object(_oauth_device, "time", clock),
+                    patch("huggingface_hub._login._save_oauth_token") as save,
+                    patch("vntts.pocket_model_worker._event") as event,
+                    self.assertRaises(DeviceCodeError) as raised,
+                ):
+                    _authorize()
+                self.assertEqual(
+                    raised.exception.error_code,
+                    "expired_token" if reason == "deadline" else reason,
+                )
+                save.assert_not_called()
+                self.assertEqual(
+                    [call.args[0] for call in event.call_args_list], ["authorize"]
+                )
 
     def test_declined_and_expired_authorization_have_distinct_retry_guidance(self):
         from huggingface_hub.errors import DeviceCodeError
@@ -239,18 +701,21 @@ class PocketSetupProcessTests(unittest.TestCase):
                     "kind": "authorize",
                     "url": "https://huggingface.co/oauth/device",
                     "code": "code",
+                    "expires_in": 600,
                 },
                 {"kind": "terms"},
+                {"kind": "progress", "message": "weights", "percent": 45},
                 {"kind": "ready"},
             ]
         )
         observed = []
 
-        def authorize(url, code):
-            observed.append((url, code))
+        def authorize(url, code, expires_in):
+            observed.append((url, code, expires_in))
             if not code:
                 self.continue_event.set()
 
+        progress = Mock()
         with (
             patch("vntts.pocket_model.pocket_model_ready", side_effect=[False, True]),
             patch(
@@ -260,10 +725,16 @@ class PocketSetupProcessTests(unittest.TestCase):
             prepare_pocket_model(
                 cancel_event=self.cancel,
                 continue_event=self.continue_event,
-                progress=Mock(),
+                progress=progress,
                 authorize=authorize,
             )
-        self.assertEqual(observed[-1], ("https://huggingface.co/kyutai/pocket-tts", ""))
+        self.assertEqual(
+            observed[0], ("https://huggingface.co/oauth/device", "code", 600)
+        )
+        self.assertEqual(
+            observed[-1], ("https://huggingface.co/kyutai/pocket-tts", "", 0)
+        )
+        progress.assert_called_once_with("weights", 45)
         self.assertEqual(process.stdin.write.call_args.args, ("continue\n",))
         self.assertEqual(
             launched.call_args.kwargs["env"]["HF_ENDPOINT"], "https://huggingface.co"
@@ -287,6 +758,66 @@ class PocketSetupProcessTests(unittest.TestCase):
             )
         self.terminate.assert_called_once_with(process)
         process.stdin.close.assert_called_once_with()
+
+    def test_cancel_takes_precedence_over_terms_continuation(self):
+        from vntts.runtime_preparation import RuntimePreparationCancelled
+
+        process = self.process([{"kind": "terms"}])
+
+        def cancel_and_continue(*_):
+            self.cancel.set()
+            self.continue_event.set()
+
+        with (
+            patch("vntts.pocket_model.pocket_model_ready", return_value=False),
+            patch("vntts.pocket_model.launch_process", return_value=process),
+            self.assertRaises(RuntimePreparationCancelled),
+        ):
+            prepare_pocket_model(
+                cancel_event=self.cancel,
+                continue_event=self.continue_event,
+                progress=Mock(),
+                authorize=cancel_and_continue,
+            )
+        self.assertFalse(
+            any(
+                call.args == ("continue\n",)
+                for call in process.stdin.write.call_args_list
+            )
+        )
+        self.terminate.assert_called_once_with(process)
+
+    def test_cancel_while_polling_sign_in_stops_child_without_delivering_queued_events(
+        self,
+    ):
+        from vntts.runtime_preparation import RuntimePreparationCancelled
+
+        process = self.process(
+            [
+                {
+                    "kind": "authorize",
+                    "url": "https://huggingface.co/oauth/device",
+                    "code": "old",
+                    "expires_in": 600,
+                },
+                {"kind": "progress", "message": "stale download", "percent": 25},
+                {"kind": "ready"},
+            ]
+        )
+        progress = Mock()
+        with (
+            patch("vntts.pocket_model.pocket_model_ready", return_value=False),
+            patch("vntts.pocket_model.launch_process", return_value=process),
+            self.assertRaises(RuntimePreparationCancelled),
+        ):
+            prepare_pocket_model(
+                cancel_event=self.cancel,
+                continue_event=self.continue_event,
+                progress=progress,
+                authorize=lambda *_: self.cancel.set(),
+            )
+        progress.assert_not_called()
+        self.terminate.assert_called_once_with(process)
 
     def test_existing_local_model_does_not_start_setup_process(self):
         with (

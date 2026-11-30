@@ -2,9 +2,20 @@
 
 ## Reader-first desktop experience
 
-- [ ] Validate the [Reading journey](docs/reader-experience.md) with first-time
-      and returning players. Ask them to choose a window, hear a line, switch
-      games, stop, and find the page-turn setting without guidance.
+### First audible line
+
+- [ ] Qualify the macOS and Windows release packages on fresh profiles. Recognize dialogue and captions offline before installing any speech model, then download a model in Settings and play a line in Reading.
+
+### Game and live speech setup
+
+- [ ] Compare the models on the same short dialogue. Record first-line latency and peak memory on named hardware. [Speech engines](docs/speech-engines.md)
+- [ ] Apply searchable selection to long profile, voice, character and preparation lists where appropriate. Keep intentional free-text fields editable.
+
+### Reading controls and copy
+
+- [ ] **Reorganize the dashboard commands.** Replace the expanding Tools footer with discoverable destinations. Keep reading actions with Reading, group game setup and OCR commands by purpose, put readiness and logs under Help, and use platform conventions for Settings and Quit. Give History the same button style as Read once and Compact while retaining its action and enabled state. Verify keyboard access and a narrow window. [Dashboard](vntts/dashboard_ui.py)
+- [ ] **Remove messages that repeat the controls.** Put step count and title on one line when they fit. Audit related copy, including “Choose Set up and start on Reading” and “OCR review closed”. Keep empty-list recovery beside the picker, reading state beside its controls, generation progress in preparation and technical events in diagnostics. Keep unresolved global alerts visible through routine updates.
+- [ ] **Repeat the [Reading journey](docs/reader-experience.md) after the fixes.** On an unlocked Mac with a running game and a fresh profile, filter for its window, leave auto advance off, and measure launch to first paint, feedback after Play and first audible captured line. Record model download separately from local startup. Instrumented macOS first paint varied from 1.5 s to 28.9 s across clean profiles. The first offline Alba preview took 17.6 s from Play to playback, including 16.3 s of model startup and 0.8 s of synthesis. Recheck immediate Play after a reboot to capture a genuinely cold filesystem cache. Have a first-time and a returning player choose a window, hear a line, switch games, stop and find page turning without prompting. Verify in the game that turning stays manual with the checkbox off and that the configured key arrives after speech with it on.
 
 ## Active - Support 31 Reading and recorder defects
 
@@ -268,14 +279,3 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 - [ ] Qualify shared WAV hard links on the supported Windows filesystem.
       Keep explicit same-filesystem/link errors and existing audio intact; do
       not add a silent copy fallback.
-
-## Deferred - Optional status-message design review
-
-- [ ] Consider replacing the global last-message strip with context-appropriate
-      feedback: reading state beside reading controls, generation progress in
-      preparation, local errors beside the affected action, and technical events
-      in diagnostics. Reserve a top banner for important application-wide problems
-      that remain relevant until resolved; ordinary updates must not overwrite
-      them. Avoid confirmations when the interface already makes the result clear.
-      This is an optional design idea, outside the chapter-run defect queue and
-      acceptance gates. Agree a concrete scope before implementation.

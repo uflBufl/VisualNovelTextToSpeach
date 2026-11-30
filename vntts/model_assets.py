@@ -81,6 +81,7 @@ class ModelAsset:
     name: str
     urls: tuple[str, ...]
     expected_hash: str | None = None
+    sha256: Mapping[str, str] | None = None
 
     @property
     def directory_name(self) -> str:
@@ -95,6 +96,8 @@ def _model_filenames(asset: ModelAsset) -> dict[str, str]:
     managed_names = {asset_manifest_name, *(f"{name}.part" for name in names)}
     if names & managed_names:
         raise ModelIntegrityError("Model URLs conflict with managed download filenames")
+    if asset.sha256 is not None and set(asset.sha256) - set(filenames.values()):
+        raise ModelIntegrityError("Publisher checksums refer to unknown model files")
     return filenames
 
 
@@ -165,7 +168,13 @@ class ModelAssetManager:
         manifest_path = model_path / asset_manifest_name
         if not manifest_path.is_file():
             self._adopt_existing_model(model_path, asset)
-        manifest = self._read_checksum_manifest(manifest_path)
+        return self.cached_path(model_name, asset=asset)
+
+    def cached_path(self, model_name: str, *, asset: ModelAsset) -> Path:
+        """Verify the installed cache without adopting files or using the network."""
+        model_path = self.model_path(model_name)
+        self._check_model_path(model_path)
+        manifest = self._read_checksum_manifest(model_path / asset_manifest_name)
         files = self._validate_checksum_manifest(manifest, model_name, asset)
         self._validate_model_files(model_path, files)
         self._validate_upstream_hash(model_path, asset)
@@ -205,6 +214,12 @@ class ModelAssetManager:
         expected_files = set(_model_filenames(asset).values())
         if set(files) != expected_files:
             raise ModelIntegrityError("Model checksum manifest has the wrong files")
+        for filename, checksum in (asset.sha256 or {}).items():
+            metadata = files[filename]
+            if not isinstance(metadata, dict) or metadata.get("sha256") != checksum:
+                raise ModelIntegrityError(
+                    f"Model checksum differs from the publisher catalog: {filename}"
+                )
         return files
 
     def _validate_model_files(self, model_path: Path, files: dict[str, object]) -> None:
@@ -232,6 +247,7 @@ class ModelAssetManager:
         model_name: str,
         *,
         progress: Callable[[int | None, str], object] | None = None,
+        byte_progress: Callable[[int, int], object] | None = None,
         cancel_event: Event | None = None,
         asset: ModelAsset | None = None,
     ) -> Path:
@@ -241,6 +257,7 @@ class ModelAssetManager:
         asset = asset or self.catalog_loader(model_name)
         self._check_cancelled(cancel_event)
         filenames = _model_filenames(asset)
+        published_hashes = asset.sha256 or {}
         model_path = self.model_path(model_name)
         self.configure_environment()
         self._check_model_path(model_path)
@@ -255,6 +272,12 @@ class ModelAssetManager:
 
             if self.is_ready_with_asset(model_name, asset):
                 progress(100, "Model is already downloaded and verified")
+                if byte_progress is not None:
+                    size = sum(
+                        (model_path / filename).stat().st_size
+                        for filename in filenames.values()
+                    )
+                    byte_progress(size, size)
                 return model_path
 
             reuse_unverified_files = not (model_path / asset_manifest_name).exists()
@@ -266,6 +289,18 @@ class ModelAssetManager:
             total_bytes = sum(
                 length for length in lengths.values() if length is not None
             )
+
+            def report_bytes(url: str, completed: int, length: int | None) -> None:
+                lengths[url] = length
+                if byte_progress is not None:
+                    known_lengths = tuple(lengths.values())
+                    total = (
+                        sum(size for size in known_lengths if size is not None)
+                        if all(size is not None for size in known_lengths)
+                        else 0
+                    )
+                    byte_progress(completed, total)
+
             downloaded_bytes = 0
             for url in asset.urls:
                 self._check_cancelled(cancel_event)
@@ -277,11 +312,18 @@ class ModelAssetManager:
                     reuse_unverified_files
                     and output.is_file()
                     and (
+                        filename not in published_hashes
+                        or file_sha256(output, error_type=ModelIntegrityError)
+                        == published_hashes[filename]
+                    )
+                    and (
                         expected_length is None
                         or output.stat().st_size == expected_length
                     )
                 ):
-                    downloaded_bytes += output.stat().st_size
+                    size = output.stat().st_size
+                    downloaded_bytes += size
+                    report_bytes(url, downloaded_bytes, size)
                     continue
                 downloaded_bytes = self._download_file(
                     url,
@@ -291,6 +333,9 @@ class ModelAssetManager:
                     total_bytes,
                     progress,
                     cancel_event,
+                    lambda completed, length: report_bytes(
+                        url, downloaded_bytes + completed, length
+                    ),
                 )
 
             self._check_cancelled(cancel_event)
@@ -298,6 +343,8 @@ class ModelAssetManager:
             self._write_checksum_manifest(model_path, asset)
             self.validate(model_name, asset=asset)
             progress(100, "Model download completed and checksums passed")
+            if byte_progress is not None:
+                byte_progress(downloaded_bytes, downloaded_bytes)
             return model_path
 
     def is_ready_with_asset(self, model_name: str, asset: ModelAsset) -> bool:
@@ -312,6 +359,7 @@ class ModelAssetManager:
         total_bytes: int,
         progress: Callable[[int | None, str], object],
         cancel_event: Event,
+        byte_progress: Callable[[int, int | None], object],
     ) -> int:
         partial = output.with_suffix(f"{output.suffix}.part")
         self._check_model_file(partial, partial.name)
@@ -322,9 +370,9 @@ class ModelAssetManager:
             and partial.is_file()
             and existing_bytes == expected_length
         ):
-            return downloaded_before + self._publish_download(
-                partial, output, expected_length
-            )
+            size = self._publish_download(partial, output, expected_length)
+            byte_progress(size, size)
+            return downloaded_before + size
         existing_bytes = (
             existing_bytes
             if expected_length is None or existing_bytes < expected_length
@@ -348,9 +396,9 @@ class ModelAssetManager:
                     response, existing_bytes, expected_length, output.name
                 )
                 self._check_cancelled(cancel_event)
-                return downloaded_before + self._publish_download(
-                    partial, output, completed_length
-                )
+                size = self._publish_download(partial, output, completed_length)
+                byte_progress(size, size)
+                return downloaded_before + size
             resumes = existing_bytes > 0 and status == 206
             file_length = (
                 self._resume_length(
@@ -365,6 +413,7 @@ class ModelAssetManager:
             if not resumes:
                 existing_bytes = 0
             current_bytes = existing_bytes
+            byte_progress(current_bytes, file_length)
             with partial.open(mode) as output_file:
                 while True:
                     self._check_cancelled(cancel_event)
@@ -380,10 +429,11 @@ class ModelAssetManager:
                         else None
                     )
                     progress(percent, f"Downloading {output.name}")
+                    byte_progress(current_bytes, file_length)
         self._check_cancelled(cancel_event)
-        return downloaded_before + self._publish_download(
-            partial, output, file_length, resumes=resumes
-        )
+        size = self._publish_download(partial, output, file_length, resumes=resumes)
+        byte_progress(size, size)
+        return downloaded_before + size
 
     @staticmethod
     def _resume_length(
@@ -491,6 +541,7 @@ class ModelAssetManager:
     @staticmethod
     def _write_checksum_manifest(model_path: Path, asset: ModelAsset) -> None:
         files = {}
+        published_hashes = asset.sha256 or {}
         for filename in _model_filenames(asset).values():
             path = model_path / filename
             if not path.is_file():
@@ -498,9 +549,14 @@ class ModelAssetManager:
                     f"Downloaded model file is missing: {filename}"
                 )
             ModelAssetManager._check_model_file(path, filename)
+            checksum = file_sha256(path, error_type=ModelIntegrityError)
+            if filename in published_hashes and checksum != published_hashes[filename]:
+                raise ModelIntegrityError(
+                    f"Model checksum differs from the publisher catalog: {filename}"
+                )
             files[filename] = {
                 "size": path.stat().st_size,
-                "sha256": file_sha256(path, error_type=ModelIntegrityError),
+                "sha256": checksum,
             }
         atomic_write_json(
             model_path / asset_manifest_name,

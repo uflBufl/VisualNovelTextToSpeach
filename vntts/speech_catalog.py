@@ -1,0 +1,610 @@
+"""Speech catalogue admission uses local files; installation is always explicit."""
+
+import importlib.util
+import json
+import os
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from threading import Event
+
+from durable_file import atomic_write_json
+
+from vntts.application_directories import get_local_data_directory
+from vntts.asset_integrity import AssetError, asset_manifest_name
+from vntts.coqui_models import COQUI_MODEL_SOURCES
+from vntts.huggingface_assets import (
+    AssetProgress,
+    inspect_snapshot,
+    with_model_download_progress,
+)
+from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
+from vntts.moss_cpp_backend import moss_cpp_paths, moss_cpp_requested
+from vntts.release_backends import (
+    SPEECH_BACKEND_LABELS,
+    packaged_speech_backend_available,
+)
+from vntts.services.tts_engine import TTSConfigurationError
+
+DEFAULT_XTTS = "tts_models/multilingual/multi-dataset/xtts_v2"
+DEFAULT_MOSS = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
+CHATTERBOX_REPO = "ResembleAI/chatterbox-nano"
+DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
+PINNED_REVISIONS = {
+    CHATTERBOX_REPO: "71ccd1d0081b430592cea481f4307e764e07bc64",
+    DEFAULT_MOSS: "d6bd9f7d63d0416fc89e3db7c05766060395e9d2",
+    "shraey/MOSS-Audio-Tokenizer-v2-MLX-int8": "adcbaf63992be657d29a1a90c5900edac3519077",
+    DEFAULT_CODEC: "3cd226ba2947efa357ef453bcad111b6eafba782",
+}
+MODEL_PATTERNS = [
+    "*.json",
+    "*.safetensors",
+    "*.py",
+    "*.model",
+    "*.tiktoken",
+    "*.txt",
+    "*.jinja",
+    "*.jsonl",
+    "*.yaml",
+    "*.npz",
+    "*.pth",
+    "*.pt",
+]
+
+# Published file sizes admit matching snapshots installed before catalogue metadata.
+PINNED_FILES = {
+    "ResembleAI/chatterbox-nano": {
+        "added_tokens.json": 418,
+        "conds.pt": 169454,
+        "merges.txt": 456318,
+        "s3gen.safetensors": 1056484620,
+        "s3gen_meanflow.safetensors": 1064875036,
+        "special_tokens_map.json": 470,
+        "t3_nano_v1.safetensors": 869899204,
+        "t3_nano_v1.yaml": 8488,
+        "tokenizer_config.json": 3878,
+        "ve.safetensors": 5695784,
+        "vocab.json": 999186,
+    },
+    "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8": {
+        "__init__.py": 254,
+        "added_tokens.json": 790,
+        "chat_template.jinja": 4168,
+        "config.json": 10307,
+        "configuration_moss_tts.py": 7160,
+        "gpt2_decoder.py": 30896,
+        "merges.txt": 1671853,
+        "model.safetensors": 4864630369,
+        "model.safetensors.index.json": 73968,
+        "modeling_moss_tts.py": 26379,
+        "processing_moss_tts.py": 37496,
+        "processor_config.json": 210,
+        "qwen3_decoder.py": 25473,
+        "special_tokens_map.json": 394,
+        "tokenizer.json": 11423220,
+        "tokenizer_config.json": 5727,
+        "vocab.json": 2776833,
+    },
+    "shraey/MOSS-Audio-Tokenizer-v2-MLX-int8": {
+        "config.json": 10249,
+        "model.safetensors": 2397008800,
+    },
+    "OpenMOSS-Team/MOSS-Audio-Tokenizer": {
+        "__init__.py": 52,
+        "config.json": 6601,
+        "configuration_moss_audio_tokenizer.py": 12933,
+        "model-00001-of-00002.safetensors": 4998259168,
+        "model-00002-of-00002.safetensors": 2100202560,
+        "model.safetensors.index.json": 148113,
+        "modeling_moss_audio_tokenizer.py": 70906,
+    },
+}
+
+
+@dataclass(frozen=True)
+class SpeechModelDetails:
+    languages: str
+    hardware: str
+    size: str
+    built_in_voices: str
+    voice_cloning: str
+    custom_model: str | None = None
+
+
+def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDetails:
+    """Compare the model files and speech capabilities of the configured runtime."""
+    hardware = "CPU" if sys.platform == "darwin" else "CPU or NVIDIA CUDA"
+    if backend == "pocket-tts":
+        from vntts.voices import pocket_tts_preset_voices
+
+        return SpeechModelDetails(
+            "English",
+            "CPU",
+            "~385 MB",
+            f"{len(pocket_tts_preset_voices)} voices",
+            "Optional download",
+        )
+    if backend == "coqui-xtts":
+        if model_name not in {None, DEFAULT_XTTS}:
+            return SpeechModelDetails(
+                "Unknown", hardware, "Unknown", "Unknown", "Unknown", model_name
+            )
+        return SpeechModelDetails(
+            "17 languages",
+            hardware,
+            "~1.9 GB",
+            "58 voices",  # Speaker entries in the pinned speakers_xtts.pth.
+            "Included",
+        )
+    if backend == "chatterbox-nano":
+        return SpeechModelDetails(
+            "English", hardware, "~3.0 GB", "1 narrator", "Included"
+        )
+    if backend == "qwen-tts":
+        hardware, size = (
+            ("NVIDIA Turing or newer (CUDA)", "~2.5 GB")
+            if sys.platform == "win32"
+            else ("Apple Silicon", "~3.1 GB")
+        )
+        return SpeechModelDetails("English", hardware, size, "None", "Included")
+    if backend == "moss-tts":
+        hardware, size = (
+            ("CPU or Vulkan GPU", "~9.1 GB")
+            if moss_cpp_requested(model_name)
+            else ("Apple Silicon (MLX)", "~7.3 GB")
+        )
+        if model_name not in {None, DEFAULT_MOSS}:
+            return SpeechModelDetails(
+                "Unknown", hardware, "Unknown", "Unknown", "Unknown", model_name
+            )
+        return SpeechModelDetails("31 languages", hardware, size, "None", "Included")
+    raise ValueError(f"Unknown speech model {backend}")
+
+
+def speech_catalog_entries(settings=None) -> dict[str, tuple[str, str | None]]:
+    models = {"coqui-xtts": DEFAULT_XTTS, "moss-tts": DEFAULT_MOSS}
+    if settings is not None:
+        if settings.offline_speech_backend in models and settings.offline_tts_model:
+            models[settings.offline_speech_backend] = settings.offline_tts_model
+        if settings.speech_backend in models and settings.tts_model:
+            models[settings.speech_backend] = settings.tts_model
+    return {
+        backend: (label, models.get(backend))
+        for backend, label in SPEECH_BACKEND_LABELS.items()
+        if packaged_speech_backend_available(backend)
+    }
+
+
+def hub_cache() -> Path:
+    environment = ModelAssetManager().huggingface_environment()
+    return Path(
+        environment.get("HF_HUB_CACHE")
+        or environment.get("HUGGINGFACE_HUB_CACHE")
+        or Path(environment["HF_HOME"]) / "hub"
+    ).expanduser()
+
+
+def _record_path(source: str) -> Path:
+    return (
+        get_local_data_directory()
+        / "models"
+        / "catalog"
+        / f"{sha256(source.encode()).hexdigest()}.json"
+    )
+
+
+def _revision(source: str) -> str | None:
+    if source in PINNED_REVISIONS:
+        return PINNED_REVISIONS[source]
+    try:
+        value = json.loads(_record_path(source).read_text(encoding="utf-8"))
+        revision = value["revision"]
+        if (
+            value["source"] == source
+            and isinstance(revision, str)
+            and len(revision) == 40
+            and all(c in "0123456789abcdef" for c in revision)
+        ):
+            return revision
+    except OSError, ValueError, KeyError, TypeError:
+        pass
+    return None
+
+
+def cached_remote_model(source: str) -> Path | None:
+    from huggingface_hub.utils import HFValidationError, validate_repo_id
+
+    from vntts.pocket_model import cache_roots
+
+    try:
+        validate_repo_id(source)
+    except HFValidationError:
+        return None
+    revision = _revision(source)
+    if not revision:
+        return None
+    for cache in dict.fromkeys((hub_cache(), *cache_roots())):
+        path = cache / f"models--{source.replace('/', '--')}" / "snapshots" / revision
+        try:
+            status = inspect_snapshot(
+                source,
+                revision=revision,
+                cache_dir=cache,
+                allow_patterns=MODEL_PATTERNS,
+                local_files_only=True,
+                token=False,
+            )
+            if status.total_files and status.cached_files == status.total_files:
+                return path
+        except OSError, ValueError:
+            pass
+        expected = PINNED_FILES.get(source)
+        if expected:
+            try:
+                if all(
+                    (path / name).is_file() and (path / name).stat().st_size == size
+                    for name, size in expected.items()
+                ):
+                    return path
+            except OSError:
+                pass
+    return None
+
+
+def _model_directory(source: str) -> Path | None:
+    path = Path(source).expanduser()
+    return path if path.is_dir() else cached_remote_model(source)
+
+
+def _valid_weights(directory: Path) -> bool:
+    try:
+        indices = list(directory.glob("*.safetensors.index.json"))
+        if indices:
+            names = set()
+            for index in indices:
+                names.update(
+                    json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()
+                )
+            if not names or any(
+                not isinstance(name, str) or Path(name).name != name for name in names
+            ):
+                return False
+            weights = [directory / name for name in names]
+        else:
+            weights = list(directory.glob("*.safetensors"))
+        return bool(weights) and all(
+            path.is_file() and path.stat().st_size > 0 for path in weights
+        )
+    except OSError, ValueError, KeyError, TypeError:
+        return False
+
+
+def _moss_codec(directory: Path) -> str:
+    for candidate in (directory / "audio_tokenizer", directory):
+        if (candidate / "config.json").is_file() and _valid_weights(candidate):
+            try:
+                config = json.loads(
+                    (candidate / "config.json").read_text(encoding="utf-8")
+                )
+                if (
+                    isinstance(config, dict)
+                    and "encoder_kwargs" in config
+                    and "decoder_kwargs" in config
+                ):
+                    return str(candidate)
+            except OSError, ValueError:
+                pass
+    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("MOSS configuration must be an object")
+    return str(config.get("audio_tokenizer_pretrained_name_or_path") or DEFAULT_CODEC)
+
+
+def _coqui_ready(model: str) -> bool:
+    if importlib.util.find_spec("TTS") is None:
+        return False
+    assets = ModelAssetManager()
+    path = assets.model_path(model)
+    asset = load_coqui_model_asset(model)
+    assets._check_model_path(path)
+    manifest = assets._read_checksum_manifest(path / asset_manifest_name)
+    files = assets._validate_checksum_manifest(manifest, model, asset)
+    # Loading verifies checksums; catalogue refresh only reads installed metadata.
+    for filename, metadata in files.items():
+        item = path / filename
+        assets._check_model_file(item, filename)
+        if (
+            not isinstance(metadata, dict)
+            or not item.is_file()
+            or item.stat().st_size != metadata.get("size")
+        ):
+            return False
+    return True
+
+
+def configured_speech_ready(backend: str | None, model_name: str | None = None) -> bool:
+    if backend is None or not packaged_speech_backend_available(backend):
+        return False
+    try:
+        if backend == "coqui-xtts":
+            return _coqui_ready(model_name or DEFAULT_XTTS)
+        if backend == "moss-tts" and moss_cpp_requested(model_name):
+            from vntts.moss_cpp_installation import (
+                MODEL_REVISION,
+                MODELS,
+                installation_root,
+            )
+
+            paths = moss_cpp_paths(model_name)
+            if not all(path.stat().st_size > 0 for path in paths):
+                return False
+            expected = {name: size for name, _digest, size in MODELS}
+            managed = installation_root() / MODEL_REVISION
+            return all(
+                path.stat().st_size == expected[path.name]
+                for path in paths[1:]
+                if path.parent.resolve() == managed.resolve() and path.name in expected
+            )
+        from vntts.speech_worker import resolve_speech_runtime_paths
+
+        if backend not in {"moss-tts", "chatterbox-nano"}:
+            return False
+        resolve_speech_runtime_paths(backend)
+        if backend == "chatterbox-nano":
+            path = cached_remote_model(CHATTERBOX_REPO)
+            return path is not None and all(
+                (path / filename).is_file() and (path / filename).stat().st_size > 0
+                for filename in (
+                    "ve.safetensors",
+                    "t3_nano_v1.safetensors",
+                    "s3gen_meanflow.safetensors",
+                    "conds.pt",
+                    "vocab.json",
+                    "merges.txt",
+                    "tokenizer_config.json",
+                )
+            )
+        path = _model_directory(model_name or DEFAULT_MOSS)
+        if (
+            path is None
+            or not (path / "config.json").is_file()
+            or not _valid_weights(path)
+        ):
+            return False
+        codec = _model_directory(_moss_codec(path))
+        return (
+            codec is not None
+            and (codec / "config.json").is_file()
+            and _valid_weights(codec)
+        )
+    except OSError, ValueError, AssetError, TTSConfigurationError:
+        return False
+
+
+def _prepare_remote(
+    source: str,
+    cancelled: Event,
+    progress: Callable[[AssetProgress], None],
+    *,
+    whole_model: bool = False,
+) -> Path:
+    from huggingface_hub import HfApi
+
+    from vntts.model_download_worker import download_model_snapshot
+
+    revision = _revision(source) or HfApi(token=False).model_info(source).sha
+    if not revision:
+        raise TTSConfigurationError("The model revision could not be resolved.")
+    snapshot = inspect_snapshot(
+        source,
+        revision=revision,
+        cache_dir=hub_cache(),
+        allow_patterns=MODEL_PATTERNS,
+        token=False,
+    )
+
+    def report(event: AssetProgress) -> None:
+        if (
+            whole_model
+            and snapshot.total_bytes is not None
+            and snapshot.cached_bytes is not None
+        ):
+            event = with_model_download_progress(
+                event,
+                complete_bytes=snapshot.cached_bytes,
+                model_total_bytes=snapshot.total_bytes,
+            )
+        progress(event)
+
+    download_model_snapshot(
+        source,
+        revision=revision,
+        cache_dir=hub_cache(),
+        cancelled=cancelled,
+        progress=report if whole_model else progress,
+        allow_patterns=MODEL_PATTERNS,
+        asset=source,
+    )
+    _record_path(source).parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(_record_path(source), {"source": source, "revision": revision})
+    path = cached_remote_model(source)
+    if path is None:
+        raise TTSConfigurationError(f"Downloaded model files are incomplete: {source}")
+    return path
+
+
+def prepare_configured_speech(
+    backend: str,
+    model_name: str | None,
+    cancelled: Event,
+    progress: Callable[[AssetProgress], None],
+) -> None:
+    if backend == "coqui-xtts":
+        ModelAssetManager().download(
+            model_name or DEFAULT_XTTS,
+            cancel_event=cancelled,
+            progress=lambda percent, text: progress(
+                AssetProgress("downloading", text, percent=percent)
+            ),
+        )
+    elif backend == "moss-tts" and moss_cpp_requested(model_name):
+        from vntts.moss_cpp_installation import ensure_moss_cpp
+
+        ensure_moss_cpp(
+            model_name,
+            cancellation=cancelled,
+            progress=lambda text: progress(AssetProgress("runtime", text)),
+            allow_download=True,
+        )
+        moss_cpp_paths(model_name)
+    else:
+        from vntts.runtime_installation import ensure_speech_runtime
+        from vntts.speech_worker import resolve_speech_runtime_paths
+
+        if backend == "chatterbox-nano":
+            resolve_speech_runtime_paths(backend)
+            _prepare_remote(CHATTERBOX_REPO, cancelled, progress, whole_model=True)
+        elif backend == "moss-tts":
+            ensure_speech_runtime(
+                backend,
+                cancellation=cancelled,
+                progress=lambda text: progress(AssetProgress("runtime", text)),
+            )
+            source = model_name or DEFAULT_MOSS
+            path = Path(source).expanduser()
+            if not path.is_dir():
+                path = _prepare_remote(source, cancelled, progress)
+            codec = _moss_codec(path)
+            if not Path(codec).expanduser().is_dir():
+                _prepare_remote(codec, cancelled, progress)
+        else:
+            raise TTSConfigurationError("This speech backend cannot be downloaded.")
+    if not configured_speech_ready(backend, model_name):
+        raise TTSConfigurationError(
+            "Speech model verification failed. Check the model and runtime files."
+        )
+
+
+def _coqui_asset_names(model_name: str) -> tuple[str, ...]:
+    files = tuple(Path(name).name for name in COQUI_MODEL_SOURCES[model_name].files)
+    return (*files, *(f"{name}.part" for name in files), asset_manifest_name)
+
+
+def _owned_coqui_path(model_name: str | None) -> Path | None:
+    try:
+        assets = ModelAssetManager()
+        model = model_name or DEFAULT_XTTS
+        load_coqui_model_asset(model)
+        path = assets.model_path(model)
+        assets._check_model_path(path)
+        root = get_local_data_directory() / "models"
+        if (
+            assets.storage_root != root.resolve()
+            or root.is_symlink()
+            or root.is_junction()
+        ):
+            return None
+        names = _coqui_asset_names(model)
+        if path.is_dir() and any((path / name).is_file() for name in names):
+            if any(
+                (path / name).is_symlink() or (path / name).is_junction()
+                for name in names
+            ):
+                return None
+            return path
+    except OSError, AssetError:
+        pass
+    return None
+
+
+def _owned_native_weights(model_name: str | None) -> tuple[Path, ...]:
+    from vntts.moss_cpp_installation import MODEL_REVISION, MODELS, installation_root
+
+    if os.environ.get("VNTTS_MOSS_GGUF") or str(model_name or "").lower().endswith(
+        ".gguf"
+    ):
+        return ()
+    root = installation_root()
+    directory = root / MODEL_REVISION
+    if any(
+        path.is_symlink() or path.is_junction()
+        for path in (root.parent.parent, root.parent, root, directory)
+    ):
+        return ()
+    files = tuple(directory / name for name, _checksum, _size in MODELS)
+    if any(path.is_symlink() or path.is_junction() for path in files):
+        return ()
+    return tuple(path for path in files if path.is_file())
+
+
+def configured_speech_removable(backend: str, model_name: str | None = None) -> bool:
+    if backend == "coqui-xtts":
+        return _owned_coqui_path(model_name) is not None
+    if backend == "moss-tts" and moss_cpp_requested(model_name):
+        return bool(_owned_native_weights(model_name))
+    from vntts.model_catalog_assets import managed_model_removable
+
+    snapshots = _remote_snapshots(backend, model_name)
+    return bool(snapshots) and managed_model_removable(
+        backend, hub_cache(), snapshots=snapshots
+    )
+
+
+def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, str]]:
+    if backend == "chatterbox-nano":
+        source = CHATTERBOX_REPO
+    elif backend == "moss-tts" and not moss_cpp_requested(model_name):
+        source = model_name or DEFAULT_MOSS
+    else:
+        return set()
+    revision = _revision(source)
+    if revision is None:
+        return set()
+    return {(source, revision)}
+
+
+def _remote_removal(backend: str, model_name: str | None):
+    from vntts.model_catalog_assets import managed_snapshot_removal
+
+    snapshots = _remote_snapshots(backend, model_name)
+    if not snapshots:
+        return None
+    return managed_snapshot_removal(backend, hub_cache(), snapshots=snapshots)
+
+
+def remove_configured_speech(backend: str, model_name: str | None = None) -> None:
+    if backend == "moss-tts" and moss_cpp_requested(model_name):
+        from vntts.authoring.advisory_lock import exclusive_advisory_lock
+        from vntts.moss_cpp_installation import installation_root
+
+        files = _owned_native_weights(model_name)
+        if files:
+            with exclusive_advisory_lock(installation_root() / "setup.lock"):
+                if _owned_native_weights(model_name) != files:
+                    raise TTSConfigurationError("Model storage changed; retry removal.")
+                for path in files:
+                    path.unlink()
+                return
+    if backend == "coqui-xtts":
+        from vntts.authoring.advisory_lock import exclusive_advisory_lock
+
+        path = _owned_coqui_path(model_name)
+        if path is not None:
+            with exclusive_advisory_lock(path.with_name(f".{path.name}.download.lock")):
+                if _owned_coqui_path(model_name) != path:
+                    raise TTSConfigurationError("Model storage changed; retry removal.")
+                for name in _coqui_asset_names(model_name or DEFAULT_XTTS):
+                    (path / name).unlink(missing_ok=True)
+                if not any(path.iterdir()):
+                    path.rmdir()
+            return
+    else:
+        strategy = _remote_removal(backend, model_name)
+        if strategy is not None:
+            strategy.execute()
+            return
+    raise TTSConfigurationError(
+        "Only models in the application's own cache can be removed."
+    )

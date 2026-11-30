@@ -1,6 +1,5 @@
 import json
 import os
-import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +24,10 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
+from tests.pocket_model_fixtures import (  # noqa: E402
+    installed_speech_models,
+    pocket_model_readiness,
+)
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
@@ -35,6 +37,7 @@ from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.game_pack import GamePackError, apply_game_pack  # noqa: E402
 from vntts.model_assets import ModelAssetManager  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
+from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
@@ -65,6 +68,83 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             patch(
                 "vntts.onboarding.probe_capture_worker", return_value="capture-worker"
             )
+        )
+
+    def test_full_checks_and_capture_retry_keep_the_queued_native_window(self):
+        application = QApplication.instance() or QApplication([])
+        windows = (
+            WindowInfo(1, "Game", os.getpid()),
+            WindowInfo(2, "Game", os.getpid()),
+        )
+        backend = Mock()
+        backend.list_windows.return_value = windows
+        backend.get_window.side_effect = lambda handle: next(
+            window for window in windows if window.handle == handle
+        )
+        captured = []
+
+        def create_target(title):
+            target = WindowCaptureTarget(title, backend)
+
+            def capture(*, cancel):
+                captured.append(target._native_target())
+                if len(captured) == 1:
+                    raise CaptureError("No frame", code="frame_timeout")
+
+            target.capture_native = Mock(side_effect=capture)
+            return target
+
+        self.window_target.side_effect = create_target
+        diagnostics = OnboardingDiagnostics(
+            tesseract_probe=lambda: "5.5.0",
+            audio_probe=lambda: "Speakers",
+            permission_status_provider=granted_permissions,
+        )
+        diagnostics._check_model = Mock(
+            return_value=DiagnosticResult("Speech model", "ok", "Ready")
+        )
+        wizard = OnboardingWizard(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                speech_backend="coqui-xtts",
+                auto_advance_enabled=False,
+            ),
+            diagnostics=diagnostics,
+            initial_window=windows[1],
+            auto_discover_windows=False,
+        )
+        self.addCleanup(wizard.deleteLater)
+        page = wizard.diagnostics_page
+        pool = ManualThreadPool()
+        page.runner.thread_pool = pool
+
+        page.start_checks()
+        wizard.draft_window = windows[0]
+        with self.assertLogs("vntts.onboarding", level="ERROR"):
+            pool.run_next()
+            application.processEvents()
+        self.assertEqual(page.remediation_button.text(), "Retry capture")
+
+        wizard.draft_window = windows[1]
+        page.remediation_button.click()
+        wizard.draft_window = windows[0]
+        pool.run_next()
+        application.processEvents()
+        self.assertEqual(
+            captured,
+            [{"kind": "window", "window_id": 2, "pid": os.getpid()}] * 2,
+        )
+        self.capture_worker_probe.assert_called_once_with(
+            cancellation=unittest.mock.ANY
+        )
+        self.assertEqual(
+            next(
+                result.status
+                for result in page.diagnostic_results
+                if result.name == "Capture source"
+            ),
+            "ok",
         )
 
     def test_component_readiness_is_independent_from_source_selection(self):
@@ -201,8 +281,6 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                         target.close.assert_called_once_with()
 
     def test_window_capture_timeout_explains_how_to_retry_same_window(self):
-        from vntts.native_capture import CaptureError
-
         diagnostics = OnboardingDiagnostics()
         for failure in (
             CaptureError("Response timed out", code="timeout"),
@@ -590,6 +668,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
 class OnboardingWizardTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(installed_speech_models())
 
     def test_reading_setup_names_start_only_when_explicitly_requested(self):
         for start_live in (False, True):
@@ -653,7 +732,7 @@ class OnboardingWizardTest(unittest.TestCase):
     def test_macos_hotkey_warning_explains_buttons_without_installation_action(self):
         with patch("vntts.onboarding.sys.platform", "darwin"):
             result = OnboardingDiagnostics()._check_hotkeys(AppSettings())
-        wizard = OnboardingWizard(AppSettings(), reading_setup=True)
+        wizard = OnboardingWizard(AppSettings())
         page = wizard.diagnostics_page
 
         page._checks_finished((result,), None)
@@ -699,7 +778,7 @@ class OnboardingWizardTest(unittest.TestCase):
             settings,
             reading_setup=True,
             auto_discover_windows=True,
-            window_loader=lambda: (SimpleNamespace(title="Reverse: 1999"),),
+            window_loader=lambda: (WindowInfo(2, "Reverse: 1999", 42),),
         )
         wizard.show()
         self.application.processEvents()
@@ -707,7 +786,14 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertEqual(wizard.windowTitle(), "Set up Reading")
         self.assertEqual(wizard.stack.currentWidget(), page)
-        self.assertEqual(len(wizard.pages), 4)
+        self.assertEqual(
+            wizard.pages,
+            [
+                page,
+                wizard.calibration_page,
+                wizard.test_page,
+            ],
+        )
         self.assertTrue(page.game_window.isVisibleTo(wizard))
         self.assertFalse(page.speech_backend.isVisibleTo(wizard))
         self.assertFalse(page.tts_model.isVisibleTo(wizard))
@@ -727,7 +813,7 @@ class OnboardingWizardTest(unittest.TestCase):
         font.setPointSizeF(max(12, font.pointSizeF()) * 2)
         wizard.setFont(font)
         wizard.resize(520, 420)
-        wizard.show_page(3)
+        wizard.show_page(wizard.pages.index(wizard.test_page))
         wizard.test_page.set_result(True, "Read the visible dialogue.")
         self.application.processEvents()
         self.assertGreater(
@@ -735,7 +821,7 @@ class OnboardingWizardTest(unittest.TestCase):
         )
         self.assertTrue(wizard.finish_button.isVisibleTo(wizard))
         self.assertIn("Save setup to return to Reading", wizard.test_page.status.text())
-        wizard.show_page(0)
+        wizard.show_page(wizard.pages.index(wizard.test_page))
         requested = []
         wizard.voices_requested.connect(lambda: requested.append(True))
         with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
@@ -746,45 +832,26 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(settings.onboarding_completed)
         wizard.deleteLater()
 
-    def test_contextual_reading_requests_license_and_routes_readiness_remedies(self):
+    def test_reading_requires_xtts_license_at_playback_only(self):
         wizard = OnboardingWizard(
             AppSettings(speech_backend="coqui-xtts", game_window_title="Game"),
             reading_setup=True,
         )
+        self.addCleanup(wizard.deleteLater)
+        wizard.show_page(wizard.pages.index(wizard.test_page))
         wizard.show()
-        self.application.processEvents()
         page = wizard.configuration_page
         self.assertTrue(page.terms.isVisibleTo(wizard))
         self.assertTrue(page.license_label.isVisibleTo(wizard))
-        self.assertFalse(page.validatePage())
+        requested = Mock()
+        wizard.test_requested.connect(requested)
+        self.assertFalse(wizard.test_page.button.isEnabled())
+        wizard.test_page.run_test()
+        requested.assert_not_called()
         page.terms.setChecked(True)
-        self.assertTrue(page.validatePage())
-        self.assertTrue(wizard.draft_settings.xtts_terms_accepted)
-
-        requested = []
-        wizard.voices_requested.connect(lambda: requested.append("voices"))
-        wizard.settings_requested.connect(lambda: requested.append("settings"))
-        diagnostics = wizard.diagnostics_page
-        for name, target, label, icon in (
-            ("Capture source", None, "Choose game window", "scan"),
-            ("Hotkeys", "settings", "Open Settings", "settings"),
-            ("Character voices", "voices", "Open Voices", "audio-lines"),
-        ):
-            diagnostics._checks_finished(
-                (DiagnosticResult(name, "error", "Needs attention", "settings"),),
-                None,
-            )
-            self.assertEqual(diagnostics.remediation_button.text(), label)
-            self.assertEqual(
-                diagnostics.remediation_button.property("vnttsActionIcon"), icon
-            )
-            diagnostics.remediation_button.click()
-            if target:
-                self.assertEqual(requested[-1], target)
-            else:
-                self.assertIs(wizard.stack.currentWidget(), page)
-                self.assertFalse(page.advanced_content.isVisibleTo(wizard))
-        wizard.deleteLater()
+        wizard.test_page.button.click()
+        requested.assert_called_once()
+        self.assertTrue(requested.call_args.args[0].xtts_terms_accepted)
 
     def test_reading_setup_keeps_capture_draft_after_visiting_voices(self):
         wizard = OnboardingWizard(
@@ -793,6 +860,9 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show()
         page = wizard.configuration_page
         page.game_window.setCurrentText("Manually chosen")
+        wizard.next_page()
+        wizard.show_page(wizard.pages.index(wizard.test_page))
+        self.assertIs(wizard.pages[wizard.current_page_index], wizard.test_page)
         wizard.request_voices()
         self.assertFalse(wizard.isVisible())
 
@@ -801,6 +871,7 @@ class OnboardingWizardTest(unittest.TestCase):
         )
 
         self.assertTrue(wizard.isVisible())
+        self.assertIs(wizard.pages[wizard.current_page_index], wizard.test_page)
         self.assertEqual(page.game_window.currentText(), "Manually chosen")
         self.assertEqual(wizard.draft_settings.game_window_title, "Manually chosen")
         self.assertEqual(wizard.draft_settings.speech_backend, "pocket-tts")
@@ -832,7 +903,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.close()
         wizard.deleteLater()
 
-    def test_reading_screen_region_hides_window_and_auto_advance(self):
+    def test_reading_screen_region_hides_window_and_explains_auto_advance(self):
         windows = Mock()
         wizard = OnboardingWizard(
             AppSettings(capture_mode="screen", onboarding_completed=False),
@@ -846,9 +917,11 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertEqual(page.title(), "Choose capture source")
         self.assertFalse(page.game_window.isVisibleTo(wizard))
-        self.assertFalse(page.auto_advance.isVisibleTo(wizard))
-        self.assertFalse(page.auto_advance_reason.isVisibleTo(wizard))
-        self.assertIn("Reading areas in step 3", page.subTitle())
+        self.assertTrue(page.auto_advance.isVisibleTo(wizard))
+        self.assertFalse(page.auto_advance.isEnabled())
+        self.assertTrue(page.auto_advance_reason.isVisibleTo(wizard))
+        self.assertIn("selected game window", page.auto_advance_reason.text())
+        self.assertIn("Open the game on the screen", page.subTitle())
         self.assertTrue(page.validatePage())
         wizard.close()
         wizard.deleteLater()
@@ -859,16 +932,12 @@ class OnboardingWizardTest(unittest.TestCase):
             diagnostics=Mock(),
             reading_setup=True,
         )
-        wizard.diagnostics_page.runner.start = Mock()
+        self.assertIsNone(wizard.diagnostics_page)
         wizard.next_page()
-        wizard.diagnostics_page._checks_finished(
-            (DiagnosticResult("Capture source", "ok", "Game"),), None
-        )
-        wizard.next_page()
+        self.assertIs(wizard.pages[wizard.current_page_index], wizard.calibration_page)
+        self.assertTrue(wizard.calibration_page.capture_timer.isActive())
         wizard.previous_page()
-        self.assertEqual(wizard.diagnostics_page.runner.start.call_count, 1)
-        self.assertEqual(wizard.diagnostics_page.results.count(), 1)
-        self.assertTrue(wizard.diagnostics_page.complete)
+        self.assertFalse(wizard.calibration_page.capture_timer.isActive())
         wizard.next_page()
         wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.2, 0.4, 0.16))
         wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
@@ -880,7 +949,6 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.test_page.successful)
         self.assertTrue(wizard.finish_button.isEnabled())
 
-        wizard.previous_page()
         wizard.previous_page()
         wizard.previous_page()
         wizard.configuration_page.game_window.setCurrentText("Another game")
@@ -895,7 +963,6 @@ class OnboardingWizardTest(unittest.TestCase):
             reading_setup=True,
         )
         self.addCleanup(wizard.deleteLater)
-        wizard.diagnostics_page.runner.start = Mock()
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
         story = DialogRegion(0.05, 0.1, 0.9, 0.85)
         wizard.calibration_page.finish_calibration(dialogue)
@@ -929,7 +996,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.isVisible())
         self.assertFalse(page.isComplete())
         self.assertIn("permission denied", page.status.text())
-        self.assertIn("try again", page.status.text())
+        self.assertEqual(page.button.text(), "Retry capture")
         self.assertTrue(page.button.isEnabled())
         wizard.close()
         wizard.deleteLater()
@@ -1183,7 +1250,7 @@ class OnboardingWizardTest(unittest.TestCase):
         for successful, message in ((False, "No dialogue"), (True, "Read a line")):
             page.button.click()
             self.assertTrue(page.running)
-            page.set_progress(55, "Speaking")
+            page.set_playing(True)
             page.set_result(successful, message)
             self.assertTrue(page.progress.isHidden())
             self.assertTrue(page.cancel_button.isHidden())
@@ -1191,7 +1258,7 @@ class OnboardingWizardTest(unittest.TestCase):
             self.assertEqual(wizard.finish_button.isEnabled(), successful)
             final_text = page.status.text()
             self.assertIn(message, final_text)
-            page.set_progress(75, "Late progress")
+            page.set_playing(True)
             self.assertEqual(page.status.text(), final_text)
         wizard.deleteLater()
 
@@ -1205,7 +1272,7 @@ class OnboardingWizardTest(unittest.TestCase):
         page = wizard.test_page
         page.run_test()
         page.request_cancel()
-        page.set_progress(80, "Late download update")
+        page.set_playing(True)
         page.request_cancel()
         self.assertEqual(requests, [True])
         self.assertIn("Cancelling", page.status.text())
@@ -1217,8 +1284,8 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(page.progress.isHidden())
         self.assertTrue(page.cancel_button.isHidden())
         page.button.click()
-        page.set_progress(20, "Retry running")
-        self.assertEqual(page.status.text(), "Retry running")
+        page.set_playing(True)
+        self.assertIn("Playing", page.status.text())
         page.set_result(True, "Read on retry")
         self.assertTrue(wizard.finish_button.isEnabled())
         wizard.deleteLater()
@@ -1232,8 +1299,6 @@ class OnboardingWizardTest(unittest.TestCase):
         cancellations = []
         wizard.cancel_requested.connect(lambda: cancellations.append(True))
         page.button.click()
-        self.assertEqual(page.button.property("playbackState"), "preparing")
-        page.set_progress(55, "Speech synthesis")
         self.assertEqual(page.button.property("playbackState"), "preparing")
         page.set_playing(True)
         self.assertEqual(page.button.property("playbackState"), "playing")
@@ -1266,7 +1331,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.next_page()
         self.assertFalse(wizard.test_page.successful)
         self.assertFalse(wizard.finish_button.isEnabled())
-        self.assertEqual(wizard.test_page.status.text(), "The test has not run.")
+        self.assertEqual(wizard.test_page.status.text(), "")
         self.assertEqual(wizard.test_page.button.text(), "Read this line")
         wizard.test_page.set_result(True, "Spoke from changed area")
         wizard.previous_page()
@@ -1323,12 +1388,17 @@ class OnboardingWizardTest(unittest.TestCase):
     def test_setup_messages_keep_literal_text_and_keyboard_copy(self):
         message = "<b>Voice</b> & missing.wav\n" + "long/path/" * 100 + "END"
         for reading_setup in (False, True):
-            for page_name in ("diagnostics_page", "test_page"):
+            for page_name in (
+                ("calibration_page", "test_page")
+                if reading_setup
+                else ("diagnostics_page", "test_page")
+            ):
                 with self.subTest(reading_setup=reading_setup, page=page_name):
                     wizard = OnboardingWizard(
                         AppSettings(), reading_setup=reading_setup
                     )
-                    wizard.diagnostics_page.runner.start = Mock()
+                    if wizard.diagnostics_page is not None:
+                        wizard.diagnostics_page.runner.start = Mock()
                     page = getattr(wizard, page_name)
                     wizard.show_page(wizard.pages.index(page))
                     page.status.setText(message)
@@ -1343,8 +1413,14 @@ class OnboardingWizardTest(unittest.TestCase):
                     )
                     self.assertEqual(self.application.clipboard().text(), message)
                     for other in (
-                        wizard.diagnostics_page.status,
-                        wizard.diagnostics_page.remediation_reason,
+                        *(
+                            (
+                                wizard.diagnostics_page.status,
+                                wizard.diagnostics_page.remediation_reason,
+                            )
+                            if wizard.diagnostics_page
+                            else ()
+                        ),
                         wizard.calibration_page.status,
                         wizard.test_page.status,
                         wizard.configuration_page.validation_summary,
@@ -1382,12 +1458,11 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.deleteLater()
 
     def test_default_action_follows_current_step_without_bypassing_test(self):
-        wizard = OnboardingWizard(AppSettings(), reading_setup=True)
-        wizard.diagnostics_page.runner.start = Mock()
-        wizard.show_page(wizard.pages.index(wizard.diagnostics_page))
-        wizard.diagnostics_page._checks_finished(
-            (DiagnosticResult("Capture", "ok", "Ready"),), None
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            reading_setup=True,
         )
+        self.enterContext(patch.object(wizard.calibration_page, "calibrate"))
         wizard.show()
         self.assertTrue(wizard.next_button.isDefault())
         QTest.keyClick(wizard, Qt.Key.Key_Return)
@@ -1484,10 +1559,9 @@ class OnboardingWizardTest(unittest.TestCase):
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator()
             self.assertEqual(picker.call_args.args[0].live_hotkey, original.live_hotkey)
-        with patch("vntts.onboarding_ui.AssetManagerDialog") as assets:
-            assets.return_value.exec.return_value = QDialog.DialogCode.Rejected
+        with patch.object(page.model_setup, "open_catalog") as catalog:
             page.manage_assets()
-            self.assertEqual(assets.call_args.args[0].live_hotkey, original.live_hotkey)
+            catalog.assert_called_once_with()
         with self.assertRaisesRegex(ValueError, "press a shortcut"):
             page.settings()
         with TemporaryDirectory() as directory:
@@ -1526,7 +1600,8 @@ class OnboardingWizardTest(unittest.TestCase):
         page.capture_mode.setCurrentIndex(page.capture_mode.findData("screen"))
         page.speech_backend.setCurrentIndex(page.speech_backend.findData("pocket-tts"))
         page.ocr_language.setText("eng")
-        self.assertEqual(page.validation_summary.text(), "Configuration is ready.")
+        self.assertEqual(page.validation_summary.text(), "")
+        self.assertTrue(page.validation_summary.isHidden())
         self.assertTrue(page.validatePage())
         wizard.deleteLater()
 
@@ -1536,28 +1611,23 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show_page(1)
         wizard.show()
         self.assertFalse(page.advanced_content.isVisibleTo(wizard))
-        self.assertTrue(page.pocket_setup.isVisibleTo(wizard))
-        self.assertTrue(page.pocket_terms_label.isVisibleTo(wizard))
-        self.assertFalse(page.pocket_setup.is_ready)
+        self.assertFalse(hasattr(page, "pocket_setup"))
+        self.assertFalse(hasattr(page, "pocket_terms_label"))
         self.assertFalse(page.terms.isVisibleTo(wizard))
-        self.assertEqual(page.manage_assets_button.text(), "Import character voices...")
+        self.assertEqual(page.manage_assets_button.text(), "Settings > Models")
         self.assertEqual(
-            page.manage_assets_button.property("vnttsActionIcon"), "folder-open"
+            page.manage_assets_button.property("vnttsActionIcon"), "settings"
         )
         page.speech_backend.setCurrentIndex(page.speech_backend.findData("coqui-xtts"))
-        self.assertFalse(page.pocket_setup.isVisibleTo(wizard))
         self.assertEqual(
             page.manage_assets_button.text(),
-            "Download model or import voices...",
+            "Settings > Models",
         )
         self.assertEqual(
-            page.manage_assets_button.property("vnttsActionIcon"), "download"
+            page.manage_assets_button.property("vnttsActionIcon"), "settings"
         )
         page.speech_backend.setCurrentIndex(page.speech_backend.findData("pocket-tts"))
 
-        with pocket_model_readiness(True):
-            page.pocket_setup.refresh()
-        self.assertTrue(page.pocket_setup.is_ready)
         self.assertFalse(hasattr(page.settings(), "pocket_gated_model_accepted"))
         wizard.deleteLater()
 
@@ -1566,17 +1636,13 @@ class OnboardingWizardTest(unittest.TestCase):
         page = wizard.configuration_page
         before = page._base_settings()
         ready = Mock()
-        page.pocket_setup.readyChanged.connect(ready)
+        page.completeChanged.connect(ready)
         with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator()
-            callback = (
-                picker.return_value.pocket_setup.readyChanged.connect.call_args.args[0]
-            )
             with pocket_model_readiness(True):
-                callback(True)
-        self.assertTrue(page.pocket_setup.is_ready)
-        ready.assert_called_once_with(True)
+                wizard.model_setup.pocket_cloning_installed.emit()
+        ready.assert_called()
         self.assertEqual(page._base_settings(), before)
         wizard.deleteLater()
 
@@ -1587,7 +1653,7 @@ class OnboardingWizardTest(unittest.TestCase):
             with self.subTest(scale=scale):
                 font = QFont(base_font)
                 font.setPointSizeF(base_size * scale)
-                wizard = OnboardingWizard(AppSettings())
+                wizard = OnboardingWizard(AppSettings(capture_mode="window"))
                 wizard.setFont(font)
                 wizard.resize(520, 420)
                 wizard.show_page(1)
@@ -1646,12 +1712,26 @@ class OnboardingWizardTest(unittest.TestCase):
         )
         self.assertTrue(page.auto_advance.isVisibleTo(wizard))
         self.assertTrue(page.auto_advance.isChecked())
-        self.assertTrue(page.auto_advance_notice.isVisibleTo(wizard))
-        self.assertIn(
-            "automatically sends the Space key", page.auto_advance_notice.text()
-        )
-        if sys.platform == "darwin":
-            self.assertIn("Accessibility permission", page.auto_advance_notice.text())
+        self.assertEqual(page.auto_advance.text(), "Press Space after speech")
+        self.assertIn("Select the game window", page.auto_advance_reason.text())
+
+        permission_status = {"accessibility": False}
+        with patch(
+            "vntts.auto_advance_policy.get_macos_permission_status",
+            return_value=permission_status,
+        ):
+            page.game_window.select_window(WindowInfo(1, "Game", 42))
+            self.assertTrue(page.auto_advance.isEnabled())
+            self.assertIn("Grant Accessibility", page.auto_advance_reason.text())
+            page.auto_advance.setChecked(False)
+            self.assertTrue(page.auto_advance_reason.isHidden())
+            self.assertFalse(page.settings().auto_advance_enabled)
+            page.auto_advance.setChecked(True)
+            self.assertTrue(page.settings().auto_advance_enabled)
+            permission_status["accessibility"] = True
+            with patch("vntts.onboarding_ui.MacOSPermissionsDialog"):
+                page.open_macos_permissions()
+            self.assertTrue(page.auto_advance_reason.isHidden())
 
         page.capture_mode.setCurrentIndex(page.capture_mode.findData("screen"))
 
@@ -1669,8 +1749,8 @@ class OnboardingWizardTest(unittest.TestCase):
                     AppSettings(capture_mode="window"),
                     reading_setup=reading_setup,
                     window_loader=lambda: (
-                        SimpleNamespace(title="Unrelated window"),
-                        SimpleNamespace(title="Reverse: 1999"),
+                        WindowInfo(1, "Unrelated window", 42),
+                        WindowInfo(2, "Reverse: 1999", 42),
                     ),
                     auto_discover_windows=True,
                 )
@@ -1701,8 +1781,8 @@ class OnboardingWizardTest(unittest.TestCase):
         def windows():
             loaded.append(True)
             return (
-                SimpleNamespace(title="Reverse: 1999"),
-                SimpleNamespace(title="Another window"),
+                WindowInfo(2, "Reverse: 1999", 42),
+                WindowInfo(3, "Another window", 42),
             )
 
         wizard = OnboardingWizard(
@@ -1719,8 +1799,72 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(loaded, [True])
         self.assertEqual(page.game_window.currentText(), "My manual game title")
         self.assertEqual(page.game_window.count(), 2)
-        self.assertIn("Found 2", page.window_help.text())
+        self.assertFalse(page.window_help.text())
+        self.assertTrue(page.window_help.isHidden())
         wizard.deleteLater()
+
+    def test_refresh_does_not_substitute_a_window_with_the_same_title(self):
+        first = WindowInfo(10, "Game", 100)
+        chosen = WindowInfo(20, "Game", 200)
+        windows = Mock(return_value=[first, chosen])
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="window"),
+            reading_setup=True,
+            auto_discover_windows=True,
+            window_loader=windows,
+        )
+        self.addCleanup(wizard.deleteLater)
+        page = wizard.configuration_page
+        picker = page.game_window
+        picker.setCurrentIndex(picker.find_window(chosen))
+        windows.return_value = [replace(chosen, minimized=True), first]
+        page.refresh_windows()
+        self.assertEqual(picker.selected_window().identity, chosen.identity)
+        self.assertTrue(wizard.next_button.isEnabled())
+
+        windows.return_value = [first]
+        page.refresh_windows()
+        self.assertEqual(picker.selected_text(), "")
+        self.assertIn("unavailable", page.window_help.text())
+        self.assertFalse(wizard.next_button.isEnabled())
+        windows.side_effect = OSError("Permission denied")
+        page.refresh_windows()
+        self.assertIn("exact window title", page.window_help.text())
+        QTest.keyClicks(picker.lineEdit(), "My exact title")
+        self.assertEqual(page.settings().game_window_title, "My exact title")
+        self.assertTrue(wizard.next_button.isEnabled())
+
+    def test_switching_between_same_title_windows_requires_fresh_calibration(self):
+        first, second = (WindowInfo(handle, "Game", 100) for handle in (10, 20))
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        story = DialogRegion(0.05, 0.1, 0.9, 0.85)
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            reading_setup=True,
+            auto_discover_windows=True,
+            initial_window=first,
+            window_loader=lambda: [first, second],
+            remembered_capture_areas=lambda *_: (dialogue, story),
+        )
+        self.addCleanup(wizard.deleteLater)
+        page = wizard.calibration_page
+        page.finish_calibration(dialogue)
+        page.finish_story_area(story)
+        page._capture_binding = wizard.capture_binding()
+        with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
+            page._capture_finished((None, Image.new("RGB", (100, 100))), None)
+            save_first_frame = show.call_args.kwargs["save_region"]
+            page._overlay_closed(show.return_value)
+        wizard.test_page.set_result(True, "First window")
+        picker = wizard.configuration_page.game_window
+        picker.setCurrentIndex(picker.find_window(second))
+        wizard.next_page()
+
+        self.assertEqual(wizard.draft_window, second)
+        self.assertEqual(wizard.capture_regions(), (None, None))
+        self.assertFalse(wizard.test_page.successful)
+        with self.assertRaisesRegex(ValueError, "selected game changed"):
+            save_first_frame(dialogue)
 
     def test_game_pack_is_applied_as_one_verified_configuration(self):
         def apply(settings, path=None):
@@ -1837,13 +1981,12 @@ class OnboardingWizardTest(unittest.TestCase):
                 wizard = OnboardingWizard(
                     AppSettings(game_window_title="Game"),
                     diagnostics=diagnostics,
-                    reading_setup=True,
                 )
                 self.addCleanup(wizard.deleteLater)
                 page = wizard.diagnostics_page
                 pool = ManualThreadPool()
                 page.runner.thread_pool = pool
-                wizard.show_page(1)
+                wizard.show_page(wizard.pages.index(page))
                 pool.run_next()
                 self.application.processEvents()
                 self.assertEqual(page.remediation_button.text(), "Retry capture")
@@ -1852,7 +1995,7 @@ class OnboardingWizardTest(unittest.TestCase):
                         game_window_title="Other"
                     )
                 page.remediation_button.click()
-                self.assertEqual(wizard.current_page_index, 1)
+                self.assertIs(wizard.pages[wizard.current_page_index], page)
                 self.assertFalse(page.isComplete())
                 self.assertTrue(page.remediation_button.isHidden())
                 pool.run_next()
@@ -2033,7 +2176,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard = OnboardingWizard(
             AppSettings(),
             diagnostics=diagnostics,
-            window_loader=lambda: (SimpleNamespace(title="Reverse: 1999"),),
+            window_loader=lambda: (WindowInfo(2, "Reverse: 1999", 42),),
             auto_discover_windows=True,
         )
         pool = ManualThreadPool()
@@ -2190,15 +2333,6 @@ class OnboardingWizardTest(unittest.TestCase):
             wizard.close()
             wizard.deleteLater()
 
-    def _assert_native_calibration_failure(self, show, wizard, other, page, window):
-        show.assert_not_called()
-        self.assertTrue(wizard.isVisible())
-        self.assertTrue(other.isVisible())
-        self.assertFalse(page.isComplete())
-        self.assertIn("Native target lost", page.status.text())
-        self.assertIn("try again", page.status.text())
-        self.assertEqual(wizard.draft_settings.game_window_title, window.title)
-
     def test_native_calibration_failure_retries_same_selected_window(self):
         window = WindowInfo(17, "Game", 42)
         geometry = WindowGeometry(0, 0, 800, 500)
@@ -2208,10 +2342,13 @@ class OnboardingWizardTest(unittest.TestCase):
         backend.get_window.return_value = window
         backend.get_client_geometry.return_value = geometry
         target = WindowCaptureTarget(window.title, backend)
+        target.bind_window(window)
         factory = Mock(return_value=target)
         wizard = OnboardingWizard(
             AppSettings(capture_mode="window", game_window_title=window.title),
             capture_target_factory=factory,
+            initial_window=window,
+            reading_setup=True,
         )
         page = wizard.calibration_page
         pool = ManualThreadPool()
@@ -2239,22 +2376,27 @@ class OnboardingWizardTest(unittest.TestCase):
                 patch.object(
                     target,
                     "capture_native",
-                    side_effect=RuntimeError("Native target lost"),
+                    side_effect=CaptureError("No frame", code="frame_timeout"),
                 ) as capture,
                 patch(
                     "vntts.onboarding_ui.show_calibration_overlay", return_value=overlay
                 ) as show,
             ):
-                page.calibrate()
+                wizard.next_button.click()
+                self.assertEqual(wizard.draft_window, window)
+                self.assertTrue(page.capture_timer.isActive())
                 page.open_overlay()
                 pool.run_next()
                 self.application.processEvents()
 
-                self._assert_native_calibration_failure(
-                    show, wizard, other, page, window
-                )
+                show.assert_not_called()
+                self.assertTrue(wizard.isVisible())
+                self.assertTrue(other.isVisible())
+                self.assertFalse(page.isComplete())
+                self.assertIn("Unlock the screen", page.status.text())
+                self.assertEqual(page.button.text(), "Retry capture")
                 capture.side_effect = capture_after_window_moves
-                page.calibrate()
+                page.button.click()
                 page.open_overlay()
                 pool.run_next()
                 self.application.processEvents()
@@ -2278,6 +2420,36 @@ class OnboardingWizardTest(unittest.TestCase):
             for widget in (wizard, other):
                 widget.close()
                 widget.deleteLater()
+
+    def test_story_capture_permission_recovery_keeps_the_confirmed_dialogue(self):
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="screen"), reading_setup=True
+        )
+        self.addCleanup(wizard.deleteLater)
+        page = wizard.calibration_page
+        region = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        page.finish_calibration(region)
+        pool = ManualThreadPool()
+        page.capture_runner.thread_pool = pool
+        with (
+            patch("vntts.onboarding_ui.sys.platform", "darwin"),
+            patch(
+                "vntts.onboarding_ui.capture_calibration_preview",
+                side_effect=CaptureError("Permission denied", code="permission_denied"),
+            ),
+        ):
+            page.story_button.click()
+            page.open_overlay()
+            pool.run_next()
+            self.application.processEvents()
+        self.assertIn("Screen Recording", page.story_status.text())
+        self.assertEqual(page.story_button.text(), "Retry capture")
+        self.assertEqual(wizard.capture_regions(), (region, None))
+        self.assertNotEqual(page.button.text(), "Retry capture")
+        page.story_button.click()
+        self.assertTrue(page.capture_timer.isActive())
+        self.assertTrue(page._capture_story_area)
+        page.cancel_calibration()
 
     def test_calibration_invalid_background_restores_survivors_without_opening_overlay(
         self,

@@ -1,6 +1,26 @@
 """Shared capture authority policy for auto-advance controls."""
 
+from vntts.macos import get_macos_permission_status
 from vntts.settings import AppSettings
+
+auto_advance_key_labels = {
+    "space": "Space",
+    "enter": "Enter",
+    "right": "Right arrow",
+    "down": "Down arrow",
+}
+
+
+def auto_advance_label(key: str) -> str:
+    return f"Press {auto_advance_key_labels.get(key, key)} after speech"
+
+
+def auto_advance_next_step(*, window_selected: bool) -> str:
+    if not window_selected:
+        return "Select the game window to send keys after speech."
+    if get_macos_permission_status()["accessibility"] is False:
+        return "Grant Accessibility permission in System Settings to send keys to the game."
+    return ""
 
 
 def auto_advance_allowed(capture_mode: str, sequence_mode: str) -> bool:
@@ -12,9 +32,7 @@ def auto_advance_control_state(
 ) -> tuple[bool, bool, str]:
     allowed = auto_advance_allowed(capture_mode, sequence_mode)
     if capture_mode != "window":
-        tooltip = (
-            "Auto advance requires a selected game window so focus can be verified."
-        )
+        tooltip = "Switch capture to a selected game window."
     elif sequence_mode == "audio-manual":
         tooltip = (
             "Sequence-first canonical routing never sends advance keys in the "

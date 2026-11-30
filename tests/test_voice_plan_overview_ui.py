@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
-from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.pocket_model_fixtures import installed_speech_models, pocket_model_readiness
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -36,6 +36,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
     def setUp(self):
         self.pocket_readiness = self.enterContext(pocket_model_readiness(True))
+        self.enterContext(installed_speech_models())
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

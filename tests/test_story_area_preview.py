@@ -209,7 +209,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
 
     def test_invalid_scope_and_threshold_fail_before_model_preparation(self):
         self.controller.caption_discovery = None
-        with patch("vntts.controller.prepare_text_detection_models") as prepare:
+        with patch("vntts.controller.cached_text_detection_models") as prepare:
             for minimum in (-1, 101, True, float("nan")):
                 with self.subTest(minimum=minimum), self.assertRaises(ValueError):
                     self.preview(minimum_confidence=minimum)
@@ -248,7 +248,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             with (
                 self.subTest(error=error),
                 patch(
-                    "vntts.controller.prepare_text_detection_models", side_effect=error
+                    "vntts.controller.cached_text_detection_models", side_effect=error
                 ),
                 self.assertRaises(type(error)) as caught,
             ):
@@ -268,7 +268,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.controller.caption_discovery = None
         with (
             patch(
-                "vntts.controller.prepare_text_detection_models",
+                "vntts.controller.cached_text_detection_models",
                 side_effect=RuntimeError("Model unavailable"),
             ),
             self.assertRaises(RuntimeError),
@@ -300,7 +300,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.return_value = ScreenTextDetection((self.line(),))
         with (
             patch(
-                "vntts.controller.prepare_text_detection_models", side_effect=prepare
+                "vntts.controller.cached_text_detection_models", side_effect=prepare
             ) as preparation,
             patch(
                 "vntts.controller.TextDetectionWorker", return_value=self.worker

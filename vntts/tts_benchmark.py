@@ -243,6 +243,12 @@ def create_backend(
     if unexpected:
         raise TypeError(f"Unexpected benchmark backend option: {unexpected[0]}")
     cache_root = Path(cache_root)
+    allow_download = options.get("allow_download")
+    if (
+        allow_download is None
+        and os.environ.get("VNTTS_SPEECH_LOCAL_ASSETS_ONLY") == "1"
+    ):
+        allow_download = False
     model_name = options.get("model_name")
     model_revision = options.get("model_revision")
     narrator_reference = options.get("narrator_reference")
@@ -255,6 +261,7 @@ def create_backend(
     )
     common: dict[str, object] = {
         "persistent_audio_cache_directory": cache_root / "audio",
+        **({"allow_download": allow_download} if allow_download is not None else {}),
         **(
             {"persistent_audio_cache_max_entries": (persistent_audio_cache_max_entries)}
             if persistent_audio_cache_max_entries is not None
@@ -306,11 +313,6 @@ def create_backend(
         return _require_benchmark_backend(
             create_moss_worker_backend(
                 registry,
-                **(
-                    {"allow_download": options["allow_download"]}
-                    if "allow_download" in options
-                    else {}
-                ),
                 **({"model_name": str(model_name)} if model_name is not None else {}),
                 **streaming_options,
                 prompt_cache_directory=cache_root / "prompt-codes",
@@ -370,6 +372,9 @@ def create_backend(
             ),
             language=str(options.get("language") or "en"),
             persisted_voice_cache=False,
+            **(
+                {"allow_download": allow_download} if allow_download is not None else {}
+            ),
         )
         voice_router_factory: Callable[..., object] = CharacterVoiceRouter
         xtts_backend_factory: Callable[..., BenchmarkBackend] = XTTSVoiceRouterBackend

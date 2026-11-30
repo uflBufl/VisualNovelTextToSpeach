@@ -182,7 +182,7 @@ def _preview_plan(
             (
                 settings.speech_backend,
                 settings.tts_model,
-                settings.tts_profile,
+                settings.effective_tts_profile,
                 pocket_model_ready(),
             )
         ).encode()
@@ -217,7 +217,7 @@ def _preview_plan(
         synthesis_backend=settings.speech_backend,
         synthesis_model=settings.tts_model,
         synthesis_language=settings.tts_language,
-        synthesis_profile=settings.tts_profile,
+        synthesis_profile=settings.effective_tts_profile,
         pocket_voice_cloning=pocket_model_ready() and not preset,
         xtts_terms_accepted=settings.xtts_terms_accepted,
         synthesis_controls_sha256=controls,

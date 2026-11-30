@@ -1,12 +1,10 @@
 from collections.abc import Callable
 from pathlib import Path
-from threading import Event
-from typing import Literal, Protocol, TypeAlias
+from typing import Protocol, TypeAlias
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool
 from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -20,43 +18,22 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from vntts.action_icons import set_action_icon
-from vntts.asset_integrity import ModelIntegrityError
 from vntts.async_ui import LatestTaskRunner
 from vntts.document_identity import file_sha256
-from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.settings import AppSettings
 from vntts.ui_text import make_text_copyable
 from vntts.voice_library import supported_audio_extensions
 from vntts.voice_packs import VoicePackManager, VoiceReplacementRequired
 from vntts.voices import normalize_character_name
 
-default_model = "tts_models/multilingual/multi-dataset/xtts_v2"
-
 ManifestIdentity: TypeAlias = tuple[str, str]
 ManifestValidationResult: TypeAlias = tuple[str, str, str]
-ProgressCallback: TypeAlias = Callable[[int | None, str], None]
 VoiceImportOperation: TypeAlias = Callable[..., Path]
-AssetOperationKind: TypeAlias = Literal["download", "verify", "voice-import"]
-
-
-class _ModelManager(Protocol):
-    def model_path(self, model_name: str) -> Path: ...
-
-    def download(
-        self,
-        model_name: str,
-        *,
-        progress: ProgressCallback,
-        cancel_event: Event,
-    ) -> Path: ...
-
-    def validate(self, model_name: str) -> Path: ...
 
 
 class _VoiceManager(Protocol):
@@ -72,10 +49,6 @@ class _VoiceManager(Protocol):
     ) -> Path: ...
 
     def validate(self, manifest_path: Path) -> Path: ...
-
-
-class AssetSignals(QObject):
-    progress = Signal(object, str)
 
 
 def build_voice_replacement_prompt(
@@ -247,56 +220,32 @@ class AssetManagerDialog(QDialog):
         self,
         settings: AppSettings,
         *,
-        model_manager: _ModelManager | None = None,
         voice_manager: _VoiceManager | None = None,
         thread_pool: QThreadPool | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings_value: AppSettings = settings
-        self.model_manager: _ModelManager = model_manager or ModelAssetManager()
         self.voice_manager: _VoiceManager = voice_manager or VoicePackManager()
         self.voice_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.voice_runner.finished.connect(self._voice_import_finished)
-        self.model_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.model_runner.finished.connect(self._model_operation_finished)
         self.manifest_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.manifest_runner.finished.connect(self._manifest_validation_finished)
-        self.signals = AssetSignals()
-        self.cancel_event = Event()
         self.operation_running = False
-        self.operation_kind: AssetOperationKind | None = None
-        self._operation_model_name: str | None = None
         self._close_pending = False
         self._voice_import_message: str | None = None
         self._voice_import_from_audio = False
         self._voice_import_draft: tuple[str, list[str], list[str]] | None = None
         self._validated_manifest_identity: ManifestIdentity | None = None
         self._accept_after_manifest_validation = False
-        self.model_management_available = settings.speech_backend == "coqui-xtts"
-        self.setWindowTitle(
-            "Models and voice libraries"
-            if self.model_management_available
-            else "Voice libraries"
-        )
+        self.setWindowTitle("Voice libraries")
         self.setMinimumSize(680, 300)
-
-        self.tabs = QTabWidget()
-        self.models_tab = self._create_models_tab()
-        if self.model_management_available:
-            self.tabs.addTab(self.models_tab, "Speech model")
-        else:
-            self.models_tab.setParent(self)
-            self.models_tab.hide()
-        self.tabs.addTab(self._create_voices_tab(), "Voice libraries")
-        self.tabs.tabBar().setVisible(self.model_management_available)
+        self.voice_page = self._create_voices_tab()
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
             | QDialogButtonBox.StandardButton.Cancel
         )
         for button in (
-            self.download_button,
-            self.verify_button,
             self.import_pack_button,
             self.add_voice_button,
             self.validate_manifest_button,
@@ -323,11 +272,9 @@ class AssetManagerDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.voice_page)
         layout.addWidget(self.buttons)
         make_text_copyable(self)
-
-        self.signals.progress.connect(self.update_progress)
 
     def _status_field(self, name: str, text: str) -> QPlainTextEdit:
         status = QPlainTextEdit(text, readOnly=True, tabChangesFocus=True)
@@ -353,69 +300,6 @@ class AssetManagerDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(body)
         return scroll
-
-    def _create_models_tab(self) -> QWidget:
-        tab = QWidget()
-        self.model = QComboBox()
-        self.model.setEditable(True)
-        self.model.addItem(default_model)
-        if self.settings_value.tts_model:
-            self.model.setCurrentText(self.settings_value.tts_model)
-        self.model_path = QLabel(self._model_path_text())
-        self.model_path.setWordWrap(True)
-        self.model_path.setTextFormat(Qt.TextFormat.PlainText)
-        self.model.currentTextChanged.connect(self._model_changed)
-        self.model_status = self._status_field(
-            "Speech model status",
-            "Installation status not checked. Verify checksums to confirm this model.",
-        )
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.hide()
-        self.download_button = QPushButton("Download model")
-        set_action_icon(self.download_button, "download")
-        self.cancel_button = QPushButton("Cancel download")
-        set_action_icon(self.cancel_button, "x")
-        self.cancel_button.hide()
-        self.verify_button = QPushButton("Verify checksums")
-        set_action_icon(self.verify_button, "circle-check")
-        self.cancel_button.setEnabled(False)
-        self.download_button.clicked.connect(self.download_model)
-        self.cancel_button.clicked.connect(self.cancel_download)
-        self.verify_button.clicked.connect(self.verify_model)
-        actions = QHBoxLayout()
-        actions.addWidget(self.verify_button)
-        actions.addWidget(self.download_button)
-        actions.addWidget(self.cancel_button)
-        actions.addStretch()
-        layout = QVBoxLayout(tab)
-        layout.addWidget(QLabel("Selected model"))
-        layout.addWidget(self.model)
-        layout.addLayout(actions)
-        layout.addWidget(self.model_status)
-        layout.addWidget(self.progress)
-        layout.addWidget(QLabel("Model files"))
-        layout.addWidget(self.model_path)
-        layout.addStretch()
-        return self._scrollable_tab(tab)
-
-    def _model_path_text(self) -> str:
-        name = self.model_name()
-        if not name:
-            return "Choose a model to see its download directory."
-        try:
-            return str(self.model_manager.model_path(name))
-        except ModelIntegrityError as error:
-            return f"Invalid model: {error}"
-
-    def _model_changed(self, _text: str) -> None:
-        self.model_path.setText(self._model_path_text())
-        if not self.operation_running:
-            self.model_status.setPlainText(
-                "Installation status not checked. Verify checksums to confirm this model."
-            )
-            self.download_button.setText("Download model")
 
     def _layout_voice_controls(self, tab: QWidget) -> None:
         manifest_selector = QHBoxLayout()
@@ -601,9 +485,6 @@ class AssetManagerDialog(QDialog):
     def _set_manifest_validation_pending(self, pending: bool) -> None:
         pending = bool(pending)
         idle = not pending and not self.operation_running
-        self.model.setEnabled(idle)
-        self.download_button.setEnabled(idle)
-        self.verify_button.setEnabled(idle)
         self.voice_progress.setRange(0, 0 if pending else 100)
         self.voice_progress.setVisible(pending)
         self.validate_manifest_button.setText(
@@ -618,127 +499,8 @@ class AssetManagerDialog(QDialog):
             save = self.buttons.button(QDialogButtonBox.StandardButton.Save)
             save.setEnabled(idle)
 
-    def model_name(self) -> str:
-        return self.model.currentText().strip()
-
-    def download_model(self) -> None:
-        if (
-            self.operation_running
-            or self.manifest_runner.active
-            or not self.model_management_available
-        ):
-            return
-        if not self.model_name():
-            QMessageBox.warning(self, "No model", "Choose a model to download.")
-            return
-        if (
-            "xtts" in self.model_name().casefold()
-            and not self.settings_value.xtts_terms_accepted
-        ):
-            QMessageBox.warning(
-                self,
-                "Model license not accepted",
-                "Accept the CPML terms in Settings or setup before downloading XTTS.",
-            )
-            return
-        self.cancel_event = Event()
-        self.set_operation_running(True, "download")
-        self.model_status.setPlainText("Preparing model download...")
-        self.model_runner.start(self._download_model, self.model_name())
-
-    def _download_model(self, model_name: str) -> Path:
-        return self.model_manager.download(
-            model_name,
-            progress=self.signals.progress.emit,
-            cancel_event=self.cancel_event,
-        )
-
-    def cancel_download(self) -> None:
-        self.cancel_event.set()
-        self.cancel_button.setEnabled(False)
-        self.model_status.setPlainText("Cancelling after the current network chunk...")
-
-    def verify_model(self) -> None:
-        if (
-            self.operation_running
-            or self.manifest_runner.active
-            or not self.model_management_available
-        ):
-            return
-        if not self.model_name():
-            QMessageBox.warning(self, "No model", "Choose a model to verify.")
-            return
-        self.set_operation_running(True, "verify")
-        self.model_status.setPlainText("Verifying model checksums...")
-        self.model_runner.start(self.model_manager.validate, self.model_name())
-
-    def _model_operation_finished(self, path: object, error: Exception | None) -> None:
-        if self.operation_kind == "download":
-            message = (
-                "Model ready. Save selection to use it."
-                if error is None
-                else str(error)
-                if isinstance(error, ModelDownloadCancelled)
-                else f"Model download failed: {error}"
-            )
-        else:
-            message = (
-                "Model verified and ready. Save selection to use it."
-                if error is None
-                else f"Verification failed: {error}"
-            )
-        self.model_finished(error is None, message)
-
-    def update_progress(self, percent: int | None, message: str) -> None:
-        if percent is None:
-            self.progress.setRange(0, 0)
-        else:
-            self.progress.setRange(0, 100)
-            self.progress.setValue(percent)
-        self.model_status.setPlainText(message)
-
-    def model_finished(self, successful: bool, message: str) -> None:
-        operation_kind = self.operation_kind
-        if self.model_name() != self._operation_model_name:
-            successful = False
-            message = "Selected model changed during the operation"
-        self.set_operation_running(False)
-        self.progress.setRange(0, 100)
-        if successful:
-            self.progress.setValue(100)
-            self.settings_value = self.settings_value.updated(
-                tts_model=self.model_name()
-            )
-        self.download_button.setText(
-            "Retry download"
-            if not successful and operation_kind == "download"
-            else "Download model"
-        )
-        self.model_status.setPlainText(
-            f"{message}. Model not ready; Save only records the selection. "
-            "Resolve the issue, then Retry download."
-            if not successful and operation_kind == "download"
-            else f"{message}. Model not ready; Save only records the selection."
-            if not successful
-            else message
-        )
-        if self._close_pending:
-            self._close_pending = False
-            self.close()
-
-    def set_operation_running(
-        self, running: bool, kind: AssetOperationKind | None = None
-    ) -> None:
+    def set_operation_running(self, running: bool) -> None:
         self.operation_running = running
-        self.operation_kind = kind if running else None
-        self._operation_model_name = (
-            self.model_name() if running and kind in {"download", "verify"} else None
-        )
-        self.progress.setVisible(running and kind in {"download", "verify"})
-        if running and kind in {"download", "verify"}:
-            self.progress.setRange(0, 0)
-        self.cancel_button.setEnabled(running and kind == "download")
-        self.cancel_button.setVisible(running and kind == "download")
         self.voice_manifest.setEnabled(not running)
         self.browse_manifest_button.setEnabled(not running)
         self.buttons.setEnabled(not running)
@@ -799,7 +561,7 @@ class AssetManagerDialog(QDialog):
             return
         self._voice_import_message = message
         self._voice_import_from_audio = from_audio
-        self.set_operation_running(True, "voice-import")
+        self.set_operation_running(True)
         self.voice_progress.setRange(0, 0)
         self.voice_progress.show()
         self.voice_status.setPlainText("Importing voice files...")
@@ -870,15 +632,7 @@ class AssetManagerDialog(QDialog):
 
     def _accept_validated_settings(self) -> None:
         manifest = self.voice_manifest.text().strip() or None
-        model = (
-            self.model_name() or None
-            if self.model_management_available
-            else self.settings_value.tts_model
-        )
-        self.settings_value = self.settings_value.updated(
-            tts_model=model,
-            voice_manifest=manifest,
-        )
+        self.settings_value = self.settings_value.updated(voice_manifest=manifest)
         self.accept()
 
     def settings(self) -> AppSettings:
@@ -889,23 +643,8 @@ class AssetManagerDialog(QDialog):
             self.manifest_runner.cancel()
             self._accept_after_manifest_validation = False
         if self.operation_running:
-            if self.operation_kind == "verify":
-                self.model_runner.cancel()
-                self.set_operation_running(False)
-                super().reject()
-                return
             self._close_pending = True
-            if self.operation_kind == "download":
-                self.cancel_download()
-                QMessageBox.information(
-                    self,
-                    "Download cancellation requested",
-                    "Wait for the current network chunk to stop before closing.",
-                )
-            else:
-                self.voice_status.setPlainText(
-                    "Finishing the voice import before closing. Imported files will be kept."
-                )
+            self.voice_status.setPlainText("Finishing the voice import before closing.")
             return
         super().reject()
 
@@ -914,18 +653,8 @@ class AssetManagerDialog(QDialog):
             self.manifest_runner.cancel()
             self._accept_after_manifest_validation = False
         if self.operation_running:
-            if self.operation_kind == "verify":
-                self.model_runner.cancel()
-                self.set_operation_running(False)
-                super().closeEvent(event)
-                return
             self._close_pending = True
-            if self.operation_kind == "download":
-                self.cancel_download()
-            else:
-                self.voice_status.setPlainText(
-                    "Finishing the voice import before closing. Imported files will be kept."
-                )
+            self.voice_status.setPlainText("Finishing the voice import before closing.")
             event.ignore()
             return
         super().closeEvent(event)

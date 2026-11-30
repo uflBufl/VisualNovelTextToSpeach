@@ -122,6 +122,95 @@ class CoquiCatalogTest(unittest.TestCase):
 
 
 class ModelAssetManagerTest(unittest.TestCase):
+    def test_publisher_sha256_rejects_bad_download_and_retry_replaces_it(self):
+        url = "https://models.invalid/model.onnx"
+        good = b"good model"
+        checksum = hashlib.sha256(good).hexdigest()
+        asset = ModelAsset("pinned", (url,), sha256={"model.onnx": checksum})
+        opener = MemoryOpener({url: b"evil model"})
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            with self.assertRaisesRegex(ModelIntegrityError, "publisher catalog"):
+                manager.download(asset.name, asset=asset)
+            path = manager.model_path(asset.name)
+            self.assertFalse((path / asset_integrity.asset_manifest_name).exists())
+            opener.files[url] = good
+            self.assertEqual(manager.download(asset.name, asset=asset), path)
+            self.assertEqual((path / "model.onnx").read_bytes(), good)
+            get_requests = [r for r in opener.requests if r.get_method() == "GET"]
+            self.assertEqual(len(get_requests), 2)
+
+    def test_cache_lookup_is_read_only_and_verifies_actual_bytes(self):
+        url = "https://models.invalid/model.onnx"
+        good = b"good model"
+        checksum = hashlib.sha256(good).hexdigest()
+        asset = ModelAsset("pinned", (url,), sha256={"model.onnx": checksum})
+        opener = MemoryOpener({url: good})
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            with self.assertRaises(ModelIntegrityError):
+                manager.cached_path(asset.name, asset=asset)
+            self.assertFalse(
+                manager.storage_root.exists() and any(manager.storage_root.iterdir())
+            )
+            unverified = manager.model_path(asset.name)
+            unverified.mkdir(parents=True)
+            (unverified / "model.onnx").write_bytes(good)
+            with self.assertRaises(ModelIntegrityError):
+                manager.cached_path(asset.name, asset=asset)
+            self.assertFalse(
+                (unverified / asset_integrity.asset_manifest_name).exists()
+            )
+            self.assertFalse(opener.requests)
+            path = manager.download(asset.name, asset=asset)
+            self.assertFalse(opener.requests)
+            self.assertTrue((path / asset_integrity.asset_manifest_name).is_file())
+            self.assertEqual(manager.cached_path(asset.name, asset=asset), path)
+            (path / "model.onnx").write_bytes(b"evil model")
+            with self.assertRaisesRegex(ModelIntegrityError, "checksum failed"):
+                manager.cached_path(asset.name, asset=asset)
+            self.assertFalse(opener.requests)
+
+    def test_publisher_sha256_rejects_old_self_verified_cache(self):
+        url = "https://models.invalid/model.onnx"
+        good = b"good model"
+        unpinned = ModelAsset("pinned", (url,))
+        pinned = ModelAsset(
+            unpinned.name,
+            (url,),
+            sha256={"model.onnx": hashlib.sha256(good).hexdigest()},
+        )
+        opener = MemoryOpener({url: b"evil model"})
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            manager.download(unpinned.name, asset=unpinned)
+            with self.assertRaisesRegex(ModelIntegrityError, "publisher catalog"):
+                manager.cached_path(pinned.name, asset=pinned)
+            opener.files[url] = good
+            path = manager.download(pinned.name, asset=pinned)
+            self.assertEqual((path / "model.onnx").read_bytes(), good)
+
+    def test_pinned_asset_accepts_valid_legacy_manifest_without_network_or_rewrite(
+        self,
+    ):
+        url = "https://models.invalid/model.onnx"
+        good = b"good model"
+        asset = ModelAsset("pinned", (url,))
+        pinned = ModelAsset(
+            asset.name, (url,), sha256={"model.onnx": hashlib.sha256(good).hexdigest()}
+        )
+        opener = MemoryOpener({url: good})
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            path = manager.download(asset.name, asset=asset)
+            manifest = path / asset_integrity.asset_manifest_name
+            original = manifest.read_bytes()
+            opener.requests.clear()
+            self.assertEqual(manager.cached_path(pinned.name, asset=pinned), path)
+            self.assertEqual(manager.download(pinned.name, asset=pinned), path)
+            self.assertFalse(opener.requests)
+            self.assertEqual(manifest.read_bytes(), original)
+
     def test_zero_offset_partial_response_requires_complete_range_and_body(self):
         url = "https://models.invalid/model.bin"
         asset = ModelAsset("zero-offset", (url,))
@@ -479,6 +568,7 @@ class ModelAssetManagerTest(unittest.TestCase):
             }
         )
         progress = []
+        byte_progress = []
         with TemporaryDirectory() as temporary_directory:
             manager = ModelAssetManager(temporary_directory, opener=opener)
 
@@ -486,6 +576,9 @@ class ModelAssetManagerTest(unittest.TestCase):
                 asset.name,
                 asset=asset,
                 progress=lambda percent, message: progress.append((percent, message)),
+                byte_progress=lambda completed, total: byte_progress.append(
+                    (completed, total)
+                ),
             )
 
             self.assertEqual(manager.validate(asset.name, asset=asset), model_path)
@@ -496,6 +589,92 @@ class ModelAssetManagerTest(unittest.TestCase):
         self.assertIn("model.pth", manifest["files"])
         self.assertEqual(progress[-1][0], 100)
         self.assertIn("checksums passed", progress[-1][1])
+        total = sum(len(data) for data in opener.files.values())
+        self.assertEqual(byte_progress[0], (0, total))
+        self.assertIn((len(opener.files[asset.urls[0]]), total), byte_progress)
+        self.assertEqual(byte_progress[-1], (total, total))
+
+    def test_byte_progress_waits_for_whole_model_size(self):
+        asset = self.create_asset()
+        files = {asset.urls[0]: b"weights", asset.urls[1]: b"publisher-hash\n"}
+        total = sum(map(len, files.values()))
+        for response_lengths in (True, False):
+            with (
+                self.subTest(response_lengths=response_lengths),
+                TemporaryDirectory() as directory,
+            ):
+                original = MemoryOpener(files)
+
+                def opener(request, timeout):
+                    if request.get_method() == "HEAD":
+                        raise OSError("HEAD unavailable")
+                    response = original(request, timeout)
+                    if not response_lengths:
+                        response.headers.clear()
+                    return response
+
+                manager = ModelAssetManager(directory, opener=opener)
+                byte_progress = []
+                manager.download(
+                    asset.name,
+                    asset=asset,
+                    byte_progress=lambda completed, size: byte_progress.append(
+                        (completed, size)
+                    ),
+                )
+
+                self.assertEqual(byte_progress[0], (0, 0))
+                self.assertIn((len(files[asset.urls[0]]), 0), byte_progress)
+                if response_lengths:
+                    self.assertIn((len(files[asset.urls[0]]), total), byte_progress)
+                else:
+                    self.assertIn((total, 0), byte_progress)
+                self.assertEqual(byte_progress[-1], (total, total))
+
+    def test_verified_cache_reports_complete_byte_progress_without_network(self):
+        asset = self.create_asset()
+        opener = MemoryOpener(
+            {asset.urls[0]: b"weights", asset.urls[1]: b"publisher-hash\n"}
+        )
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            manager.download(asset.name, asset=asset)
+            opener.requests.clear()
+            byte_progress = []
+            manager.download(
+                asset.name,
+                asset=asset,
+                byte_progress=lambda completed, total: byte_progress.append(
+                    (completed, total)
+                ),
+            )
+            total = sum(len(data) for data in opener.files.values())
+            self.assertEqual(byte_progress, [(total, total)])
+            self.assertFalse(opener.requests)
+
+    def test_byte_progress_includes_reused_files(self):
+        asset = self.create_asset()
+        opener = MemoryOpener(
+            {asset.urls[0]: b"weights", asset.urls[1]: b"publisher-hash\n"}
+        )
+        with TemporaryDirectory() as directory:
+            manager = ModelAssetManager(directory, opener=opener)
+            model = manager.model_path(asset.name)
+            model.mkdir(parents=True)
+            (model / "model.pth").write_bytes(opener.files[asset.urls[0]])
+            byte_progress = []
+            manager.download(
+                asset.name,
+                asset=asset,
+                byte_progress=lambda completed, total: byte_progress.append(
+                    (completed, total)
+                ),
+            )
+            total = sum(len(data) for data in opener.files.values())
+            self.assertEqual(
+                byte_progress[0], (len(opener.files[asset.urls[0]]), total)
+            )
+            self.assertEqual(byte_progress[-1], (total, total))
 
     def test_truncated_download_is_not_marked_ready(self):
         asset = self.create_asset()
@@ -652,7 +831,17 @@ class ModelAssetManagerTest(unittest.TestCase):
             partial_size = partial.stat().st_size
             self.assertGreater(partial_size, 0)
 
-            manager.download(asset.name, asset=asset)
+            byte_progress = []
+            manager.download(
+                asset.name,
+                asset=asset,
+                byte_progress=lambda completed, total: byte_progress.append(
+                    (completed, total)
+                ),
+            )
+            total = sum(len(data) for data in opener.files.values())
+            self.assertEqual(byte_progress[0], (partial_size, total))
+            self.assertEqual(byte_progress[-1], (total, total))
 
             self.assertTrue(manager.is_ready_with_asset(asset.name, asset))
             get_requests = [
@@ -697,7 +886,16 @@ class ModelAssetManagerTest(unittest.TestCase):
                         progress=lambda _percent, _message: cancel.set(),
                     )
                 requests_before = len(original.requests)
-                manager.download(asset.name, asset=asset)
+                byte_progress = []
+                manager.download(
+                    asset.name,
+                    asset=asset,
+                    byte_progress=lambda completed, total: byte_progress.append(
+                        (completed, total)
+                    ),
+                )
+                self.assertEqual(byte_progress[0], (len(data), len(data)))
+                self.assertEqual(byte_progress[-1], (len(data), len(data)))
                 self.assertEqual(
                     (manager.model_path(asset.name) / "model.pth").read_bytes(), data
                 )

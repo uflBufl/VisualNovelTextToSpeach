@@ -13,19 +13,29 @@ import numpy as np
 from PIL import Image, ImageOps
 from scipy.ndimage import find_objects, label, maximum_filter
 
-from vntts.asset_integrity import ModelIntegrityError
-from vntts.document_identity import file_sha256
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
+from vntts.ocr_assets import recognition_assets
 
 _RECOGNIZER_FILENAME = "en_PP-OCRv5_rec_mobile.onnx"
+SPARSE_OCR_DOWNLOAD_BYTES = 7_872_351
 _RECOGNIZER_ASSET = ModelAsset(
     name="rapidocr/ppocrv5-en-mobile-rec",
     urls=(
         "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/"
         f"onnx/PP-OCRv5/rec/{_RECOGNIZER_FILENAME}",
     ),
+    sha256={
+        _RECOGNIZER_FILENAME: "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
+    },
 )
-_RECOGNIZER_SHA256 = "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
+
+
+def cached_sparse_ocr_model(manager: ModelAssetManager | None = None) -> Path:
+    """Return the verified local recognizer, or raise ModelIntegrityError."""
+    directory = recognition_assets(manager).cached_path(
+        _RECOGNIZER_ASSET.name, asset=_RECOGNIZER_ASSET
+    )
+    return directory / _RECOGNIZER_FILENAME
 
 
 def prepare_sparse_ocr_model(
@@ -43,11 +53,6 @@ def prepare_sparse_ocr_model(
         cancel_event=cancel_event,
     )
     path = directory / _RECOGNIZER_FILENAME
-    if file_sha256(path, error_type=ModelIntegrityError) != _RECOGNIZER_SHA256:
-        raise ModelIntegrityError(
-            "PP-OCRv5 English mobile recognizer checksum differs from the publisher "
-            "catalog. Remove the cached recognizer and prepare it again."
-        )
     if cancel_event is not None and cancel_event.is_set():
         raise ModelDownloadCancelled("Sparse dialogue model preparation cancelled")
     return path

@@ -1987,7 +1987,7 @@ def _effective_assignment_source(
         ):
             raise PregenerationVoiceError(
                 f"The saved game voice for {character!r} requires Pocket voice "
-                "cloning access. Set up the Pocket cloning model in Settings, "
+                "cloning access. Add voice cloning to Pocket TTS in Settings > Models, "
                 "choose a built-in Pocket voice, or select another engine."
             )
         return source_id

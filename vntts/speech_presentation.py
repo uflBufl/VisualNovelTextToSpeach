@@ -2,6 +2,7 @@
 
 import re
 import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from vntts.pocket_model import pocket_model_ready
@@ -78,15 +79,10 @@ def engine_model_label(
     model: str | None = None,
     *,
     pocket_cloning: bool = False,
-    compact: bool = False,
 ) -> str:
     engine, model = _engine_model_identity(
         backend, model, pocket_cloning=pocket_cloning
     )
-    if compact:
-        if backend == "moss-tts":
-            engine = "MOSS"
-        return f"{engine} · {readable_model_name(model)}"
     return f"Engine: {engine}\nModel: {model}"
 
 
@@ -149,9 +145,9 @@ def readable_model_name(model: object | None) -> str:
         if len(repository) == 3 and repository[0] == "models":
             name = repository[2] or name
     aliases = {
-        "MOSS-TTS-Local-Transformer-v1.5-MLX-int8": "Local v1.5 · 8-bit MLX",
-        "moss-tts-local-v1.5-mlx-int8": "Local v1.5 · 8-bit MLX",
-        "moss-tts-local-1.5-q8_0.gguf": "Local v1.5 · 8-bit GGUF",
+        "MOSS-TTS-Local-Transformer-v1.5-MLX-int8": "Local v1.5 (8-bit MLX)",
+        "moss-tts-local-v1.5-mlx-int8": "Local v1.5 (8-bit MLX)",
+        "moss-tts-local-1.5-q8_0.gguf": "Local v1.5 (8-bit GGUF)",
         "xtts_v2": "XTTS v2",
     }
     if str(model).startswith("openmoss-cpp:"):
@@ -159,7 +155,25 @@ def readable_model_name(model: object | None) -> str:
     return aliases.get(name, name if len(name) <= 70 else "Custom model")
 
 
-def _recorded_playback_labels(source: str) -> tuple[str, str]:
+@dataclass(frozen=True)
+class PlaybackDetails:
+    voice: str
+    source: str
+    engine: str | None = None
+    model: str | None = None
+
+
+def _playback_engine(provider: str) -> str | None:
+    if provider in {"", "engine not recorded"}:
+        return None
+    return (
+        "MOSS"
+        if provider == "moss-tts"
+        else SPEECH_BACKEND_LABELS.get(provider, provider)
+    )
+
+
+def _recorded_playback_details(source: str) -> PlaybackDetails:
     recorded_voice = "Voice not recorded"
     for part in source.split("; "):
         if part.startswith("source voice: "):
@@ -168,43 +182,67 @@ def _recorded_playback_labels(source: str) -> tuple[str, str]:
             recorded_voice = readable_voice_label(recorded_voice + "; " + part)
     provider = source.partition("Recorded with: ")[2].split("; ")[0]
     model = source.partition("; model: ")[2].split("; ")[0]
-    engine = SPEECH_BACKEND_LABELS.get(provider, provider)
-    label = "Prepared recording · no generation"
-    if engine:
-        label += f"\n{engine}"
-    if model:
-        label += f" · {readable_model_name(model)}"
-    return recorded_voice, label
+    return PlaybackDetails(
+        voice=recorded_voice,
+        source="Prepared recording",
+        engine=_playback_engine(provider),
+        model=readable_model_name(model) if model not in {"", "not recorded"} else None,
+    )
 
 
-def playback_labels(source: str, voice: str) -> tuple[str, str]:
+def playback_details(source: str, voice: str) -> PlaybackDetails:
     """Summarize the diagnostic source; never substitute live defaults for a WAV."""
     voice = readable_voice_label(voice)
     if "/" in voice or "\\" in voice:
         voice = "Reference: " + voice.replace("\\", "/").rsplit("/", 1)[-1]
     if source.startswith("Generated audio"):
-        return _recorded_playback_labels(source)
+        return _recorded_playback_details(source)
     if source.startswith("Original game audio"):
-        return "Original game voice", "Played by the game · no generation"
+        return PlaybackDetails("Original game voice", "Original game audio")
     if source.startswith("Original game cue"):
         _, separator, following = source.partition(", then ")
         if separator:
-            voice, audio = playback_labels(following, voice)
-            return voice, f"Game sound · {audio}"
-        return voice, "Game sound, followed by speech"
+            details = playback_details(following, voice)
+            return replace(details, source=f"Game sound, then {details.source.lower()}")
+        return PlaybackDetails(voice, "Game sound, followed by speech")
     if source.startswith("Authorized live fallback "):
-        return voice, "New speech for this line"
+        identity = source.partition("(")[2].removesuffix(")")
+        provider, _, model = identity.partition("/")
+        return PlaybackDetails(
+            voice,
+            "New speech",
+            engine=_playback_engine(provider),
+            model=readable_model_name(model) if model and model != "None" else None,
+        )
     if source in {"Authorized silent audio event omission", "No speech (symbols)"}:
-        return "None", "Silent line"
+        return PlaybackDetails("None", "Silent line")
     if "memory cache" in source or "persistent cache" in source:
-        return voice, "Saved preview or cached speech · no generation"
+        return PlaybackDetails(
+            voice,
+            "Cached speech",
+            engine="MOSS" if source.startswith("MOSS ") else None,
+        )
     if source.startswith(("MOSS ", "Live TTS (")):
-        return voice, "MOSS · new speech" if source.startswith(
-            "MOSS "
-        ) else "New speech"
+        provider = (
+            "moss-tts"
+            if source.startswith("MOSS ")
+            else source.removeprefix("Live TTS (").removesuffix(")")
+        )
+        return PlaybackDetails(voice, "New speech", engine=_playback_engine(provider))
     if source in {"Not selected", ""}:
-        return voice, "No playback information for this capture"
-    return voice, source
+        return PlaybackDetails(voice, "No playback information for this capture")
+    return PlaybackDetails(voice, source)
+
+
+def playback_labels(source: str, voice: str) -> tuple[str, str]:
+    """Plain text adapter for playback messages outside structured UI rows."""
+    details = playback_details(source, voice)
+    lines = [details.source]
+    if details.engine:
+        lines.append(f"Engine: {details.engine}")
+    if details.model:
+        lines.append(f"Model: {details.model}")
+    return details.voice, "\n".join(lines)
 
 
 def playback_status_label(message: str) -> str:
@@ -218,7 +256,7 @@ def playback_status_label(message: str) -> str:
     )
     if match is None:
         return message
-    source_label = playback_labels(match[2], "")[1].splitlines()[0]
+    source_label = playback_details(match[2], "").source
     return f"{match[1]}: {source_label}"
 
 
@@ -247,22 +285,15 @@ def speech_configuration_label(
     settings: AppSettings,
     *,
     narrator: object | None = None,
-    compact: bool = False,
 ) -> str:
     return (
-        f"Narrator voice: {readable_voice_label(str(narrator or narrator_voice_label(settings)))}"
-        + (" · " if compact else "\n")
+        f"Narrator voice: {readable_voice_label(str(narrator or narrator_voice_label(settings)))}\n"
         + engine_model_label(
             settings.speech_backend,
             settings.tts_model,
             pocket_cloning=pocket_model_ready(),
-            compact=compact,
         )
-        + (
-            f"\nConfigured model: {settings.tts_model or '(automatic)'}"
-            if not compact
-            else ""
-        )
+        + f"\nConfigured model: {settings.tts_model or '(automatic)'}"
     )
 
 

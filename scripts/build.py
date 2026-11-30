@@ -44,6 +44,7 @@ def build() -> None:
     audio = ROOT / "native" / "audio-worker"
     host = _host_target()
     _run(["uv", "sync", "--frozen"])
+    _run(["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"])
     _run(
         [
             "cargo",

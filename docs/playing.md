@@ -15,6 +15,10 @@ Package maintainers can check the [release requirements](release-speech-runtime.
 
 ## Read as you play
 
+For live speech, download a model in **Settings > Models**, then select it in
+Reading setup. If its files are removed later, download it again in the same
+Settings section.
+
 1. Open a dialogue scene and select the window under **Capture source** on
    **Reading**. Opening the list refreshes the available windows. **Screen
    region** is available when you want to capture a fixed area without auto
@@ -45,7 +49,8 @@ recalibrate if text is clipped or missed.
 1. Open **Stories**. Choose detected content or use **Find game** or **Game
    folder...** to locate an installed Reverse: 1999 copy. **Extracted
    content...** accepts an existing local extraction.
-2. Select the stories you want and the engine under **Generate with**.
+2. Select the stories you want and an installed model under **Generate with**.
+   Additional models are available in **Settings > Models**.
 3. Resolve any voice choices and review the narrator and character routes. The
    summary shows reusable recordings, new work and known failures. After
    changing voices or engine, review the updated summary.

@@ -815,6 +815,7 @@ class UiCatalogTest(unittest.TestCase):
                 {story["id"] for story in packet["target"]["stories"]},
                 {
                     "settings.speech-and-voices",
+                    "settings.models",
                     "settings.shortcuts",
                     "settings.capture",
                     "settings.capture-window",
@@ -1038,20 +1039,12 @@ class UiCatalogTest(unittest.TestCase):
                     "asset-manager.voices-manifest",
                     "asset-manager.voices-validation",
                     "asset-manager.voices-error",
-                    "asset-manager.model-unchecked",
-                    "asset-manager.model-verified",
-                    "asset-manager.model-download",
-                    "asset-manager.model-failure",
                     "asset-manager.compact-voices",
-                    "asset-manager.compact-model",
                     "asset-manager.voice-importing",
                     "asset-manager.voice-import-failure",
                     "asset-manager.voice-import-success",
                     "asset-manager.voice-import-close-pending",
-                    "asset-manager.model-verifying",
-                    "asset-manager.model-cancel-pending",
                     "asset-manager.compact-voices-long-error",
-                    "asset-manager.compact-model-long-error",
                 }
                 <= story_ids
             )

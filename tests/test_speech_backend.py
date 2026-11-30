@@ -1426,7 +1426,7 @@ class PocketTTSBackendTest(unittest.TestCase):
 
         with self.assertRaisesRegex(
             TTSConfigurationError,
-            "Prepare voice cloning",
+            "Add voice cloning to Pocket TTS in Settings > Models",
         ):
             backend.prepare("Narrator", "Test.")
 

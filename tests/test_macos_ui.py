@@ -17,6 +17,49 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_permissions_fit_in_two_rows_and_wrap_actions_with_large_text(self):
+        provider = Mock(return_value={"screen_capture": True, "accessibility": True})
+        dialog = MacOSPermissionsDialog(status_provider=provider)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.application.processEvents()
+        form = dialog.permission_fields.layout()
+        screen_controls = form.itemAt(1).widget()
+        accessibility_controls = form.itemAt(3).widget()
+        screen_label = form.labelForField(screen_controls)
+        accessibility_label = form.labelForField(accessibility_controls)
+        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.note.isHidden())
+        self.assertAlmostEqual(
+            screen_label.geometry().center().y(),
+            screen_controls.geometry().center().y(),
+            delta=3,
+        )
+        self.assertAlmostEqual(
+            accessibility_label.geometry().center().y(),
+            accessibility_controls.geometry().center().y(),
+            delta=3,
+        )
+        self.assertLess(dialog.height(), 180)
+
+        font = dialog.font()
+        font.setPointSize(18)
+        dialog.setFont(font)
+        dialog.resize(500, dialog.height())
+        provider.return_value = {"screen_capture": False, "accessibility": False}
+        dialog.refresh()
+        self.application.processEvents()
+
+        self.assertGreater(screen_controls.y(), screen_label.y())
+        self.assertGreater(accessibility_controls.y(), accessibility_label.y())
+        for label in (screen_label, accessibility_label):
+            self.assertGreaterEqual(label.height(), label.sizeHint().height())
+        self.assertLessEqual(
+            accessibility_controls.geometry().right(),
+            dialog.permission_fields.width(),
+        )
+
     def test_dialog_shows_status_and_refreshes_after_request(self):
         status_provider = Mock(
             side_effect=[
@@ -32,7 +75,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
 
         self.assertEqual(dialog.screen_status.text(), "Not granted")
         self.assertEqual(dialog.accessibility_status.text(), "Could not check")
-        self.assertIn("Grant Screen Recording", dialog.note.text())
+        self.assertTrue(dialog.note.isHidden())
+        self.assertTrue(dialog.operation_status.isHidden())
         self.assertTrue(dialog.request_accessibility_button.isHidden())
 
         dialog.request_screen()
@@ -44,7 +88,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         self.assertEqual(dialog.open_screen_button.text(), "Manage in Settings")
         self.assertFalse(dialog.request_accessibility_button.isHidden())
         self.assertEqual(dialog.open_accessibility_button.text(), "Open Settings")
-        self.assertIn("If you just changed Screen Recording", dialog.note.text())
+        self.assertFalse(dialog.note.isHidden())
+        self.assertIn("Restart VNTTS", dialog.note.text())
         dialog.deleteLater()
 
     def test_dialog_opens_specific_system_settings_page(self):
@@ -120,8 +165,25 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         self.application.processEvents()
 
         self.assertEqual(dialog.screen_status.text(), "Granted")
+        self.assertFalse(dialog.note.isHidden())
+        self.assertTrue(dialog.operation_status.isHidden())
         self.assertEqual(status_provider.call_count, 2)
         dialog.deleteLater()
+
+    def test_return_from_screen_settings_explains_restart_if_status_stays_denied(self):
+        dialog = MacOSPermissionsDialog(
+            status_provider=lambda: {"screen_capture": False, "accessibility": True},
+            url_opener=Mock(return_value=True),
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.open_settings("screen_capture")
+        QApplication.sendEvent(dialog, QEvent(QEvent.Type.WindowActivate))
+        self.application.processEvents()
+
+        self.assertEqual(dialog.screen_status.text(), "Not granted")
+        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertFalse(dialog.note.isHidden())
+        self.assertIn("If you changed Screen Recording", dialog.note.text())
 
     def test_status_provider_failure_is_reported_without_modal_dialog(self):
         dialog = MacOSPermissionsDialog(
@@ -265,6 +327,8 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
         )
         dialog.refresh()
         self.assertEqual(dialog.operation_status.toPlainText(), "")
+        self.assertTrue(dialog.operation_status.isHidden())
+        self.assertTrue(dialog.note.isHidden())
         self.assertEqual(dialog.screen_status.text(), "Granted")
         self.assertEqual(dialog.accessibility_status.text(), "Could not check")
         self.assertTrue(dialog.request_accessibility_button.isHidden())
@@ -289,7 +353,6 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
             dialog.open_screen_button,
             dialog.request_accessibility_button,
             dialog.open_accessibility_button,
-            dialog.operation_status,
             dialog.refresh_button,
             dialog.findChild(QDialogButtonBox).button(
                 QDialogButtonBox.StandardButton.Close

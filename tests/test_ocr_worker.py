@@ -91,8 +91,7 @@ class PersistentOCRTest(unittest.TestCase):
         self.sparse_image()
         self.owner.configure_sparse_model("prepared-model")
         with patch.object(ocr_worker, "_worker_main", sparse_worker):
-            self.owner.warm_up_sparse()
-            warmed_pid = self.owner.pid
+            self.assertIsNone(self.owner.pid)
             result = self.recognize()
             pid = self.owner.pid
             repeated = self.recognize()
@@ -103,7 +102,21 @@ class PersistentOCRTest(unittest.TestCase):
         self.assertEqual(result.attempts, 2)
         self.assertEqual(repeated, result)
         self.assertEqual(self.owner.pid, pid)
-        self.assertEqual(self.owner.pid, warmed_pid)
+
+    def test_missing_sparse_model_is_diagnosed_only_on_explicit_request(self):
+        self.sparse_image()
+        with patch.object(ocr_worker, "_worker_main", sparse_worker):
+            with patch("vntts.sparse_ocr.isolate_sparse_line") as isolate:
+                result = self.recognize()
+                isolate.assert_not_called()
+            self.assertFalse(result.sparse_model_needed)
+            pid = self.owner.pid
+            diagnostic = self.recognize(diagnose_missing_sparse_model=True)
+        self.assertTrue(diagnostic.sparse_model_needed)
+        self.assertEqual(diagnostic.text, "")
+        self.assertEqual(diagnostic.attempts, 1)
+        self.assertFalse(diagnostic.is_readable())
+        self.assertEqual(self.owner.pid, pid)
 
     def test_timeout_during_sparse_inference_reaps_worker(self):
         self.sparse_image()

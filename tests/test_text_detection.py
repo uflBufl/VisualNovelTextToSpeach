@@ -16,8 +16,10 @@ from vntts.ocr import DialogRegion
 from vntts.text_detection import (
     ScreenTextDetection,
     ScreenTextDetector,
+    StoryTextModelRequired,
     TextBlock,
     TextLine,
+    cached_text_detection_models,
     group_text_lines,
     prepare_text_detection_models,
 )
@@ -68,7 +70,7 @@ class TextGroupingTest(unittest.TestCase):
 
 
 class TextModelPreparationTest(unittest.TestCase):
-    def test_prepares_pinned_detector_explicitly_and_checks_publisher_checksum(self):
+    def test_prepares_pinned_detector_explicitly(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "models").mkdir()
@@ -78,15 +80,9 @@ class TextModelPreparationTest(unittest.TestCase):
             manager.download.return_value = root
             progress = Mock()
             cancelled = Event()
-            with (
-                patch(
-                    "vntts.text_detection.import_module",
-                    return_value=SimpleNamespace(__file__=str(root / "__init__.py")),
-                ),
-                patch(
-                    "vntts.text_detection.file_sha256",
-                    return_value="d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
-                ) as checksum,
+            with patch(
+                "vntts.text_detection.import_module",
+                return_value=SimpleNamespace(__file__=str(root / "__init__.py")),
             ):
                 paths = prepare_text_detection_models(manager, progress, cancelled)
                 self.assertEqual(
@@ -96,12 +92,33 @@ class TextModelPreparationTest(unittest.TestCase):
                 self.assertIs(options["progress"], progress)
                 self.assertIs(options["cancel_event"], cancelled)
                 self.assertIn("/v3.9.2/", options["asset"].urls[0])
-                checksum.assert_called_once_with(
-                    paths[0], error_type=ModelIntegrityError
+                self.assertEqual(
+                    options["asset"].sha256[paths[0].name],
+                    "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
                 )
-                checksum.return_value = "corrupt"
-                with self.assertRaisesRegex(ModelIntegrityError, "publisher catalog"):
-                    prepare_text_detection_models(manager)
+
+    def test_cache_lookup_never_downloads(self):
+        manager = Mock()
+        manager.cached_path.return_value = Path("cache")
+        with patch(
+            "vntts.text_detection._bundled_recognizer_path",
+            return_value=Path("bundled.onnx"),
+        ):
+            self.assertEqual(
+                cached_text_detection_models(manager),
+                (Path("cache/ch_PP-OCRv4_det_mobile.onnx"), Path("bundled.onnx")),
+            )
+            manager.cached_path.side_effect = ModelIntegrityError("missing")
+            with self.assertRaises(StoryTextModelRequired):
+                cached_text_detection_models(manager)
+        with patch(
+            "vntts.text_detection._bundled_recognizer_path",
+            side_effect=RuntimeError("missing bundled recognizer"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "missing bundled") as raised:
+                cached_text_detection_models(manager)
+            self.assertNotIsInstance(raised.exception, StoryTextModelRequired)
+        manager.download.assert_not_called()
 
     def test_missing_recognizer_and_cancellation_do_not_download(self):
         manager = Mock()

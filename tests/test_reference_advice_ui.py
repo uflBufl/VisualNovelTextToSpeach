@@ -35,7 +35,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
-    def fixture(self, root):
+    def fixture(self, root, *, checker_installed=True):
         plan, group, manifest = ambiguous_fixture(root)
         plan, group = with_second_candidate(plan, group)
         candidates = (
@@ -54,12 +54,18 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 group.sample_text,
             ]
         )
-        model = {"status": "missing"}
+        model = {"status": "installed" if checker_installed else "missing"}
         installer = Mock(side_effect=lambda: model.update(status="installed"))
+
+        def resolve_model():
+            if model["status"] != "installed":
+                raise RuntimeError("Optional ASR checker is missing")
+            return root
+
         advisor = PreviewContentAdvisor(
             root,
             transcriber_factory=lambda _: transcript,
-            model_resolver=lambda: root,
+            model_resolver=resolve_model,
             model_status=lambda: model,
             model_installer=installer,
         )
@@ -192,7 +198,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
             self.drain(f)
             self.assertEqual(f.transcript.call_count, 2)
-            f.installer.assert_called_once_with()
+            f.installer.assert_not_called()
             self.assertEqual(self.selected_reference_row(f), 0)
             self.assertNotIn("Suggested:", f.panel.recommendation.text())
             self.assertIn(
@@ -659,3 +665,21 @@ class ReferenceAdviceUITest(unittest.TestCase):
             self.assertTrue(f.panel.a_play.isEnabled())
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
+
+    def test_missing_optional_checker_never_downloads_or_blocks_preview_playback(self):
+        with TemporaryDirectory() as directory:
+            f = self.fixture(Path(directory), checker_installed=False)
+            f.ready.update(f.previews)
+            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
+            self.drain(f)
+            f.installer.assert_not_called()
+            f.transcript.assert_not_called()
+            self.assertIn("unavailable", f.panel.recommendation.text().lower())
+            self.assertTrue(f.panel.a_play.isEnabled())
+            self.assertTrue(f.panel.a_use.isEnabled())
+            f.panel.a_play.click()
+            self.drain(f)
+            f.player.play_bytes.assert_called_once()
+            f.service.generate.assert_not_called()
+            f.installer.assert_not_called()
+            f.transcript.assert_not_called()

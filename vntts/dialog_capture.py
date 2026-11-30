@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from hashlib import blake2b
 from pathlib import Path
 from time import monotonic
@@ -77,6 +78,10 @@ class ScreenCaptureError(RuntimeError):
 
 class OCRError(RuntimeError):
     pass
+
+
+class ShortDialogueModelRequired(OCRError):
+    """Standard OCR found a compact English dialogue line it could not read."""
 
 
 class OCRUncertainError(OCRError):
@@ -873,6 +878,7 @@ def analyze_dialog_snapshot(
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     capture_context: Callable[[], AbstractContextManager[None]] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    prefer_dialogue: bool = False,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
     canonical: list[Image.Image] = []
     provenance: list[CaptureProvenance] = []
@@ -891,8 +897,32 @@ def analyze_dialog_snapshot(
         capture_ms = (clock() - capture_started) * 1000
 
     ocr_started = clock()
-    selected = None
-    if frame_selector is not None:
+    precomputed = None
+    dialogue_error = None
+    if prefer_dialogue:
+        try:
+            precomputed = recognize_screenshot_result(
+                image,
+                voice_registry,
+                minimum_confidence,
+                ocr_language,
+                ocr_backend=TesseractOCRBackend(
+                    partial(
+                        recognize_dialog_image_result,
+                        diagnose_missing_sparse_model=True,
+                    )
+                ),
+                ocr_regions=ocr_regions,
+            )
+        except OCRError as error:
+            dialogue_error = error
+    if frame_selector is not None and (
+        precomputed is None
+        or (
+            not precomputed.sparse_model_needed
+            and not precomputed.is_readable(minimum_confidence)
+        )
+    ):
         selected = frame_selector(
             CapturedDialogFrame(
                 image,
@@ -903,6 +933,8 @@ def analyze_dialog_snapshot(
                 capture_region=region or get_dialog_region(),
             )
         )
+        if selected.image is not image or selected.ocr_regions != ocr_regions:
+            precomputed = dialogue_error = None
         image, ocr_regions = selected.image, selected.ocr_regions
         if output is not None and selected.layout_kind == "caption":
             metadata = json.dumps(
@@ -912,9 +944,12 @@ def analyze_dialog_snapshot(
             png_metadata.add_text("capture_provenance", metadata)
             image.save(output, pnginfo=png_metadata)
             _save_capture_sidecar(output, metadata)
-    precomputed = selected.recognized_result if selected is not None else None
-    if selected is not None and selected.layout_kind == "pending":
-        precomputed = OCRResult("Narrator", "", 0, "layout-pending", 0)
+        if selected.recognized_result is not None:
+            precomputed = selected.recognized_result
+        elif selected.layout_kind == "pending":
+            precomputed = OCRResult("Narrator", "", 0, "layout-pending", 0)
+    if precomputed is None and dialogue_error is not None:
+        raise dialogue_error
     result = (
         _resolve_ocr_result(precomputed, correction_dictionary, result_resolver, None)
         if precomputed is not None
@@ -952,6 +987,12 @@ def analyze_dialog_snapshot(
     )
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)
+    if prefer_dialogue and result.sparse_model_needed and not result.text.strip():
+        from vntts.ocr_assets import recognition_repair_hint
+
+        raise ShortDialogueModelRequired(
+            f"Short dialogue recognition files are missing or damaged. {recognition_repair_hint()}"
+        )
     return image, output, result
 
 
@@ -985,6 +1026,7 @@ def read_dialog(
         ocr_regions=ocr_regions,
         result_resolver=result_resolver,
         frame_selector=frame_selector,
+        prefer_dialogue=True,
     )
     if result.text and not result.is_readable(minimum_confidence):
         error = OCRUncertainError(result, minimum_confidence)

@@ -12,13 +12,16 @@ from vntts_artifacts import write_story_index_document
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.audio_output_fixtures import FakeAudioOutput  # noqa: E402
 from tests.bulk_generation_fixtures import audio_samples  # noqa: E402
-from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.pocket_model_fixtures import (
+    pocket_model_readiness,
+    public_pocket_model_readiness,
+)
 from tests.pregeneration_fixtures import (  # noqa: E402
     InProcessPocketGenerator,
 )
@@ -32,9 +35,11 @@ from vntts.generated_audio import (  # noqa: E402
     GeneratedAudioRoute,
     PlaybackStatus,
 )
+from vntts.huggingface_assets import SnapshotSize  # noqa: E402
+from vntts.model_download_ui import ModelDownloadPanel  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
-from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
+from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pregeneration_queue import PregenerationInputStore  # noqa: E402
 from vntts.pregeneration_recovery import OfflineRecoveryWorker  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
@@ -182,16 +187,31 @@ def _complete_fresh_onboarding(application, settings):
     )
     try:
         diagnostics = Mock()
-        diagnostics.run.return_value = (
-            DiagnosticResult("Fresh-install dependencies", "ok", "Ready"),
-        )
-        with patch(
-            "vntts.app.OnboardingWizard",
-            side_effect=lambda candidate, **options: OnboardingWizard(
-                candidate,
-                diagnostics=diagnostics,
-                auto_discover_windows=False,
-                **options,
+        model_pool = ManualThreadPool()
+        onboarding.model_setup.runner.thread_pool = model_pool
+        downloaded = SnapshotSize("public", 4096, 4096, 0, 2, 2)
+        with (
+            public_pocket_model_readiness(False) as public_assets,
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
+            ),
+            patch(
+                "vntts.model_download_ui.prepare_pocket_public_assets",
+                side_effect=lambda **_options: setattr(
+                    public_assets,
+                    "return_value",
+                    PocketPublicAssetsStatus(True, "Ready", downloaded),
+                ),
+            ) as prepare_model,
+            patch(
+                "vntts.app.OnboardingWizard",
+                side_effect=lambda candidate, **options: OnboardingWizard(
+                    candidate,
+                    diagnostics=diagnostics,
+                    auto_discover_windows=False,
+                    **options,
+                ),
             ),
         ):
             onboarding.run_onboarding()
@@ -199,18 +219,76 @@ def _complete_fresh_onboarding(application, settings):
             if wizard is None:
                 raise AssertionError("Onboarding did not open on a fresh install")
             wizard.configuration_page.game_window.setCurrentText("Reverse: 1999")
-            wizard.next_button.click()
-            _wait_until(
-                application,
-                lambda: wizard.diagnostics_page.complete,
-                "Onboarding diagnostics did not finish",
-            )
-            wizard.next_button.click()
+            with patch.object(wizard.calibration_page, "calibrate") as capture:
+                wizard.next_button.click()
+                capture.assert_called_once_with()
+            if wizard.pages[wizard.current_page_index] is not wizard.calibration_page:
+                raise AssertionError("Capture selection did not open the reading areas")
+            diagnostics.run.assert_not_called()
             wizard.calibration_page.finish_calibration(
                 DialogRegion(0.1, 0.2, 0.4, 0.16)
             )
             wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
             wizard.next_button.click()
+            prepare_model.assert_not_called()
+            if wizard.configuration_page.speech_backend.count():
+                raise AssertionError(
+                    "Fresh Reading offered an uninstalled speech model"
+                )
+            errors = []
+
+            def download_in_settings():
+                editor = getattr(onboarding, "_active_settings_dialog", None)
+                try:
+                    if editor is None:
+                        raise AssertionError("Reading did not open Settings")
+                    if editor.section_navigation.currentText() != "Models":
+                        raise AssertionError("Reading did not open Settings > Models")
+                    prepare_model.assert_not_called()
+                    editor.model_catalog.rows["pocket-tts"][1].click()
+                    _run_next(model_pool, application)
+                    _run_next(model_pool, application)
+                    prepare_model.assert_called_once()
+                    _wait_until(
+                        application,
+                        lambda: not onboarding.model_setup.runner.active,
+                        "Model verification did not finish",
+                    )
+                    if "pocket-tts" not in onboarding.model_setup.ready_models(
+                        settings
+                    ):
+                        raise AssertionError(
+                            f"Downloaded Pocket failed readiness: {public_assets.return_value}; "
+                            f"{onboarding.model_setup._issue}"
+                        )
+                    progress = onboarding.model_setup._dialog
+                    if progress is not None:
+                        progress.findChild(ModelDownloadPanel).close_button.click()
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    if editor is not None:
+                        editor.reject()
+
+            QTimer.singleShot(0, download_in_settings)
+            wizard.configuration_page.choose_model_button.click()
+            application.processEvents()
+            if errors:
+                raise errors[0]
+            if wizard.draft_settings.live_model_selected:
+                raise AssertionError("Downloading selected a live model implicitly")
+            speech = wizard.configuration_page.speech_backend
+            _wait_until(
+                application,
+                lambda: speech.findData("pocket-tts") >= 0,
+                "Downloaded Pocket did not become selectable",
+            )
+            index = speech.findData("pocket-tts")
+            if index < 0:
+                raise AssertionError("Downloaded Pocket did not become selectable")
+            speech.setCurrentIndex(index)
+            speech.activated.emit(index)
+            wizard.test_page.button.click()
             _wait_until(
                 application,
                 lambda: wizard.test_page.successful,
@@ -253,12 +331,14 @@ def _choose_fresh_pack_narrator(dialog, pool, application, player):
 
 
 @pocket_model_readiness(True)
+@public_pocket_model_readiness(True)
 def _first_process(root):
     application = QApplication.instance() or QApplication([])
     content = inspect_story_index(_write_content(root / "imported"))
     manifest = _write_valid_manifest(root / "voices")
     settings = AppSettings(
         speech_backend="pocket-tts",
+        live_model_selected=False,
         tts_profile="default",
         voice_manifest=str(manifest),
         capture_mode="window",
@@ -269,6 +349,8 @@ def _first_process(root):
     saved = load_app_settings()
     if not saved.onboarding_completed:
         raise AssertionError("Onboarding completion was not persisted")
+    if not saved.live_model_selected or saved.speech_backend != "pocket-tts":
+        raise AssertionError("The confirmed Pocket live model was not persisted")
 
     jobs = PregenerationJobStore()
     decisions = VoiceDecisionStore(jobs.root.parent / "voice-decisions.json")
@@ -385,11 +467,17 @@ def _assert_restored_voice_bindings(settings):
 
 
 @pocket_model_readiness(True)
+@public_pocket_model_readiness(True)
 def _second_process(root):
     application = QApplication.instance() or QApplication([])
     preferences = load_app_settings()
     if not preferences.onboarding_completed:
         raise AssertionError("Onboarding completion was lost after restart")
+    if (
+        not preferences.live_model_selected
+        or preferences.speech_backend != "pocket-tts"
+    ):
+        raise AssertionError("Restart lost the confirmed Pocket live model")
     if (
         preferences.game_pack is not None
         or preferences.generated_audio_manifest is not None

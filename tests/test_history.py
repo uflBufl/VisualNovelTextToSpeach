@@ -3,6 +3,7 @@ import os
 import time
 import unittest
 from concurrent.futures import Future
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -181,6 +182,26 @@ class DialogueHistoryDialogTest(unittest.TestCase):
         self.assertIn("No dialogue has played", dialog.empty_message.text())
         self.assertEqual(dialog.status.toPlainText(), "")
         self.assertFalse(dialog.export_button.isEnabled())
+
+    def test_long_speaker_wraps_above_the_recorded_time_in_compact_history(self):
+        speaker = "A long speaker name " + "WithoutSpaces" * 18
+        history = DialogueHistory()
+        history.add(speaker, "Good morning.")
+        dialog = self.create_dialog(history, Mock())
+        font = dialog.font()
+        font.setPointSize(16)
+        dialog.setFont(font)
+        dialog.resize(600, 420)
+        dialog.show()
+        self.application.processEvents()
+
+        heading = dialog.details.document().firstBlock()
+        self.assertEqual(heading.text(), speaker)
+        self.assertGreater(heading.layout().lineCount(), 1)
+        self.assertEqual(heading.next().next().text(), "Good morning.")
+        self.assertEqual(dialog.width(), 600)
+        self.assertEqual(dialog.details.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(dialog.details.verticalScrollBar().value(), 0)
 
     def test_searches_and_replays_selected_entry(self):
         history = DialogueHistory()
@@ -921,9 +942,15 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                 dialog.search.setText("lucy")
                 self.assertEqual(dialog.current_entry(), lucy)
                 self.assertEqual(dialog.entries.count(), 1)
+                recorded_at = datetime.fromisoformat(lucy.recorded_at).astimezone()
+                self.assertEqual(
+                    dialog.details.toPlainText().splitlines(),
+                    ["Lucy", f"{recorded_at:%b %d, %Y %H:%M}", "Good morning."],
+                )
                 dialog.export_button.click()
                 dialog.search.setText("missing")
                 self.assertEqual(dialog.entries.count(), 0)
+                self.assertEqual(dialog.details.toPlainText(), "")
                 self.assertFalse(dialog.current_voice_button.isEnabled())
                 self.assertIn("No matching lines", dialog.empty_message.text())
                 self.assertEqual(dialog.status.toPlainText(), "")

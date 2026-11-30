@@ -22,6 +22,9 @@ def _event(kind: str, **fields: object) -> None:
 class _DownloadProgress(tqdm):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._description = kwargs.get("desc") or "Downloading original Pocket files"
+        self._network_transfer = (
+            kwargs.get("name") == "huggingface_hub.xet_get.transfer"
+        )
         self._received = kwargs.get("initial", 0)
         self._reported_at = 0.0
         super().__init__(*args, **kwargs)
@@ -29,14 +32,21 @@ class _DownloadProgress(tqdm):
     def update(self, amount: int | float = 1) -> bool | None:
         self._received += amount
         now = monotonic()
-        if self.total and (
-            now - self._reported_at >= 0.5 or self._received >= self.total
+        # The auxiliary Xet network bar must not overwrite file reconstruction progress.
+        if not self._network_transfer and (
+            now - self._reported_at >= 0.5
+            or (self.total and self._received >= self.total)
         ):
             self._reported_at = now
-            percent = min(100, int(self._received * 100 / self.total))
+            percent = (
+                min(100, int(self._received * 100 / self.total)) if self.total else None
+            )
             _event(
                 "progress",
-                message=f"{self._description}: {percent}%",
+                message=f"{self._description}: {percent}%"
+                if percent is not None
+                else f"{self._description}: {int(self._received)} bytes",
+                percent=percent,
             )
         updated: bool | None = super().update(amount)
         return updated
@@ -133,11 +143,17 @@ def _authorize() -> None:
     )
 
     info = request_device_code()
-    _event("authorize", url=info["verification_uri_complete"], code=info["user_code"])
+    _event(
+        "authorize",
+        url=info["verification_uri_complete"],
+        code=info["user_code"],
+        expires_in=info["expires_in"],
+    )
     _save_oauth_token(poll_device_token(info))
     # The new browser login supersedes an expired inherited token in this child.
     os.environ.pop("HF_TOKEN", None)
     os.environ.pop("HUGGING_FACE_HUB_TOKEN", None)
+    _event("progress", message="Preparing Pocket model files...")
 
 
 def main() -> None:

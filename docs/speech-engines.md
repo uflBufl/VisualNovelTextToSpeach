@@ -1,7 +1,8 @@
 # Speech engines and voices
 
-Choose the live engine under **Speech and voices** in Settings. **Stories**
-has a separate generation-engine selector for preparing audio ahead of time.
+Open **Settings > Models** to compare speech models, download one or remove
+its files. Installed models appear under **Speech and voices** for live reading
+and under **Generate with** in **Stories** for preparing audio ahead of time.
 Restart when Settings requests it after a change to the live model or runtime.
 The current engine controls new speech. Prepared recordings keep their own
 model and voice.
@@ -12,21 +13,22 @@ Pocket TTS is the default live engine. Its built-in voices work without an
 account. The portable packaging scripts stage its Python runtime, and a source
 checkout can prepare the locked CPU environment with uv when needed.
 
-For voice cloning, select **Prepare voice cloning...** in Settings, Reading
-setup or Stories. Complete Hugging Face sign-in and accept the original model
+To use your own recordings, select **Include cloning** before downloading
+Pocket TTS, or **Add voice cloning…** in the same row if Pocket is already installed.
+Complete Hugging Face sign-in and accept the original model
 terms in your browser, then continue the download in VNTTS. Setup supports
 progress, cancellation and retry and reuses cached files. After preparation
 the local model can load without signing in again.
 
 ## MOSS-TTS Local v1.5
 
-- **Apple Silicon macOS** uses the isolated MLX engine. A source checkout can
-  prepare its locked runtime automatically. The default int8 model and
-  tokenizer require several gigabytes on first use. Select a narrator voice
+- **Apple Silicon macOS** uses the isolated MLX engine. Download MOSS in
+  **Settings > Models** to prepare the runtime, model and tokenizer.
+  The default model files total about 7.3 GB. Select a narrator voice
   reference. Use `VNTTS_MOSS_MODEL` for a compatible custom MLX model.
-- **Windows x64** uses the OpenMOSS native runtime. Select MOSS-TTS and a
-  narrator reference, then approve the runtime and model download when
-  prompted. Keep about 9.1 GB for the two Q8 model files plus installation
+- **Windows x64** uses the OpenMOSS native runtime. Download MOSS in
+  **Settings > Models**, then select MOSS-TTS and a narrator reference.
+  Keep about 9.1 GB for the two Q8 model files plus installation
   headroom. The Microsoft Visual C++ x64 runtime must be installed. VNTTS checks
   the native executable, verifies downloads and reuses them on later launches.
   The default requests Vulkan offload for the backbone and keeps the auxiliary
@@ -50,12 +52,11 @@ executable or `-NarratorReference` to benchmark generation.
 
 ## Other engines
 
-- **Chatterbox Nano** uses an isolated source runtime. The first run downloads
-  model assets. To prepare a repository-local environment explicitly, use
+- **Chatterbox Nano** uses an isolated source runtime. Download its model
+  in **Settings > Models**. To prepare a repository-local environment explicitly, use
   `uv sync --project backends/chatterbox-nano --locked`.
-- **Qwen TTS** uses the Windows Qwen environment or the Apple Silicon MLX
-  environment, with platform-dependent model selection. Use the available
-  choices in Settings or Stories.
+- **Qwen3-TTS** reads English in VNTTS and requires a voice recording. It uses
+  CUDA on supported NVIDIA GPUs on Windows, or MLX on Apple Silicon.
 - **Coqui XTTS v2** requires acceptance of the model terms. The `stable`,
   `natural` and `expressive` profiles control generation. For terminal
   configuration, see [CLI and diagnostics](diagnostics.md#terminal-reading).

@@ -34,7 +34,7 @@ from vntts.rust_audio import AudioRuntimeUnavailable
 from vntts.settings import AppSettings
 from vntts.speech_worker import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
-from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget, WindowInfo
 
 
 @dataclass(frozen=True)
@@ -86,17 +86,24 @@ class OnboardingDiagnostics:
         *,
         cancellation: Cancellation = None,
         capture_only: bool = False,
+        selected_window: WindowInfo | None = None,
     ) -> tuple[DiagnosticResult, ...]:
         check_runtime_cancelled(cancellation)
         if capture_only:
-            return (self._check_capture_source(settings, cancellation=cancellation),)
+            return (
+                self._check_capture_source(
+                    settings, cancellation=cancellation, selected_window=selected_window
+                ),
+            )
         results = [self._check_hotkeys(settings, cancellation=cancellation)]
         check_runtime_cancelled(cancellation)
         capture_component = self._check_capture_worker(cancellation=cancellation)
         results.append(capture_component)
         for probe in (
             lambda: (
-                self._check_capture_source(settings, cancellation=cancellation)
+                self._check_capture_source(
+                    settings, cancellation=cancellation, selected_window=selected_window
+                )
                 if capture_component.passed
                 else DiagnosticResult(
                     "Capture source",
@@ -178,6 +185,7 @@ class OnboardingDiagnostics:
         cancellation: Cancellation,
         progress: ProgressCallback,
         allow_moss_download: bool = False,
+        selected_window: WindowInfo | None = None,
     ) -> tuple[DiagnosticResult, ...]:
         """Only the setup journey provisions dependencies; ordinary probes stay read-only."""
         from vntts.moss_cpp_backend import moss_cpp_requested
@@ -207,7 +215,9 @@ class OnboardingDiagnostics:
             )
         progress("Checking OCR, audio, permissions, and speech assets...")
         check_runtime_cancelled(cancellation)
-        return self.run(settings, cancellation=cancellation)
+        return self.run(
+            settings, cancellation=cancellation, selected_window=selected_window
+        )
 
     def _check_platform_permissions(
         self, settings: AppSettings, *, cancellation: Cancellation = None
@@ -303,7 +313,11 @@ class OnboardingDiagnostics:
         )
 
     def _check_capture_source(
-        self, settings: AppSettings, *, cancellation: Cancellation = None
+        self,
+        settings: AppSettings,
+        *,
+        cancellation: Cancellation = None,
+        selected_window: WindowInfo | None = None,
     ) -> DiagnosticResult:
         if settings.capture_mode == "window" and not settings.game_window_title:
             check_runtime_cancelled(cancellation)
@@ -317,11 +331,12 @@ class OnboardingDiagnostics:
                 "settings",
             )
         check_runtime_cancelled(cancellation)
-        target = (
+        window_target = (
             WindowCaptureTarget(settings.game_window_title)
             if settings.capture_mode == "window"
-            else DisplayCaptureTarget()
+            else None
         )
+        target = window_target if window_target is not None else DisplayCaptureTarget()
         cancelled = (
             cancellation.is_set
             if isinstance(cancellation, CancellationToken)
@@ -329,6 +344,8 @@ class OnboardingDiagnostics:
         )
         try:
             with cleanup_on_exit(target.close, description="Readiness capture cleanup"):
+                if window_target is not None and selected_window is not None:
+                    window_target.bind_window(selected_window)
                 target.capture_native(cancel=cancelled)
                 check_runtime_cancelled(cancellation)
         except Exception as error:

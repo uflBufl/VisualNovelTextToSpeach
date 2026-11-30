@@ -167,7 +167,8 @@ from vntts.speech_worker import (
 from vntts.story_text_matching import compare_text, prepare_text
 from vntts.text_detection import (
     ScreenTextDetection,
-    prepare_text_detection_models,
+    StoryTextModelRequired,
+    cached_text_detection_models,
 )
 from vntts.text_detection_worker import TextDetectionWorker
 from vntts.voice_library import VoiceLibrary
@@ -644,6 +645,7 @@ class AppController:
         settings: AppSettings | None = None,
         *,
         tts_factory: Callable[..., object] = TTSEngine,
+        allow_model_downloads: bool = True,
         status_handler: Callable[..., object] = print,
         dialog_handler: Callable[..., object] | None = None,
         screen_observation_handler: Callable[[ScreenObservation], object] | None = None,
@@ -686,6 +688,7 @@ class AppController:
         reading_content: GameReadingContent | None = None,
     ) -> None:
         self.settings = settings or AppSettings()
+        self.allow_model_downloads = allow_model_downloads
         self.profile_store = profile_store or GameProfileStore.load()
         self.voice_library = voice_library or application_voice_library()
         self.prepared_audio_store = prepared_audio_store
@@ -1064,8 +1067,10 @@ class AppController:
         prepare_live: Callable[[], None] | None = None,
         region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
+        window: WindowInfo | None = None,
     ) -> tuple[str, str]:
         return self.diagnostics.test_current_dialog(
+            window=window,
             capture_context=capture_context,
             prepare_live=prepare_live,
             region=region,
@@ -1607,9 +1612,20 @@ class AppController:
             and target.window_title.casefold() == expected
         )
 
-    def select_game_window(self, window: WindowInfo) -> None:
+    def select_game_window(
+        self, window: WindowInfo, *, bind_current: bool = False
+    ) -> None:
         self.selected_game_window = window
         self._selected_capture_target = None
+        target = self.capture_target
+        if (
+            bind_current
+            and isinstance(target, WindowCaptureTarget)
+            and target.window_title.casefold() == window.title.strip().casefold()
+        ):
+            # A completed setup preview already built the reader with this target.
+            target.bind_window(window)
+            self._selected_capture_target = target
 
     def check_reading_window(self, title: str | None, *, retry: bool = False) -> None:
         """Validate the selected window and refresh its owner only on explicit retry."""
@@ -1658,17 +1674,17 @@ class AppController:
                 self.caption_discovery = None
             self.caption_discovery_unavailable = False
 
+    def retry_story_detection(self) -> None:
+        with self.caption_discovery_lock:
+            self.caption_discovery_unavailable = False
+
     def _prepare_caption_discovery(self, cancellation: Event) -> TextDetectionWorker:
         with self.caption_discovery_lock:
             if cancellation.is_set() or self.shutdown_requested.is_set():
                 raise OCRPreviewCancelled("Screen text preparation cancelled")
             if self.caption_discovery is None:
                 self.status_handler("Preparing screen text recognition…")
-                detector, recognizer = prepare_text_detection_models(
-                    self.model_assets,
-                    progress=lambda _percent, message: self.status_handler(message),
-                    cancel_event=cancellation,
-                )
+                detector, recognizer = cached_text_detection_models(self.model_assets)
                 if cancellation.is_set() or self.shutdown_requested.is_set():
                     raise OCRPreviewCancelled("Screen text preparation cancelled")
                 self.caption_discovery = TextDetectionWorker(detector, recognizer)
@@ -1761,6 +1777,7 @@ class AppController:
         *,
         cancel_event: Event | None = None,
         story_region: DialogRegion | None = None,
+        require_model: bool = False,
     ) -> CapturedDialogFrame:
         cancellation = (
             cancel_event if cancel_event is not None else self.shutdown_requested
@@ -1769,7 +1786,7 @@ class AppController:
             not self.settings.discover_text_layouts
             or not isinstance(frame, CapturedDialogFrame)
             or frame.canonical_image is None
-            or self.caption_discovery_unavailable
+            or (self.caption_discovery_unavailable and not require_model)
         ):
             return frame
         story_region = (
@@ -1780,12 +1797,18 @@ class AppController:
         with self.caption_discovery_lock:
             if cancellation.is_set() or self.shutdown_requested.is_set():
                 raise OCRPreviewCancelled("Screen text preparation cancelled")
-            if self.caption_discovery_unavailable:
+            if self.caption_discovery_unavailable and not require_model:
                 return frame
             try:
                 discovery = self._prepare_caption_discovery(cancellation)
             except ModelDownloadCancelled, OCRPreviewCancelled:
                 raise
+            except StoryTextModelRequired as error:
+                if require_model:
+                    raise
+                self.caption_discovery_unavailable = True
+                self.error_handler(error)
+                return frame
             except Exception as error:
                 self.caption_discovery_unavailable = True
                 self.error_handler(

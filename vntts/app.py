@@ -43,7 +43,6 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPixmap,
-    QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -81,6 +80,9 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.audio_output import PcmAdmission, pcm_admission_context
 from vntts.auto_advance_policy import (
     auto_advance_control_state,
+    auto_advance_key_labels,
+    auto_advance_label,
+    auto_advance_next_step,
     guard_auto_advance_settings,
 )
 from vntts.calibration import (
@@ -105,7 +107,7 @@ from vntts.diagnostics import (
     macos_permission_warnings,
 )
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.dialog_capture import format_runtime_error
+from vntts.dialog_capture import ShortDialogueModelRequired, format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
     DurableSettingsMixin,
@@ -114,6 +116,7 @@ from vntts.durable_settings import (
 from vntts.fatal_crashes import configure_fatal_crash_log
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import apply_game_pack
+from vntts.game_window_picker import GameWindowPicker
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
@@ -124,8 +127,13 @@ from vntts.macos import (
     get_macos_permission_status,
 )
 from vntts.macos_ui import MacOSPermissionsDialog
-from vntts.model_assets import ModelDownloadCancelled
-from vntts.model_download_ui import QWEN_BACKEND, QwenModelSetup
+from vntts.model_download_ui import (
+    POCKET_BACKEND,
+    InstalledModelPicker,
+    ModelCatalogPanel,
+    ModelSetup,
+)
+from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.moss_runtime import RetainedMossRuntime
 from vntts.ocr import (
     CaptureRegionNeedsCalibration,
@@ -144,13 +152,15 @@ from vntts.onboarding_ui import OnboardingWizard
 from vntts.package_self_test import run_package_self_test
 from vntts.playback_observer import observe_playback_start
 from vntts.player_session import PlayerSessionOwner
-from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_activation import (
     OfflinePackActivationResult,
     OfflinePackActivator,
 )
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
-from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
+from vntts.pregeneration_audition_queue import (
+    VoiceAuditionCoordinator,
+    VoiceAuditionSession,
+)
 from vntts.pregeneration_generation import OfflineGenerationWorker
 from vntts.pregeneration_pack import OfflinePackResult
 from vntts.pregeneration_setup import GameContent, PregenerationJob
@@ -173,10 +183,6 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
-from vntts.release_backends import (
-    packaged_speech_backend_available,
-    speech_backend_options,
-)
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
     default_smoke_test_model,
@@ -185,6 +191,7 @@ from vntts.release_smoke_test import (
 from vntts.runtime_config import get_hotkey, get_live_hotkey
 from vntts.runtime_paths import configure_bundled_dependencies
 from vntts.rust_audio import AudioRuntimeUnavailable, check_audio_runtime
+from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
@@ -203,7 +210,7 @@ from vntts.speech_presentation import (
     playback_status_label,
     speech_runtime_label,
 )
-from vntts.speech_worker import RetainedWorkerRuntime
+from vntts.speech_worker import RetainedWorkerRuntime, create_pocket_worker_backend
 from vntts.support import (
     GenerationTimelineLog,
     RuntimeSupportLog,
@@ -224,6 +231,7 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
+from vntts.text_detection import StoryTextModelRequired
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -315,7 +323,6 @@ class AppSignals(QObject):
     speech_paused_changed = Signal(bool)
     error_reported = Signal(object)
     onboarding_test_finished = Signal(bool, str)
-    onboarding_test_progress = Signal(object, str)
     support_export_progress = Signal(str)
     onboarding_playback_started = Signal(int)
     onboarding_capture_requested = Signal(object)
@@ -423,12 +430,12 @@ class SettingsDialog(QDialog):
         ]
         | None = None,
         moss_runtime_action: QAction | None = None,
-        model_setup: QwenModelSetup | None = None,
+        model_setup: ModelSetup | None = None,
     ) -> None:
         super().__init__(parent)
         self.remembered_capture_areas = remembered_capture_areas
         self.moss_runtime_action = moss_runtime_action
-        self.model_setup = model_setup
+        self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.voice_library = voice_library or application_voice_library()
         self.dialogue_region = dialogue_region
         self.story_region = story_region
@@ -489,6 +496,7 @@ class SettingsDialog(QDialog):
 
     def _initialize_settings(self, settings: AppSettings) -> None:
         self.original_settings = settings
+        self._live_model_selected = settings.live_model_selected
         self._game_pack_validation: (
             tuple[tuple[str | None, bool, str | None, str, str | None], AppSettings]
             | None
@@ -521,13 +529,13 @@ class SettingsDialog(QDialog):
         self.retain_uncertain_frames.setChecked(settings.retain_uncertain_frames)
         self.ocr_diagnostics_directory = QLineEdit(settings.ocr_diagnostics_directory)
         self.capture_mode = QComboBox()
-        self.capture_mode.addItem("Screen region (no auto advance)", "screen")
+        self.capture_mode.addItem("Screen region", "screen")
         self.capture_mode.addItem("Selected game window", "window")
         self.capture_mode.setCurrentIndex(
             max(0, self.capture_mode.findData(settings.capture_mode))
         )
-        self.game_window = QComboBox()
-        self.game_window.setEditable(True)
+        self.game_window = GameWindowPicker()
+        self.game_window.popup_requested.connect(self.refresh_windows)
         self.game_window.setAccessibleName("Game window")
         self.game_window.setAccessibleDescription(
             "Window title captured for dialogue recognition"
@@ -535,6 +543,8 @@ class SettingsDialog(QDialog):
         if settings.game_window_title:
             self.game_window.addItem(settings.game_window_title)
             self.game_window.setCurrentText(settings.game_window_title)
+        self.game_window_help = QLabel()
+        self.game_window_help.setWordWrap(True)
         refresh_windows_button = QPushButton("Refresh")
         set_action_icon(refresh_windows_button, "refresh-cw")
         refresh_windows_button.setToolTip("Refresh game windows")
@@ -556,27 +566,12 @@ class SettingsDialog(QDialog):
         self.tts_model = QLineEdit(settings.tts_model or "")
         self.offline_tts_model = QLineEdit(settings.offline_tts_model or "")
         self.offline_tts_model.setAccessibleName("Offline preparation model")
-        self.speech_backend = QComboBox()
-        self.offline_speech_backend = QComboBox()
+        self.speech_backend = InstalledModelPicker()
+        self.offline_speech_backend = InstalledModelPicker()
         self.offline_speech_backend.setAccessibleName("Offline preparation engine")
-        for choice, current in (
-            (self.speech_backend, settings.speech_backend),
-            (self.offline_speech_backend, settings.offline_speech_backend),
-        ):
-            for label, backend, available in speech_backend_options(current):
-                choice.addItem(label, backend)
-                if not available:
-                    model = choice.model()
-                    if isinstance(model, QStandardItemModel):
-                        model.item(choice.count() - 1).setEnabled(False)
-        self.speech_backend.setCurrentIndex(
-            max(0, self.speech_backend.findData(settings.speech_backend))
-        )
-        self.offline_speech_backend.setCurrentIndex(
-            max(
-                0, self.offline_speech_backend.findData(settings.offline_speech_backend)
-            )
-        )
+        self._live_choice = settings.speech_backend
+        self._offline_choice = settings.offline_speech_backend
+        self._refresh_ready_models()
         self.audio_source_policy = QComboBox()
         self.audio_source_policy.addItem(
             "Live TTS only (selected speech engine)",
@@ -600,6 +595,39 @@ class SettingsDialog(QDialog):
         self.ocr_minimum_confidence.setRange(0, 100)
         self.ocr_minimum_confidence.setSuffix("%")
         self.ocr_minimum_confidence.setValue(settings.ocr_minimum_confidence)
+
+    def _refresh_ready_models(self) -> None:
+        settings = self.original_settings
+        for combo, current, scope, model in (
+            (self.speech_backend, self._live_choice, settings, self.tts_model.text()),
+            (
+                self.offline_speech_backend,
+                self._offline_choice,
+                resolve_pregeneration_settings(settings),
+                self.offline_tts_model.text(),
+            ),
+        ):
+            ready = self.model_setup.ready_models(
+                scope.updated(speech_backend=current, tts_model=model or None)
+            )
+            selected = (
+                current
+                if combo is self.offline_speech_backend or self._live_model_selected
+                else None
+            )
+            combo.set_models(ready, selected)
+        if hasattr(self, "speech_form"):
+            self.update_speech_backend_controls()
+            self.update_validation_summary()
+
+    def _live_choice_changed(self) -> None:
+        if backend := self.speech_backend.currentData():
+            self._live_choice = backend
+            self._live_model_selected = True
+        self.update_speech_backend_controls()
+
+    def show_models(self) -> None:
+        self.section_navigation.setCurrentText("Models")
 
     def _build_speech_routing_controls(self, settings: AppSettings) -> None:
         self.ocr_language = QLineEdit(settings.ocr_language)
@@ -697,7 +725,7 @@ class SettingsDialog(QDialog):
         self.speech_rate_notice = QLabel()
         self.speech_rate_notice.setWordWrap(True)
         self.speech_rate.valueChanged.connect(self.update_speech_rate_controls)
-        self.auto_advance = QCheckBox("Advance after the spoken dialogue finishes")
+        self.auto_advance = QCheckBox(auto_advance_label(settings.auto_advance_key))
         self.auto_advance.setChecked(settings.auto_advance_enabled)
         self.auto_advance_reason = QLabel()
         self.auto_advance_reason.setWordWrap(True)
@@ -717,10 +745,8 @@ class SettingsDialog(QDialog):
             )
         )
         self.auto_advance_key = QComboBox()
-        self.auto_advance_key.addItem("Space", "space")
-        self.auto_advance_key.addItem("Enter", "enter")
-        self.auto_advance_key.addItem("Right arrow", "right")
-        self.auto_advance_key.addItem("Down arrow", "down")
+        for key, label in auto_advance_key_labels.items():
+            self.auto_advance_key.addItem(label, key)
         self.auto_advance_key.setCurrentIndex(
             max(0, self.auto_advance_key.findData(settings.auto_advance_key))
         )
@@ -739,13 +765,6 @@ class SettingsDialog(QDialog):
         self.keep_running_on_close.setChecked(settings.keep_running_on_close)
         self.xtts_terms = QCheckBox("I agree to the non-commercial CPML terms")
         self.xtts_terms.setChecked(settings.xtts_terms_accepted)
-        self.pocket_setup = PocketSetupControl(self)
-        self.pocket_terms_label = QLabel(
-            "Public presets need no account. Voice cloning requires access to the "
-            '<a href="https://huggingface.co/kyutai/pocket-tts">Pocket model terms</a>.'
-        )
-        self.pocket_terms_label.setWordWrap(True)
-        self.pocket_terms_label.setOpenExternalLinks(True)
 
     def _build_path_selectors(
         self,
@@ -856,7 +875,7 @@ class SettingsDialog(QDialog):
     def _request_area(self, selection: AreaSelection) -> None:
         if (
             self.capture_mode.currentData() == "window"
-            and not self.game_window.currentText().strip()
+            and not self.game_window.selected_text().strip()
         ):
             self._show_validation_message(
                 "Choose a game window before selecting an area."
@@ -880,14 +899,14 @@ class SettingsDialog(QDialog):
     def edited_capture_areas(self) -> tuple[DialogRegion, DialogRegion | None] | None:
         return self.area_edits.get(
             capture_target_identity(
-                self.capture_mode.currentData(), self.game_window.currentText()
+                self.capture_mode.currentData(), self.game_window.selected_text()
             )
         )
 
     def capture_areas(self) -> tuple[DialogRegion | None, DialogRegion | None]:
         if edited := self.edited_capture_areas():
             return edited
-        mode, title = self.capture_mode.currentData(), self.game_window.currentText()
+        mode, title = self.capture_mode.currentData(), self.game_window.selected_text()
         if capture_target_identity(mode, title) == capture_target_identity(
             self.original_settings.capture_mode,
             self.original_settings.game_window_title,
@@ -916,7 +935,7 @@ class SettingsDialog(QDialog):
                 story = None
         self.area_edits[
             capture_target_identity(
-                self.capture_mode.currentData(), self.game_window.currentText()
+                self.capture_mode.currentData(), self.game_window.selected_text()
             )
         ] = dialogue, story
         self.update_capture_controls()
@@ -940,6 +959,7 @@ class SettingsDialog(QDialog):
             capture_form, "Game window", self.game_window, window_layout
         )
         self.game_window_layout = window_layout
+        capture_form.addRow(self.game_window_help)
         for title, button, summary in (
             ("Dialogue area", self.dialogue_area_button, self.dialogue_area_summary),
             ("Story area", self.story_area_button, self.story_area_summary),
@@ -985,12 +1005,9 @@ class SettingsDialog(QDialog):
             self._update_moss_runtime_controls()
         speech_form.addRow("Offline preparation engine", self.offline_speech_backend)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
-        if self.model_setup is not None and packaged_speech_backend_available(
-            QWEN_BACKEND
-        ):
-            model_downloads = QPushButton("Model downloads…")
-            model_downloads.clicked.connect(self.model_setup.open_dialog)
-            speech_form.addRow("Models", model_downloads)
+        manage_models = QPushButton("Manage models…")
+        manage_models.clicked.connect(self.show_models)
+        speech_form.addRow(manage_models)
         self.narrator_voice = QLabel()
         self.narrator_voice.setWordWrap(True)
         self.narrator_voice.setAccessibleName("Selected narrator voice")
@@ -1058,8 +1075,6 @@ class SettingsDialog(QDialog):
         speech_form.addRow("Narrator speaker", self.narrator_speaker)
         speech_form.addRow("Voice profile", self.tts_profile)
         speech_form.addRow("XTTS license", self.xtts_terms)
-        speech_form.addRow("", self.pocket_setup)
-        speech_form.addRow("", self.pocket_terms_label)
         return speech_form
 
     def _update_moss_runtime_controls(self) -> None:
@@ -1090,8 +1105,8 @@ class SettingsDialog(QDialog):
             playback_form, "Speaking speed", self.speech_rate, speed_layout
         )
         playback_form.addRow(self.speech_rate_notice)
-        playback_form.addRow("Auto advance", self.auto_advance)
-        playback_form.addRow("", self.auto_advance_reason)
+        playback_form.addRow(self.auto_advance)
+        playback_form.addRow(self.auto_advance_reason)
         playback_form.addRow("Sequence-first rollout", self.live_sequence_mode)
         playback_form.addRow("Speaker announcements", self.speaker_announcement_mode)
         playback_form.addRow("Advance key", self.auto_advance_key)
@@ -1135,12 +1150,20 @@ class SettingsDialog(QDialog):
         playback_form: QFormLayout,
         application_form: QFormLayout,
     ) -> QVBoxLayout:
+        self.model_catalog = ModelCatalogPanel(
+            self.model_setup, self, settings=self.original_settings
+        )
+        models_form = QFormLayout()
+        models_form.addRow(self.model_catalog)
+        self.model_catalog.xtts_terms_changed.connect(self.xtts_terms.setChecked)
+        self.xtts_terms.toggled.connect(self.model_catalog.set_xtts_terms)
         self.settings_regions = (
             self._settings_region("Keyboard shortcuts", shortcuts_form),
             self._settings_region("Capture and OCR", capture_form),
             self._settings_region("Speech and voices", speech_form),
             self._settings_region("Playback and automation", playback_form),
             self._settings_region("Application behavior", application_form),
+            self._settings_region("Models", models_form),
         )
         settings_content = QWidget()
         settings_content_layout = QVBoxLayout(settings_content)
@@ -1216,11 +1239,13 @@ class SettingsDialog(QDialog):
 
     def _connect_controls(self) -> None:
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
-        self.game_window.currentTextChanged.connect(self.update_capture_controls)
+        self.game_window.selection_changed.connect(self.update_capture_controls)
         self.tts_model.textChanged.connect(self.update_terms_control)
-        self.speech_backend.currentIndexChanged.connect(
-            self.update_speech_backend_controls
-        )
+        self.speech_backend.opening.connect(self._refresh_ready_models)
+        self.offline_speech_backend.opening.connect(self._refresh_ready_models)
+        self.model_setup.models_changed.connect(self._refresh_ready_models)
+        self.speech_backend.currentIndexChanged.connect(self._live_choice_changed)
+        self.speech_backend.activated.connect(self._live_choice_changed)
         self.offline_speech_backend.currentIndexChanged.connect(
             self._offline_backend_changed
         )
@@ -1228,6 +1253,9 @@ class SettingsDialog(QDialog):
             self.update_ocr_diagnostics_controls
         )
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
+        self.auto_advance_key.currentIndexChanged.connect(
+            self.update_auto_advance_controls
+        )
         self.live_sequence_mode.currentIndexChanged.connect(
             self.update_auto_advance_controls
         )
@@ -1360,15 +1388,21 @@ class SettingsDialog(QDialog):
             self.restart_note.setText(
                 "Hotkey changes take effect when saved."
                 if index == 0
+                else "Downloads and removals take effect immediately."
+                if self.settings_regions[index].title() == "Models"
                 else "Speech engine and voice changes reload speech when saved."
             )
             self.restart_note.setVisible(
-                index == 2 or (index == 0 and sys.platform != "darwin")
+                self.settings_regions[index].title() == "Models"
+                or index == 2
+                or (index == 0 and sys.platform != "darwin")
             )
             self.settings_scroll.verticalScrollBar().setValue(0)
 
     def _connect_validation_updates(self) -> None:
-        self.pocket_setup.readyChanged.connect(self.update_validation_summary)
+        self.model_setup.pocket_cloning_installed.connect(
+            self.update_validation_summary
+        )
         self.narrator_reference.textEdited.connect(self._use_narrator_file)
         for recorder in self.hotkey_recorders:
             recorder.keySequenceChanged.connect(self.update_validation_summary)
@@ -1396,7 +1430,7 @@ class SettingsDialog(QDialog):
             self.live_sequence_mode,
         ):
             combo_box.currentIndexChanged.connect(self.update_validation_summary)
-        self.game_window.currentTextChanged.connect(self.update_validation_summary)
+        self.game_window.selection_changed.connect(self.update_validation_summary)
         for check_box in (
             self.retain_uncertain_frames,
             self.xtts_terms,
@@ -1495,7 +1529,7 @@ class SettingsDialog(QDialog):
             )
         if (
             self.capture_mode.currentData() == "window"
-            and not self.game_window.currentText().strip()
+            and not self.game_window.selected_text().strip()
         ):
             add(1, self.game_window, "Capture source: select the game window.")
         if (
@@ -1504,20 +1538,7 @@ class SettingsDialog(QDialog):
         ) and not self.xtts_terms.isChecked():
             add(2, self.xtts_terms, "XTTS license: accept the CPML terms.")
         backend = self.speech_backend.currentData()
-        if not packaged_speech_backend_available(backend):
-            add(
-                2,
-                self.speech_backend,
-                f"Speech engine: {backend} is not included in this application "
-                "package. Choose an available engine.",
-            )
         offline_backend = self.offline_speech_backend.currentData()
-        if not packaged_speech_backend_available(offline_backend):
-            add(
-                2,
-                self.offline_speech_backend,
-                f"Offline preparation engine: {offline_backend} is not included in this application package.",
-            )
         narrator_binding = self.voice_library.binding("Narrator")
         if "qwen-tts" in {backend, offline_backend} and (
             not self.narrator_reference.text().strip()
@@ -1671,6 +1692,20 @@ class SettingsDialog(QDialog):
             self.offline_speech_backend.currentData() == "qwen-tts"
             and self.speech_backend.currentData() != "qwen-tts"
         )
+        combo = self.offline_speech_backend if offline_qwen else self.speech_backend
+        model = self.offline_tts_model if offline_qwen else self.tts_model
+        backend = combo.currentData()
+        if not backend or not self.model_setup.is_ready_for_use(
+            backend, model_name=model.text() or None
+        ):
+            self._refresh_ready_models()
+            self.show_models()
+            return
+        if not offline_qwen:
+            self._live_model_selected = True
+        self._choose_prepared_narrator(offline_qwen)
+
+    def _choose_prepared_narrator(self, offline_qwen: bool) -> None:
         dialog = GameNarratorDialog(
             self._raw_settings(),
             self,
@@ -1679,7 +1714,6 @@ class SettingsDialog(QDialog):
             model_setup=self.model_setup,
             voice_binding_rollback=self._voice_binding_rollback,
         )
-        dialog.pocket_setup.readyChanged.connect(self.pocket_setup.refresh)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         candidate = dialog.result_settings
@@ -1728,32 +1762,41 @@ class SettingsDialog(QDialog):
             self.live_sequence_mode.currentData(),
             self.auto_advance.isChecked(),
         )
+        self.auto_advance.setText(
+            auto_advance_label(self.auto_advance_key.currentData())
+        )
         if self.auto_advance.isChecked() != enabled:
             self.auto_advance.blockSignals(True)
             self.auto_advance.setChecked(enabled)
             self.auto_advance.blockSignals(False)
         self.auto_advance.setEnabled(allowed)
-        self.auto_advance.setToolTip(tooltip)
-        self.auto_advance_reason.setText(tooltip)
-        self.auto_advance_reason.setVisible(not allowed)
+        guidance = tooltip if not allowed else ""
+        if enabled:
+            guidance = auto_advance_next_step(
+                window_selected=bool(self.game_window.selected_text().strip())
+            )
+        self.auto_advance.setToolTip(guidance or tooltip)
+        self.auto_advance.setAccessibleDescription(guidance or tooltip)
+        self.auto_advance_reason.setText(guidance)
+        self.auto_advance_reason.setVisible(bool(guidance))
         self.auto_advance_key.setEnabled(enabled)
         self.auto_advance_delay.setEnabled(enabled)
 
     def refresh_windows(self) -> None:
-        selected_title = self.game_window.currentText().strip()
-        try:
-            windows = list_windows()
-        except WindowCaptureError as error:
-            QMessageBox.warning(self, "Window capture unavailable", str(error))
-            return
-        self.game_window.clear()
-        self.game_window.addItems([window.title for window in windows])
-        self.game_window.setCurrentText(selected_title)
+        message = self.game_window.refresh_windows(list_windows)
+        self.game_window_help.setText(message)
+        self.update_capture_controls()
+        self.update_validation_summary()
 
     def update_capture_controls(self) -> None:
         window_capture = self.capture_mode.currentData() == "window"
         self.capture_form.setRowVisible(self.game_window_layout, window_capture)
         self.game_window.setEnabled(window_capture)
+        if self.game_window.selected_window() is not None:
+            self.game_window_help.clear()
+        self.game_window_help.setVisible(
+            window_capture and bool(self.game_window_help.text())
+        )
         self.refresh_windows_button.setEnabled(window_capture)
         dialogue_region, story_region = self.capture_areas()
         for button, summary, region, name in (
@@ -1786,18 +1829,13 @@ class SettingsDialog(QDialog):
             backend == "coqui-xtts"
             or self.offline_speech_backend.currentData() == "coqui-xtts"
         )
-        uses_pocket = (
-            backend == "pocket-tts"
-            or self.offline_speech_backend.currentData() == "pocket-tts"
-        )
         self.xtts_terms.setEnabled(uses_xtts)
         self.xtts_terms.setVisible(uses_xtts)
         self.speech_form.setRowVisible(self.xtts_terms, uses_xtts)
-        self.pocket_setup.setEnabled(uses_pocket)
-        self.pocket_setup.setVisible(uses_pocket)
-        self.pocket_terms_label.setVisible(uses_pocket)
 
     def _offline_backend_changed(self) -> None:
+        if backend := self.offline_speech_backend.currentData():
+            self._offline_choice = backend
         self.offline_tts_model.clear()
         self.update_speech_backend_controls()
 
@@ -1926,20 +1964,21 @@ class SettingsDialog(QDialog):
                 ),
                 "retain_uncertain_frames": self.retain_uncertain_frames.isChecked(),
                 "capture_mode": self.capture_mode.currentData(),
-                "game_window_title": self.game_window.currentText().strip() or None,
+                "game_window_title": self.game_window.selected_text().strip() or None,
                 "ocr_minimum_confidence": self.ocr_minimum_confidence.value(),
                 "ocr_language": self.ocr_language.text().strip(),
                 "discover_text_layouts": self.discover_text_layouts.isChecked(),
-                "speech_backend": self.speech_backend.currentData(),
-                "offline_speech_backend": self.offline_speech_backend.currentData(),
+                "speech_backend": self._live_choice,
+                "live_model_selected": self._live_model_selected,
+                "offline_speech_backend": self._offline_choice,
                 "audio_source_policy": self.audio_source_policy.currentData(),
                 "tts_model": optional_text(self.tts_model),
                 "offline_tts_model": optional_text(self.offline_tts_model),
                 "offline_tts_profile": (
                     "default"
-                    if self.offline_speech_backend.currentData() == "pocket-tts"
+                    if self._offline_choice == "pocket-tts"
                     else self.original_settings.offline_tts_profile
-                    if self.offline_speech_backend.currentData()
+                    if self._offline_choice
                     == self.original_settings.offline_speech_backend
                     else "stable"
                 ),
@@ -1957,7 +1996,7 @@ class SettingsDialog(QDialog):
                 "narrator_speaker": optional_text(self.narrator_speaker),
                 "tts_profile": (
                     "default"
-                    if self.speech_backend.currentData() == "pocket-tts"
+                    if self._live_choice == "pocket-tts"
                     else self.tts_profile.currentText()
                 ),
                 "output_volume_percent": self.output_volume.value(),
@@ -2036,6 +2075,18 @@ class SettingsDialog(QDialog):
             "Read once": self.read_hotkey.hotkey(),
             "Live reading": self.live_hotkey.hotkey(),
         }
+
+
+class _OnboardingModelSetupRequired(RuntimeError):
+    def __init__(
+        self,
+        settings: AppSettings,
+        *,
+        repair_reason: str = "",
+    ) -> None:
+        super().__init__("Prepare the model before reading this line.")
+        self.settings = settings
+        self.repair_reason = repair_reason
 
 
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
@@ -2147,6 +2198,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         self.signals = AppSignals()
         self.last_controller_error: str | None = None
+        self._moss_setup_required = False
+        self._speech_runtime_failure = ""
         self.support_log = RuntimeSupportLog(
             path=(
                 get_local_data_directory() / "runtime.log"
@@ -2198,7 +2251,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             else None
         )
         self.moss_runtime = moss_runtime or RetainedMossRuntime()
-        self.pocket_runtime = pocket_runtime or RetainedWorkerRuntime("pocket-tts")
+        self.pocket_runtime = pocket_runtime or RetainedWorkerRuntime(
+            "pocket-tts",
+            backend_factory=partial(create_pocket_worker_backend, allow_download=False),
+        )
         self.voice_auditions = VoiceAuditionCoordinator(
             VoiceAuditionPreviewService(
                 backend_factory=self.moss_runtime.benchmark_backend
@@ -2207,6 +2263,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.controller = controller_factory(
             runtime_settings,
+            allow_model_downloads=False,
             profile_store=self.profile_store,
             status_handler=self.signals.status_changed.emit,
             dialog_handler=self.signals.dialog_changed.emit,
@@ -2228,6 +2285,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         self.live_stop_runner = LatestTaskRunner(self)
         self.live_stop_runner.finished.connect(self._live_stop_finished)
+        self.live_stop_runner.activeChanged.connect(self._update_reading_setup_enabled)
         self._live_stop_continuation: Callable[[], object] | None = None
         self._live_stop_on_failure: Callable[[], None] | None = None
         self._live_stop_generation: int | None = None
@@ -2319,6 +2377,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
         self.support_dialog: SupportCenterDialog | None = None
         self.narrator_dialog: GameNarratorDialog | None = None
+        self._voices_landing_session: VoiceAuditionSession | None = None
         self._narrator_preparation: OfflineAudioPreparationDialog | None = None
         self._narrator_offline = False
         self._narrator_return_to_stories = False
@@ -2347,9 +2406,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self._notification_recovery: str | None = None
         self._background_notification_shown = False
-        self.model_setup = QwenModelSetup(self)
+        self.model_setup = ModelSetup(self)
+        self.model_setup.catalog_requested.connect(
+            lambda: self.open_settings(section="Models")
+        )
+        self.model_setup.pocket_cloning_installed.connect(
+            self._pocket_cloning_installed
+        )
         self.dashboard = ControlDashboard(
-            self._runtime_settings(), window_provider=list_windows
+            self._runtime_settings(),
+            window_provider=list_windows,
+            selected_window_provider=lambda: self.controller.selected_game_window,
         )
         self.compact_controller = CompactController()
 
@@ -2382,7 +2449,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.ocr_review_action = QAction("Review uncertain OCR...", self)
         self.pregeneration_action = QAction("Prepare offline audio...", self)
         self.setup_action = QAction("Run setup", self)
-        self.assets_action = QAction("Manage models and voices...", self)
+        self.assets_action = QAction("Voice libraries...", self)
         self.moss_runtime_action = QAction("Load OpenMOSS", self)
         self.voice_preview_action = QAction("Choose narrator voice...", self)
         self.speaker_mapping_action = QAction("Manage character voices...", self)
@@ -2596,6 +2663,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.readiness_requested.connect(self.open_readiness)
         self.dashboard.audio_setup_requested.connect(self._open_audio_setup)
         self.dashboard.voices_requested.connect(self.open_voice_previews)
+        self._previous_dashboard_section = self.dashboard.sections.currentIndex()
+        self.dashboard.sections.currentChanged.connect(self._dashboard_section_changed)
+        self.dashboard.installEventFilter(self)
         self.dashboard.diagnostics_requested.connect(self.open_support_center)
         self.dashboard.settings_requested.connect(self.open_settings)
         self.dashboard.compact_requested.connect(self.show_compact_controls)
@@ -2609,6 +2679,38 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.choose_expected_sequence_event
         )
         self.compact_controller.full_requested.connect(self._open_compact_reading)
+
+    def _dashboard_section_changed(self, index: int) -> None:
+        if self.dashboard.sections.currentWidget() is not self.dashboard.voices_stack:
+            self._previous_dashboard_section = index
+            if self._voices_landing_session is not None:
+                self._voices_landing_session.close()
+                self._voices_landing_session = None
+        elif self.narrator_dialog is None and (
+            not self.settings.live_model_selected
+            or not self.model_setup.is_ready_for_use(
+                self.settings.speech_backend, model_name=self.settings.tts_model
+            )
+        ):
+            self.dashboard.sections.setCurrentIndex(self._previous_dashboard_section)
+            self.open_voice_previews()
+        elif (
+            self.narrator_dialog is None
+            and self._voices_landing_session is None
+            and self.settings.speech_backend == "pocket-tts"
+        ):
+            self._voices_landing_session = self.voice_auditions.session()
+            if self.dashboard.isVisible():
+                self._voices_landing_session.warmup(self.settings)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        session = self._voices_landing_session
+        if session is not None and watched is self.dashboard:
+            if event.type() == QEvent.Type.Hide:
+                session.cancel_warmup()
+            elif event.type() == QEvent.Type.Show:
+                session.warmup(self.settings)
+        return super().eventFilter(watched, event)
 
     def choose_capture_source(self, window: object) -> None:
         if window is not None and (
@@ -2641,9 +2743,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and isinstance(selected, WindowInfo)
             and self.settings.capture_mode == "window"
             and self.settings.game_window_title == window.title.strip()
-            and selected.title.strip().casefold() == window.title.strip().casefold()
-            and (selected.handle, selected.process_id)
-            == (window.handle, window.process_id)
+            and selected.identity == window.identity
         ):
             return
         self._start_live_after_initial_start = False
@@ -2668,17 +2768,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             title = window.title.strip()
             try:
                 candidates = [
-                    item
-                    for item in list_windows()
-                    if item.title.strip().casefold() == title.casefold()
+                    item for item in list_windows() if item.identity == window.identity
                 ]
             except (WindowCaptureError, OSError) as error:
                 self.show_error(f"Unable to select the game window: {error}")
                 return
-            if len(candidates) != 1 or (
-                candidates[0].handle,
-                candidates[0].process_id,
-            ) != (window.handle, window.process_id):
+            if len(candidates) != 1:
                 self.show_error(
                     "The game window is unavailable or its title is ambiguous. "
                     "Open the window list and select it again."
@@ -2806,31 +2901,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.set_status("OpenMOSS unloaded. It will load again on the next speech.")
             self._refresh_speech_runtime()
             return
-        download = OnboardingDiagnostics().moss_installation_space(self.settings)
-        if download is not None:
-            remaining, required, free = download
-            if free < required:
-                self.show_error(
-                    "OpenMOSS cannot be installed yet: "
-                    f"{required / 1e9:.1f} GB free is required, but "
-                    f"{free / 1e9:.1f} GB is available."
-                )
-                return
-            amount = (
-                f"{remaining / 1e9:.1f} GB"
-                if remaining >= 1_000_000_000
-                else f"{remaining / 1_000_000:.1f} MB"
-            )
-            answer = QMessageBox.question(
-                QApplication.activeModalWidget() or self.dashboard,
-                "Install OpenMOSS",
-                f"OpenMOSS needs a {amount} download before it can load. "
-                "Download and install it now?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        if not self.model_setup.is_ready_for_use(
+            "moss-tts", model_name=self.settings.tts_model
+        ):
+            self.set_status("Install OpenMOSS in Settings > Models before loading it.")
+            return
         registry = self.controller.voice_registry_initializer(
             self.settings, self.report_controller_error
         )
@@ -2845,7 +2920,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             generation_profile=self.settings.tts_profile,
             volume=self.settings.output_volume_percent / 100,
             startup_progress=self.signals.status_changed.emit,
-            allow_download=download is not None,
+            allow_download=False,
         )
         self._refresh_speech_runtime()
 
@@ -3250,9 +3325,20 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 start_live=start_live,
             )
             return
-        if start_live and not self._reading_window_available(
-            runtime_settings or self._runtime_settings()
+        reading = runtime_settings or self._runtime_settings()
+        if start_live and not self._reading_window_available(reading):
+            return
+        if (
+            not reading.story_index or reading.audio_source_policy == "live-tts-only"
+        ) and (
+            not reading.live_model_selected
+            or not self.model_setup.is_ready_for_use(
+                reading.speech_backend, model_name=reading.tts_model
+            )
         ):
+            self._set_reading_status(
+                "Choose an installed live reading model in Settings. Manage downloads under Models."
+            )
             return
         if (
             runtime_settings is not None
@@ -3282,7 +3368,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.initial_start_runner.start(
             self._initialize_controller,
             generation,
-            runtime_settings or self._runtime_settings(),
+            reading,
         )
 
     def _reading_window_available(self, settings: AppSettings) -> bool:
@@ -4091,9 +4177,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if dialog is not None:
             target = None
             if dialog.capture_mode.currentData() == "window":
-                title = dialog.game_window.currentText()
+                title = dialog.game_window.selected_text()
                 try:
-                    target = self.controller.window_capture_target(title)
+                    selected = dialog.game_window.selected_window()
+                    if selected is not None:
+                        target = WindowCaptureTarget(title)
+                        target.bind_window(selected)
+                    else:
+                        target = self.controller.window_capture_target(title)
                 except WindowCaptureError as error:
                     self._calibration_capture_finished(None, error)
                     return
@@ -4176,6 +4267,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     capture_region=story or dialogue,
                     story_dialogue_region=dialogue,
                     story_recognizer=self.controller.preview_story_area,
+                    model_setup=self.model_setup,
                 )
             else:
                 overlay = show_calibration_overlay(
@@ -4468,8 +4560,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         except CaptureRegionNeedsCalibration:
             dialogue_region = None
             story_region = None
+        reading = reading_settings or self._runtime_settings()
         wizard = OnboardingWizard(
             self.settings,
+            model_setup=self.model_setup,
+            needs_live_speech=not reading.story_index
+            or reading.audio_source_policy == "live-tts-only",
             remembered_capture_areas=remembered_capture_areas(
                 self.settings,
                 dialogue_region if self.settings.onboarding_completed else None,
@@ -4480,6 +4576,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 if isinstance(self.controller, AppController)
                 else WindowCaptureTarget
             ),
+            initial_window=self._configured_game_window(),
             reading_setup=True,
             start_live=start_live,
             capture_region=dialogue_region,
@@ -4494,21 +4591,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 )
             ),
         )
-        wizard.configuration_page.pocket_setup.readyChanged.connect(
-            self._pocket_model_setup_finished
-        )
         self.onboarding_wizard = wizard
         self._onboarding_preview_settings = None
         self._onboarding_reading_settings = reading_settings
         self._onboarding_start_live = start_live
         wizard.voices_requested.connect(lambda: self._open_onboarding_voices(wizard))
-        wizard.settings_requested.connect(
-            lambda: self._open_onboarding_settings(wizard)
-        )
         wizard.test_requested.connect(self.run_onboarding_test)
         wizard.cancel_requested.connect(self.cancel_onboarding_download)
         self.signals.onboarding_test_finished.connect(wizard.test_page.set_result)
-        self.signals.onboarding_test_progress.connect(wizard.test_page.set_progress)
         wizard.finished.connect(
             lambda result, active_wizard=wizard: self.finish_onboarding(
                 active_wizard, result
@@ -4519,7 +4609,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and isinstance(self.controller, AppController)
             and self.controller.selected_game_window is not None
             and self.controller.selected_game_window.title.strip()
-            == wizard.configuration_page.game_window.currentText().strip()
+            == wizard.configuration_page.game_window.selected_text().strip()
         ):
             wizard.next_page()
         wizard.show()
@@ -4529,8 +4619,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _open_onboarding_voices(self, wizard: OnboardingWizard) -> None:
         self._onboarding_voice_wizard = wizard
         self.open_voice_previews()
-        if self.narrator_dialog is None:
-            self._resume_onboarding_after_voices()
 
     def _resume_onboarding_after_voices(self) -> None:
         wizard = self._onboarding_voice_wizard
@@ -4538,10 +4626,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if wizard is not None and wizard is self.onboarding_wizard:
             wizard.resume_after_editor(self.settings)
 
-    def _open_onboarding_settings(self, wizard: OnboardingWizard) -> None:
-        self.open_settings()
-        if wizard is self.onboarding_wizard:
-            wizard.resume_after_editor(self.settings)
+    def _configured_game_window(
+        self, settings: AppSettings | None = None
+    ) -> WindowInfo | None:
+        settings = settings or self.settings
+        selected = self.controller.selected_game_window
+        if (
+            isinstance(selected, WindowInfo)
+            and settings.capture_mode == "window"
+            and selected.title.strip().casefold()
+            == (settings.game_window_title or "").strip().casefold()
+        ):
+            return selected
+        return None
 
     def run_onboarding_test(self, settings: AppSettings) -> None:
         if self._controller_busy or self._shutting_down or self.live_stop_runner.active:
@@ -4555,17 +4652,29 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return
         settings = self._onboarding_runtime_settings(settings)
+        needs_live_speech = (
+            not settings.story_index or settings.audio_source_policy == "live-tts-only"
+        )
+        if needs_live_speech and self._onboarding_needs_model_setup(settings):
+            self._request_onboarding_live_model(settings)
+            return
         model_name = settings.tts_model
         if (
             settings.speech_backend == "coqui-xtts"
             and not model_name
-            and (
-                not settings.story_index
-                or settings.audio_source_policy == "live-tts-only"
-            )
+            and needs_live_speech
         ):
             self.signals.onboarding_test_finished.emit(
                 False, "Select a Coqui model before testing speech."
+            )
+            return
+        if (
+            needs_live_speech
+            and settings.speech_backend == "coqui-xtts"
+            and not settings.xtts_terms_accepted
+        ):
+            self.signals.onboarding_test_finished.emit(
+                False, "Accept the XTTS CPML terms before testing live speech."
             )
             return
         cancel_event = Event()
@@ -4577,6 +4686,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if self.onboarding_wizard is not None
             else None
         )
+        window = self.onboarding_wizard.draft_window if self.onboarding_wizard else None
         self.onboarding_test_runner.start(
             self._run_owned_onboarding_test,
             generation,
@@ -4584,6 +4694,24 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             model_name,
             cancel_event,
             capture_regions,
+            window if isinstance(window, WindowInfo) else None,
+        )
+
+    def _onboarding_needs_model_setup(self, settings: AppSettings) -> bool:
+        if self.onboarding_wizard is not None and not settings.live_model_selected:
+            return True
+        return not self.model_setup.is_ready_for_use(
+            settings.speech_backend, model_name=settings.tts_model
+        )
+
+    def _request_onboarding_live_model(
+        self, settings: AppSettings, *, repair_reason: str = ""
+    ) -> None:
+        if repair_reason and settings.speech_backend == POCKET_BACKEND:
+            self.model_setup.require_pocket_repair(repair_reason)
+        self.signals.onboarding_test_finished.emit(
+            False,
+            "Choose a ready speech model. Models are available in Settings > Models.",
         )
 
     def _onboarding_runtime_settings(self, settings: AppSettings) -> AppSettings:
@@ -4611,7 +4739,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         cancel_event: Event,
         generation: int,
         capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
-    ) -> tuple[bool, str]:
+        window: WindowInfo | None = None,
+    ) -> tuple[bool, str] | _OnboardingModelSetupRequired:
         started = preview_succeeded = False
 
         try:
@@ -4642,6 +4771,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
             region, story_region = capture_regions or (None, None)
             character, text = self.controller.test_current_dialog(
+                **({"window": window} if window is not None else {}),
                 capture_context=capture_context,
                 prepare_live=prepare_live if prepared_route_test else None,
                 region=region,
@@ -4662,6 +4792,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     else ""
                 ),
             )
+        except _OnboardingModelSetupRequired as error:
+            return error
+        except SpeechRuntimeError as error:
+            if cancel_event.is_set():
+                return False, "OCR-to-speech test cancelled."
+            if settings.speech_backend == POCKET_BACKEND:
+                return _OnboardingModelSetupRequired(settings, repair_reason=str(error))
+            return False, format_runtime_error(error)
         except Exception as error:
             if cancel_event.is_set():
                 return False, "OCR-to-speech test cancelled."
@@ -4683,16 +4821,30 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> bool:
         if cancel_event.is_set():
             raise RuntimeError("OCR-to-speech test cancelled.")
+        if self._onboarding_needs_model_setup(settings):
+            raise _OnboardingModelSetupRequired(settings)
         if settings.speech_backend == "coqui-xtts":
             if not model_name:
                 raise RuntimeError("Select a Coqui model before testing live speech.")
-            download_error = self._download_onboarding_model(model_name, cancel_event)
-            if download_error is not None:
-                raise RuntimeError(download_error)
+            if (
+                not settings.xtts_terms_accepted
+                or not self.controller.model_assets.is_ready(model_name)
+            ):
+                raise _OnboardingModelSetupRequired(settings)
         if cancel_event.is_set():
             raise RuntimeError("OCR-to-speech test cancelled.")
+        self._moss_setup_required = False
         started = bool(self.controller.start())
         if not started:
+            if (
+                settings.speech_backend == POCKET_BACKEND
+                and self._speech_runtime_failure
+            ):
+                raise _OnboardingModelSetupRequired(
+                    settings, repair_reason=self._speech_runtime_failure
+                )
+            if settings.speech_backend == "moss-tts" and self._moss_setup_required:
+                raise _OnboardingModelSetupRequired(settings)
             raise RuntimeError(
                 self.last_controller_error
                 or "The live speech engine could not be initialized."
@@ -4720,24 +4872,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return "OCR-to-speech test cancelled."
         return None
 
-    def _download_onboarding_model(
-        self, model_name: str, cancel_event: Event
-    ) -> str | None:
-        try:
-            self.controller.model_assets.download(
-                model_name,
-                progress=self.signals.onboarding_test_progress.emit,
-                cancel_event=cancel_event,
-            )
-        except Exception as error:
-            message = (
-                str(error)
-                if isinstance(error, ModelDownloadCancelled)
-                else f"Model download or verification failed: {error}"
-            )
-            return message
-        return None
-
     def _run_owned_onboarding_test(
         self,
         generation: int,
@@ -4745,7 +4879,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         model_name: str | None,
         cancel_event: Event,
         capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
-    ) -> tuple[bool, str]:
+        window: WindowInfo | None = None,
+    ) -> tuple[bool, str] | _OnboardingModelSetupRequired:
         token = pcm_admission_context.set(
             PcmAdmission(lambda: not cancel_event.is_set())
         )
@@ -4753,12 +4888,21 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             with observe_playback_start(
                 lambda: self.signals.onboarding_playback_started.emit(generation)
             ):
+                stale_result: tuple[bool, str] | _OnboardingModelSetupRequired = (
+                    False,
+                    "OCR-to-speech test cancelled.",
+                )
                 return self.session_owner.run(
                     generation,
                     lambda _cancellation: self._run_onboarding_check(
-                        settings, model_name, cancel_event, generation, capture_regions
+                        settings,
+                        model_name,
+                        cancel_event,
+                        generation,
+                        capture_regions,
+                        window,
                     ),
-                    (False, "OCR-to-speech test cancelled."),
+                    stale_result,
                 )
         finally:
             pcm_admission_context.reset(token)
@@ -4842,20 +4986,49 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             request.restored.set()
 
     def _onboarding_test_finished(
-        self, result: tuple[bool, str] | None, error: Exception | None
+        self,
+        result: tuple[bool, str] | _OnboardingModelSetupRequired | None,
+        error: Exception | None,
     ) -> None:
         generation = self._onboarding_test_generation
         self._onboarding_test_generation = None
         if not self._lifecycle_is_current(generation):
             return
         self._finish_controller_lifecycle()
+        self.set_ready(self.controller.is_ready)
+        if isinstance(result, _OnboardingModelSetupRequired):
+            if self.onboarding_cancel_event.is_set():
+                self.signals.onboarding_test_finished.emit(
+                    False, "OCR-to-speech test cancelled."
+                )
+                return
+            wizard = self.onboarding_wizard
+            settings = result.settings
+            if wizard is not None and wizard.test_page.speech_controls is not None:
+                wizard.test_page.speech_controls.show()
+            if (
+                settings.live_model_selected
+                and settings.speech_backend == "coqui-xtts"
+                and not settings.xtts_terms_accepted
+            ):
+                self.signals.onboarding_test_finished.emit(
+                    False, "Accept the XTTS CPML terms before testing live speech."
+                )
+                if wizard is not None:
+                    wizard.configuration_page.terms.setFocus()
+                return
+            self._request_onboarding_live_model(
+                settings, repair_reason=result.repair_reason
+            )
+            return
         if error is not None:
             result = False, format_runtime_error(error)
-        self.set_ready(self.controller.is_ready)
         assert result is not None
         self.signals.onboarding_test_finished.emit(*result)
 
     def cancel_onboarding_download(self) -> None:
+        if self.model_setup.cancel_request(self.onboarding_wizard or self):
+            return
         self.session_owner.cancel()
         self.set_status("Cancelling setup test in background...")
 
@@ -4895,7 +5068,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ),
             story_region=story_region,
         )
-        dialog.pocket_setup.readyChanged.connect(self._remember_pocket_model_setup)
+        if selected := self._configured_game_window():
+            dialog.game_window.select_window(selected)
         # Apply or discard the open settings draft before reloading the saved runtime.
         for signal in (dialog.accepted, dialog.rejected):
             signal.connect(
@@ -4912,9 +5086,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ):
                 self._pocket_model_reload_pending = True
 
-    def _pocket_model_setup_finished(self, ready: bool) -> None:
-        self._remember_pocket_model_setup(ready)
-        QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
+    def _pocket_cloning_installed(self) -> None:
+        self._remember_pocket_model_setup(True)
+        if getattr(self, "_active_settings_dialog", None) is None:
+            QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
     def _reload_prepared_pocket_model(
         self, *, after_apply: Callable[[], object] | None = None
@@ -5039,16 +5214,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.failures_panel.before_playback = partial(
             self._prepare_failure_playback, dialog
         )
-        dialog.pocket_setup.readyChanged.connect(self._pocket_model_setup_finished)
         dialog.offlinePreferencesChanged.connect(self._save_offline_preferences)
         dialog.finished.connect(self._pregeneration_finished)
         dialog.readingRequested.connect(self._read_prepared_story)
         dialog.preparationRequested.connect(self._remember_preparation_context)
-        dialog.preparationRequested.connect(
-            lambda: audition_session.warmup(
-                resolve_pregeneration_settings(dialog.settings)
-            )
-        )
+
+        def warm_story_model() -> None:
+            if dialog.settings.offline_speech_backend == "moss-tts":
+                audition_session.warmup(resolve_pregeneration_settings(dialog.settings))
+
+        dialog.preparationRequested.connect(warm_story_model)
         dialog.packReady.connect(self._activate_ready_preparation)
         dialog.activityChanged.connect(
             self._preparation_activity_changed, Qt.ConnectionType.QueuedConnection
@@ -5294,6 +5469,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 OnboardingDiagnostics(),
                 self.dashboard,
                 suspended=self._controller_busy,
+                selected_window=self._configured_game_window,
             )
             self.readiness_dialog.settings_requested.connect(self.open_settings)
             self.readiness_dialog.permissions_requested.connect(
@@ -5587,6 +5763,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         for_preparation: bool = False,
     ) -> None:
         if self._controller_busy or self._shutting_down:
+            self._resume_onboarding_after_voices()
             return
         if self.narrator_dialog is not None:
             if character is not None:
@@ -5610,6 +5787,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     "Finish or cancel story preparation before changing voices."
                 )
                 self.dashboard.show_stories()
+                self._resume_onboarding_after_voices()
                 return
             self._refresh_preparation_settings()
         should_resume_live = (
@@ -5618,6 +5796,30 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if resume_live is None
             else bool(resume_live)
         )
+        preparation = self.pregeneration_dialog if for_preparation else None
+        wizard = self._onboarding_voice_wizard
+        settings = self.settings
+        if preparation is not None:
+            settings = resolve_pregeneration_settings(preparation.settings)
+        elif wizard is not None:
+            settings = wizard.configuration_page.reading_speech_settings()
+        backend = settings.speech_backend
+
+        if (
+            preparation is None and not settings.live_model_selected
+        ) or not self.model_setup.is_ready_for_use(
+            backend, model_name=settings.tts_model
+        ):
+            if wizard is not None:
+                self._resume_onboarding_after_voices()
+            if recovery:
+                self._finish_narrator_mapping(
+                    character, resolved=False, resume_live=False
+                )
+            self.set_status(
+                "Choose an installed speech model before opening Voices. Manage models in Settings."
+            )
+            return
         self._open_narrator_picker(
             should_resume_live,
             character=character,
@@ -5642,19 +5844,25 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self._narrator_preparation = self.pregeneration_dialog
         self._narrator_offline = for_preparation
-        settings = (
-            resolve_pregeneration_settings(self.pregeneration_dialog.settings)
-            if for_preparation and self.pregeneration_dialog is not None
-            else self.settings
-        )
+        settings = self.settings
+        if for_preparation and self.pregeneration_dialog is not None:
+            settings = resolve_pregeneration_settings(
+                self.pregeneration_dialog.settings
+            )
+        elif self._onboarding_voice_wizard is not None:
+            speech = self._onboarding_voice_wizard.configuration_page.reading_speech_settings()
+            settings = settings.with_live_model(speech.speech_backend)
+        session = self._voices_landing_session or self.voice_auditions.session()
+        self._voices_landing_session = None
+        if settings.speech_backend != "pocket-tts":
+            session.cancel_warmup()
         dialog = GameNarratorDialog(
             settings,
             self.dashboard,
-            preview_service=self.voice_auditions.session(),
+            preview_service=session,
             use_offline_engine=for_preparation,
             model_setup=self.model_setup,
         )
-        dialog.pocket_setup.readyChanged.connect(self._pocket_model_setup_finished)
         if for_preparation and self.pregeneration_dialog is not None:
             plan = self.pregeneration_dialog.voice_plan()
             content = self.pregeneration_dialog.current_content()
@@ -5774,6 +5982,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return None
         candidate = dialog.result_settings.updated(
             speech_backend=self.settings.speech_backend,
+            live_model_selected=self.settings.live_model_selected,
             tts_model=self.settings.tts_model,
             tts_profile=self.settings.tts_profile,
             tts_speaker_wav=(
@@ -6481,6 +6690,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def open_macos_permissions(self) -> None:
         MacOSPermissionsDialog().exec()
+        self._update_auto_advance_action()
 
     def open_settings_folder(self) -> Path:
         path = self._settings_path.parent
@@ -6786,9 +6996,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _apply_preparation_reading_state(
         self, preparing: bool, choosing_voice: bool
     ) -> None:
-        self.dashboard.prepare_reading_button.setEnabled(
-            not (self._controller_busy or self._shutting_down or choosing_voice)
-        )
+        self._update_reading_setup_enabled()
         if preparing or choosing_voice:
             for button in self.dashboard.loading_blocked_buttons:
                 if (
@@ -6804,6 +7012,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 ):
                     continue
                 button.setEnabled(False)
+
+    def _update_reading_setup_enabled(self) -> None:
+        self.dashboard.prepare_reading_button.setEnabled(
+            not (
+                self.live_stop_runner.active
+                or self._controller_busy
+                or self._shutting_down
+                or self.narrator_dialog is not None
+            )
+        )
 
     def _apply_controller_action_state(self) -> None:
         enabled = (
@@ -6907,6 +7125,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.compact_controller.reset_session()
         self._lifecycle_generation = self.session_owner.begin(cancellation)
         self.last_controller_error = None
+        self._speech_runtime_failure = ""
         self._reading_window_retry_settings = None
         self._reading_window_hint = None
         self._controller_busy = True
@@ -6987,12 +7206,31 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def report_controller_error(self, error: BaseException) -> None:
         logging.getLogger(__name__).error("Controller operation failed", exc_info=error)
+        if isinstance(error, (StoryTextModelRequired, ShortDialogueModelRequired)):
+            self.signals.error_reported.emit(error)
+            return
         message = format_runtime_error(error)
         self.last_controller_error = message
+        self._moss_setup_required = isinstance(error, MossCppInstallRequired)
+        self._speech_runtime_failure = (
+            str(error) if isinstance(error, SpeechRuntimeError) else ""
+        )
         self.signals.error_reported.emit(error)
 
     def _show_controller_error(self, error: BaseException) -> None:
         message = format_runtime_error(error)
+        if isinstance(error, (StoryTextModelRequired, ShortDialogueModelRequired)):
+            self.support_log.add("error", message)
+            self._set_reading_status(message)
+            return
+        if (
+            isinstance(error, SpeechRuntimeError)
+            and self.controller.settings.speech_backend == POCKET_BACKEND
+        ):
+            self.model_setup.require_pocket_repair(str(error))
+            self.support_log.add("error", message)
+            self._set_reading_status("Pocket TTS needs repair. Open Settings > Models.")
+            return
         hint = _window_recovery_hint(error)
         if hint is not None:
             if self._reading_window_retry_settings is None:

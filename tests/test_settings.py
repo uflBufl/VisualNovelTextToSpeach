@@ -172,10 +172,30 @@ class SettingsTest(unittest.TestCase):
                             (settings, revision)
                         ),
                     )
-                    defaults = AppSettings(offline_speech_backend="moss-tts")
+                    defaults = AppSettings(
+                        offline_speech_backend="moss-tts", live_model_selected=False
+                    )
                     self.assertEqual(loaded, defaults)
                     self.assertEqual(snapshots, [(defaults, None)])
                     self.assertEqual(fallbacks, [True])
+
+    def test_live_model_choice_survives_unrelated_saves_and_keeps_story_engine(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            fresh = load_app_settings(path, environment={})
+            fresh.updated(game_window_title="Game").save(path)
+            saved = load_app_settings(path, environment={})
+            self.assertFalse(saved.live_model_selected)
+            chosen = saved.with_live_model("qwen-tts")
+            chosen.save(path)
+            reopened = load_app_settings(path, environment={})
+            self.assertTrue(reopened.live_model_selected)
+            self.assertEqual(reopened.speech_backend, "qwen-tts")
+            self.assertEqual(
+                reopened.offline_speech_backend, fresh.offline_speech_backend
+            )
+            path.write_text('{"speech_backend": "pocket-tts"}', encoding="utf-8")
+            self.assertTrue(load_app_settings(path, environment={}).live_model_selected)
 
     def test_explicit_home_path_round_trips_between_save_and_load(self):
         with TemporaryDirectory() as directory:
@@ -712,7 +732,10 @@ class SettingsTest(unittest.TestCase):
 
             settings = load_app_settings(path, environment={}, warn=warnings.append)
 
-        self.assertEqual(settings, AppSettings(offline_speech_backend="moss-tts"))
+        self.assertEqual(
+            settings,
+            AppSettings(offline_speech_backend="moss-tts", live_model_selected=False),
+        )
         self.assertIn("unsupported settings schema version", warnings[0])
 
     def test_invalid_fields_and_environment_values_do_not_prevent_startup(self):

@@ -79,6 +79,7 @@
       "related": ["dashboard", "readiness", "voice-editor", "asset-manager"],
       "contracts": ["single-mission", "responsive-form", "global-settings"],
       "stories": [
+        {"id": "settings.models", "title": "Speech models", "state": "Manage installed and available speech models in Settings"},
         {"id": "settings.speech-and-voices", "title": "Speech and voices", "state": "Global engine and voice defaults"},
         {"id": "settings.shortcuts", "title": "Keyboard shortcuts", "state": "Only read current dialogue and Start / Stop reading hotkeys"},
         {"id": "settings.capture", "title": "Capture and OCR", "state": "Game window, capture source and basic OCR setup"},
@@ -308,16 +309,8 @@
         {"id": "asset-manager.voice-import-failure", "title": "Character voice import failed", "state": "The import error and retry route remain visible"},
         {"id": "asset-manager.voice-import-success", "title": "Character voice import complete", "state": "The selected library and completion status are clear without repeating the same path"},
         {"id": "asset-manager.voice-import-close-pending", "title": "Close while importing a voice", "state": "Close is deferred until the active import finishes"},
-        {"id": "asset-manager.model-unchecked", "title": "XTTS model not checked", "state": "The selected model is not claimed ready before checksum verification"},
-        {"id": "asset-manager.model-verified", "title": "XTTS model verified", "state": "A passing checksum check explicitly confirms the model is ready"},
-        {"id": "asset-manager.model-verifying", "title": "Verifying XTTS checksums", "state": "Verification progress blocks conflicting asset actions while leaving its purpose visible"},
-        {"id": "asset-manager.model-download", "title": "Model download underway", "state": "Progress and cancellation have unambiguous ownership"},
-        {"id": "asset-manager.model-cancel-pending", "title": "Model download cancellation pending", "state": "The request waits for the current network chunk and prevents duplicate cancellation"},
-        {"id": "asset-manager.model-failure", "title": "Model download failure", "state": "Retry remains available without hiding the failure"},
         {"id": "asset-manager.compact-voices", "title": "Compact voice import", "state": "Manifest controls and Save remain available with larger text"},
-        {"id": "asset-manager.compact-model", "title": "Compact model management", "state": "Long model and directory values remain readable with larger text"},
-        {"id": "asset-manager.compact-voices-long-error", "title": "Long voice import error at compact size", "state": "A long validation failure remains readable and recoverable with larger text"},
-        {"id": "asset-manager.compact-model-long-error", "title": "Long model error at compact size", "state": "A long model verification failure remains readable with larger text"}
+        {"id": "asset-manager.compact-voices-long-error", "title": "Long voice import error at compact size", "state": "A long validation failure remains readable and recoverable with larger text"}
       ]
     },
     {

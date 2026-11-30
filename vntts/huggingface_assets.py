@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from threading import Lock
@@ -34,6 +34,27 @@ class AssetProgress:
     completed_files: int | None = None
     total_files: int | None = None
     reconstructed_bytes: int | None = None
+    percent: int | None = None
+    model_bytes: tuple[int, int] | None = None
+
+
+def with_model_download_progress(
+    event: AssetProgress, *, complete_bytes: int, model_total_bytes: int
+) -> AssetProgress:
+    """Count complete cached files and the Hub's logical bytes for the active transfer."""
+    if (
+        event.phase not in {"downloading", "resolving"}
+        or event.reconstructed_bytes is None
+    ):
+        return event
+    available = complete_bytes + event.reconstructed_bytes
+    if model_total_bytes <= 0 or not 0 <= available <= model_total_bytes:
+        return event
+    return replace(
+        event,
+        phase="downloading",
+        model_bytes=(available, model_total_bytes),
+    )
 
 
 @dataclass(frozen=True)
@@ -48,6 +69,7 @@ def _metadata(
     metadata_dir: Path,
     timeout: float,
     token: str | bool | None,
+    local_files_only: bool,
 ) -> tuple[str, list[_SnapshotFile]]:
     from huggingface_hub import HfApi
 
@@ -85,6 +107,8 @@ def _metadata(
         except OSError, ValueError, KeyError, TypeError:
             pass
 
+    if local_files_only:
+        raise FileNotFoundError("No cached file list for the selected model revision")
     info = HfApi().repo_info(
         source, revision=revision, files_metadata=True, timeout=timeout, token=token
     )
@@ -124,6 +148,7 @@ def inspect_snapshot(
     metadata_cache_dir: str | Path | None = None,
     timeout: float = 5.0,
     token: str | bool | None = None,
+    local_files_only: bool = False,
 ) -> SnapshotSize:
     """Read metadata without downloading weights or changing existing model files.
 
@@ -142,6 +167,7 @@ def inspect_snapshot(
         else Path(cache_dir or HF_HUB_CACHE) / ".vntts-metadata",
         timeout,
         token,
+        local_files_only,
     )
     files = list(
         filter_repo_objects(

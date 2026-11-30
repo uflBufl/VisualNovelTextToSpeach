@@ -106,6 +106,7 @@ class VoiceAuditionCoordinator:
         self._sessions: set[VoiceAuditionSession] = set()
         self._warmup_cancel: Event | None = None
         self._warmup_session: VoiceAuditionSession | None = None
+        self._warmup_settings: AppSettings | None = None
 
     def session(self) -> VoiceAuditionSession:
         with self._lock:
@@ -163,6 +164,7 @@ class VoiceAuditionCoordinator:
                 if self._warmup_cancel is cancel:
                     self._warmup_cancel = None
                     self._warmup_session = None
+                    self._warmup_settings = None
 
     def _cancel_session(
         self, session: VoiceAuditionSession, *, background_only: bool = False
@@ -376,20 +378,37 @@ class VoiceAuditionSession:
 
     def warmup(self, settings: AppSettings) -> None:
         with self.owner._lock:
-            self.owner._cancel_warmup()
             if (
                 self._closed
                 or self.owner._closed
                 or not self.owner.background_available()
-                or settings.speech_backend != "moss-tts"
+                or self.owner._running is not None
+                or self.owner._pending
+                or settings.speech_backend not in {"moss-tts", "pocket-tts"}
             ):
                 return
-            # Continue is a new explicit preparation request after an unload/read.
+            if (
+                self.owner._warmup_session is self
+                and self.owner._warmup_settings == settings
+                and self.owner._warmup_cancel is not None
+                and not self.owner._warmup_cancel.is_set()
+            ):
+                return
+            self.owner._cancel_warmup()
             self.owner._suspended = False
             cancel = Event()
             self.owner._warmup_cancel = cancel
             self.owner._warmup_session = self
+            self.owner._warmup_settings = settings
             self.owner._pool.submit(self.owner._warmup, self, settings, cancel)
+
+    def cancel_warmup(self) -> None:
+        with self.owner._lock:
+            if self.owner._warmup_session is self and not any(
+                job.foreground and not job.cancel.is_set()
+                for job in self._jobs.values()
+            ):
+                self.owner._cancel_warmup()
 
     @measure_audition_phase("request")
     def generate(
@@ -440,6 +459,14 @@ class VoiceAuditionSession:
                     )
             else:
                 self.owner._suspended = False
+                warming = self.owner._warmup_settings
+                if warming is not None and (
+                    warming.speech_backend != plan.synthesis_backend
+                    or warming.tts_model != plan.synthesis_model
+                    or warming.effective_tts_profile != plan.synthesis_profile
+                    or warming.tts_language != plan.synthesis_language
+                ):
+                    self.owner._cancel_warmup()
             job = self._jobs.get(key)
             if job is None or job.cancel.is_set():
                 job = _Job(

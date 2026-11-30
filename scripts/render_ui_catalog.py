@@ -1016,11 +1016,30 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
         speech_rate_percent=125 if state.startswith("playback-speed") else 100,
     )
     platform = "win32" if state == "shortcuts-windows" else sys.platform
+    from vntts.model_download_ui import ModelSetup
+
+    setup = ModelSetup()
+    resources.callback(setup.shutdown)
+    ready = (
+        {"pocket-tts"}
+        if state == "models"
+        else {"pocket-tts", "moss-tts", "coqui-xtts", "qwen-tts"}
+    )
+    resources.enter_context(
+        patch.object(
+            setup,
+            "is_ready_for_use",
+            side_effect=lambda backend, **_kw: backend in ready,
+        )
+    )
     with patch("vntts.app.sys", SimpleNamespace(platform=platform)):
         dialog = SettingsDialog(
-            settings, voice_library=VoiceLibrary(root / "voice-library")
+            settings,
+            model_setup=setup,
+            voice_library=VoiceLibrary(root / "voice-library"),
         )
         section = {
+            "models": 5,
             "shortcuts": 0,
             "shortcuts-windows": 0,
             "capture": 1,
@@ -2360,6 +2379,7 @@ def _onboarding_diagnostics_story(
     if state in {"diagnostics-exception", "diagnostics-exception-end"}:
         diagnostics.run.side_effect = RuntimeError(long_error)
     page = wizard.diagnostics_page
+    assert page is not None
     page.diagnostics = diagnostics
     pool = CapturedPool()
     page.runner.thread_pool = pool
@@ -2387,7 +2407,6 @@ def _onboarding_test_story(
         return
     page = wizard.test_page
     page.run_test()
-    page.set_progress(55, "Reading the detected line...")
     if state == "test-cancelling":
         page.request_cancel()
     elif state != "test-running":
@@ -2396,7 +2415,7 @@ def _onboarding_test_story(
             "test-prepared-success": (
                 True,
                 "Success. Recognized Marcus: The storm has passed.\n"
-                "Audio: Prepared recording · no generation",
+                "Audio: Prepared recording",
             ),
             "test-failure": (
                 False,
@@ -2429,7 +2448,8 @@ def _onboarding_story(state: str) -> QWidget:
         diagnostics=Mock(),
         window_loader=lambda: (),
         auto_discover_windows=False,
-        reading_setup=not first_run,
+        reading_setup=not first_run
+        and not state.startswith(("diagnostics", "compact-error")),
     )
     if state == "calibration-complete" or state.startswith("test"):
         wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.8, 0.3))
@@ -2496,48 +2516,19 @@ def _asset_manager_voice_import(
         finish()
 
 
-def _asset_manager_model_operation(dialog: AssetManagerDialog, state: str) -> None:
-    if state == "model-verified":
-        dialog.set_operation_running(True, "verify")
-        dialog._model_operation_finished(
-            Path("/Users/Player/Library/VNTTS/models/xtts_v2"), None
-        )
-    elif state == "model-verifying":
-        dialog.verify_model()
-    elif state == "model-download":
-        dialog.set_operation_running(True, "download")
-        dialog.update_progress(45, "Downloading selected speech model: 45%")
-    elif state == "model-cancel-pending":
-        dialog.download_model()
-        dialog.cancel_download()
-    elif state == "model-failure":
-        dialog.set_operation_running(True, "download")
-        dialog.model_finished(False, "Model download failed: Network unavailable")
-
-
 def _asset_manager_compact_state(dialog: AssetManagerDialog, state: str) -> None:
     dialog.resize(700, 320)
     font = dialog.font()
     font.setPointSize(font.pointSize() + 4)
     dialog.setFont(font)
-    if state in {"compact-voices-long-error", "compact-model-long-error"}:
+    if state == "compact-voices-long-error":
         long_voice_error = (
             "Voice reference checksum failed for "
             + "/".join(["voices", "The Northern Library and Traveling Company"] * 8)
             + "/chapter-seven-character-reference.wav. Choose another manifest, "
             "then verify every referenced file before saving."
         )
-        if state == "compact-voices-long-error":
-            dialog._manifest_validation_finished(None, ValueError(long_voice_error))
-        else:
-            dialog.set_operation_running(True, "verify")
-            dialog.model_finished(
-                False,
-                "Verification failed: Model checksum failed: "
-                "tts_models/multilingual/multi-dataset/xtts_v2/"
-                + "model-layer/" * 7
-                + "model.pth",
-            )
+        dialog._manifest_validation_finished(None, ValueError(long_voice_error))
 
 
 def _render_stories(
@@ -3024,23 +3015,17 @@ def _render_stories(
         return _macos_permissions_story(state)
 
     def asset_manager(state: str) -> AssetManagerDialog:
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path(
-            "/Users/Player/Library/Application Support/VNTTS/models/xtts_v2"
-        )
         voice_manager = Mock()
-        model_state = state.startswith("model-") or state.startswith("compact-model")
         manifest = (
             None if state == "voices-empty" else "/Users/Player/voices/manifest.json"
         )
         pool = CapturedPool()
         dialog = AssetManagerDialog(
             settings.updated(
-                speech_backend="coqui-xtts" if model_state else "moss-tts",
+                speech_backend="moss-tts",
                 voice_manifest=manifest,
                 xtts_terms_accepted=True,
             ),
-            model_manager=model_manager,
             voice_manager=voice_manager,
             thread_pool=pool,
         )
@@ -3063,20 +3048,7 @@ def _render_stories(
             "voice-import-close-pending",
         }:
             _asset_manager_voice_import(dialog, state, voice_manager, pool.finish_next)
-        elif state in {
-            "model-verified",
-            "model-verifying",
-            "model-download",
-            "model-cancel-pending",
-            "model-failure",
-        }:
-            _asset_manager_model_operation(dialog, state)
-        elif state in {
-            "compact-voices-long-error",
-            "compact-model-long-error",
-            "compact-voices",
-            "compact-model",
-        }:
+        elif state in {"compact-voices", "compact-voices-long-error"}:
             _asset_manager_compact_state(dialog, state)
         return dialog
 
@@ -3492,6 +3464,11 @@ def _render_stories(
         return dialog
 
     def voice_audition(state: str) -> GameNarratorDialog:
+        resources.enter_context(
+            patch(
+                "vntts.model_download_ui.ModelSetup.is_ready_for_use", return_value=True
+            )
+        )
         return _voice_audition_story(
             state, offline_preparation("confirmation"), resources, write_silent_wav
         )
@@ -3996,6 +3973,7 @@ def _render_stories(
             f"settings.{state}": partial(settings_story, state)
             for state in (
                 "speech-and-voices",
+                "models",
                 "shortcuts",
                 "shortcuts-windows",
                 "capture",
@@ -4148,21 +4126,9 @@ def _render_stories(
         "asset-manager.voice-import-close-pending": lambda: asset_manager(
             "voice-import-close-pending"
         ),
-        "asset-manager.model-unchecked": lambda: asset_manager("model-unchecked"),
-        "asset-manager.model-verified": lambda: asset_manager("model-verified"),
-        "asset-manager.model-verifying": lambda: asset_manager("model-verifying"),
-        "asset-manager.model-download": lambda: asset_manager("model-download"),
-        "asset-manager.model-cancel-pending": lambda: asset_manager(
-            "model-cancel-pending"
-        ),
-        "asset-manager.model-failure": lambda: asset_manager("model-failure"),
         "asset-manager.compact-voices": lambda: asset_manager("compact-voices"),
-        "asset-manager.compact-model": lambda: asset_manager("compact-model"),
         "asset-manager.compact-voices-long-error": lambda: asset_manager(
             "compact-voices-long-error"
-        ),
-        "asset-manager.compact-model-long-error": lambda: asset_manager(
-            "compact-model-long-error"
         ),
         "game-profiles.empty": lambda: game_profiles("empty"),
         "game-profiles.active": lambda: game_profiles("active"),

@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from threading import Event
 
 from PySide6.QtCore import Qt, QThreadPool, QUrl, Signal
@@ -37,6 +38,7 @@ from vntts.onboarding import (
 )
 from vntts.settings import AppSettings
 from vntts.ui_text import copy_text_button, make_text_copyable, shortcut_tooltip
+from vntts.window_capture import WindowInfo
 
 
 class ReadinessDialog(QDialog):
@@ -84,10 +86,12 @@ class ReadinessDialog(QDialog):
         *,
         thread_pool: QThreadPool | None = None,
         suspended: bool = False,
+        selected_window: Callable[[AppSettings], WindowInfo | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.diagnostics = diagnostics
+        self._selected_window = selected_window
         self._results: tuple[DiagnosticResult, ...] = ()
         self._requested_check: str | None = None
         self._checks_running = False
@@ -245,8 +249,12 @@ class ReadinessDialog(QDialog):
         self._set_checks_running(True)
         self._update_remediation()
         self._cancellation = Event()
+        window = self._selected_window(self.settings) if self._selected_window else None
         self.runner.start(
-            self.diagnostics.run, self.settings, cancellation=self._cancellation
+            self.diagnostics.run,
+            self.settings,
+            cancellation=self._cancellation,
+            **({"selected_window": window} if window is not None else {}),
         )
 
     def cancel_checks(self) -> None:

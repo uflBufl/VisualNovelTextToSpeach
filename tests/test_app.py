@@ -39,7 +39,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
-from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
+from tests.pocket_model_fixtures import (
+    installed_speech_models,  # noqa: E402
+    pocket_model_readiness,
+    public_pocket_model_readiness,
+)
 from tests.pregeneration_fixtures import ambiguous_fixture, fixture  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
@@ -69,6 +73,7 @@ from vntts.generated_audio import (  # noqa: E402
 from vntts.hotkeys import macos_hotkey_limitation  # noqa: E402
 from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.live_tracking import SpeechChunk  # noqa: E402
+from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.ocr import (  # noqa: E402
     CaptureRegionNeedsCalibration,
     DialogRegion,
@@ -99,6 +104,7 @@ from vntts.prepared_playback import PreparedPlaybackStore  # noqa: E402
 from vntts.prepared_sequence_status import SequenceUnavailableReason  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.rust_audio import AudioRuntimeUnavailable  # noqa: E402
+from vntts.services.tts_engine import SpeechRuntimeError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
     content_path_setting_names,
@@ -106,6 +112,7 @@ from vntts.settings import (  # noqa: E402
     preserve_loaded_runtime_settings,
     settings_schema_version,
 )
+from vntts.text_detection import StoryTextModelRequired  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
     read_versioned_json_snapshot,
@@ -141,7 +148,12 @@ class TrayApplicationTest(unittest.TestCase):
         self.fatal_capture = self.enterContext(
             patch("vntts.app.configure_fatal_crash_log")
         )
+        self.enterContext(installed_speech_models())
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(public_pocket_model_readiness())
+        self.preview_warmup = self.enterContext(
+            patch("vntts.pregeneration_audition.VoiceAuditionPreviewService.warmup")
+        )
         self.audio_runtime_check = self.enterContext(
             patch("vntts.app.check_audio_runtime")
         )
@@ -972,7 +984,7 @@ class TrayApplicationTest(unittest.TestCase):
         delete_dialog(tray.dashboard)
         delete_dialog(tray.compact_controller)
 
-    def test_load_openmoss_installs_missing_managed_runtime_after_confirmation(self):
+    def test_load_openmoss_only_loads_an_installed_model(self):
         controller = Mock(is_live_running=False)
         controller.voice_registry_initializer.return_value = object()
         runtime = Mock(loaded=False)
@@ -984,20 +996,12 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.moss_runtime_runner = Mock(active=False)
 
-        with (
-            patch(
-                "vntts.app.OnboardingDiagnostics.moss_installation_space",
-                return_value=(17_390_235, 151_607_963, 20_000_000_000),
-            ),
-            patch(
-                "vntts.app.QMessageBox.question",
-                return_value=QMessageBox.StandardButton.Yes,
-            ) as question,
-        ):
+        with patch.object(tray.model_setup, "is_ready_for_use", return_value=False):
             tray.toggle_moss_runtime()
-
-        self.assertIn("17.4 MB", question.call_args.args[2])
-        self.assertTrue(
+        tray.moss_runtime_runner.start.assert_not_called()
+        with patch.object(tray.model_setup, "is_ready_for_use", return_value=True):
+            tray.toggle_moss_runtime()
+        self.assertFalse(
             tray.moss_runtime_runner.start.call_args.kwargs["allow_download"]
         )
         tray.shutdown()
@@ -1219,7 +1223,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.assertEqual(
             tray_application.assets_action.text(),
-            "Manage models and voices...",
+            "Voice libraries...",
         )
         self.assertTrue(tray_application.speaker_mapping_action.isVisible())
         self.assertEqual(
@@ -2117,6 +2121,160 @@ class TrayApplicationTest(unittest.TestCase):
         tray.pregeneration_dialog = None
         tray.shutdown()
 
+    def test_dashboard_voices_without_a_selected_model_preserves_settings(self):
+        settings = AppSettings(live_model_selected=False)
+        settings.save(Path(os.environ["VNTTS_SETTINGS_FILE"]))
+        controller = Mock(is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        saved = tray._settings_path.read_bytes()
+        pool = ManualThreadPool()
+        tray.model_setup.runner.thread_pool = pool
+        tray.dashboard.show_reading()
+        previous_section = tray.dashboard.sections.currentWidget()
+
+        tray.dashboard.show_voices()
+        self.assertIs(tray.dashboard.sections.currentWidget(), previous_section)
+        self.assertFalse(pool.tasks)
+        self.assertIsNone(tray.model_setup._dialog)
+        self.assertIsNone(tray.narrator_dialog)
+        self.assertIs(tray.dashboard.sections.currentWidget(), previous_section)
+        self.assertEqual(tray.settings, settings)
+        self.assertEqual(tray._settings_path.read_bytes(), saved)
+        controller.start.assert_not_called()
+        controller.toggle_live.assert_not_called()
+
+    def test_visible_voices_page_hands_warmup_to_the_editor_and_cancels_on_exit(self):
+        settings = AppSettings().with_live_model("pocket-tts")
+        tray = TrayApplication(
+            self.application,
+            settings,
+            controller_factory=Mock(
+                return_value=Mock(is_live_running=False, is_ready=False)
+            ),
+        )
+        started = Event()
+
+        def load(_settings, *, cancel_event):
+            started.set()
+            cancel_event.wait(5)
+
+        self.preview_warmup.side_effect = load
+        tray.dashboard.show_reading()
+        tray.dashboard.show()
+        tray.dashboard.show_voices()
+        self.assertTrue(started.wait(5))
+        session = tray._voices_landing_session
+        cancellation = self.preview_warmup.call_args.kwargs["cancel_event"]
+        tray.dashboard.narrator_voice_button.click()
+        self.assertIs(tray.narrator_dialog.voice_panel.preview_service, session)
+        self.assertFalse(cancellation.is_set())
+        tray.dashboard.show_reading()
+        self.assertTrue(cancellation.is_set())
+        self.preview_warmup.assert_called_once()
+
+    def test_dashboard_voices_preserves_installed_model_selection_across_back(
+        self,
+    ):
+        settings = AppSettings(
+            live_model_selected=True, offline_speech_backend="coqui-xtts"
+        )
+        settings.save(Path(os.environ["VNTTS_SETTINGS_FILE"]))
+        controller = Mock(is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        pool = ManualThreadPool()
+        tray.model_setup.runner.thread_pool = pool
+        tray.dashboard.show_reading()
+
+        tray.dashboard.show_voices()
+        self.assertIsNone(tray.model_setup._dialog)
+        tray.dashboard.narrator_voice_button.click()
+        editor = tray.narrator_dialog
+        self.assertIsNotNone(editor)
+        selected = settings.with_live_model("pocket-tts")
+        self.assertEqual(tray.settings, selected)
+        self.assertEqual(
+            load_app_settings(tray._settings_path, environment={}), selected
+        )
+        self.assertEqual(editor.settings_value.speech_backend, "pocket-tts")
+        self.assertEqual(tray.settings.offline_speech_backend, "coqui-xtts")
+        self.assertIs(tray.dashboard.voices_stack.currentWidget(), editor)
+        editor.cancel_button.click()
+        self.application.processEvents()
+
+        self.assertIsNone(tray.narrator_dialog)
+        self.assertEqual(tray.settings, selected)
+        self.assertEqual(
+            load_app_settings(tray._settings_path, environment={}), selected
+        )
+        tray.dashboard.narrator_voice_button.click()
+        self.assertIsNone(tray.model_setup._dialog)
+        self.assertIsNotNone(tray.narrator_dialog)
+        self.assertFalse(pool.tasks)
+        tray.narrator_dialog.cancel_button.click()
+        controller.start.assert_not_called()
+        controller.toggle_live.assert_not_called()
+
+    def test_stories_voice_preparation_uses_offline_engine_without_replacing_live_choice(
+        self,
+    ):
+        settings = AppSettings(
+            speech_backend="pocket-tts",
+            offline_speech_backend="coqui-xtts",
+            live_model_selected=True,
+            xtts_terms_accepted=True,
+        )
+        settings.save(Path(os.environ["VNTTS_SETTINGS_FILE"]))
+        controller = Mock(is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        preparation = OfflineAudioPreparationDialog(
+            settings,
+            discovery=lambda: ContentDiscovery(()),
+            game_narrator_chooser=tray._open_preparation_narrator,
+            model_setup=tray.model_setup,
+        )
+        tray.pregeneration_dialog = preparation
+        tray.dashboard.embed_preparation(preparation)
+        tray.dashboard.show_stories()
+        try:
+            with patch.object(tray.model_setup, "request_ready") as prepare:
+                preparation.game_narrator_button.click()
+                prepare.assert_not_called()
+
+            editor = tray.narrator_dialog
+            self.assertIsNotNone(editor)
+            self.assertEqual(editor.settings_value.speech_backend, "coqui-xtts")
+            self.assertEqual(tray.settings.speech_backend, "pocket-tts")
+            self.assertTrue(tray.settings.live_model_selected)
+            editor.result_settings = editor.settings_value
+            editor.done(QDialog.DialogCode.Accepted)
+            self.application.processEvents()
+
+            self.assertIsNone(tray.narrator_dialog)
+            self.assertIs(
+                tray.dashboard.sections.currentWidget(), tray.dashboard.stories_stack
+            )
+            self.assertEqual(tray.settings.speech_backend, "pocket-tts")
+            self.assertEqual(tray.settings.offline_speech_backend, "coqui-xtts")
+            self.assertTrue(tray.settings.live_model_selected)
+            saved = load_app_settings(tray._settings_path, environment={})
+            self.assertEqual(saved.speech_backend, "pocket-tts")
+            self.assertEqual(saved.offline_speech_backend, "coqui-xtts")
+            self.assertTrue(saved.live_model_selected)
+            self.assertEqual(preparation.settings.speech_backend, "pocket-tts")
+            self.assertEqual(preparation.settings.offline_speech_backend, "coqui-xtts")
+            controller.start.assert_not_called()
+            controller.toggle_live.assert_not_called()
+        finally:
+            tray.pregeneration_dialog = None
+            tray.dashboard.remove_preparation(preparation)
+            delete_dialog(preparation)
+
     def test_main_narrator_entry_uses_live_settings_with_preparation_open(self):
         controller = Mock(is_ready=False, is_live_running=False)
         tray_application = TrayApplication(
@@ -2237,18 +2395,16 @@ class TrayApplicationTest(unittest.TestCase):
             )
             tray._controller_ready = False
             tray._apply_controller_action_state()
-            self.assertIn("Centurion", tray.dashboard.speech_configuration.text())
-            self.assertNotIn(
-                "Player candidate", tray.dashboard.speech_configuration.text()
-            )
-            self.assertNotIn("Not chosen", tray.dashboard.speech_configuration.text())
+            self.assertIn("Centurion", tray.dashboard.speech_narrator.text())
+            self.assertNotIn("Player candidate", tray.dashboard.speech_narrator.text())
+            self.assertNotIn("Not chosen", tray.dashboard.speech_narrator.text())
             tray._controller_ready = True
             identity = "b" * 64
             diagnostic = f"Player candidate Centurion {identity[:12]}; voice ID: player-candidate:{identity}"
             controller._resolve_voice_label.return_value = diagnostic
             tray._apply_controller_action_state()
-            self.assertIn("Centurion", tray.dashboard.speech_configuration.text())
-            self.assertNotIn(identity, tray.dashboard.speech_configuration.text())
+            self.assertIn("Centurion", tray.dashboard.speech_narrator.text())
+            self.assertNotIn(identity, tray.dashboard.speech_narrator.text())
             self.assertIn(diagnostic, tray.dashboard.reading_report())
             controller.start.assert_not_called()
             tray.shutdown()
@@ -3409,6 +3565,7 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         )
         controller = tray.controller
+        self.assertFalse(controller.allow_model_downloads)
         uncertain = OCRResult("Untrusted name", "Private OCR fragment", 42.4, "test", 3)
         warning = "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the dialogue and Story areas if the text moved."
         for previous in (None, ("Marcus", "Previously recognized dialogue.")):
@@ -3460,7 +3617,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=Mock()),
         )
         message = "Audio source for Cornerstone: Generated audio (line private-id)\nRecorded with: moss-tts; model: private-model; voice ID: private-voice"
-        summary = "Cornerstone: Prepared recording · no generation"
+        summary = "Cornerstone: Prepared recording"
         tray.set_status(message)
         self.assertEqual(tray.status_action.text(), summary)
         self.assertIn(summary, tray.tray.toolTip())
@@ -5393,7 +5550,10 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 with patch(
                     "vntts.app.list_windows",
-                    return_value=(Mock(title="Unrelated window"), Mock(title="Game")),
+                    return_value=(
+                        WindowInfo(1, "Unrelated window", 10),
+                        WindowInfo(2, "Game", 20),
+                    ),
                 ):
                     dialog.refresh_windows()
                     self.assertEqual(dialog.game_window.count(), 2)
@@ -5409,6 +5569,163 @@ class TrayApplicationTest(unittest.TestCase):
                             dialog.settings().game_window_title, chosen_title or None
                         )
                 delete_dialog(dialog)
+
+    def test_settings_window_search_requires_selection_and_preserves_duplicate_identity(
+        self,
+    ):
+        first = WindowInfo(1, "Game", 10)
+        second = WindowInfo(2, "Game", 10)
+        dialog = SettingsDialog(AppSettings(capture_mode="window"))
+        with patch("vntts.app.list_windows", return_value=[first, second]):
+            dialog.refresh_windows()
+            dialog.game_window.setCurrentIndex(1)
+            dialog.refresh_windows()
+            self.assertEqual(dialog.game_window.selected_window(), second)
+            self.assertEqual(dialog.settings().game_window_title, "Game")
+            self.assertIn("window 2", dialog.game_window.currentText())
+            dialog.show()
+            dialog.section_navigation.setCurrentIndex(1)
+            dialog.game_window.setFocus()
+            self.application.processEvents()
+            QTest.keyClicks(dialog.game_window.lineEdit(), "missing")
+            self.assertIsNone(dialog.game_window.selected_window())
+            self.assertIsNone(dialog.settings().game_window_title)
+            self.assertIn(
+                "select the game window", dialog.validation_summary.toPlainText()
+            )
+            QTest.keyClick(dialog.game_window.view(), Qt.Key.Key_Escape)
+            self.assertEqual(dialog.game_window.selected_window(), second)
+        delete_dialog(dialog)
+
+    def test_settings_ambiguous_manual_title_never_selects_an_arbitrary_window(self):
+        dialog = SettingsDialog(
+            AppSettings(capture_mode="window", game_window_title="Game")
+        )
+        with patch(
+            "vntts.app.list_windows",
+            return_value=[WindowInfo(1, "Game", 10), WindowInfo(2, "Game", 20)],
+        ):
+            dialog.refresh_windows()
+        self.assertIsNone(dialog.game_window.selected_window())
+        self.assertIsNone(dialog.settings().game_window_title)
+        self.assertIn("Several windows", dialog.game_window_help.text())
+        delete_dialog(dialog)
+
+    def test_settings_typing_filters_without_a_prior_refresh(self):
+        dialog = SettingsDialog(AppSettings(capture_mode="window"))
+        dialog.show()
+        dialog.section_navigation.setCurrentIndex(1)
+        picker = dialog.game_window
+        picker.setFocus()
+        self.application.processEvents()
+        game = WindowInfo(1, "Reverse: 1999", 10)
+        with patch(
+            "vntts.app.list_windows", return_value=[WindowInfo(2, "Mail", 20), game]
+        ):
+            QTest.keyClicks(picker.lineEdit(), "1999")
+            self.assertTrue(picker.view().isRowHidden(0))
+            self.assertFalse(picker.view().isRowHidden(1))
+            self.assertIsNone(dialog.settings().game_window_title)
+            QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+            self.assertEqual(picker.selected_window(), game)
+        delete_dialog(dialog)
+
+    def test_settings_failed_discovery_preserves_manual_input_and_allows_recovery(self):
+        dialog = SettingsDialog(
+            AppSettings(capture_mode="window", game_window_title="Saved game")
+        )
+        dialog.game_window.setCurrentText("Manual game")
+        with patch("vntts.app.list_windows", side_effect=OSError("permission")):
+            dialog.refresh_windows()
+        self.assertEqual(dialog.settings().game_window_title, "Manual game")
+        self.assertIsNone(dialog.game_window.selected_window())
+        self.assertIn("could not be listed", dialog.game_window_help.text())
+        chosen = WindowInfo(2, "Manual game", 20)
+        with patch("vntts.app.list_windows", return_value=[chosen]):
+            dialog.refresh_windows()
+        self.assertEqual(dialog.game_window.selected_window(), chosen)
+        self.assertEqual(dialog.game_window_help.text(), "")
+        delete_dialog(dialog)
+
+    def test_settings_bind_explicit_window_only_after_durable_save(self):
+        original = AppSettings(capture_mode="window", game_window_title="Game")
+        chosen = WindowInfo(2, "Game", 20)
+        controller = Mock(settings=original)
+        tray = TrayApplication(
+            self.application,
+            original,
+            controller_factory=Mock(return_value=controller),
+        )
+        dialog = SettingsDialog(original)
+        with patch(
+            "vntts.app.list_windows",
+            return_value=[WindowInfo(1, "Game", 10), chosen],
+        ):
+            dialog.refresh_windows()
+        dialog.game_window.setCurrentIndex(1)
+        persisted = []
+        controller.select_game_window.side_effect = lambda window: persisted.append(
+            load_app_settings(Path(os.environ["VNTTS_SETTINGS_FILE"])).game_window_title
+        )
+        with (
+            patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted),
+            patch.object(tray, "_start_configuration_apply"),
+        ):
+            tray._edit_settings(dialog)
+        controller.select_game_window.assert_called_once_with(chosen)
+        self.assertEqual(persisted, ["Game"])
+        controller.select_game_window.reset_mock()
+        with (
+            patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted),
+            patch.object(
+                tray, "_save_settings_candidate", side_effect=OSError("disk full")
+            ),
+            patch.object(tray, "_start_configuration_apply") as apply,
+        ):
+            tray._edit_settings(dialog)
+        controller.select_game_window.assert_not_called()
+        apply.assert_not_called()
+        delete_dialog(dialog)
+        tray.shutdown()
+
+    def test_settings_calibration_binds_explicit_duplicate_without_mutating_runtime(
+        self,
+    ):
+        original = AppSettings(capture_mode="window", game_window_title="Game")
+        chosen = WindowInfo(2, "Game", 20)
+        controller = Mock(settings=original)
+        tray = TrayApplication(
+            self.application,
+            original,
+            controller_factory=Mock(return_value=controller),
+        )
+        dialog = SettingsDialog(original)
+        with patch(
+            "vntts.app.list_windows",
+            return_value=[WindowInfo(1, "Game", 10), chosen],
+        ):
+            dialog.refresh_windows()
+        dialog.game_window.setCurrentIndex(1)
+        tray._settings_area_dialog = dialog
+        tray._calibration_capture_pending = True
+        with (
+            patch("vntts.app.WindowCaptureTarget") as target_factory,
+            patch(
+                "vntts.app.capture_calibration_preview", return_value=(None, Mock())
+            ) as capture,
+            patch.object(tray.calibration_capture_runner, "start") as start,
+        ):
+            tray._start_calibration_capture(None)
+            start.call_args.args[0]()
+            target_factory.assert_called_once_with("Game")
+            target_factory.return_value.bind_window.assert_called_once_with(chosen)
+            capture.assert_called_once_with(target_factory.return_value)
+        controller.select_game_window.assert_not_called()
+        controller.window_capture_target.assert_not_called()
+        tray._settings_area_dialog = None
+        tray._calibration_capture_pending = False
+        delete_dialog(dialog)
+        tray.shutdown()
 
     def test_settings_are_scrollable_and_grouped_into_visual_regions(self):
         dialog = SettingsDialog(AppSettings())
@@ -5428,6 +5745,7 @@ class TrayApplicationTest(unittest.TestCase):
                 "Speech and voices",
                 "Playback and automation",
                 "Application behavior",
+                "Models",
             ],
         )
         available = dialog.screen().availableGeometry()
@@ -5451,11 +5769,11 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.section_navigation.setFocus()
         QTest.keyClick(dialog.section_navigation, Qt.Key.Key_End)
         self.application.processEvents()
-        self.assertEqual(dialog.section_navigation.currentIndex(), 4)
+        self.assertEqual(dialog.section_navigation.currentText(), "Models")
         self.assertEqual(dialog.settings_scroll.verticalScrollBar().value(), 0)
         self.assertEqual(
             [region.isVisibleTo(dialog) for region in dialog.settings_regions],
-            [False, False, False, False, True],
+            [False, False, False, False, False, True],
         )
         dialog.section_navigation.setCurrentIndex(2)
         self.assertTrue(dialog.speech_backend.isVisibleTo(dialog))
@@ -6062,6 +6380,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
         self.assertTrue(dialog.auto_advance.isChecked())
+        self.assertEqual(dialog.auto_advance.text(), "Press Enter after speech")
         self.assertEqual(dialog.auto_advance_key.currentData(), "enter")
         self.assertEqual(dialog.auto_advance_delay.value(), 600)
         dialog.auto_advance_key.setCurrentIndex(
@@ -6069,6 +6388,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog.auto_advance_delay.setValue(250)
 
+        self.assertEqual(dialog.auto_advance.text(), "Press Right arrow after speech")
         settings = dialog.settings()
         self.assertEqual(settings.auto_advance_key, "right")
         self.assertEqual(settings.auto_advance_delay_ms, 250)
@@ -6179,7 +6499,7 @@ class TrayApplicationTest(unittest.TestCase):
 
                 def prepare_and_close():
                     readiness.return_value = True
-                    dialog.pocket_setup.refresh()
+                    tray.model_setup.pocket_cloning_installed.emit()
                     self.application.processEvents()
                     self.assertIs(controller.tts, state.public_backend)
                     self.assertFalse(pool.tasks)
@@ -6235,7 +6555,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.live_stop_runner.thread_pool = stop_pool
         tray.configuration_runner.thread_pool = reload_pool
         readiness.return_value = True
-        tray._pocket_model_setup_finished(True)
+        tray.model_setup.pocket_cloning_installed.emit()
         self.wait_until(lambda: bool(stop_pool.tasks))
         self.assertFalse(reload_pool.tasks)
         controller.shutdown.assert_not_called()
@@ -6264,7 +6584,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.narrator_dialog = dialog
         tray._resume_live_after_narrator = True
         state.readiness.return_value = True
-        tray._pocket_model_setup_finished(True)
+        tray.model_setup.pocket_cloning_installed.emit()
         self.application.processEvents()
         self.assertEqual(pool.tasks, [])
         self.assertTrue(tray._resume_live_after_narrator)
@@ -6286,13 +6606,10 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.section_navigation.setCurrentIndex(2)
 
         self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
-        self.assertIn("recommended", dialog.speech_backend.currentText().casefold())
+        self.assertEqual(dialog.speech_backend.currentText(), "Pocket TTS")
         self.assertFalse(dialog.speech_rate.isEnabled())
-        self.assertTrue(dialog.pocket_setup.isVisibleTo(dialog))
-        self.assertFalse(dialog.pocket_setup.is_ready)
-        with pocket_model_readiness(True):
-            dialog.pocket_setup.refresh()
-        self.assertTrue(dialog.pocket_setup.is_ready)
+        self.assertFalse(hasattr(dialog, "pocket_setup"))
+        self.assertFalse(hasattr(dialog, "pocket_terms_label"))
         delete_dialog(dialog)
 
     def test_settings_select_explicit_audio_source_policy(self):
@@ -7941,6 +8258,28 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertNotIn("after_apply", apply.call_args.kwargs)
         controller.toggle_live.assert_not_called()
 
+    def test_first_setup_becomes_clickable_after_the_window_selection_is_applied(self):
+        tray = TrayApplication(
+            self.application, AppSettings(), controller_factory=AppController
+        )
+        self.addCleanup(tray.shutdown)
+        pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = tray.configuration_runner.thread_pool = pool
+        game = WindowInfo(42, "Game", 100)
+        start = tray.dashboard.prepare_reading_button
+        with patch("vntts.app.list_windows", return_value=[game]):
+            tray.choose_capture_source(game)
+            self.assertFalse(start.isEnabled())
+            pool.run_next()
+            self.wait_until(lambda: tray.configuration_runner.active)
+            self.assertFalse(start.isEnabled())
+            pool.run_next()
+            self.wait_until(start.isEnabled)
+        start.click()
+        self.assertIsNotNone(tray.onboarding_wizard)
+        self.assertEqual(tray.onboarding_wizard.draft_window, game)
+        tray.onboarding_wizard.reject()
+
     def test_dashboard_can_select_screen_capture_and_switch_back_to_game(self):
         chosen = WindowInfo(42, "Chosen game", 123)
         tray = TrayApplication(
@@ -8089,7 +8428,10 @@ class TrayApplicationTest(unittest.TestCase):
         chosen = WindowInfo(42, "Chosen game", 123)
         tray.set_dialog("Vertin", "A line from the previous game.")
         with (
-            patch("vntts.app.list_windows", return_value=[chosen]),
+            patch(
+                "vntts.app.list_windows",
+                return_value=[WindowInfo(5, chosen.title, 123), chosen],
+            ),
             patch.object(tray.controller, "prepare_startup") as prepare,
             patch.object(tray.controller, "start") as start,
         ):
@@ -8121,11 +8463,17 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.assertEqual(wizard.current_page_index, 0)
         wizard.reject()
-        with patch("vntts.onboarding_ui.DiagnosticsPage.initializePage"):
+        with patch("vntts.onboarding_ui.CalibrationPage.calibrate") as capture:
             tray.run_onboarding(start_live=True)
-        wizard = tray.onboarding_wizard
-        self.assertIs(wizard.pages[wizard.current_page_index], wizard.diagnostics_page)
+            wizard = tray.onboarding_wizard
+            self.assertIs(
+                wizard.pages[wizard.current_page_index], wizard.calibration_page
+            )
+            capture.assert_called_once_with()
         wizard.previous_page()
+        self.assertIs(
+            wizard.pages[wizard.current_page_index], wizard.configuration_page
+        )
         self.assertEqual(
             wizard.configuration_page.game_window.currentText(), chosen.title
         )
@@ -9616,6 +9964,37 @@ class TrayApplicationTest(unittest.TestCase):
             controller.check_reading_window.assert_not_called()
             initialize.assert_called_once()
         self.assertEqual(pool.tasks, [])
+        tray.shutdown()
+
+    def test_returning_reader_waits_for_missing_pocket_before_starting(self):
+        tray, controller, pool = self._cold_reading_tray()
+        tray.settings = controller.settings = tray.settings.updated(
+            speech_backend="pocket-tts", live_model_selected=True
+        )
+        with (
+            patch.object(
+                tray.model_setup, "is_ready_for_use", return_value=False
+            ) as ready,
+            patch.object(tray.model_setup, "request_ready") as request,
+        ):
+            tray.prepare_reading()
+            request.assert_not_called()
+            self.assertEqual(pool.tasks, [])
+            ready.return_value = True
+            tray.prepare_reading()
+            self.assertEqual(len(pool.tasks), 1)
+        tray.shutdown()
+
+    def test_returning_reader_can_repair_a_broken_pocket_worker_in_models(self):
+        tray, controller, pool = self._cold_reading_tray()
+        controller.settings = tray.settings.updated(
+            speech_backend="pocket-tts", live_model_selected=True
+        )
+        reason = "Pocket worker dependency could not be loaded"
+        with patch.object(tray.model_setup, "require_pocket_repair") as repair:
+            tray.report_controller_error(SpeechRuntimeError(reason))
+            repair.assert_called_once_with(reason)
+            self.assertEqual(pool.tasks, [])
         tray.shutdown()
 
     def test_late_window_failure_keeps_typed_recovery_after_initialization(self):
@@ -12874,10 +13253,15 @@ class TrayApplicationTest(unittest.TestCase):
             wizard.draft_settings.capture_mode,
             wizard.draft_settings.game_window_title,
         )
-        with patch.object(tray_application, "_save_setup_capture_regions") as save:
-            page._validate_dialogue_selection(region)
-        save.assert_not_called()
         image = Image.new("RGB", (800, 600))
+        with (
+            patch.object(tray_application, "_save_setup_capture_regions") as save,
+            patch("vntts.onboarding_ui.show_calibration_overlay") as show,
+        ):
+            page._capture_finished((None, image), None)
+            show.call_args.kwargs["save_region"](region)
+            page._overlay_closed(show.return_value)
+        save.assert_not_called()
         story = DialogRegion(0, 0.1, 1, 0.9)
         cancelled = Event()
         wizard.draft_settings = wizard.draft_settings.updated(ocr_minimum_confidence=75)
@@ -12956,11 +13340,13 @@ class TrayApplicationTest(unittest.TestCase):
         wizard = tray_application.onboarding_wizard
         wizard.configuration_page.game_window.setCurrentText("Manually chosen")
 
-        with patch.object(tray_application, "open_voice_previews") as open_voices:
-            wizard.request_voices()
+        wizard.request_voices()
 
-        open_voices.assert_called_once_with()
         self.assertIs(tray_application.onboarding_wizard, wizard)
+        self.assertFalse(wizard.isVisible())
+        self.assertIsNotNone(tray_application.narrator_dialog)
+        tray_application.narrator_dialog.reject()
+        self.application.processEvents()
         self.assertTrue(wizard.isVisible())
         self.assertEqual(
             wizard.configuration_page.game_window.currentText(), "Manually chosen"
@@ -13100,11 +13486,11 @@ class TrayApplicationTest(unittest.TestCase):
         _saved, controller, _tray, pool, wizard = self._onboarding_preview_case(
             "success"
         )
+        draft_window = WindowInfo(20, "Preview", 101)
+        wizard.draft_settings = wizard.draft_settings.updated(capture_mode="window")
+        wizard.draft_window = draft_window
         page = wizard.calibration_page
-        page._capture_binding = (
-            wizard.draft_settings.capture_mode,
-            wizard.draft_settings.game_window_title,
-        )
+        page._capture_binding = wizard.capture_binding()
         with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
             page._capture_finished((None, Image.new("RGB", (800, 600))), None)
         show.call_args.kwargs["save_region"](draft_dialogue)
@@ -13116,6 +13502,7 @@ class TrayApplicationTest(unittest.TestCase):
         wizard.test_page.run_test()
         page.capture_region = saved_dialogue
         page.story_region = None
+        wizard.draft_window = WindowInfo(21, draft_window.title, 101)
         pool.run_next()
         self.application.processEvents()
         controller.test_current_dialog.assert_called_once_with(
@@ -13123,6 +13510,7 @@ class TrayApplicationTest(unittest.TestCase):
             prepare_live=None,
             region=draft_dialogue,
             story_region=draft_story,
+            window=draft_window,
         )
         self.assertTrue(wizard.test_page.successful)
         self.assertEqual(path.read_bytes(), saved_bytes)
@@ -13408,7 +13796,9 @@ class TrayApplicationTest(unittest.TestCase):
 
         controller.test_current_dialog.side_effect = test_current_dialog
         tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
-        tray.run_onboarding_test(AppSettings(speech_backend="pocket-tts"))
+        tray.run_onboarding_test(
+            AppSettings(speech_backend="pocket-tts", live_model_selected=True)
+        )
         self.assertEqual(states, ["preparing", "playing"])
         tray.onboarding_cancel_event.set()
         with self.assertRaises(PcmAdmissionRejected):
@@ -13419,6 +13809,269 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(page.button.property("playbackState"), "preparing")
         page.request_cancel()
         page.set_result(False, "Cancelled")
+        tray.shutdown()
+
+    def test_reading_test_waits_for_model_choice_and_uses_the_selected_draft(self):
+        controller = Mock(is_ready=False, is_live_running=False)
+        controller.start.return_value = True
+        controller.test_current_dialog.return_value = ("Narrator", "Ready.")
+        original = AppSettings(speech_backend="qwen-tts", live_model_selected=False)
+        tray = TrayApplication(
+            self.application,
+            original,
+            controller_factory=Mock(return_value=controller),
+        )
+        wizard = OnboardingWizard(original)
+        self.addCleanup(wizard.deleteLater)
+        tray.onboarding_wizard = wizard
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        with patch.object(tray.model_setup, "request_ready") as request:
+            tray.run_onboarding_test(original)
+            request.assert_not_called()
+            controller.start.assert_not_called()
+            wizard.select_live_model("pocket-tts")
+            tray.run_onboarding_test(wizard.draft_settings)
+
+        controller.start.assert_called_once_with()
+        applied = controller.apply_settings.call_args.args[0]
+        self.assertEqual(applied.speech_backend, "pocket-tts")
+        self.assertTrue(applied.live_model_selected)
+        self.assertEqual(wizard.draft_settings.speech_backend, "pocket-tts")
+        tray.shutdown()
+
+    def test_reading_test_missing_model_waits_for_a_new_request_after_installation(
+        self,
+    ):
+        controller = Mock(is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=controller),
+        )
+        results = []
+        tray.signals.onboarding_test_finished.connect(
+            lambda success, message: results.append((success, message))
+        )
+        pool = ManualThreadPool()
+        tray.model_setup.runner.thread_pool = pool
+        settings = AppSettings().with_live_model("pocket-tts")
+        with patch.object(tray.model_setup, "is_ready_for_use", return_value=False):
+            tray.run_onboarding_test(settings)
+            self.assertFalse(pool.tasks)
+            self.assertIsNone(tray.model_setup._dialog)
+            controller.prepare_startup.assert_not_called()
+            self.assertFalse(results[-1][0])
+
+        controller.start.return_value = True
+        controller.test_current_dialog.return_value = ("Narrator", "Ready.")
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        tray.run_onboarding_test(settings)
+        self.assertTrue(results[-1][0])
+        controller.start.assert_called_once_with()
+        tray.shutdown()
+
+    def test_prepared_test_requests_missing_live_components_only_on_fallback(self):
+        controller = Mock(is_ready=False, is_live_running=False)
+        controller.start.return_value = True
+        controller.last_audio_source_description = "Live TTS"
+
+        def fallback(**kwargs):
+            kwargs["prepare_live"]()
+            return "Narrator", "Live fallback."
+
+        controller.test_current_dialog.side_effect = fallback
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=controller),
+        )
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        results = []
+        tray.signals.onboarding_test_finished.connect(
+            lambda success, message: results.append((success, message))
+        )
+        settings = AppSettings(
+            speech_backend="pocket-tts",
+            live_model_selected=True,
+            story_index="story.jsonl",
+            audio_source_policy="prefer-generated",
+        )
+        with (
+            patch.object(
+                tray.model_setup, "is_ready_for_use", return_value=False
+            ) as ready,
+            patch.object(tray.model_setup, "request_ready") as request,
+        ):
+            tray.run_onboarding_test(settings)
+            controller.test_current_dialog.assert_called_once()
+            controller.start.assert_not_called()
+            request.assert_not_called()
+            self.assertFalse(results[-1][0])
+            self.assertFalse(tray._controller_busy)
+            ready.return_value = True
+            tray.run_onboarding_test(settings)
+
+        controller.start.assert_called_once_with()
+        self.assertTrue(results[-1][0])
+        tray.shutdown()
+
+    def test_configured_native_moss_test_requires_model_setup_without_changing_choice(
+        self,
+    ):
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                controller = Mock(is_ready=False, is_live_running=False)
+                controller.start.return_value = True
+                controller.last_audio_source_description = "Live TTS"
+
+                def dialogue(**kwargs):
+                    if kwargs["prepare_live"] is not None:
+                        kwargs["prepare_live"]()
+                    return "Narrator", "Ready."
+
+                controller.test_current_dialog.side_effect = dialogue
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+                results = []
+                tray.signals.onboarding_test_finished.connect(
+                    lambda success, message: results.append((success, message))
+                )
+                settings = AppSettings(
+                    speech_backend="moss-tts",
+                    live_model_selected=True,
+                    tts_model="configured.gguf",
+                    story_index="story.jsonl" if prepared else None,
+                    audio_source_policy="prefer-generated",
+                )
+                with (
+                    patch.object(
+                        tray.model_setup, "is_ready_for_use", return_value=False
+                    ) as ready,
+                    patch.object(tray.model_setup, "request_ready") as request,
+                ):
+                    tray.run_onboarding_test(settings)
+                    request.assert_not_called()
+                    ready.assert_called_with("moss-tts", model_name="configured.gguf")
+                    controller.start.assert_not_called()
+                    self.assertFalse(results[-1][0])
+                    ready.return_value = True
+                    tray.run_onboarding_test(settings)
+
+                controller.start.assert_called_once_with()
+                self.assertTrue(results[-1][0])
+                applied = controller.apply_settings.call_args.args[0]
+                self.assertEqual(applied.speech_backend, "moss-tts")
+                self.assertEqual(applied.tts_model, "configured.gguf")
+                tray.shutdown()
+
+    def test_cached_pocket_runtime_failure_waits_for_repair_before_retrying_reading(
+        self,
+    ):
+        settings = AppSettings(speech_backend="pocket-tts", live_model_selected=True)
+        controller = Mock(settings=settings, is_ready=False, is_live_running=False)
+        controller.test_current_dialog.return_value = ("Narrator", "Ready.")
+        factory = Mock(return_value=controller)
+        tray = TrayApplication(self.application, settings, controller_factory=factory)
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        reason = "Pocket runtime loaded a dependency from the wrong environment"
+
+        def broken_runtime():
+            factory.call_args.kwargs["error_handler"](SpeechRuntimeError(reason))
+            return False
+
+        controller.start.side_effect = broken_runtime
+        with patch.object(tray.model_setup, "require_pocket_repair") as repair:
+            tray.run_onboarding_test(settings)
+            repair.assert_any_call(reason)
+            controller.test_current_dialog.assert_not_called()
+            controller.start.side_effect = None
+            controller.start.return_value = True
+            tray.run_onboarding_test(settings)
+            controller.test_current_dialog.assert_called_once()
+        tray.shutdown()
+
+    def test_cancelled_pocket_fallback_does_not_open_repair(self):
+        settings = AppSettings(
+            speech_backend="pocket-tts",
+            live_model_selected=True,
+            story_index="story.jsonl",
+            audio_source_policy="prefer-generated",
+        )
+        controller = Mock(settings=settings, is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+
+        def cancel_fallback(**_kwargs):
+            tray.onboarding_cancel_event.set()
+            raise SpeechRuntimeError("Dependency is unavailable")
+
+        controller.test_current_dialog.side_effect = cancel_fallback
+        with patch.object(tray.model_setup, "request_ready") as request:
+            tray.run_onboarding_test(settings)
+            controller.test_current_dialog.assert_called_once()
+            request.assert_not_called()
+        tray.shutdown()
+
+    def test_missing_story_recognizer_reports_error_without_using_speech_catalog(self):
+        settings = AppSettings(speech_backend="pocket-tts", live_model_selected=True)
+        controller = Mock(settings=settings, is_ready=False, is_live_running=False)
+        controller.start.return_value = True
+        controller.test_current_dialog.side_effect = [
+            StoryTextModelRequired("Missing detector"),
+            ("Narrator", "Evening."),
+        ]
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        self.addCleanup(tray.shutdown)
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        results = []
+        tray.signals.onboarding_test_finished.connect(
+            lambda success, _message: results.append(success)
+        )
+        with patch.object(tray.model_setup, "request_ready") as request:
+            tray.run_onboarding_test(settings)
+            request.assert_not_called()
+            self.assertEqual(results, [False])
+            tray.run_onboarding_test(settings)
+            self.assertEqual(results, [False, True])
+            self.assertEqual(controller.settings.speech_backend, "pocket-tts")
+
+    def test_present_but_invalid_native_moss_requests_explicit_repair(self):
+        controller = Mock(is_ready=False, is_live_running=False)
+        controller.test_current_dialog.return_value = ("Narrator", "Ready.")
+        factory = Mock(return_value=controller)
+        tray = TrayApplication(
+            self.application, AppSettings(), controller_factory=factory
+        )
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        report_error = factory.call_args.kwargs["error_handler"]
+
+        def invalid_model():
+            report_error(MossCppInstallRequired(4096, 8192, 16384))
+            return False
+
+        controller.start.side_effect = invalid_model
+        settings = AppSettings(
+            speech_backend="moss-tts",
+            live_model_selected=True,
+            tts_model="configured.gguf",
+        )
+        with patch.object(tray.model_setup, "request_ready") as request:
+            tray.run_onboarding_test(settings)
+            controller.start.assert_called_once_with()
+            request.assert_not_called()
+            controller.test_current_dialog.assert_not_called()
+            controller.start.side_effect = None
+            controller.start.return_value = True
+            tray.run_onboarding_test(settings)
+        controller.test_current_dialog.assert_called_once()
         tray.shutdown()
 
     def test_prepared_setup_does_not_start_or_download_an_unrelated_live_model(self):
@@ -13525,6 +14178,83 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(draft.audio_source_policy, "prefer-generated")
             self.assertIs(tray._onboarding_preview_settings, runtime)
             tray.shutdown()
+
+    def test_reading_requires_the_configured_coqui_model_before_retrying(self):
+        model_name = "tts_models/multilingual/multi-dataset/xtts_v2"
+        settings = AppSettings(
+            speech_backend="coqui-xtts", tts_model=model_name, xtts_terms_accepted=True
+        )
+        controller = Mock(is_ready=False, is_live_running=False)
+        controller.model_assets.is_ready.return_value = False
+        controller.start.return_value = True
+        controller.test_current_dialog.return_value = ("Narrator", "Ready.")
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        self.addCleanup(tray.shutdown)
+        tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        results = []
+        tray.signals.onboarding_test_finished.connect(
+            lambda success, message: results.append((success, message))
+        )
+        with patch.object(tray.model_setup, "request_ready") as request:
+            tray.run_onboarding_test(settings)
+            controller.model_assets.is_ready.assert_called_once_with(model_name)
+            controller.model_assets.download.assert_not_called()
+            controller.start.assert_not_called()
+            request.assert_not_called()
+            self.assertFalse(results[-1][0])
+            controller.model_assets.is_ready.return_value = True
+            tray.run_onboarding_test(settings)
+        controller.start.assert_called_once_with()
+        self.assertTrue(results[-1][0])
+        self.assertEqual(
+            controller.apply_settings.call_args.args[0].tts_model, model_name
+        )
+
+    def test_coqui_test_and_prepared_fallback_require_accepted_terms(self):
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                controller = Mock(is_ready=False, is_live_running=False)
+
+                def fallback(**kwargs):
+                    kwargs["prepare_live"]()
+                    return "Narrator", "Live fallback."
+
+                controller.test_current_dialog.side_effect = fallback
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+                results = []
+                tray.signals.onboarding_test_finished.connect(
+                    lambda success, message: results.append((success, message))
+                )
+                settings = AppSettings(
+                    speech_backend="coqui-xtts",
+                    live_model_selected=True,
+                    tts_model="tts_models/multilingual/multi-dataset/xtts_v2",
+                    xtts_terms_accepted=False,
+                    story_index="story.jsonl" if prepared else None,
+                    audio_source_policy="prefer-generated",
+                )
+                wizard = OnboardingWizard(
+                    settings, reading_setup=True, needs_live_speech=not prepared
+                )
+                self.addCleanup(wizard.deleteLater)
+                tray.onboarding_wizard = wizard
+                wizard.show_page(wizard.pages.index(wizard.test_page))
+                self.assertEqual(wizard.test_page.speech_controls.isHidden(), prepared)
+                tray.run_onboarding_test(settings)
+                self.assertFalse(results[-1][0])
+                self.assertIn("Accept the XTTS CPML terms", results[-1][1])
+                self.assertFalse(wizard.test_page.speech_controls.isHidden())
+                self.assertTrue(wizard.configuration_page.terms.isVisibleTo(wizard))
+                controller.start.assert_not_called()
+                controller.model_assets.download.assert_not_called()
+                tray.shutdown()
 
     def test_onboarding_test_requires_a_coqui_model(self):
         controller = Mock()

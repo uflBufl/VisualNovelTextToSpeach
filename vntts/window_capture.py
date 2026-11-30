@@ -44,6 +44,10 @@ class WindowInfo:
     process_id: int
     minimized: bool = False
 
+    @property
+    def identity(self) -> tuple[int, int, str]:
+        return self.handle, self.process_id, self.title.strip().casefold()
+
 
 @dataclass(frozen=True)
 class WindowGeometry:
@@ -652,6 +656,13 @@ class WindowCaptureTarget(DisplayCaptureTarget):
     def bind_window(self, window: WindowInfo) -> None:
         if window.title.strip().casefold() != self.window_title.casefold():
             raise ValueError("Selected window does not match the configured title")
+        previous = self.last_window
+        if previous is not None and (previous.handle, previous.process_id) != (
+            window.handle,
+            window.process_id,
+        ):
+            self.close()
+            self._process_identity = None
         self._bind_resolved_window(window)
 
     def _bind_resolved_window(self, window: WindowInfo) -> None:
@@ -775,12 +786,7 @@ class WindowCaptureTarget(DisplayCaptureTarget):
         selected = self._selected_window
         if selected is not None:
             window = self.backend.get_window(selected.handle)
-            if (
-                window is None
-                or window.handle != selected.handle
-                or window.process_id != selected.process_id
-                or window.title.strip().casefold() != selected.title.strip().casefold()
-            ):
+            if window is None or window.identity != selected.identity:
                 raise WindowNotFoundError(
                     "Selected game window changed or closed; select its window again"
                 )

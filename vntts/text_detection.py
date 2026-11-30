@@ -14,29 +14,30 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from vntts.asset_integrity import ModelIntegrityError
-from vntts.document_identity import file_sha256
+from vntts.asset_integrity import AssetError, ModelIntegrityError
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
 from vntts.ocr import DialogRegion
+from vntts.ocr_assets import recognition_assets, recognition_repair_hint
 
+_DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
+TEXT_DETECTION_DOWNLOAD_BYTES = 4_745_517
 _DETECTOR_ASSET = ModelAsset(
     name="rapidocr/ppocrv4-mobile-det",
     urls=(
         "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/"
         "onnx/PP-OCRv4/det/ch_PP-OCRv4_det_mobile.onnx",
     ),
+    sha256={
+        _DETECTOR_FILENAME: "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
+    },
 )
-_DETECTOR_SHA256 = "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
 
 
-def prepare_text_detection_models(
-    manager: ModelAssetManager | None = None,
-    progress: Callable[[int | None, str], object] | None = None,
-    cancel_event: Event | None = None,
-) -> tuple[Path, Path]:
-    """Explicit runtime preparation; inference itself never downloads assets."""
-    if cancel_event is not None and cancel_event.is_set():
-        raise ModelDownloadCancelled("Screen text model preparation cancelled")
+class StoryTextModelRequired(ModelIntegrityError):
+    """The optional managed story text detector needs explicit installation."""
+
+
+def _bundled_recognizer_path() -> Path:
     try:
         rapidocr = import_module("rapidocr")
         import_module("onnxruntime")
@@ -53,18 +54,41 @@ def prepare_text_detection_models(
             f"Screen text recognition model is missing: {recognizer_path}. "
             "Install a RapidOCR release bundling PP-OCRv6 small recognition."
         )
+    return recognizer_path
+
+
+def cached_text_detection_models(
+    manager: ModelAssetManager | None = None,
+) -> tuple[Path, Path]:
+    """Return verified local models, without downloading or modifying the cache."""
+    recognizer_path = _bundled_recognizer_path()
+    try:
+        directory = recognition_assets(manager).cached_path(
+            _DETECTOR_ASSET.name, asset=_DETECTOR_ASSET
+        )
+    except (AssetError, OSError) as error:
+        raise StoryTextModelRequired(
+            f"Story text recognition files are missing or damaged. {recognition_repair_hint()}"
+        ) from error
+    return directory / _DETECTOR_FILENAME, recognizer_path
+
+
+def prepare_text_detection_models(
+    manager: ModelAssetManager | None = None,
+    progress: Callable[[int | None, str], object] | None = None,
+    cancel_event: Event | None = None,
+) -> tuple[Path, Path]:
+    """Explicit installation; runtime and preview must use the cached API."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise ModelDownloadCancelled("Screen text model preparation cancelled")
+    recognizer_path = _bundled_recognizer_path()
     directory = (manager or ModelAssetManager()).download(
         _DETECTOR_ASSET.name,
         asset=_DETECTOR_ASSET,
         progress=progress,
         cancel_event=cancel_event,
     )
-    detector_path = directory / "ch_PP-OCRv4_det_mobile.onnx"
-    if file_sha256(detector_path, error_type=ModelIntegrityError) != _DETECTOR_SHA256:
-        raise ModelIntegrityError(
-            "PP-OCRv4 mobile detector checksum differs from the publisher catalog. "
-            "Remove the cached detector and prepare it again."
-        )
+    detector_path = directory / _DETECTOR_FILENAME
     if cancel_event is not None and cancel_event.is_set():
         raise ModelDownloadCancelled("Screen text model preparation cancelled")
     return detector_path, recognizer_path

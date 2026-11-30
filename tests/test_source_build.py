@@ -47,14 +47,15 @@ class SourceBuildTest(unittest.TestCase):
                 build.build()
                 commands = [entry.args[0] for entry in run.call_args_list]
                 self.assertEqual(
-                    commands[:2],
+                    commands[:3],
                     [
                         ["rustc", "-vV"],
                         ["uv", "sync", "--frozen"],
+                        ["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"],
                     ],
                 )
                 self.assertEqual(
-                    commands[2],
+                    commands[3],
                     [
                         "cargo",
                         "build",
@@ -70,12 +71,12 @@ class SourceBuildTest(unittest.TestCase):
                 )
                 if platform == "darwin":
                     self.assertEqual(
-                        commands[3],
+                        commands[4],
                         ["bash", str(self.root / "scripts/build-macos-capture.sh")],
                     )
                 elif platform == "win32":
                     self.assertEqual(
-                        commands[3],
+                        commands[4],
                         [
                             "powershell",
                             "-NoProfile",
@@ -84,7 +85,7 @@ class SourceBuildTest(unittest.TestCase):
                         ],
                     )
                 else:
-                    self.assertEqual(len(commands), 3)
+                    self.assertEqual(len(commands), 4)
                 for entry in run.call_args_list:
                     self.assertEqual(entry.kwargs["cwd"], self.root)
                     self.assertTrue(entry.kwargs["check"])

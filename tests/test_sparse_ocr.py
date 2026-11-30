@@ -13,6 +13,7 @@ from vntts.asset_integrity import ModelIntegrityError
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.sparse_ocr import (
     SparseLineRecognizer,
+    cached_sparse_ocr_model,
     isolate_sparse_line,
     prepare_sparse_ocr_model,
 )
@@ -78,27 +79,35 @@ class SparseLineIsolationTest(unittest.TestCase):
 
 
 class SparseModelPreparationTest(unittest.TestCase):
-    def test_prepares_pinned_model_through_manager_and_verifies_cached_bytes(self):
+    def test_prepares_pinned_model_through_manager(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             manager = Mock()
             manager.download.return_value = root
             progress = Mock()
             cancelled = Event()
-            with patch(
-                "vntts.sparse_ocr.file_sha256",
-                return_value="c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
-            ) as checksum:
-                path = prepare_sparse_ocr_model(manager, progress, cancelled)
-                self.assertEqual(path, root / "en_PP-OCRv5_rec_mobile.onnx")
-                options = manager.download.call_args.kwargs
-                self.assertIs(options["progress"], progress)
-                self.assertIs(options["cancel_event"], cancelled)
-                self.assertIn("/v3.9.2/onnx/PP-OCRv5/rec/en_", options["asset"].urls[0])
-                checksum.assert_called_once_with(path, error_type=ModelIntegrityError)
-                checksum.return_value = "corrupt"
-                with self.assertRaisesRegex(ModelIntegrityError, "publisher catalog"):
-                    prepare_sparse_ocr_model(manager)
+            path = prepare_sparse_ocr_model(manager, progress, cancelled)
+            self.assertEqual(path, root / "en_PP-OCRv5_rec_mobile.onnx")
+            options = manager.download.call_args.kwargs
+            self.assertIs(options["progress"], progress)
+            self.assertIs(options["cancel_event"], cancelled)
+            self.assertIn("/v3.9.2/onnx/PP-OCRv5/rec/en_", options["asset"].urls[0])
+            self.assertEqual(
+                options["asset"].sha256[path.name],
+                "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
+            )
+
+    def test_cache_lookup_never_downloads(self):
+        manager = Mock()
+        manager.cached_path.return_value = Path("cache")
+        self.assertEqual(
+            cached_sparse_ocr_model(manager),
+            Path("cache/en_PP-OCRv5_rec_mobile.onnx"),
+        )
+        manager.cached_path.side_effect = ModelIntegrityError("missing")
+        with self.assertRaises(ModelIntegrityError):
+            cached_sparse_ocr_model(manager)
+        manager.download.assert_not_called()
 
     def test_download_failure_and_cancellation_propagate(self):
         manager = Mock()
@@ -115,12 +124,8 @@ class SparseModelPreparationTest(unittest.TestCase):
         manager.download.side_effect = lambda *args, **kwargs: (
             cancelled.set() or Path("cache")
         )
-        with patch(
-            "vntts.sparse_ocr.file_sha256",
-            return_value="c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
-        ):
-            with self.assertRaises(ModelDownloadCancelled):
-                prepare_sparse_ocr_model(manager, cancel_event=cancelled)
+        with self.assertRaises(ModelDownloadCancelled):
+            prepare_sparse_ocr_model(manager, cancel_event=cancelled)
 
 
 class SparseLineRecognizerTest(unittest.TestCase):

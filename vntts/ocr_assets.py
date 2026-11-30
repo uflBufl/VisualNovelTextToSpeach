@@ -1,0 +1,41 @@
+"""Fixed recognition resources staged with the application."""
+
+from pathlib import Path
+
+from vntts.asset_integrity import asset_manifest_name
+from vntts.model_assets import ModelAssetManager
+from vntts.runtime_paths import get_bundle_root
+
+
+def recognition_assets(fallback: ModelAssetManager | None = None) -> ModelAssetManager:
+    bundle = get_bundle_root()
+    if bundle:
+        return ModelAssetManager(bundle / "ocr-assets")
+    return fallback or ModelAssetManager()
+
+
+def recognition_repair_hint() -> str:
+    if get_bundle_root():
+        return "Reinstall VNTTS to restore its text recognition files."
+    return "Run `uv run python -m vntts.ocr_assets` to prepare text recognition."
+
+
+def stage_recognition_assets(storage: Path | None = None) -> list[tuple[str, str]]:
+    from vntts.sparse_ocr import prepare_sparse_ocr_model
+    from vntts.text_detection import prepare_text_detection_models
+
+    manager = ModelAssetManager(storage)
+    detector, _bundled_recognizer = prepare_text_detection_models(manager)
+    sparse = prepare_sparse_ocr_model(manager)
+    return [
+        (
+            str(file),
+            str(Path("ocr-assets") / model.parent.relative_to(manager.storage_root)),
+        )
+        for model in (detector, sparse)
+        for file in (model, model.parent / asset_manifest_name)
+    ]
+
+
+if __name__ == "__main__":
+    stage_recognition_assets()

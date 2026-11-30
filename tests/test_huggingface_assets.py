@@ -6,11 +6,41 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from vntts.huggingface_assets import download_snapshot, inspect_snapshot
+from vntts.huggingface_assets import (
+    AssetProgress,
+    download_snapshot,
+    inspect_snapshot,
+    with_model_download_progress,
+)
 
 
 class HuggingFaceAssetsTest(unittest.TestCase):
     revision = "a" * 40
+
+    def test_model_progress_uses_logical_bytes_including_resumed_file_data(self):
+        event = AssetProgress(
+            "resolving",
+            "Model",
+            completed_bytes=7,
+            reconstructed_bytes=50,
+        )
+        update = with_model_download_progress(
+            event, complete_bytes=30, model_total_bytes=150
+        )
+        self.assertEqual(update.model_bytes, (80, 150))
+        self.assertEqual(update.completed_bytes, 7)
+        self.assertEqual(update.phase, "downloading")
+
+        for event in (
+            AssetProgress("downloading", "Model", completed_bytes=7),
+            AssetProgress("downloading", "Model", reconstructed_bytes=125),
+        ):
+            self.assertIs(
+                with_model_download_progress(
+                    event, complete_bytes=30, model_total_bytes=150
+                ),
+                event,
+            )
 
     def test_metadata_counts_only_complete_files_at_the_requested_revision(self):
         with tempfile.TemporaryDirectory() as directory:

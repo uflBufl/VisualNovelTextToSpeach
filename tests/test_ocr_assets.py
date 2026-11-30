@@ -1,0 +1,80 @@
+import shutil
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from vntts.model_assets import ModelAsset, ModelAssetManager
+from vntts.ocr_assets import recognition_repair_hint, stage_recognition_assets
+from vntts.sparse_ocr import _RECOGNIZER_FILENAME, cached_sparse_ocr_model
+from vntts.text_detection import (
+    _DETECTOR_FILENAME,
+    StoryTextModelRequired,
+    cached_text_detection_models,
+)
+
+
+class PackagedRecognitionTest(unittest.TestCase):
+    def test_release_stages_verified_models_for_a_clean_offline_profile(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            build = root / "build"
+            bundle = root / "bundle"
+            profile = ModelAssetManager(root / "empty-profile")
+            recognizer = root / "rapidocr" / "models" / "PP-OCRv6_rec_small.onnx"
+            recognizer.parent.mkdir(parents=True)
+            recognizer.write_bytes(b"recognizer")
+            detector, sparse = (
+                ModelAsset(
+                    name,
+                    (f"https://models.invalid/{filename}",),
+                    sha256={filename: sha256(filename.encode()).hexdigest()},
+                )
+                for name, filename in (
+                    ("rapidocr/test-det", _DETECTOR_FILENAME),
+                    ("rapidocr/test-rec", _RECOGNIZER_FILENAME),
+                )
+            )
+            manager = ModelAssetManager(build)
+            for asset, filename in (
+                (detector, _DETECTOR_FILENAME),
+                (sparse, _RECOGNIZER_FILENAME),
+            ):
+                folder = manager.model_path(asset.name)
+                folder.mkdir(parents=True)
+                (folder / filename).write_bytes(filename.encode())
+                manager.validate(asset.name, asset=asset)
+            with (
+                patch("vntts.text_detection._DETECTOR_ASSET", detector),
+                patch("vntts.sparse_ocr._RECOGNIZER_ASSET", sparse),
+                patch(
+                    "vntts.text_detection._bundled_recognizer_path",
+                    return_value=recognizer,
+                ),
+            ):
+                for file, target in stage_recognition_assets(build):
+                    dest = bundle / target
+                    dest.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(file, dest)
+                with (
+                    patch("vntts.ocr_assets.get_bundle_root", return_value=bundle),
+                    patch.object(
+                        ModelAssetManager,
+                        "download",
+                        side_effect=AssertionError("network at runtime"),
+                    ),
+                ):
+                    det, base = cached_text_detection_models(profile)
+                    self.assertTrue(det.is_relative_to(bundle))
+                    self.assertEqual(base, recognizer)
+                    self.assertTrue(
+                        cached_sparse_ocr_model(profile).is_relative_to(bundle)
+                    )
+                    det.write_bytes(b"broken")
+                    with self.assertRaisesRegex(
+                        StoryTextModelRequired, "Reinstall VNTTS"
+                    ):
+                        cached_text_detection_models(profile)
+                    self.assertIn("Reinstall", recognition_repair_hint())
+                self.assertFalse(profile.storage_root.exists())

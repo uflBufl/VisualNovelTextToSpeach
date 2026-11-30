@@ -11,6 +11,7 @@ from vntts.speech_presentation import (
     compact_runtime_label,
     engine_model_label,
     narrator_voice_label,
+    playback_details,
     playback_labels,
     playback_status_label,
     readable_model_name,
@@ -33,7 +34,7 @@ class SpeechPresentationTest(unittest.TestCase):
         with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
             self.assertEqual(
                 speech_model_label("moss-tts", "moss-tts-local-v1.5-mlx-int8"),
-                "MOSS Local v1.5 · 8-bit MLX",
+                "MOSS Local v1.5 (8-bit MLX)",
             )
             self.assertEqual(speech_model_label("moss-tts", "custom/model"), "model")
 
@@ -53,21 +54,21 @@ class SpeechPresentationTest(unittest.TestCase):
         for source, expected in (
             (
                 "Generated audio (line private-id)\nRecorded with: moss-tts; model: private-model; voice ID: private-voice",
-                "Prepared recording · no generation",
+                "Prepared recording",
             ),
             (
                 "Original game audio (line private-id, completion 1.25s)",
-                "Played by the game · no generation",
+                "Original game audio",
             ),
             ("Live TTS (pocket-tts)", "New speech"),
-            ("MOSS fresh generation (voice private-id)", "MOSS · new speech"),
+            ("MOSS fresh generation (voice private-id)", "New speech"),
             (
                 "MOSS memory cache (voice private-id)",
-                "Saved preview or cached speech · no generation",
+                "Cached speech",
             ),
             (
                 "MOSS persistent cache (voice private-id)",
-                "Saved preview or cached speech · no generation",
+                "Cached speech",
             ),
         ):
             with self.subTest(source=source):
@@ -82,7 +83,7 @@ class SpeechPresentationTest(unittest.TestCase):
                 "Original game cue (1.00s including post-roll), then Authorized live fallback (moss-tts/model)",
                 "Alba",
             ),
-            ("Alba", "Game sound · New speech for this line"),
+            ("Alba", "Game sound, then new speech\nEngine: MOSS\nModel: model"),
         )
 
     def test_playback_status_preserves_warnings_and_unrecognized_routes(self):
@@ -118,9 +119,7 @@ class SpeechPresentationTest(unittest.TestCase):
             speech_configuration_rows(settings, narrator=diagnostic)[0],
             ("Narrator", "Centurion"),
         )
-        summary = speech_configuration_label(
-            settings, narrator=diagnostic, compact=True
-        )
+        summary = speech_configuration_label(settings, narrator=diagnostic)
         self.assertIn("Narrator voice: Centurion", summary)
         self.assertNotIn("Player candidate", summary)
         self.assertNotIn(identity, summary)
@@ -163,20 +162,20 @@ class SpeechPresentationTest(unittest.TestCase):
         ):
             with self.subTest(backend=backend):
                 self.assertEqual(
-                    playback_labels(f"Live TTS ({backend})", "Alba"),
-                    ("Alba", "New speech"),
+                    playback_details(f"Live TTS ({backend})", "Alba").source,
+                    "New speech",
                 )
 
     def test_moss_cache_is_not_presented_as_new_speech(self):
         for cache in ("memory cache", "persistent cache"):
             with self.subTest(cache=cache):
                 self.assertEqual(
-                    playback_labels(f"MOSS {cache} (voice Alba)", "Alba"),
-                    ("Alba", "Saved preview or cached speech · no generation"),
+                    playback_details(f"MOSS {cache} (voice Alba)", "Alba").source,
+                    "Cached speech",
                 )
         self.assertEqual(
             playback_labels("MOSS fresh generation (voice Alba)", "Alba"),
-            ("Alba", "MOSS · new speech"),
+            ("Alba", "New speech\nEngine: MOSS"),
         )
 
     def test_saved_voice_identity_is_separate_from_live_defaults_and_hashes(self):
@@ -188,7 +187,7 @@ class SpeechPresentationTest(unittest.TestCase):
         )
         voice, label = playback_labels(source, "Alba")
         self.assertEqual(voice, "Rhiannon (child)")
-        self.assertIn("no generation", label)
+        self.assertTrue(label.startswith("Prepared recording\n"))
         self.assertNotIn("sha256", label)
         self.assertNotIn("opaque-id", label)
         self.assertNotIn("Alba", label)
@@ -196,10 +195,57 @@ class SpeechPresentationTest(unittest.TestCase):
             "not recorded", playback_labels("Generated audio (line 1)", "Alba")[0]
         )
 
+    def test_recorded_playback_fields_use_only_recorded_identity(self):
+        details = playback_details(
+            "Generated audio (line private-id)\nRecorded with: moss-tts; "
+            "model: custom/recorded-model; source voice: Rhiannon (child); voice ID: id",
+            "Alba",
+        )
+        self.assertEqual(details.voice, "Rhiannon (child)")
+        self.assertEqual(details.source, "Prepared recording")
+        self.assertEqual(details.engine, "MOSS")
+        self.assertEqual(details.model, "recorded-model")
+        for source in (
+            "Generated audio (line private-id)",
+            "Generated audio (line private-id)\nRecorded with: engine not recorded; "
+            "model: not recorded; source voice: unknown (not recorded)",
+        ):
+            with self.subTest(source=source):
+                details = playback_details(source, "Alba")
+                self.assertNotEqual(details.voice, "Alba")
+                self.assertIsNone(details.engine)
+                self.assertIsNone(details.model)
+
+    def test_original_cached_and_live_routes_do_not_invent_a_model(self):
+        for source, expected_source, expected_engine in (
+            ("Original game audio (line private-id)", "Original game audio", None),
+            ("MOSS memory cache (voice private-id)", "Cached speech", "MOSS"),
+            ("MOSS persistent cache (voice private-id)", "Cached speech", "MOSS"),
+            ("MOSS fresh generation (voice private-id)", "New speech", "MOSS"),
+            ("Live TTS (pocket-tts)", "New speech", "Pocket TTS"),
+        ):
+            with self.subTest(source=source):
+                details = playback_details(source, "Alba")
+                self.assertEqual(details.source, expected_source)
+                self.assertEqual(details.engine, expected_engine)
+                self.assertIsNone(details.model)
+
+    def test_game_cue_keeps_the_following_recording_provenance(self):
+        details = playback_details(
+            "Original game cue (1.00s including post-roll), then "
+            "Generated audio (line private-id)\nRecorded with: pocket-tts; "
+            "model: recorded-model; source voice: Alba",
+            "Different live narrator",
+        )
+        self.assertEqual(details.voice, "Alba")
+        self.assertEqual(details.source, "Game sound, then prepared recording")
+        self.assertEqual(details.engine, "Pocket TTS")
+        self.assertEqual(details.model, "recorded-model")
+
     def test_compact_model_identity_keeps_exact_version_in_details(self):
         model = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
         with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
-            label = engine_model_label("moss-tts", model, compact=True)
+            label = speech_model_label("moss-tts", model)
             self.assertIn("8-bit MLX", label)
             self.assertNotIn("shraey/", label)
             self.assertIn(model, engine_model_label("moss-tts", model))
@@ -211,7 +257,7 @@ class SpeechPresentationTest(unittest.TestCase):
         )
         for path in (model, model.replace("/", "\\") + "\\"):
             with self.subTest(path=path):
-                self.assertEqual(readable_model_name(path), "Local v1.5 · 8-bit MLX")
+                self.assertEqual(readable_model_name(path), "Local v1.5 (8-bit MLX)")
         with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
             self.assertIn(model, engine_model_label("moss-tts", model))
         self.assertEqual(readable_model_name("/custom/snapshots/model"), "model")
@@ -281,7 +327,7 @@ class SpeechPresentationTest(unittest.TestCase):
             for model in (None, "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"):
                 self.assertEqual(
                     speech_model_label("moss-tts", model),
-                    "MOSS Local v1.5 · 8-bit GGUF",
+                    "MOSS Local v1.5 (8-bit GGUF)",
                 )
                 self.assertIn(
                     "Model: moss-tts-local-1.5-q8_0.gguf",

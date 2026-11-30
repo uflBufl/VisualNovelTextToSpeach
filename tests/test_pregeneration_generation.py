@@ -273,6 +273,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             self.assertEqual(len(self.backends), 1)
         self.assertEqual(calls, [("a",), ("a",), ("b",)])
         self.assertEqual(self.backends[0].shutdown_calls, 1)
+        self.assertFalse(self.factory_calls[0][2]["allow_download"])
         self.assertEqual(
             self.factory_calls[0][1], (self.root / "synthesis-cache").resolve()
         )
@@ -1365,9 +1366,9 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
 
         popen.assert_not_called()
         self.assertIs(result, expected)
-        self.assertIs(
-            run_generation.call_args.kwargs["backend_factory"], backend_factory
-        )
+        local_factory = run_generation.call_args.kwargs["backend_factory"]
+        local_factory("moss-tts", CharacterVoiceRegistry(), Path("cache"))
+        self.assertFalse(backend_factory.call_args.kwargs["allow_download"])
         self.assertIsNotNone(run_generation.call_args.kwargs["startup_progress"])
         self.assertIs(run_generation.call_args.kwargs["cancellation"], cancellation)
         self.assertEqual([value.generated for value in snapshots], [1, 1, 2, 2, 2])
@@ -1782,6 +1783,10 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 ).generate(generation_input, plan)
 
         arguments = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertEqual(environment["VNTTS_SPEECH_LOCAL_ASSETS_ONLY"], "1")
+        self.assertEqual(environment["HF_HUB_OFFLINE"], "1")
+        self.assertEqual(environment["TRANSFORMERS_OFFLINE"], "1")
         retries = arguments.index("--retries")
         self.assertEqual(arguments[retries + 1], "0")
         profile = arguments.index("--generation-profile")

@@ -39,6 +39,8 @@ class ModelDownloadCancellationTests(unittest.TestCase):
                     health,
                     {
                         "type": "health",
+                        "backend": backend.name,
+                        "runtime_site": str(backend.runtime_site),
                         "interpreter": str(backend.interpreter),
                         "prefix": str(backend.runtime_root),
                         "sample_rate": 24_000,

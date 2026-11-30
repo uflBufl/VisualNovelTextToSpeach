@@ -144,27 +144,6 @@ class PersistentOCR:
         with self._lock:
             self._sparse_model_path = str(path) if path else None
 
-    def warm_up_sparse(self, cancelled: Callable[[], bool] | None = None) -> None:
-        with self._state_lock:
-            if self._closed:
-                raise RuntimeError("OCR service is closed")
-            cancellation = self._cancel
-        check = _ocr_budget(
-            _DEFAULT_TIMEOUT,
-            lambda: cancellation.is_set() or (cancelled is not None and cancelled()),
-        )
-        while not self._lock.acquire(timeout=0.025):
-            check()
-        try:
-            check()
-            if self._sparse_model_path:
-                self._run_sparse(Image.new("RGB", (32, 32), "white"), check)
-        except BaseException:
-            self._discard()
-            raise
-        finally:
-            self._lock.release()
-
     @property
     def pid(self) -> int | None:
         return self._process.pid if self._process is not None else None
@@ -337,6 +316,7 @@ class PersistentOCR:
         ocr_regions: OCRRegions | None = None,
         timeout: float | None = None,
         cancelled: Callable[[], bool] | None = None,
+        diagnose_missing_sparse_model: bool = False,
     ) -> OCRResult:
         def is_cancelled() -> bool:
             return cancellation.is_set() or (cancelled is not None and cancelled())
@@ -390,6 +370,7 @@ class PersistentOCR:
                 timeout=check(),
                 cancelled=is_cancelled,
                 recognize_sparse=self._run_sparse if self._sparse_model_path else None,
+                diagnose_missing_sparse_model=diagnose_missing_sparse_model,
             )
             check()
             return result
@@ -452,17 +433,6 @@ def configure_sparse_ocr(model_path: str | Path | None) -> None:
         service = _service if _accepting else None
     if service is not None:
         service.configure_sparse_model(model_path)
-
-
-def warm_up_sparse_ocr(cancelled: Callable[[], bool] | None = None) -> None:
-    global _service
-    with _service_lock:
-        if not _accepting:
-            raise RuntimeError("OCR service is shutting down")
-        if _service is None:
-            _service = PersistentOCR(_sparse_model_path)
-        service = _service
-    service.warm_up_sparse(cancelled)
 
 
 def recognize_dialog_image_result(

@@ -8,7 +8,14 @@ from time import perf_counter
 from uuid import uuid4
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QThreadPool, Signal
-from PySide6.QtGui import QCloseEvent, QTextOption
+from PySide6.QtGui import (
+    QCloseEvent,
+    QFont,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
@@ -113,6 +120,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self.entry_stack.addWidget(self.empty_message)
         self.details = QTextEdit()
         self.details.setReadOnly(True)
+        self.details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.details.document().setDocumentMargin(10)
         self.details.setAccessibleName("Selected dialogue details")
         self.details_label = QLabel("Selected &line")
@@ -237,13 +245,24 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             self.visible_entries[row] if 0 <= row < len(self.visible_entries) else None
         )
         self._update_speech_controls(entry)
+        self.details.clear()
         if entry is None:
-            self.details.clear()
             return
         recorded_at = datetime.fromisoformat(entry.recorded_at).astimezone()
-        self.details.setPlainText(
-            f"{entry.character} · {recorded_at:%b %d, %Y %H:%M}\n\n{entry.text}"
-        )
+        cursor = self.details.textCursor()
+        heading = QTextBlockFormat()
+        heading.setHeadingLevel(1)
+        speaker = QTextCharFormat()
+        speaker.setFontWeight(QFont.Weight.Bold)
+        cursor.setBlockFormat(heading)
+        cursor.insertText(entry.character, speaker)
+        timestamp = QTextBlockFormat()
+        timestamp.setBottomMargin(10)
+        cursor.insertBlock(timestamp, QTextCharFormat())
+        cursor.insertText(f"{recorded_at:%b %d, %Y %H:%M}")
+        cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
+        cursor.insertText(entry.text)
+        self.details.moveCursor(QTextCursor.MoveOperation.Start)
 
     def _update_speech_controls(self, entry: DialogueHistoryEntry | None) -> None:
         if not (self.replay_runner.active or self.stop_runner.active):

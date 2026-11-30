@@ -1,5 +1,5 @@
 import unittest
-from multiprocessing import active_children
+from multiprocessing import Pipe, active_children
 from pathlib import Path
 from threading import Event
 from time import sleep
@@ -7,13 +7,16 @@ from unittest.mock import patch
 
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_assets import ModelDownloadCancelled
-from vntts.model_download_worker import download_model_snapshot
+from vntts.model_download_worker import _download, download_model_snapshot
 
 
-def _transfer_fixture(sender, source, _revision, _cache_dir):
+def _transfer_fixture(sender, source, _revision, _cache_dir, _patterns, _asset):
     with sender:
         progress = AssetProgress("downloading", "Model", completed_bytes=1)
         sender.send(progress)
+        if source == "error":
+            sender.send(("PermissionError", "cache is read-only"))
+            return
         if source == "retry":
             sender.send(None)
             return
@@ -22,6 +25,24 @@ def _transfer_fixture(sender, source, _revision, _cache_dir):
 
 
 class ModelDownloadWorkerTest(unittest.TestCase):
+    def test_worker_failure_preserves_the_underlying_reason(self):
+        with patch("vntts.model_download_worker._download", _transfer_fixture):
+            with self.assertRaisesRegex(
+                RuntimeError, "PermissionError.*cache is read-only"
+            ):
+                self._download("error", Event(), lambda _: None)
+        self._assert_worker_stopped()
+
+    def test_child_sends_exception_message_to_the_manager(self):
+        receiver, sender = Pipe(duplex=False)
+        with receiver:
+            with patch(
+                "vntts.model_download_worker.download_snapshot",
+                side_effect=PermissionError("cache is read-only"),
+            ):
+                _download(sender, "owner/model", "a" * 40, Path("."), None, "Model")
+            self.assertEqual(receiver.recv(), ("PermissionError", "cache is read-only"))
+
     def test_stalled_worker_is_reaped_before_retry(self):
         elapsed = 0.0
         updates = []
@@ -61,3 +82,21 @@ class ModelDownloadWorkerTest(unittest.TestCase):
         self.assertFalse(
             any(child.name == "model-download" for child in active_children())
         )
+
+    def test_public_asset_filters_and_late_progress_are_safe(self):
+        receiver, sender = Pipe(duplex=False)
+        with receiver:
+            with patch("vntts.model_download_worker.download_snapshot") as transfer:
+                _download(
+                    sender,
+                    "owner/model",
+                    "a" * 40,
+                    Path("."),
+                    ["model.bin"],
+                    "Public model",
+                )
+                options = transfer.call_args.kwargs
+                self.assertEqual(options["allow_patterns"], ["model.bin"])
+                self.assertEqual(options["asset"], "Public model")
+                self.assertIsNone(receiver.recv())
+                options["progress"](AssetProgress("downloading", "Public model"))

@@ -21,6 +21,7 @@ from vntts.audio_output import AudioDeviceChangedError
 from vntts.model_assets import ModelAssetManager
 from vntts.playback import replay_audio_capture_context
 from vntts.playback_observer import playback_preparation_context
+from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.speech_backend import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_worker import (
     _REQUIRED_MODULES,
@@ -209,6 +210,16 @@ class BackendFactoryTests(unittest.TestCase):
 
 
 class DeferredWorkerStartupTests(unittest.TestCase):
+    def test_pocket_worker_uses_its_only_profile_when_settings_retain_stable(self):
+        backend = IsolatedSpeechBackend(
+            "pocket-tts",
+            CharacterVoiceRegistry(),
+            generation_profile="stable",
+            defer_startup=True,
+        )
+        self.addCleanup(backend.shutdown)
+        self.assertEqual(backend.generation_profile, "default")
+
     def backend(self, **options):
         backend = IsolatedSpeechBackend(
             "pocket-tts", CharacterVoiceRegistry(), defer_startup=True, **options
@@ -1148,6 +1159,8 @@ class WorkerRenderCancellationTests(unittest.TestCase):
             (
                 {
                     "type": "health",
+                    "backend": "moss-tts",
+                    "runtime_site": "/site",
                     "interpreter": "/runtime/python",
                     "prefix": "/runtime",
                     "sample_rate": 24_000,
@@ -1578,6 +1591,113 @@ class SpeechWorkerTest(unittest.TestCase):
             self.assertEqual(captured["env"]["HF_HUB_OFFLINE"], "1")
             self.assertEqual(captured["env"]["TRANSFORMERS_OFFLINE"], "1")
             self.assertNotIn("allow_download", backend.worker_options)
+
+    def test_installed_only_worker_does_not_repair_an_invalid_runtime(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            paths = root, root / "bin/python", root / "lib/site-packages"
+            process = FakeProcess(
+                {
+                    "type": "fatal",
+                    "error": "invalid installed dependencies",
+                    "runtime_error": True,
+                }
+            )
+            launch = MagicMock(return_value=process)
+            with (
+                patch("vntts.speech_worker._runtime_paths", return_value=paths),
+                patch("vntts.speech_worker.probe_speech_runtime") as probe,
+                patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+                self.assertRaisesRegex(SpeechRuntimeError, "invalid installed"),
+            ):
+                IsolatedSpeechBackend(
+                    "pocket-tts",
+                    CharacterVoiceRegistry(),
+                    process_factory=launch,
+                    allow_download=False,
+                )
+            launch.assert_called_once()
+            probe.assert_not_called()
+            prepare.assert_not_called()
+
+    def test_broken_interpreter_reports_import_error_before_worker_initialization(self):
+        root = Path(__file__).resolve().parents[1]
+        from vntts.speech_worker import _BOOTSTRAP
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", _BOOTSTRAP, str(root)],
+            input=b"",
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        message, _ = _read_frame(BytesIO(result.stdout))
+        self.assertTrue(message["runtime_error"])
+        self.assertIn("numpy", message["error"])
+
+    def test_playback_rejects_health_from_another_backend_or_runtime_site(self):
+        root, interpreter, site = SYNTHETIC_RUNTIME_PATHS
+        health = {
+            "type": "health",
+            "backend": "pocket-tts",
+            "prefix": str(root),
+            "interpreter": str(interpreter),
+            "runtime_site": str(site),
+            "sample_rate": 24000,
+        }
+        for field, wrong in (
+            ("backend", "moss-tts"),
+            ("runtime_site", str(root / "other")),
+        ):
+            with (
+                self.subTest(field=field),
+                patch(
+                    "vntts.speech_worker._runtime_paths",
+                    return_value=SYNTHETIC_RUNTIME_PATHS,
+                ),
+                self.assertRaisesRegex(TTSConfigurationError, f"unexpected {field}"),
+            ):
+                IsolatedSpeechBackend(
+                    "pocket-tts",
+                    CharacterVoiceRegistry(),
+                    allow_download=False,
+                    process_factory=MagicMock(
+                        return_value=FakeProcess({**health, field: wrong})
+                    ),
+                )
+
+    def test_pocket_installed_only_worker_cannot_use_sdk_download_fallback(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            paths = root, root / "bin/python", root / "lib/site-packages"
+            captured = {}
+
+            def process_factory(_command, **options):
+                captured.update(options)
+                return FakeProcess(
+                    {
+                        "type": "health",
+                        "backend": "pocket-tts",
+                        "interpreter": str(paths[1]),
+                        "prefix": str(root),
+                        "runtime_site": str(paths[2]),
+                        "sample_rate": 24000,
+                        "modules": {},
+                    }
+                )
+
+            with patch("vntts.speech_worker._runtime_paths", return_value=paths):
+                backend = IsolatedSpeechBackend(
+                    "pocket-tts",
+                    CharacterVoiceRegistry(),
+                    process_factory=process_factory,
+                    runtime_directory=root,
+                    allow_download=False,
+                )
+            self.addCleanup(backend.shutdown)
+            self.assertEqual(captured["env"]["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(captured["env"]["TRANSFORMERS_OFFLINE"], "1")
+            self.assertEqual(captured["env"]["VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY"], "1")
 
     def test_worker_import_in_isolated_process_does_not_load_gui_or_models(self):
         source = """
@@ -3116,6 +3236,8 @@ print("worker-import-ready")
                 backend._runtime_use = use
                 message = {
                     "type": "health",
+                    "backend": "moss-tts",
+                    "runtime_site": "/site",
                     "interpreter": "/runtime/python",
                     "prefix": "/runtime",
                     "sample_rate": 24_000,
@@ -3203,6 +3325,8 @@ print("worker-import-ready")
             (
                 {
                     "type": "health",
+                    "backend": "moss-tts",
+                    "runtime_site": "/site",
                     "interpreter": "/runtime/python",
                     "prefix": "/runtime",
                     "sample_rate": 24_000,

@@ -49,7 +49,7 @@ from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.authoring.pcm_playback import PcmPlaybackError
 from vntts.document_identity import sha256_file
-from vntts.model_download_ui import QwenModelSetup
+from vntts.model_download_ui import ModelSetup
 from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
@@ -212,7 +212,7 @@ class VoiceAuditionPanel(QGroupBox):
         content_advisor: PreviewContentAdvisor | None = None,
         thread_pool: QThreadPool | None = None,
         player: _PreviewPlayer | None = None,
-        model_setup: QwenModelSetup | None = None,
+        model_setup: ModelSetup | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -578,9 +578,10 @@ class VoiceAuditionPanel(QGroupBox):
             self._play_preview(preview, current_voice=True)
             return
         plan, group, candidate = self._current_voice
-        if self.model_setup and not self.model_setup.ready_for_use(
-            plan.synthesis_backend
+        if self.model_setup and not self.model_setup.is_ready_for_use(
+            plan.synthesis_backend, model_name=plan.synthesis_model
         ):
+            self.model_setup.open_catalog()
             return
         request = _PreviewRequest(
             plan, group, candidate, self._sample_text, Event(), True
@@ -859,9 +860,10 @@ class VoiceAuditionPanel(QGroupBox):
             self._play_preview(preview)
             return
         plan = self._require_plan()
-        if self.model_setup and not self.model_setup.ready_for_use(
-            plan.synthesis_backend
+        if self.model_setup and not self.model_setup.is_ready_for_use(
+            plan.synthesis_backend, model_name=plan.synthesis_model
         ):
+            self.model_setup.open_catalog()
             self._set_playing_source(self._playing_source)
             return
         request = _PreviewRequest(
@@ -1724,7 +1726,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.advice_runner.start(
             self.content_advisor.check,
             tuple(previews),
-            install_model=True,
+            install_model=False,
             cancel_event=self._advice_cancel,
         )
         self._refresh_reference_advice()

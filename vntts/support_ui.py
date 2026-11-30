@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -204,8 +205,22 @@ class SupportCenterDialog(QDialog):
         self.reading_history.itemSelectionChanged.connect(
             self._history_selection_changed
         )
-        self.reading_storage = QLabel("Loading saved sessions...")
+        self.reading_storage_loading = QLabel("Loading saved sessions...")
+        self.reading_session_count = QLabel()
+        self.reading_storage = QLabel()
         self.reading_storage.setWordWrap(True)
+        self.reading_storage_form = QFormLayout()
+        self.reading_storage_form.setContentsMargins(0, 0, 0, 0)
+        self.reading_storage_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.reading_storage_form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
+        )
+        self.reading_storage_form.setVerticalSpacing(3)
+        self.reading_storage_form.addRow(self.reading_storage_loading)
+        self.reading_storage_form.addRow("Saved sessions", self.reading_session_count)
+        self.reading_storage_form.addRow("Storage used", self.reading_storage)
+        self.reading_storage_form.setRowVisible(self.reading_session_count, False)
+        self.reading_storage_form.setRowVisible(self.reading_storage, False)
         self.reading_history_detail = QPlainTextEdit(
             readOnly=True, tabChangesFocus=True
         )
@@ -369,7 +384,7 @@ class SupportCenterDialog(QDialog):
             recording_actions.addWidget(button)
         layout.addLayout(recording_actions)
         layout.addWidget(self.reading_status)
-        layout.addWidget(self.reading_storage)
+        layout.addLayout(self.reading_storage_form)
         layout.addWidget(self.reading_history, 1)
         history_actions = QHBoxLayout()
         history_actions.addWidget(self.reading_export)
@@ -599,10 +614,18 @@ class SupportCenterDialog(QDialog):
             entry.size_bytes for entry in entries if entry.size_bytes is not None
         )
         unknown = sum(entry.size_bytes is None for entry in entries)
-        self.reading_storage.setText(
-            f"Saved sessions: {len(entries)} · {_diagnostic_size(known_size)}"
-            + (f" known; size unavailable for {unknown}" if unknown else " total")
-        )
+        storage = _diagnostic_size(known_size)
+        if unknown:
+            storage = (
+                f"{storage} known (size unavailable for {unknown})"
+                if unknown < len(entries)
+                else "Unavailable"
+            )
+        self.reading_session_count.setText(str(len(entries)))
+        self.reading_storage.setText(storage)
+        self.reading_storage_form.setRowVisible(self.reading_storage_loading, False)
+        self.reading_storage_form.setRowVisible(self.reading_session_count, True)
+        self.reading_storage_form.setRowVisible(self.reading_storage, True)
         self._update_history_actions()
 
     def _set_history_row_label(

@@ -11,11 +11,11 @@ from vntts.runtime_paths import (
 )
 
 SPEECH_BACKEND_LABELS = {
-    "pocket-tts": "Pocket TTS (recommended)",
+    "pocket-tts": "Pocket TTS",
     "coqui-xtts": "XTTS",
     "chatterbox-nano": "Chatterbox Nano",
     "moss-tts": "MOSS-TTS Local v1.5",
-    "qwen-tts": "Qwen3-TTS voice cloning",
+    "qwen-tts": "Qwen3-TTS",
 }
 
 

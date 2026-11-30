@@ -60,7 +60,7 @@ from vntts.document_identity import (
 )
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
-from vntts.pocket_model import pocket_model_ready
+from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import supports_generation_seed
 from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
 from vntts.reference_quality import analyze_reference_bytes
@@ -285,26 +285,36 @@ class VoiceAuditionPreviewService:
         cancel_event: _Cancellation,
         progress: ProgressReporter | None = None,
     ) -> None:
-        """Load the selected MOSS engine from installed assets before voice matching."""
-        if settings.speech_backend != "moss-tts":
+        """Load installed preview weights without downloads or synthesis."""
+        if settings.speech_backend not in {"moss-tts", "pocket-tts"}:
             return
-        config = BackendConfig(
-            settings.speech_backend,
-            settings.tts_model,
-            settings.tts_language,
-            settings.tts_profile,
-            pocket_model_ready(),
-            settings.xtts_terms_accepted,
-        )
         with self._lock:
             if self._closed:
                 return
-            cancellation = _CombinedCancellation(cancel_event)
+            self._cancel.clear()
+            cancellation = _CombinedCancellation(self._cancel, cancel_event)
             _raise_if_cancelled(cancellation)
+            if (
+                settings.speech_backend == "pocket-tts"
+                and not pocket_public_assets_status().ready
+            ):
+                return
+            config = BackendConfig(
+                settings.speech_backend,
+                settings.tts_model,
+                settings.tts_language,
+                settings.effective_tts_profile,
+                pocket_model_ready(),
+                False
+                if settings.speech_backend == "pocket-tts"
+                else settings.xtts_terms_accepted,
+            )
             from vntts.moss_cpp_backend import moss_cpp_requested
 
-            if moss_cpp_requested(config.model) and not getattr(
-                self._backend, "runtime_status", None
+            if (
+                config.backend == "moss-tts"
+                and moss_cpp_requested(config.model)
+                and not getattr(self._backend, "runtime_status", None)
             ):
                 self._backend_config = None
             self._ensure_backend(
@@ -624,7 +634,12 @@ class VoiceAuditionPreviewService:
         notify: ProgressReporter,
     ) -> None:
         self._ensure_backend(
-            _backend_config(plan), registry, cancellation, progress, notify
+            _backend_config(plan),
+            registry,
+            cancellation,
+            progress,
+            notify,
+            allow_download=False,
         )
 
     @measure_audition_phase("model-startup")
@@ -1232,13 +1247,16 @@ def _file_stamps(paths: list[Path]) -> tuple[tuple[object, ...], ...]:
 
 
 def _backend_config(plan: VoicePlan) -> BackendConfig:
+    # Preset requests still reuse an installed model that supports voice cloning.
     return BackendConfig(
         plan.synthesis_backend,
         plan.synthesis_model,
         plan.synthesis_language,
         plan.synthesis_profile,
-        plan.pocket_voice_cloning,
-        plan.xtts_terms_accepted,
+        pocket_model_ready()
+        if plan.synthesis_backend == "pocket-tts"
+        else plan.pocket_voice_cloning,
+        False if plan.synthesis_backend == "pocket-tts" else plan.xtts_terms_accepted,
     )
 
 

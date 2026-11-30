@@ -20,6 +20,7 @@ from vntts.settings import (
     restart_required_setting_changes,
     user_preferences,
 )
+from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
     from vntts.app import SettingsDialog
@@ -62,6 +63,10 @@ class _Controller(Protocol):
 
     def cancel_settings_apply(self, cancellation: Event) -> bool: ...
 
+    def select_game_window(
+        self, window: WindowInfo, *, bind_current: bool = False
+    ) -> None: ...
+
     def set_auto_advance_enabled(self, enabled: bool) -> bool: ...
 
 
@@ -77,7 +82,6 @@ class _Dashboard(Protocol):
 
 class _Signals(Protocol):
     onboarding_test_finished: SignalInstance
-    onboarding_test_progress: SignalInstance
     hotkeys_requested: SignalInstance
 
 
@@ -365,7 +369,13 @@ class ConfigurationApplyMixin:
             self._report_settings_failure(message, restore_voice_bindings)
             return None
 
-    def open_settings(self) -> None:
+    def open_settings(self, *, section: str | None = None) -> None:
+        current = getattr(self, "_active_settings_dialog", None)
+        if current is not None:
+            if section:
+                current.section_navigation.setCurrentText(section)
+            current.raise_()
+            return
         if self._settings_area_dialog is not None:
             self.set_status("Finish or cancel area selection to return to Settings.")
             return
@@ -377,10 +387,14 @@ class ConfigurationApplyMixin:
             return
         if self._needs_modal_stop():
             self._stop_live_then(
-                self.open_settings, "Stopping reading before opening Settings..."
+                lambda: self.open_settings(section=section),
+                "Stopping reading before opening Settings...",
             )
             return
-        self._edit_settings(self._create_settings_dialog())
+        dialog = self._create_settings_dialog()
+        if section:
+            dialog.section_navigation.setCurrentText(section)
+        self._edit_settings(dialog)
 
     def _edit_settings(
         self, dialog: SettingsDialog, *, areas: "CaptureAreaEdits | None" = None
@@ -388,7 +402,11 @@ class ConfigurationApplyMixin:
         if self._shutting_down:
             dialog.reject()
             return
-        result = dialog.exec()
+        self._active_settings_dialog = dialog
+        try:
+            result = dialog.exec()
+        finally:
+            self._active_settings_dialog = None
         if result in (AreaSelection.DIALOGUE, AreaSelection.STORY):
             self._pick_settings_area(dialog, AreaSelection(result))
             return
@@ -412,6 +430,14 @@ class ConfigurationApplyMixin:
         if saved is None:
             return
         updated_settings, path = saved
+        selected_window = dialog.game_window.selected_window()
+        if (
+            updated_settings.capture_mode == "window"
+            and isinstance(selected_window, WindowInfo)
+            and selected_window.title.strip().casefold()
+            == (updated_settings.game_window_title or "").strip().casefold()
+        ):
+            self.controller.select_game_window(selected_window)
         restart_changes = restart_required_setting_changes(
             self.controller.settings if self._controller_ready else original_settings,
             updated_settings,
@@ -457,7 +483,7 @@ class ConfigurationApplyMixin:
         try:
             path = self._save_settings_candidate(candidate)
         except OSError as error:
-            self.show_error(f"Unable to save model and voice settings: {error}")
+            self.show_error(f"Unable to save voice library settings: {error}")
             return
         self.settings = candidate
         self.dashboard.set_configuration(self._runtime_settings())
@@ -467,7 +493,7 @@ class ConfigurationApplyMixin:
             profile_suffix = "; active profile could not be updated"
         self._start_configuration_apply(
             self.settings,
-            progress_status="Applying model and voice settings in background...",
+            progress_status="Applying voice library settings...",
             success_status=(
                 f"Assets updated; speech reloaded. Saved to {path}{profile_suffix}"
                 if self._controller_ready

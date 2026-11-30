@@ -150,7 +150,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 ),
                 patch.object(
                     live_replay_capture,
-                    "prepare_text_detection_models",
+                    "cached_text_detection_models",
                     return_value=("detector", "recognizer"),
                 ),
                 patch.object(

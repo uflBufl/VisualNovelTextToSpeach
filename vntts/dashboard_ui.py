@@ -3,7 +3,6 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from math import ceil
@@ -16,11 +15,9 @@ from PySide6.QtGui import (
     QCloseEvent,
     QFont,
     QFontMetricsF,
-    QKeyEvent,
     QPalette,
     QStandardItem,
     QStandardItemModel,
-    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -48,15 +45,19 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
-from vntts.auto_advance_policy import auto_advance_control_state
+from vntts.auto_advance_policy import (
+    auto_advance_control_state,
+    auto_advance_label,
+    auto_advance_next_step,
+)
+from vntts.game_window_picker import GameWindowPicker
 from vntts.pocket_model import pocket_model_ready
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
     engine_model_label,
-    playback_labels,
+    playback_details,
     playback_status_label,
     reading_policy_label,
-    speech_configuration_label,
     speech_configuration_rows,
     speech_runtime_label,
 )
@@ -277,45 +278,6 @@ def _set_live_button_presentation(
     )
 
 
-class _GameWindowComboBox(QComboBox):
-    popup_requested = Signal()
-
-    def showPopup(self) -> None:
-        self.popup_requested.emit()
-        super().showPopup()
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if not self.view().isVisible() and (
-            event.key()
-            in (
-                Qt.Key.Key_Up,
-                Qt.Key.Key_Down,
-                Qt.Key.Key_Home,
-                Qt.Key.Key_End,
-                Qt.Key.Key_PageUp,
-                Qt.Key.Key_PageDown,
-                Qt.Key.Key_Return,
-                Qt.Key.Key_Enter,
-                Qt.Key.Key_Space,
-            )
-            or (
-                event.text().isprintable()
-                and event.modifiers()
-                in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
-            )
-        ):
-            self.showPopup()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        if self.view().isVisible():
-            super().wheelEvent(event)
-        else:
-            event.ignore()
-
-
 class ControlDashboard(QMainWindow):
     reading_setup_requested = Signal()
     game_window_requested = Signal(object)
@@ -343,9 +305,11 @@ class ControlDashboard(QMainWindow):
         parent: QWidget | None = None,
         *,
         window_provider: Callable[[], Sequence[WindowInfo]] = list_windows,
+        selected_window_provider: Callable[[], WindowInfo | None] = lambda: None,
     ) -> None:
         super().__init__(parent)
         self._window_provider = window_provider
+        self._selected_window_provider = selected_window_provider
         self._game_window_title = settings.game_window_title
         self._capture_mode = settings.capture_mode
         self._initialize_state(settings)
@@ -434,13 +398,16 @@ class ControlDashboard(QMainWindow):
         self.speaker.setWordWrap(True)
         self.voice = QLabel()
         self.audio_source = QLabel()
-        self.voice.setWordWrap(True)
-        self.audio_source.setWordWrap(True)
-        self.voice.setTextFormat(Qt.TextFormat.PlainText)
-        self.audio_source.setTextFormat(Qt.TextFormat.PlainText)
-        self.speech_configuration = QLabel()
-        self.speech_configuration.setWordWrap(True)
-        self.speech_configuration.setAccessibleName("Narrator and speech engine")
+        self.audio_engine = QLabel()
+        self.audio_model = QLabel()
+        for label in (
+            self.voice,
+            self.audio_source,
+            self.audio_engine,
+            self.audio_model,
+        ):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
         self.dialogue = QPlainTextEdit(
             "The detected dialogue will appear here.",
             readOnly=True,
@@ -489,6 +456,7 @@ class ControlDashboard(QMainWindow):
         )
         self.auto_advance_reason = QLabel()
         self.auto_advance_reason.setWordWrap(True)
+        self.auto_advance_reason.setAccessibleName("Auto advance availability")
         self.auto_advance_check.toggled.connect(self.auto_advance_requested.emit)
         self.live_button.setDefault(True)
         self.live_button.setAccessibleDescription(
@@ -614,8 +582,15 @@ class ControlDashboard(QMainWindow):
         self.dialogue_card = card
         card_layout = QVBoxLayout(card)
         self.speaker.setStyleSheet("font-weight: 600;")
-        dialogue_header = QHBoxLayout()
-        dialogue_header.addWidget(self.speaker, 1)
+        card_layout.addWidget(self.speaker)
+        card_layout.addWidget(self.dialogue)
+        self.line_audio_summary = QWidget()
+        line_audio = QHBoxLayout(self.line_audio_summary)
+        line_audio.setContentsMargins(0, 0, 0, 0)
+        line_audio.addWidget(QLabel("Audio source"))
+        self.audio_source.setStyleSheet("font-weight: 600;")
+        self.audio_source.setAccessibleName("Audio source")
+        line_audio.addWidget(self.audio_source, 1)
         self.dialogue_info_button = QToolButton()
         set_action_icon(self.dialogue_info_button, "info")
         self.dialogue_info_button.setCheckable(True)
@@ -625,9 +600,9 @@ class ControlDashboard(QMainWindow):
         self.dialogue_info_button.setToolTip("Voice and audio for this line")
         self.dialogue_info_button.toggled.connect(self._set_current_audio_expanded)
         self.dialogue_info_button.hide()
-        dialogue_header.addWidget(self.dialogue_info_button)
-        card_layout.addLayout(dialogue_header)
-        card_layout.addWidget(self.dialogue)
+        line_audio.addWidget(self.dialogue_info_button)
+        self.line_audio_summary.hide()
+        card_layout.addWidget(self.line_audio_summary)
         self.story_context = QWidget()
         story_context = QFormLayout(self.story_context)
         story_context.setContentsMargins(0, 0, 0, 0)
@@ -648,12 +623,16 @@ class ControlDashboard(QMainWindow):
         self.story_actions.hide()
         self.current_audio = QWidget()
         current_audio = QFormLayout(self.current_audio)
+        self.current_audio_form = current_audio
         current_audio.setContentsMargins(0, 0, 0, 0)
         current_audio.setFormAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
+        current_audio.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        current_audio.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         current_audio.addRow("Voice", self.voice)
-        current_audio.addRow("Audio", self.audio_source)
+        current_audio.addRow("Engine", self.audio_engine)
+        current_audio.addRow("Model", self.audio_model)
         self.current_audio.hide()
         card.hide()
         card_layout.addWidget(self.current_audio)
@@ -727,7 +706,7 @@ class ControlDashboard(QMainWindow):
         controls_layout.setContentsMargins(9, 6, 9, 6)
         controls_layout.setSpacing(4)
         controls_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.game_window = _GameWindowComboBox()
+        self.game_window = GameWindowPicker()
         self.game_window_model = QStandardItemModel(self.game_window)
         self.game_window.setModel(self.game_window_model)
         self.game_window.setAccessibleName("Capture source")
@@ -802,12 +781,42 @@ class ControlDashboard(QMainWindow):
         voices_title = QLabel("Narrator and character voices")
         voices_title.setStyleSheet("font-weight: 600;")
         voices_layout.addWidget(voices_title)
+        self.speech_configuration = QWidget()
+        speech_configuration = QFormLayout(self.speech_configuration)
+        speech_configuration.setContentsMargins(0, 0, 0, 0)
+        speech_configuration.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        speech_configuration.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.speech_narrator = QLabel()
+        self.speech_engine = QLabel()
+        self.speech_model = QLabel()
+        for title, value in (
+            ("Narrator", self.speech_narrator),
+            ("Engine", self.speech_engine),
+            ("Model", self.speech_model),
+        ):
+            value.setWordWrap(True)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setAccessibleName(title)
+            speech_configuration.addRow(title, value)
         voices_layout.addWidget(self.speech_configuration)
         self.narrator_voice_button.setText("Edit voices...")
         self.narrator_voice_button.setDefault(True)
-        voices_layout.addWidget(
-            self.narrator_voice_button, 0, Qt.AlignmentFlag.AlignLeft
+        voice_actions = QHBoxLayout()
+        voice_actions.addWidget(self.narrator_voice_button)
+        self.copy_speech_configuration_button = copy_text_button(
+            "",
+            lambda: (
+                f"Narrator: {self.speech_narrator.text()}\n"
+                f"Engine: {self.speech_engine.text()}\n"
+                f"Model: {self.speech_model.text()}"
+            ),
         )
+        self.copy_speech_configuration_button.setToolTip("Copy speech settings")
+        self.copy_speech_configuration_button.setAccessibleName("Copy speech settings")
+        self.copy_speech_configuration_button.setAutoDefault(False)
+        voice_actions.addWidget(self.copy_speech_configuration_button)
+        voice_actions.addStretch()
+        voices_layout.addLayout(voice_actions)
         voices_layout.addStretch()
         return voices_page
 
@@ -902,6 +911,10 @@ class ControlDashboard(QMainWindow):
             parts.append(
                 f"Voice: {self.voice.text()}\nAudio: {self.audio_source.text()}"
             )
+            if self.audio_engine.text():
+                parts.append(f"Playback engine: {self.audio_engine.text()}")
+            if self.audio_model.text():
+                parts.append(f"Playback model: {self.audio_model.text()}")
         if self.sequence_notice.text():
             parts.append(self.sequence_notice.text())
         parts.extend(
@@ -1010,18 +1023,14 @@ class ControlDashboard(QMainWindow):
         if screen_index < 0:
             self.game_window.addItem("Screen region", "screen")
             screen_index = self.game_window.count() - 1
-        index = next(
-            (
-                index
-                for index in range(self.game_window.count())
-                if self.game_window.itemText(index) == title
-                and self.game_window.itemData(index) != "screen"
-            ),
-            -1,
-        )
+        bound = self._bound_window()
+        index = self.game_window.find_window(bound or title)
         if title and index < 0:
-            self.game_window.addItem(title)
-            index = self.game_window.count() - 1
+            index = self.game_window.findData(title, Qt.ItemDataRole.UserRole + 1)
+            if index < 0:
+                self.game_window.addItem(title, bound)
+                index = self.game_window.count() - 1
+                self.game_window.setItemData(index, title, Qt.ItemDataRole.UserRole + 1)
         if settings.capture_mode != "window":
             index = screen_index
         self.game_window.setCurrentIndex(index)
@@ -1030,6 +1039,16 @@ class ControlDashboard(QMainWindow):
             self.game_window.currentText() or self.game_window.placeholderText()
         )
         self.game_window.blockSignals(was_blocked)
+
+    def _bound_window(self) -> WindowInfo | None:
+        window = self._selected_window_provider()
+        if (
+            isinstance(window, WindowInfo)
+            and window.title.strip().casefold()
+            == (self._game_window_title or "").strip().casefold()
+        ):
+            return window
+        return None
 
     def refresh_windows(self) -> None:
         message = ""
@@ -1047,7 +1066,6 @@ class ControlDashboard(QMainWindow):
             message = (
                 "No game windows found. Start the game, then open this list again."
             )
-        counts = Counter(window.title.strip().casefold() for window in windows)
         was_blocked = self.game_window.blockSignals(True)
         self.game_window_model.clear()
         selected = -1
@@ -1055,26 +1073,30 @@ class ControlDashboard(QMainWindow):
             item = QStandardItem(message)
             item.setEnabled(False)
             self.game_window_model.appendRow(item)
-        for window in windows:
-            index = self.game_window_model.rowCount()
-            item = QStandardItem(window.title)
-            item.setData(window, Qt.ItemDataRole.UserRole)
-            if (
-                window.title.strip().casefold()
-                == (self._game_window_title or "").strip().casefold()
-            ):
-                selected = index
-            if counts[window.title.strip().casefold()] > 1:
-                item.setEnabled(False)
-                item.setToolTip(
-                    "More than one window has this title. Close the duplicate window before selecting it."
+        self.game_window.add_windows(windows)
+        if self._game_window_title:
+            bound = self._bound_window()
+            selected = self.game_window.find_window(bound or self._game_window_title)
+            if selected < 0:
+                ambiguous = (
+                    any(
+                        window.title.strip().casefold()
+                        == self._game_window_title.strip().casefold()
+                        for window in windows
+                    )
+                    and bound is None
                 )
-            self.game_window_model.appendRow(item)
-        if self._game_window_title and selected < 0:
-            item = QStandardItem(self._game_window_title + " (unavailable)")
-            item.setEnabled(False)
-            selected = self.game_window_model.rowCount()
-            self.game_window_model.appendRow(item)
+                label = "choose a window" if ambiguous else "unavailable"
+                item = QStandardItem(f"{self._game_window_title} ({label})")
+                item.setEnabled(False)
+                item.setData(self._game_window_title, Qt.ItemDataRole.UserRole + 1)
+                message = message or (
+                    "Several windows have this title. Select the one you want."
+                    if ambiguous
+                    else "Reopen the game and open this list again, or select another window."
+                )
+                selected = self.game_window_model.rowCount()
+                self.game_window_model.appendRow(item)
         screen = QStandardItem("Screen region")
         screen.setData("screen", Qt.ItemDataRole.UserRole)
         if self._capture_mode != "window":
@@ -1083,8 +1105,7 @@ class ControlDashboard(QMainWindow):
         self.game_window.setCurrentIndex(selected)
         self.game_window.blockSignals(was_blocked)
         self.game_window.setAccessibleDescription(
-            message
-            or "Select a running game window or screen region. Duplicate titles cannot be selected."
+            message or "Type to filter running windows, or select Screen region."
         )
         self.game_window.setToolTip(self.game_window.accessibleDescription())
 
@@ -1106,41 +1127,41 @@ class ControlDashboard(QMainWindow):
             settings.live_sequence_mode,
             settings.auto_advance_enabled,
         )
-        key = settings.auto_advance_key.replace("-", " ").title()
-        self.auto_advance_check.setText(f"Auto advance after speech using {key}")
+        self.auto_advance_check.setText(auto_advance_label(settings.auto_advance_key))
         was_blocked = self.auto_advance_check.blockSignals(True)
         self.auto_advance_check.setChecked(enabled)
         self.auto_advance_check.blockSignals(was_blocked)
         self.auto_advance_check.setEnabled(allowed and not busy)
-        if settings.capture_mode != "window":
-            visible_reason = "Auto advance requires a game window selected above."
-        elif not allowed:
-            visible_reason = "Manual story mode never sends advance keys."
+        if not allowed:
+            visible_reason = reason
         elif busy:
             visible_reason = "Reading controls are updating. Try again when ready."
+        elif enabled:
+            visible_reason = auto_advance_next_step(
+                window_selected=bool(settings.game_window_title)
+            )
         else:
             visible_reason = ""
         self.auto_advance_reason.setText(visible_reason)
         self.auto_advance_reason.setVisible(bool(visible_reason))
-        if not allowed:
-            explanation = reason
-        elif busy:
-            explanation = "Reading controls are updating. Try again when ready."
-        else:
-            explanation = reason or (
-                "Press the configured key in the selected game window after speech "
-                "finishes, when the window and dialogue are safe. Change the key "
-                "and delay in Settings > Playback > Show advanced settings."
-            )
+        explanation = (
+            visible_reason
+            or reason
+            or ("Change the key and delay in Settings > Playback and automation.")
+        )
         self.auto_advance_check.setToolTip(explanation)
         self.auto_advance_check.setAccessibleDescription(explanation)
 
     def set_speech_identity(
         self, settings: AppSettings, narrator: str | CharacterVoice | None = None
     ) -> None:
-        summary = speech_configuration_label(settings, narrator=narrator, compact=True)
-        self.speech_configuration.setText(summary)
         rows = speech_configuration_rows(settings, narrator=narrator)
+        for value, (_, text) in zip(
+            (self.speech_narrator, self.speech_engine, self.speech_model),
+            rows,
+            strict=True,
+        ):
+            value.setText(text)
         self._report["New speech narrator"] = rows[0][1]
         self._report["Speech engine"] = (
             engine_model_label(
@@ -1339,9 +1360,12 @@ class ControlDashboard(QMainWindow):
     def _clear_line_audio(self) -> None:
         self.dialogue_info_button.setChecked(False)
         self.dialogue_info_button.hide()
+        self.line_audio_summary.hide()
         self.current_audio.hide()
         self.voice.clear()
         self.audio_source.clear()
+        self.audio_engine.clear()
+        self.audio_model.clear()
         self._report.pop("Playback", None)
 
     def _set_line_audio(self, state: RuntimeControlState) -> None:
@@ -1364,16 +1388,21 @@ class ControlDashboard(QMainWindow):
         ):
             self._clear_line_audio()
             return
-        voice, audio = playback_labels(
+        details = playback_details(
             state.audio_source, state.playback_voice or "Not resolved yet"
         )
-        self.voice.setText(voice)
-        self.audio_source.setText(audio)
+        self.voice.setText(details.voice)
+        self.audio_source.setText(details.source)
+        self.audio_engine.setText(details.engine or "")
+        self.audio_model.setText(details.model or "")
+        self.current_audio_form.setRowVisible(self.audio_engine, bool(details.engine))
+        self.current_audio_form.setRowVisible(self.audio_model, bool(details.model))
         self._report["Playback"] = (
             f"Reported voice: {state.playback_voice}\n"
-            if state.playback_voice and state.playback_voice != voice
+            if state.playback_voice and state.playback_voice != details.voice
             else ""
         ) + state.audio_source
+        self.line_audio_summary.show()
         self.dialogue_info_button.show()
         self._set_current_audio_expanded(self.dialogue_info_button.isChecked())
 

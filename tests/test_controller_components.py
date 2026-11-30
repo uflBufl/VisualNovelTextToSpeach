@@ -16,7 +16,7 @@ from vntts.controller_components import (
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.live_game_voice import LiveGameVoiceReferences
-from vntts.model_assets import ModelDownloadCancelled
+from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.playback_observer import observe_playback_start, playback_started_context
@@ -32,6 +32,23 @@ from vntts.window_capture import (
 
 
 class ControllerComponentsTest(unittest.TestCase):
+    def test_start_preserves_native_moss_install_required_for_the_models_dialog(self):
+        error = MossCppInstallRequired(4096, 8192, 16384)
+        errors = []
+        controller = AppController(
+            AppSettings(speech_backend="moss-tts"),
+            moss_backend_factory=Mock(side_effect=error),
+            model_asset_manager_factory=Mock(),
+            error_handler=errors.append,
+        )
+        self.addCleanup(controller.shutdown)
+        controller.voice_registry_initializer = Mock(
+            return_value=CharacterVoiceRegistry()
+        )
+        with patch("vntts.controller_components.open_ocr_worker"):
+            self.assertFalse(controller.start())
+        self.assertEqual(errors, [error])
+
     def test_restoring_paused_reading_keeps_the_current_story_position(self):
         controller = AppController(AppSettings())
         controller.live_reader = Mock()
@@ -122,7 +139,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.thread_pool_executor_factory = Mock()
         lifecycle = RuntimeLifecycleComponent(controller)
         with (
-            patch.object(RuntimeLifecycleComponent, "_prepare_sparse_ocr"),
+            patch.object(RuntimeLifecycleComponent, "_configure_sparse_ocr"),
             patch.object(RuntimeLifecycleComponent, "_configure_dialog_read"),
             patch.object(
                 controller,
@@ -173,6 +190,20 @@ class ControllerComponentsTest(unittest.TestCase):
         backend.get_client_geometry.assert_called_with(replacement.handle)
         controller.apply_settings(controller.settings.updated(capture_mode="screen"))
         self.assertIsNone(controller.selected_game_window)
+
+    def test_committing_setup_rebinds_the_target_already_used_by_the_reader(self):
+        first, second = (WindowInfo(handle, "Game", 42) for handle in (10, 20))
+        controller = AppController(
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            capture_target_factory=lambda title: WindowCaptureTarget(title, Mock()),
+        )
+        self.addCleanup(controller.shutdown)
+        reader_target = controller.capture_target
+        reader_target.bind_window(first)
+        controller.select_game_window(second, bind_current=True)
+
+        self.assertIs(controller.window_capture_target("Game"), reader_target)
+        self.assertEqual(reader_target.selected_window, second)
 
     def test_explicit_retry_refreshes_runtime_and_cached_binding_after_reopen(self):
         for explicit_selection in (False, True):
@@ -506,7 +537,7 @@ if __name__ == "__main__":
 
 
 class RuntimeLifecycleTest(unittest.TestCase):
-    def test_sparse_model_preparation_uses_current_language_and_shutdown_owner(self):
+    def test_only_installed_english_sparse_model_is_enabled(self):
         controller = SimpleNamespace(
             settings=AppSettings(ocr_language="eng"),
             model_assets=Mock(),
@@ -518,29 +549,22 @@ class RuntimeLifecycleTest(unittest.TestCase):
         model = Path("models/short-text.onnx")
         with (
             patch(
-                "vntts.controller_components.prepare_sparse_ocr_model",
+                "vntts.controller_components.cached_sparse_ocr_model",
                 return_value=model,
             ) as prepare,
             patch("vntts.controller_components.configure_sparse_ocr") as configure,
-            patch("vntts.controller_components.warm_up_sparse_ocr") as warm,
         ):
-            lifecycle._prepare_sparse_ocr()
+            lifecycle._configure_sparse_ocr()
             self.assertIs(prepare.call_args.args[0], controller.model_assets)
-            self.assertIs(
-                prepare.call_args.kwargs["cancel_event"], controller.shutdown_requested
-            )
             self.assertEqual(configure.call_args.args, (model,))
-            warm.assert_called_once_with(controller.shutdown_requested.is_set)
             prepare.reset_mock()
             configure.reset_mock()
             controller.settings = controller.settings.updated(ocr_language="rus")
-            lifecycle._prepare_sparse_ocr()
+            lifecycle._configure_sparse_ocr()
             prepare.assert_not_called()
             configure.assert_called_once_with(None)
 
-    def test_sparse_model_failure_disables_only_rescue_and_cancellation_propagates(
-        self,
-    ):
+    def test_missing_optional_sparse_model_does_not_interrupt_reading(self):
         controller = SimpleNamespace(
             settings=AppSettings(),
             model_assets=Mock(),
@@ -551,17 +575,15 @@ class RuntimeLifecycleTest(unittest.TestCase):
         lifecycle = RuntimeLifecycleComponent(controller)
         with (
             patch(
-                "vntts.controller_components.prepare_sparse_ocr_model",
+                "vntts.controller_components.cached_sparse_ocr_model",
                 side_effect=OSError("offline"),
-            ) as prepare,
+            ),
             patch("vntts.controller_components.configure_sparse_ocr") as configure,
         ):
-            lifecycle._prepare_sparse_ocr()
+            lifecycle._configure_sparse_ocr()
             configure.assert_called_with(None)
-            self.assertIn("offline", str(controller.error_handler.call_args.args[0]))
-            prepare.side_effect = ModelDownloadCancelled("cancelled")
-            with self.assertRaises(ModelDownloadCancelled):
-                lifecycle._prepare_sparse_ocr()
+            controller.error_handler.assert_not_called()
+            controller.status_handler.assert_not_called()
 
     def test_startup_and_settings_refresh_wire_current_dialog_read_inputs(self):
         backend = Mock()
@@ -569,10 +591,9 @@ class RuntimeLifecycleTest(unittest.TestCase):
         scheduler_factory = Mock()
         with (
             patch(
-                "vntts.controller_components.prepare_sparse_ocr_model",
+                "vntts.controller_components.cached_sparse_ocr_model",
                 return_value=Path("models/short-text.onnx"),
             ),
-            patch("vntts.controller_components.warm_up_sparse_ocr"),
             patch(
                 "vntts.controller.initialize_voice_registry",
                 return_value=CharacterVoiceRegistry(),
@@ -688,6 +709,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
                 backend_factory = Mock(return_value=Mock())
                 controller = AppController(
                     AppSettings(speech_backend="moss-tts"),
+                    allow_model_downloads=False,
                     moss_backend_factory=backend_factory,
                     model_asset_manager_factory=Mock(),
                 )
@@ -703,6 +725,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
                     backend_factory.call_args.kwargs["narrator_reference"],
                     None if voice is None or not voice.references else Path("ada.wav"),
                 )
+                self.assertFalse(backend_factory.call_args.kwargs["allow_download"])
                 controller.shutdown()
 
     def test_audio_settings_update_each_owner_once(self):

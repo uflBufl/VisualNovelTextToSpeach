@@ -37,6 +37,7 @@ from vntts.versioned_json import (
     write_json_if_unchanged,
     write_versioned_json_if_unchanged,
 )
+from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
     from vntts.configuration_apply import _Controller, _Dashboard, _Signals
@@ -49,8 +50,6 @@ type CaptureAreaEdits = dict[
 
 class _OnboardingTestPage(Protocol):
     def set_result(self, succeeded: bool, message: str) -> None: ...
-
-    def set_progress(self, percent: int | None, message: str) -> None: ...
 
 
 _MISSING = object()
@@ -221,6 +220,8 @@ def _replace_capture_document(
 
 
 class _OnboardingWizard(Protocol):
+    initial_window: WindowInfo | None
+    draft_window: WindowInfo | None
     start_live_after_save: bool
 
     @property
@@ -620,7 +621,6 @@ class DurableSettingsMixin:
             return
         self.onboarding_cancel_event.set()
         self.signals.onboarding_test_finished.disconnect(wizard.test_page.set_result)
-        self.signals.onboarding_test_progress.disconnect(wizard.test_page.set_progress)
         self.onboarding_wizard = None
         start_live = self._onboarding_start_live
         self._onboarding_start_live = False
@@ -632,7 +632,7 @@ class DurableSettingsMixin:
             )
             wizard.deleteLater()
             self.show_dashboard()
-            self._restore_onboarding_runtime()
+            self._restore_onboarding_runtime(wizard.initial_window)
             return
 
         candidate = user_preferences(wizard.settings())
@@ -654,11 +654,16 @@ class DurableSettingsMixin:
             )
             wizard.deleteLater()
             self.show_dashboard()
-            self._restore_onboarding_runtime()
+            self._restore_onboarding_runtime(wizard.initial_window)
             return
         self._onboarding_preview_settings = None
         self._reading_window_retry_settings = None
         self._reading_window_hint = None
+        if (
+            isinstance(wizard.draft_window, WindowInfo)
+            and candidate.capture_mode == "window"
+        ):
+            self.controller.select_game_window(wizard.draft_window, bind_current=True)
         self.settings = candidate
         reading_settings = None
         if self._onboarding_reading_settings is not None:
@@ -689,7 +694,7 @@ class DurableSettingsMixin:
                 reading_settings=reading_settings, start_live=start_live
             )
 
-    def _restore_onboarding_runtime(self) -> None:
+    def _restore_onboarding_runtime(self, window: WindowInfo | None) -> None:
         preview_settings = self._onboarding_preview_settings
         self._onboarding_preview_settings = None
         if (
@@ -698,6 +703,13 @@ class DurableSettingsMixin:
             and self.controller.settings is preview_settings
             and preview_settings != self.settings
         ):
+            if (
+                isinstance(window, WindowInfo)
+                and self.settings.capture_mode == "window"
+                and (self.settings.game_window_title or "").strip().casefold()
+                == window.title.strip().casefold()
+            ):
+                self.controller.select_game_window(window)
             self._start_configuration_apply(
                 self.settings,
                 progress_status="Restoring the saved Reading setup...",

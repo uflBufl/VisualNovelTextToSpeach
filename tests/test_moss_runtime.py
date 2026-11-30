@@ -61,6 +61,24 @@ class _Backend:
 
 
 class RetainedMossRuntimeTests(unittest.TestCase):
+    @patch("vntts.moss_runtime.moss_cpp_requested", return_value=True)
+    def test_controller_start_cannot_download_or_repair_native_files_implicitly(
+        self, _
+    ):
+        created = []
+
+        def factory(registry, **options):
+            backend = _Backend(registry, **options)
+            created.append(backend)
+            return backend
+
+        runtime = RetainedMossRuntime(
+            "/tmp/vntts-moss-runtime-test", backend_factory=factory
+        )
+        self.addCleanup(runtime.shutdown)
+        runtime("voices", model_name="configured.gguf")
+        self.assertFalse(created[0].options["allow_download"])
+
     @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False)
     @patch("vntts.moss_runtime.moss_cpp_requested", return_value=False)
     def test_mlx_backend_bypasses_the_native_runtime_contract(self, *_):

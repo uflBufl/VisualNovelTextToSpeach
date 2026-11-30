@@ -27,7 +27,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(
             patch(
-                "vntts.controller_components.RuntimeLifecycleComponent._prepare_sparse_ocr"
+                "vntts.controller_components.RuntimeLifecycleComponent._configure_sparse_ocr"
             )
         )
         self.controller = AppController(AppSettings(ocr_minimum_confidence=80))

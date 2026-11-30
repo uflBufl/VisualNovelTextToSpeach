@@ -52,6 +52,7 @@ from shiboken6 import isValid
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.diagnostics_ui import DiagnosticsDialog
+from vntts.model_download_ui import ModelSetup
 from vntts.ocr import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
@@ -179,10 +180,12 @@ class CalibrationReviewDialog(QDialog):
         thread_pool: QThreadPool | None = None,
         story_area: bool = False,
         story_preview: Callable[[Event], OCRResult] | None = None,
+        model_setup: ModelSetup | None = None,
     ) -> None:
         super().__init__(parent)
         self._ocr_cancelled = Event()
         self.story_area = story_area
+        self.model_setup = model_setup
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._recognition_finished)
         self.setWindowTitle("Confirm dialogue capture")
@@ -305,7 +308,11 @@ class CalibrationReviewDialog(QDialog):
         self.check_story_button.setVisible(story_preview is not None)
 
     def _check_story_text(self) -> None:
-        if self._story_preview is None or self.runner.active:
+        if (
+            self._story_preview is None
+            or self.runner.active
+            or self._ocr_cancelled.is_set()
+        ):
             return
         self.check_story_button.setEnabled(False)
         self.story_text_preview.hide()
@@ -532,6 +539,8 @@ class CalibrationReviewDialog(QDialog):
         if self.capture_preview is not None:
             self.capture_preview.reject()
         self._cancel_recognition()
+        if self.model_setup is not None:
+            self.model_setup.cancel_request(self)
         super().done(result)
 
 
@@ -551,6 +560,7 @@ class DialogRegionOverlay(QWidget):
         capture_region: DialogRegion | None = None,
         story_dialogue_region: DialogRegion | None = None,
         story_recognizer: StoryAreaRecognizer | None = None,
+        model_setup: ModelSetup | None = None,
     ) -> None:
         super().__init__()
         platform = sys.platform if platform is None else platform
@@ -563,6 +573,7 @@ class DialogRegionOverlay(QWidget):
         )
         self.story_dialogue_region = story_dialogue_region
         self.story_recognizer = story_recognizer
+        self.model_setup = model_setup
         self.reviewer = reviewer or (
             (lambda image: CalibrationReviewDialog(image, story_area=True))
             if story_dialogue_region is not None
@@ -815,6 +826,7 @@ class DialogRegionOverlay(QWidget):
         return CalibrationReviewDialog(
             crop,
             story_area=True,
+            model_setup=self.model_setup,
             story_preview=lambda cancelled: recognize(
                 frozen, region, dialogue, cancelled
             ),
@@ -1091,6 +1103,7 @@ def show_calibration_overlay(
     capture_region: DialogRegion | None = None,
     story_dialogue_region: DialogRegion | None = None,
     story_recognizer: StoryAreaRecognizer | None = None,
+    model_setup: ModelSetup | None = None,
 ) -> DialogRegionOverlay:
     if background is None:
         if geometry is not None:
@@ -1104,6 +1117,7 @@ def show_calibration_overlay(
         capture_region=capture_region,
         story_dialogue_region=story_dialogue_region,
         story_recognizer=story_recognizer,
+        model_setup=model_setup,
     )
     if geometry is None:
         overlay.showFullScreen()

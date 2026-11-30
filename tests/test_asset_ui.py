@@ -24,20 +24,16 @@ from PySide6.QtWidgets import (  # noqa: E402
     QDialogButtonBox,
     QFileDialog,
     QMessageBox,
-    QScrollArea,
 )
 from shiboken6 import isValid  # noqa: E402
 from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.asset_integrity import ModelIntegrityError  # noqa: E402
 from vntts.asset_ui import (  # noqa: E402
     AssetManagerDialog,
     VoiceImportDialog,
     build_voice_replacement_prompt,
-    default_model,
 )
-from vntts.model_assets import ModelDownloadCancelled  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_packs import VoiceReplacementRequired  # noqa: E402
 from vntts.voices import VoiceManifestError  # noqa: E402
@@ -251,7 +247,6 @@ class AssetManagerDialogTest(unittest.TestCase):
 
     def test_failed_assertions_release_and_drain_asset_workers(self):
         for method in (
-            "test_download_cancellation_waits_for_the_cooperative_worker",
             "test_voice_pack_import_is_nonblocking_and_close_safe",
             "test_save_waits_for_exact_manifest_validation_then_accepts",
         ):
@@ -286,7 +281,7 @@ class AssetManagerDialogTest(unittest.TestCase):
                 self.assertTrue(case.dialogs)
                 self.assertTrue(all(not isValid(dialog) for dialog in case.dialogs))
                 self.assertTrue(
-                    all(not isValid(dialog.models_tab) for dialog in case.dialogs)
+                    all(not isValid(dialog.voice_page) for dialog in case.dialogs)
                 )
 
     def test_completed_cases_delete_owned_dialogs_and_hidden_model_pages(self):
@@ -303,7 +298,7 @@ class AssetManagerDialogTest(unittest.TestCase):
                 self.assertTrue(case.dialogs)
                 self.assertTrue(all(not isValid(dialog) for dialog in case.dialogs))
                 self.assertTrue(
-                    all(not isValid(dialog.models_tab) for dialog in case.dialogs)
+                    all(not isValid(dialog.voice_page) for dialog in case.dialogs)
                 )
 
     def wait_for(self, predicate, timeout=3.0):
@@ -315,190 +310,27 @@ class AssetManagerDialogTest(unittest.TestCase):
             QTest.qWait(5)
         self.fail("Timed out waiting for asset operation")
 
-    def test_download_updates_progress_and_selected_model(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-
-        def download(model_name, *, progress, cancel_event):
-            progress(50, "Downloading model.pth")
-            progress(100, "Checksums passed")
-            return Path("managed/model")
-
-        model_manager.download.side_effect = download
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts", xtts_terms_accepted=True),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-        )
-
-        dialog.download_model()
-        self.wait_for(lambda: not dialog.model_runner.active)
-
-        self.assertEqual(dialog.progress.value(), 100)
-        self.assertTrue(dialog.progress.isHidden())
-        self.assertTrue(dialog.cancel_button.isHidden())
-        self.assertIn("Model ready", dialog.model_status.toPlainText())
-        self.assertEqual(dialog.settings().tts_model, default_model)
-
-    def test_editable_model_path_handles_invalid_names_and_recovers(self):
-        model_manager = Mock()
-
-        def model_path(name):
-            if name == "..":
-                raise ModelIntegrityError("Invalid model directory")
-            return Path("managed") / name
-
-        model_manager.model_path.side_effect = model_path
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts", tts_model=".."),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-        )
-        self.assertIn("Invalid model directory", dialog.model_path.text())
-        dialog.model.setCurrentText("")
-        self.assertIn("Choose a model", dialog.model_path.text())
-        dialog.model.setCurrentText("valid")
-        self.assertEqual(dialog.model_path.text(), str(Path("managed") / "valid"))
-        self.assertFalse(dialog.operation_running)
-        dialog.reject()
-
-    def test_empty_model_selection_does_not_start_verification(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts"),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-        )
-        dialog.model.setCurrentText(" ")
-
-        with patch.object(QMessageBox, "warning") as warning:
-            dialog.verify_model()
-
-        warning.assert_called_once_with(dialog, "No model", "Choose a model to verify.")
-        model_manager.validate.assert_not_called()
-        self.assertFalse(dialog.operation_running)
-        self.assertFalse(dialog.model_runner.active)
-
-    def test_model_verification_discards_stale_completion(self):
-
-        pool = ManualThreadPool()
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts"),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-            thread_pool=pool,
-        )
-        dialog.set_operation_running(True, "verify")
-        pending_status = dialog.model_status.toPlainText()
-        dialog.model_runner.start(lambda: Path("stale"))
-        dialog.model_runner.start(lambda: Path("latest"))
-
-        pool.tasks.pop(0).run()
-        self.application.processEvents()
-        self.assertTrue(dialog.operation_running)
-        self.assertEqual(dialog.model_status.toPlainText(), pending_status)
-
-        pool.tasks.pop(0).run()
-        self.application.processEvents()
-        self.assertFalse(dialog.operation_running)
-        self.assertEqual(
-            dialog.model_status.toPlainText(),
-            "Model verified and ready. Save selection to use it.",
-        )
-
-    def test_model_selection_invalidates_verification_and_cannot_inherit_old_result(
-        self,
-    ):
-        model_manager = Mock()
-        model_manager.model_path.side_effect = lambda name: Path("managed") / name
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts"),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-        )
-
-        dialog.set_operation_running(True, "verify")
-        self.assertFalse(dialog.model.isEnabled())
-        dialog.model_finished(True, "Model verified and ready at managed/first")
-        dialog.model.setCurrentText("second")
-        self.assertIn("not checked", dialog.model_status.toPlainText())
-        self.assertEqual(dialog.model_path.text(), str(Path("managed") / "second"))
-
-        dialog.set_operation_running(True, "verify")
-        dialog.model.setCurrentText("third")
-        dialog.model_finished(True, "Model verified and ready at managed/second")
-        self.assertIn("Selected model changed", dialog.model_status.toPlainText())
-        self.assertIn("Model not ready", dialog.model_status.toPlainText())
-        self.assertNotEqual(dialog.settings().tts_model, "third")
-
-    def test_model_verification_can_finish_after_close_without_updating_ui(self):
-        started = Event()
-        release = Event()
-        pool = self._owned_pool()
-        self.addCleanup(release.set)
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-
-        def validate(_model_name):
-            started.set()
-            release.wait(3)
-            return Path("managed/model")
-
-        model_manager.validate.side_effect = validate
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts"),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-            thread_pool=pool,
-        )
-        dialog.verify_model()
-        self.wait_for(started.is_set)
-        close_event = QCloseEvent()
-        dialog.closeEvent(close_event)
-
-        self.assertTrue(close_event.isAccepted())
-        self.assertFalse(dialog.model_runner.active)
-        release.set()
-        self.assertTrue(pool.waitForDone(3000))
-        self.application.processEvents()
-        self.assertEqual(
-            dialog.model_status.toPlainText(), "Verifying model checksums..."
-        )
-
     def test_default_pocket_backend_offers_only_character_voice_assets(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         dialog = self.create_dialog(
             AppSettings(),
-            model_manager=model_manager,
             voice_manager=Mock(),
         )
 
         self.assertEqual(dialog.windowTitle(), "Voice libraries")
-        self.assertEqual(dialog.tabs.count(), 1)
-        self.assertEqual(dialog.tabs.tabText(0), "Voice libraries")
-        self.assertTrue(dialog.tabs.tabBar().isHidden())
         self.assertTrue(dialog.voice_progress.isHidden())
         self.assertIn("No voice library", dialog.voice_status.toPlainText())
         self.assertEqual(
             dialog.buttons.button(QDialogButtonBox.StandardButton.Save).text(),
             "Save selection",
         )
-        dialog.download_model()
-        model_manager.download.assert_not_called()
         dialog.accept_settings()
         self.assertIsNone(dialog.settings().tts_model)
 
     def test_cancelled_add_voice_does_not_start_import(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         voice_manager = Mock()
-        dialog = self.create_dialog(
-            AppSettings(), model_manager=model_manager, voice_manager=voice_manager
-        )
+        dialog = self.create_dialog(AppSettings(), voice_manager=voice_manager)
         with patch.object(
             VoiceImportDialog,
             "exec",
@@ -510,13 +342,10 @@ class AssetManagerDialogTest(unittest.TestCase):
         self.assertFalse(dialog.operation_running)
 
     def test_failed_voice_import_reopens_with_editable_selection(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         voice_manager = Mock()
         voice_manager.import_voice.side_effect = OSError("bad audio file")
-        dialog = self.create_dialog(
-            AppSettings(), model_manager=model_manager, voice_manager=voice_manager
-        )
+        dialog = self.create_dialog(AppSettings(), voice_manager=voice_manager)
 
         initial_dialog = VoiceImportDialog(dialog)
         initial_dialog.character.setText("Believer IV")
@@ -643,53 +472,6 @@ class AssetManagerDialogTest(unittest.TestCase):
         self.assertFalse(dialog.isVisible())
         self.assertFalse(dialog.operation_running)
 
-    def test_cancel_button_sets_download_event(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-        dialog = self.create_dialog(
-            AppSettings(xtts_terms_accepted=True),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-        )
-
-        dialog.cancel_download()
-
-        self.assertTrue(dialog.cancel_event.is_set())
-
-    def test_download_cancellation_waits_for_the_cooperative_worker(self):
-        pool = self._owned_pool()
-        started = Event()
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
-
-        def download(_model_name, *, progress, cancel_event):
-            started.set()
-            while not cancel_event.is_set():
-                time.sleep(0.005)
-            raise ModelDownloadCancelled("Model download cancelled")
-
-        model_manager.download.side_effect = download
-        dialog = self.create_dialog(
-            AppSettings(speech_backend="coqui-xtts", xtts_terms_accepted=True),
-            model_manager=model_manager,
-            voice_manager=Mock(),
-            thread_pool=pool,
-        )
-        self.addCleanup(dialog.cancel_download)
-        dialog.download_model()
-        self.wait_for(started.is_set)
-        self.assertFalse(dialog.download_button.isEnabled())
-        self.assertFalse(dialog.verify_button.isEnabled())
-        self.assertTrue(dialog.cancel_button.isEnabled())
-        self.assertFalse(
-            dialog.buttons.button(QDialogButtonBox.StandardButton.Save).isEnabled()
-        )
-        dialog.cancel_download()
-        self.assertFalse(dialog.cancel_button.isEnabled())
-        self.wait_for(lambda: not dialog.operation_running)
-
-        self.assertIn("Model download cancelled", dialog.model_status.toPlainText())
-
     def test_voice_pack_import_is_nonblocking_and_close_safe(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -709,11 +491,9 @@ class AssetManagerDialogTest(unittest.TestCase):
                 return manifest
 
             voice_manager.import_pack.side_effect = import_pack
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path("managed/model")
+
             dialog = self.create_dialog(
                 AppSettings(),
-                model_manager=model_manager,
                 voice_manager=voice_manager,
                 thread_pool=pool,
             )
@@ -732,7 +512,7 @@ class AssetManagerDialogTest(unittest.TestCase):
 
             self.assertLess(elapsed, 0.1)
             self.assertTrue(dialog.operation_running)
-            self.assertEqual(dialog.operation_kind, "voice-import")
+            self.assertTrue(dialog.operation_running)
             self.assertFalse(dialog.import_pack_button.isEnabled())
             self.assertFalse(dialog.buttons.isEnabled())
             self.assertIn("Importing voice files", dialog.voice_status.toPlainText())
@@ -749,13 +529,11 @@ class AssetManagerDialogTest(unittest.TestCase):
             self.assertEqual(dialog.voice_progress.value(), 100)
 
     def test_voice_import_failure_restores_controls_for_retry(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         voice_manager = Mock()
         voice_manager.import_pack.side_effect = OSError("temporary copy failure")
         dialog = self.create_dialog(
             AppSettings(),
-            model_manager=model_manager,
             voice_manager=voice_manager,
         )
         dialog._voice_import_draft = ("Believer IV", ["/voices/bad.wav"], [])
@@ -778,13 +556,11 @@ class AssetManagerDialogTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             manifest = Path(directory) / "manifest.json"
             manifest.write_text("{}", encoding="utf-8")
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path("managed/model")
+
             voice_manager = Mock()
             voice_manager.validate.return_value = manifest
             dialog = self.create_dialog(
                 AppSettings(),
-                model_manager=model_manager,
                 voice_manager=voice_manager,
             )
 
@@ -819,13 +595,11 @@ class AssetManagerDialogTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             manifest = Path(directory) / "broken.json"
             manifest.write_text("{}", encoding="utf-8")
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path("managed/model")
+
             voice_manager = Mock()
             voice_manager.validate.side_effect = ValueError("checksum mismatch")
             dialog = self.create_dialog(
                 AppSettings(voice_manifest=str(manifest)),
-                model_manager=model_manager,
                 voice_manager=voice_manager,
             )
 
@@ -850,15 +624,13 @@ class AssetManagerDialogTest(unittest.TestCase):
                 manifest = Path(directory).resolve() / "manifest.json"
                 if unavailable == "fifo":
                     os.mkfifo(manifest)
-                model_manager = Mock()
-                model_manager.model_path.return_value = Path("managed/model")
+
                 voice_manager = Mock()
                 voice_manager.validate.return_value = manifest
                 settings = AppSettings(voice_manifest=str(manifest))
                 pool = ManualThreadPool()
                 dialog = self.create_dialog(
                     settings,
-                    model_manager=model_manager,
                     voice_manager=voice_manager,
                     thread_pool=pool,
                 )
@@ -895,11 +667,9 @@ class AssetManagerDialogTest(unittest.TestCase):
                 voice_manager.validate.assert_called_once_with(manifest.resolve())
 
     def test_selected_manifest_starts_unchecked_and_controls_scale_together(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         dialog = self.create_dialog(
             AppSettings(voice_manifest="voices.json"),
-            model_manager=model_manager,
             voice_manager=Mock(),
         )
 
@@ -920,11 +690,9 @@ class AssetManagerDialogTest(unittest.TestCase):
         )
 
     def test_long_statuses_are_plain_copyable_and_do_not_expand_the_window(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         dialog = self.create_dialog(
             AppSettings(speech_backend="coqui-xtts", voice_manifest="voices.json"),
-            model_manager=model_manager,
             voice_manager=Mock(),
         )
         font = dialog.font()
@@ -934,43 +702,26 @@ class AssetManagerDialogTest(unittest.TestCase):
         dialog.show()
         self.application.processEvents()
         message = "<Missing reference> " + "long-path/" * 80 + "voice.wav"
-        for tab, status in ((0, dialog.model_status), (1, dialog.voice_status)):
-            with self.subTest(tab=tab):
-                dialog.tabs.setCurrentIndex(tab)
-                status.setPlainText(message)
-                self.application.processEvents()
-                self.assertEqual(status.toPlainText(), message)
-                self.assertEqual(status.font().pointSize(), 18)
-                self.assertTrue(status.isReadOnly())
-                self.assertGreater(status.verticalScrollBar().maximum(), 0)
-                status.setFocus()
-                QTest.keyClick(status, Qt.Key.Key_PageDown)
-                self.assertGreater(status.verticalScrollBar().value(), 0)
-                QTest.keySequence(status, QKeySequence.StandardKey.SelectAll)
-                QTest.keySequence(status, QKeySequence.StandardKey.Copy)
-                self.assertEqual(self.application.clipboard().text(), message)
-                self.assertEqual(dialog.size().toTuple(), (680, 440))
-                page = dialog.tabs.currentWidget()
-                self.assertIsInstance(page, QScrollArea)
-                self.assertTrue(dialog.buttons.isVisible())
-
-        dialog.tabs.setCurrentIndex(0)
-        dialog.resize(700, 320)
+        status = dialog.voice_status
+        status.setPlainText(message)
         self.application.processEvents()
-        viewport = dialog.models_tab.viewport()
-        for action in (dialog.verify_button, dialog.download_button):
-            visible_rect = action.rect().translated(
-                action.mapTo(viewport, action.rect().topLeft())
-            )
-            self.assertTrue(viewport.rect().contains(visible_rect))
+        self.assertEqual(status.toPlainText(), message)
+        self.assertEqual(status.font().pointSize(), 18)
+        self.assertTrue(status.isReadOnly())
+        self.assertGreater(status.verticalScrollBar().maximum(), 0)
+        status.setFocus()
+        QTest.keyClick(status, Qt.Key.Key_PageDown)
+        self.assertGreater(status.verticalScrollBar().value(), 0)
+        QTest.keySequence(status, QKeySequence.StandardKey.SelectAll)
+        QTest.keySequence(status, QKeySequence.StandardKey.Copy)
+        self.assertEqual(self.application.clipboard().text(), message)
+        self.assertEqual(dialog.size().toTuple(), (680, 440))
 
     def test_manifest_controls_follow_operation_state_and_empty_is_valid(self):
-        model_manager = Mock()
-        model_manager.model_path.return_value = Path("managed/model")
+
         voice_manager = Mock()
         dialog = self.create_dialog(
             AppSettings(),
-            model_manager=model_manager,
             voice_manager=voice_manager,
         )
 
@@ -984,7 +735,7 @@ class AssetManagerDialogTest(unittest.TestCase):
         self.assertEqual(dialog.validate_manifest_button.text(), "Validating...")
         self.assertFalse(dialog.voice_progress.isHidden())
         dialog._set_manifest_validation_pending(False)
-        dialog.set_operation_running(True, "voice-import")
+        dialog.set_operation_running(True)
         self.assertFalse(dialog.voice_manifest.isEnabled())
         self.assertFalse(dialog.browse_manifest_button.isEnabled())
         self.assertFalse(dialog.validate_manifest_button.isEnabled())
@@ -1019,11 +770,9 @@ class AssetManagerDialogTest(unittest.TestCase):
                 return path
 
             voice_manager.validate.side_effect = validate
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path("managed/model")
+
             dialog = self.create_dialog(
                 AppSettings(),
-                model_manager=model_manager,
                 voice_manager=voice_manager,
                 thread_pool=pool,
             )
@@ -1075,11 +824,9 @@ class AssetManagerDialogTest(unittest.TestCase):
                 return Path(path)
 
             voice_manager.validate.side_effect = validate
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path("managed/model")
+
             dialog = self.create_dialog(
                 AppSettings(voice_manifest=str(manifest)),
-                model_manager=model_manager,
                 voice_manager=voice_manager,
                 thread_pool=pool,
             )
@@ -1091,41 +838,6 @@ class AssetManagerDialogTest(unittest.TestCase):
             self.wait_for(lambda: dialog.result() == QDialog.DialogCode.Accepted)
 
             self.assertEqual(dialog.settings().voice_manifest, str(manifest))
-
-    def test_save_validation_blocks_model_operations_across_tabs(self):
-        with TemporaryDirectory() as directory:
-            manifest = Path(directory) / "manifest.json"
-            manifest.write_text("{}", encoding="utf-8")
-            model_manager = Mock()
-            model_manager.model_path.return_value = Path(directory) / "model"
-            voice_manager = Mock()
-            voice_manager.validate.return_value = manifest
-            pool = ManualThreadPool()
-            dialog = self.create_dialog(
-                AppSettings(
-                    speech_backend="coqui-xtts",
-                    xtts_terms_accepted=True,
-                    voice_manifest=str(manifest),
-                ),
-                model_manager=model_manager,
-                voice_manager=voice_manager,
-                thread_pool=pool,
-            )
-            dialog.tabs.setCurrentIndex(1)
-            dialog.buttons.button(QDialogButtonBox.StandardButton.Save).click()
-            self.assertTrue(dialog.manifest_runner.active)
-            dialog.tabs.setCurrentWidget(dialog.models_tab)
-
-            self.assertFalse(dialog.download_button.isEnabled())
-            self.assertFalse(dialog.verify_button.isEnabled())
-            dialog.download_model()
-            dialog.verify_model()
-            self.assertFalse(dialog.model_runner.active)
-
-            pool.run_next()
-            self.application.processEvents()
-            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
-            self.assertEqual(pool.tasks, [])
 
     @contextmanager
     def _manifest_fifo_swap(self, manifest, swap_at, expected_opens):
@@ -1170,14 +882,12 @@ class AssetManagerDialogTest(unittest.TestCase):
             with self.subTest(phase=phase), TemporaryDirectory() as directory:
                 manifest = Path(directory).resolve() / "manifest.json"
                 manifest.write_text("{}", encoding="utf-8")
-                model_manager = Mock()
-                model_manager.model_path.return_value = Path("managed/model")
+
                 voice_manager = Mock()
                 voice_manager.validate.return_value = manifest
                 pool = ManualThreadPool()
                 dialog = self.create_dialog(
                     AppSettings(voice_manifest=str(manifest)),
-                    model_manager=model_manager,
                     voice_manager=voice_manager,
                     thread_pool=pool,
                 )
@@ -1243,13 +953,11 @@ class AssetManagerDialogTest(unittest.TestCase):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
                 manifest = Path(directory) / "manifest.json"
                 manifest.write_text("{}", encoding="utf-8")
-                model_manager = Mock()
-                model_manager.model_path.return_value = Path("managed/model")
+
                 voice_manager = Mock()
                 voice_manager.validate.return_value = manifest
                 dialog = self.create_dialog(
                     AppSettings(voice_manifest=str(manifest)),
-                    model_manager=model_manager,
                     voice_manager=voice_manager,
                 )
 

@@ -1,7 +1,7 @@
 from typing import Callable, Literal, TypeAlias, TypedDict
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QTextOption
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPalette, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -46,6 +46,10 @@ privacy_urls: dict[PermissionName, str] = {
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     ),
 }
+permission_labels: dict[PermissionName, str] = {
+    "screen_capture": "Screen Recording",
+    "accessibility": "Accessibility",
+}
 
 
 class MacOSPermissionsDialog(QDialog):
@@ -67,6 +71,9 @@ class MacOSPermissionsDialog(QDialog):
         self.url_opener = url_opener or QDesktopServices.openUrl
         self._refresh_on_activate = False
         self._request_active = False
+        self._screen_granted: PermissionGranted = None
+        self._screen_restart_needed = False
+        self._visited_screen_permissions = False
         self.setWindowTitle("macOS permissions")
         self.setMinimumWidth(480)
 
@@ -84,17 +91,21 @@ class MacOSPermissionsDialog(QDialog):
         self.operation_status.setFixedHeight(
             self.operation_status.fontMetrics().lineSpacing() * 3 + 12
         )
+        self.operation_status.hide()
         self.operation_status.installEventFilter(self)
         self.refresh_button = QPushButton("Refresh status")
         set_action_icon(self.refresh_button, "refresh-cw")
         self.refresh_button.setAccessibleName("Refresh macOS permission status")
         self.refresh_button.setToolTip("Refresh macOS permission status")
+        self.refresh_button.setAutoDefault(False)
         self.refresh_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         self.refresh_button.clicked.connect(self.refresh)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        set_action_icon(buttons.button(QDialogButtonBox.StandardButton.Close), "x")
+        close_button = buttons.button(QDialogButtonBox.StandardButton.Close)
+        set_action_icon(close_button, "x")
+        close_button.setDefault(True)
         buttons.rejected.connect(self.close)
         footer = QHBoxLayout()
         footer.addWidget(self.refresh_button)
@@ -106,9 +117,10 @@ class MacOSPermissionsDialog(QDialog):
         layout.addWidget(self.permission_fields)
         layout.addWidget(self.note)
         layout.addWidget(self.operation_status)
-        layout.addStretch()
         layout.addLayout(footer)
+        self.operation_status.textChanged.connect(self._update_operation_status)
         self.refresh()
+        self.resize(560, self.sizeHint().height())
 
     def _create_permission_fields(self) -> QWidget:
         self.screen_status = QLabel()
@@ -138,6 +150,7 @@ class MacOSPermissionsDialog(QDialog):
             (self.open_accessibility_button, "settings"),
         ):
             set_action_icon(button, icon)
+            button.setAutoDefault(False)
             button.setAccessibleName(button.accessibleDescription())
             button.setToolTip(button.accessibleDescription())
         self.request_screen_button.clicked.connect(self.request_screen)
@@ -149,28 +162,50 @@ class MacOSPermissionsDialog(QDialog):
             lambda: self.open_settings("accessibility")
         )
 
-        screen_actions = QHBoxLayout()
-        screen_actions.addWidget(self.screen_status)
-        screen_actions.addStretch()
-        screen_actions.addWidget(self.request_screen_button)
-        screen_actions.addWidget(self.open_screen_button)
-        accessibility_actions = QHBoxLayout()
-        accessibility_actions.addWidget(self.accessibility_status)
-        accessibility_actions.addStretch()
-        accessibility_actions.addWidget(self.request_accessibility_button)
-        accessibility_actions.addWidget(self.open_accessibility_button)
-        screen_row = QVBoxLayout()
-        screen_row.addLayout(screen_actions)
-        screen_row.addWidget(QLabel("Required for text capture."))
-        accessibility_row = QVBoxLayout()
-        accessibility_row.addLayout(accessibility_actions)
-        accessibility_row.addWidget(QLabel("Optional; only for auto advance."))
         form = QFormLayout()
-        form.addRow("Screen Recording", screen_row)
-        form.addRow("Accessibility", accessibility_row)
-
-        form.setHorizontalSpacing(20)
-        form.setVerticalSpacing(16)
+        for permission, purpose, status, request, settings in (
+            (
+                "screen_capture",
+                "Text capture",
+                self.screen_status,
+                self.request_screen_button,
+                self.open_screen_button,
+            ),
+            (
+                "accessibility",
+                "Auto advance",
+                self.accessibility_status,
+                self.request_accessibility_button,
+                self.open_accessibility_button,
+            ),
+        ):
+            identity = QWidget()
+            identity_layout = QVBoxLayout(identity)
+            identity_layout.setContentsMargins(0, 0, 0, 0)
+            identity_layout.setSpacing(2)
+            title = QLabel(permission_labels[permission])
+            title_font = title.font()
+            title_font.setBold(True)
+            title.setFont(title_font)
+            identity_layout.addWidget(title)
+            description = QLabel(purpose)
+            description.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+            identity_layout.addWidget(description)
+            controls = QWidget()
+            actions = QHBoxLayout(controls)
+            actions.setContentsMargins(0, 0, 0, 0)
+            actions.setSpacing(6)
+            actions.addWidget(status)
+            actions.addSpacing(6)
+            actions.addStretch()
+            actions.addWidget(request)
+            actions.addWidget(settings)
+            form.addRow(identity, controls)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setContentsMargins(0, 0, 0, 0)
         fields = QWidget()
@@ -184,6 +219,15 @@ class MacOSPermissionsDialog(QDialog):
             )
         return super().eventFilter(watched, event)
 
+    def _fit_content(self) -> None:
+        self.layout().activate()
+        height = self.layout().totalHeightForWidth(self.width())
+        self.resize(self.width(), max(height, self.minimumSizeHint().height()))
+
+    def _update_operation_status(self) -> None:
+        self.operation_status.setVisible(not self.operation_status.document().isEmpty())
+        self._fit_content()
+
     def refresh(self) -> None:
         if self._request_active:
             return
@@ -191,32 +235,27 @@ class MacOSPermissionsDialog(QDialog):
         try:
             status = self.status_provider()
         except Exception as error:
-            self.screen_status.setText("Could not check")
-            self.accessibility_status.setText("Could not check")
+            status = {"screen_capture": None, "accessibility": None}
             self.operation_status.setPlainText(
                 f"Could not check permissions. Select Refresh status to retry.\n{error}"
             )
-            self.note.setText(
-                "Verify Screen Recording in System Settings before reading."
+        screen_granted = status["screen_capture"]
+        if screen_granted is not None:
+            self._screen_restart_needed = screen_granted and (
+                self._screen_granted is False or self._screen_restart_needed
             )
-            self._set_permission_actions(
-                None, self.request_screen_button, self.open_screen_button
-            )
-            self._set_permission_actions(
-                None, self.request_accessibility_button, self.open_accessibility_button
-            )
-            return
-        self.screen_status.setText(self._status_text(status["screen_capture"]))
+            self._screen_granted = screen_granted
+        self.screen_status.setText(self._status_text(screen_granted))
         self.accessibility_status.setText(self._status_text(status["accessibility"]))
+        restart_confirmed = screen_granted is True and self._screen_restart_needed
         self.note.setText(
-            "If you just changed Screen Recording, restart VNTTS before reading."
-            if status["screen_capture"] is True
-            else "Grant Screen Recording, then restart VNTTS before reading."
-            if status["screen_capture"] is False
-            else "Verify Screen Recording in System Settings, then select Refresh status."
+            "Restart VNTTS to apply Screen Recording permission."
+            if restart_confirmed
+            else "If you changed Screen Recording, restart VNTTS."
         )
+        self.note.setVisible(restart_confirmed or self._visited_screen_permissions)
         self._set_permission_actions(
-            status["screen_capture"],
+            screen_granted,
             self.request_screen_button,
             self.open_screen_button,
         )
@@ -225,6 +264,7 @@ class MacOSPermissionsDialog(QDialog):
             self.request_accessibility_button,
             self.open_accessibility_button,
         )
+        self._fit_content()
 
     @staticmethod
     def _set_permission_actions(
@@ -238,16 +278,10 @@ class MacOSPermissionsDialog(QDialog):
         )
 
     def request_screen(self) -> None:
-        self._request_permission(
-            self.screen_request,
-            "Screen Recording",
-        )
+        self._request_permission(self.screen_request, "screen_capture")
 
     def request_accessibility(self) -> None:
-        self._request_permission(
-            self.accessibility_request,
-            "Accessibility",
-        )
+        self._request_permission(self.accessibility_request, "accessibility")
 
     def _set_request_active(self, active: bool) -> None:
         self._request_active = active
@@ -257,10 +291,12 @@ class MacOSPermissionsDialog(QDialog):
     def _request_permission(
         self,
         request: PermissionRequest,
-        permission_label: str,
+        permission: PermissionName,
     ) -> None:
         if self._request_active:
             return
+        permission_label = permission_labels[permission]
+        self._refresh_on_activate = False
         self._set_request_active(True)
         self.operation_status.setPlainText(
             f"Requesting {permission_label} permission..."
@@ -277,13 +313,15 @@ class MacOSPermissionsDialog(QDialog):
             return
         finally:
             self._set_request_active(False)
+        if permission == "screen_capture":
+            self._visited_screen_permissions = True
         self._refresh_on_activate = True
         self.refresh()
 
     def open_settings(self, permission: PermissionName) -> None:
         if self._request_active:
             return
-        name = "Screen Recording" if permission == "screen_capture" else "Accessibility"
+        name = permission_labels[permission]
         try:
             opened = self.url_opener(QUrl(privacy_urls[permission]))
         except Exception as error:
@@ -301,6 +339,8 @@ class MacOSPermissionsDialog(QDialog):
         self.operation_status.setPlainText(
             f"{name}: System Settings opened. Status will refresh on return."
         )
+        if permission == "screen_capture":
+            self._visited_screen_permissions = True
         self._refresh_on_activate = True
 
     def event(self, event: QEvent) -> bool:
@@ -309,9 +349,13 @@ class MacOSPermissionsDialog(QDialog):
             and self._refresh_on_activate
             and not self._request_active
         ):
-            self._refresh_on_activate = False
-            QTimer.singleShot(0, self, self.refresh)
+            QTimer.singleShot(0, self, self._refresh_after_activation)
         return super().event(event)
+
+    def _refresh_after_activation(self) -> None:
+        if self._refresh_on_activate and not self._request_active:
+            self._refresh_on_activate = False
+            self.refresh()
 
     @staticmethod
     def _status_text(value: PermissionGranted) -> str:

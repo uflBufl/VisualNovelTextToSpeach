@@ -45,6 +45,19 @@ from vntts.synthesis import (
 
 
 class VoiceAuditionPreviewServiceTest(unittest.TestCase):
+    def test_uncached_preview_never_installs_a_missing_model(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _ = ambiguous_fixture(root)
+            factory = Mock(side_effect=OSError("local model unavailable"))
+            service = VoiceAuditionPreviewService(
+                root / "auditions", backend_factory=factory
+            )
+            self.addCleanup(service.close)
+            with self.assertRaises(VoiceAuditionError):
+                service.generate(plan, group, group.candidates[0].source_id)
+            self.assertFalse(factory.call_args.kwargs["allow_download"])
+
     def test_preview_reuses_the_existing_story_audio_store_object(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -312,6 +325,120 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             service.generate(plan, group, group.candidates[0].source_id)
             factory.assert_called_once()
             self.assertEqual(len(backend.requests), 1)
+
+    def test_pocket_warmup_and_immediate_preview_share_one_offline_backend(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            candidate = VoiceCandidate("preset:alba", "alba", "alba", ())
+            group = replace(group, candidates=(candidate,))
+            plan = replace(
+                plan,
+                voice_manifest=None,
+                voice_manifest_sha256=None,
+                synthesis_backend="pocket-tts",
+                synthesis_model=None,
+                synthesis_profile="default",
+                pocket_voice_cloning=False,
+                xtts_terms_accepted=True,
+                groups=(group,),
+            )
+            backend = FakeBackend("pocket-tts")
+            started, release = Event(), Event()
+
+            def load(*_args, **options):
+                self.assertFalse(options["allow_download"])
+                started.set()
+                self.assertTrue(release.wait(5))
+                return backend
+
+            factory = Mock(side_effect=load)
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=factory
+            )
+            self.addCleanup(service.close)
+            settings = AppSettings(
+                speech_backend="pocket-tts",
+                tts_profile="stable",
+                xtts_terms_accepted=True,
+            )
+            with (
+                patch.object(audition_module, "pocket_model_ready", return_value=True),
+                patch.object(
+                    audition_module,
+                    "pocket_public_assets_status",
+                    return_value=SimpleNamespace(ready=True),
+                ),
+                ThreadPoolExecutor(max_workers=2) as pool,
+            ):
+                warmup = pool.submit(service.warmup, settings, cancel_event=Event())
+                try:
+                    self.assertTrue(started.wait(5))
+                    preview = pool.submit(
+                        service.generate, plan, group, candidate.source_id
+                    )
+                    self.assertEqual(backend.requests, [])
+                    self.assertFalse(tuple(service.root.glob("*.wav")))
+                finally:
+                    release.set()
+                warmup.result(timeout=5)
+                self.assertFalse(preview.result(timeout=5).reused)
+                self.assertTrue(service.can_prefetch(plan))
+                with patch(
+                    "vntts.moss_cpp_backend.moss_cpp_requested", return_value=True
+                ):
+                    service.warmup(settings, cancel_event=Event())
+            factory.assert_called_once()
+            self.assertEqual(len(backend.requests), 1)
+            self.assertEqual(
+                backend.registry.resolve_source(candidate.source_id).speaker, "alba"
+            )
+
+    def test_pocket_warmup_skips_missing_assets_without_starting_backend(self):
+        factory = Mock()
+        service = VoiceAuditionPreviewService(backend_factory=factory)
+        self.addCleanup(service.close)
+        with patch.object(
+            audition_module,
+            "pocket_public_assets_status",
+            return_value=SimpleNamespace(ready=False),
+        ):
+            service.warmup(
+                AppSettings(speech_backend="pocket-tts"), cancel_event=Event()
+            )
+        factory.assert_not_called()
+        self.assertIsNone(service.backend)
+
+    def test_close_cancels_in_progress_warmup_and_releases_its_backend(self):
+        started = Event()
+        backend = FakeBackend("moss-tts")
+
+        def load(*_args, **options):
+            started.set()
+            tick = Event()
+            for _attempt in range(500):
+                if options["startup_cancellation"].is_set():
+                    break
+                tick.wait(0.01)
+            else:
+                self.fail("Warmup did not receive shutdown cancellation")
+            return backend
+
+        service = VoiceAuditionPreviewService(backend_factory=load)
+        self.addCleanup(service.close)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            warmup = pool.submit(
+                service.warmup,
+                AppSettings(speech_backend="moss-tts"),
+                cancel_event=Event(),
+            )
+            self.assertTrue(started.wait(5))
+            closed = pool.submit(service.close)
+            with self.assertRaises(VoiceAuditionCancelled):
+                warmup.result(timeout=5)
+            closed.result(timeout=5)
+        self.assertIsNone(service.backend)
+        self.assertEqual(backend.shutdown_count, 1)
 
     def test_cancelled_warmup_does_not_publish_backend(self):
         cancel = Event()
@@ -702,7 +829,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             finally:
                 service.close()
 
-    def test_pocket_capability_snapshot_invalidates_loaded_worker_without_access_flag(
+    def test_pocket_installed_capability_change_reloads_worker_without_access_flag(
         self,
     ):
         with TemporaryDirectory() as temporary_directory:
@@ -716,6 +843,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             def factory(_name, _registry, _root, **options):
                 backend = FakeBackend("pocket-tts")
                 self.assertNotIn("allow_gated_model_access", options)
+                self.assertFalse(options["allow_download"])
                 created.append(backend)
                 return backend
 
@@ -724,11 +852,17 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             )
             try:
                 source = group.candidates[0].source_id
-                service.generate(plan, group, source)
+                with patch.object(
+                    audition_module, "pocket_model_ready", return_value=False
+                ):
+                    service.generate(plan, group, source)
                 enabled = replace(plan, pocket_voice_cloning=True)
-                service.generate(
-                    enabled, group, source, text=group.alternate_sample_text
-                )
+                with patch.object(
+                    audition_module, "pocket_model_ready", return_value=True
+                ):
+                    service.generate(
+                        enabled, group, source, text=group.alternate_sample_text
+                    )
                 self.assertEqual(len(created), 2)
                 self.assertEqual(created[0].shutdown_count, 1)
             finally:

@@ -10,6 +10,33 @@ from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 
 
 class CoquiRuntimeTest(unittest.TestCase):
+    def test_gui_constructor_rejects_missing_or_damaged_model_without_downloading(self):
+        from vntts.coqui_runtime import ManagedCoquiTTS
+        from vntts.services.tts_engine import TTSConfigurationError
+
+        name = "tts_models/multilingual/multi-dataset/xtts_v2"
+        for damage in ("missing", "modified"):
+            with self.subTest(damage=damage), TemporaryDirectory() as directory:
+                asset = load_coqui_model_asset(name)
+                manager = ModelAssetManager(
+                    directory,
+                    opener=MemoryOpener({url: b"original" for url in asset.urls}),
+                )
+                if damage == "modified":
+                    path = manager.download(name)
+                    (path / "model.pth").write_bytes(b"tampered")
+                with (
+                    patch(
+                        "vntts.coqui_runtime.ModelAssetManager", return_value=manager
+                    ),
+                    patch.object(manager, "download") as download,
+                    patch("TTS.api.Synthesizer") as synthesizer,
+                    self.assertRaises(TTSConfigurationError),
+                ):
+                    ManagedCoquiTTS(model_name=name, allow_download=False)
+                download.assert_not_called()
+                synthesizer.assert_not_called()
+
     def test_real_coqui_constructor_loads_all_verified_models_offline(self):
         from vntts.coqui_runtime import ManagedCoquiTTS
 
@@ -31,8 +58,13 @@ class CoquiRuntimeTest(unittest.TestCase):
                         "vntts.coqui_runtime.ModelAssetManager", return_value=manager
                     ),
                     patch("TTS.api.Synthesizer") as synthesizer,
+                    patch.object(
+                        manager,
+                        "download",
+                        side_effect=AssertionError("Unexpected download"),
+                    ),
                 ):
-                    tts = ManagedCoquiTTS(model_name=name)
+                    tts = ManagedCoquiTTS(model_name=name, allow_download=False)
                 arguments = synthesizer.call_args.kwargs
                 key = (
                     "vc_checkpoint"

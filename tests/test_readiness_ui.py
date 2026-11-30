@@ -13,9 +13,32 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.window_capture import WindowInfo  # noqa: E402
 
 
 class ReadinessDialogTest(unittest.TestCase):
+    def test_each_refresh_checks_the_window_selected_when_queued(self):
+        first, second = (WindowInfo(handle, "Game", 42) for handle in (10, 20))
+        selected = Mock(side_effect=[first, second])
+        diagnostics = Mock()
+        diagnostics.run.return_value = ()
+        pool = ManualThreadPool()
+        dialog = ReadinessDialog(
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            diagnostics,
+            thread_pool=pool,
+            selected_window=selected,
+        )
+        pool.run_next()
+        self.application.processEvents()
+        dialog.refresh()
+        pool.run_next()
+        self.application.processEvents()
+        self.assertEqual(
+            [kwargs["selected_window"] for _, kwargs in diagnostics.run.call_args_list],
+            [first, second],
+        )
+
     def tearDown(self):
         for widget in self.application.topLevelWidgets():
             if isinstance(widget, ReadinessDialog):

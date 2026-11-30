@@ -6,9 +6,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
-from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.pocket_model_fixtures import installed_speech_models, pocket_model_readiness
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -45,12 +46,67 @@ from vntts.voices import CharacterVoiceRegistry
 
 
 class GameNarratorTest(unittest.TestCase):
+    def test_standalone_pocket_editor_warms_on_show_and_releases_renderer_on_close(
+        self,
+    ):
+        started, released = Event(), Event()
+        settings = self.settings.with_live_model("pocket-tts")
+
+        def load(_settings, *, cancel_event):
+            started.set()
+            cancel_event.wait(5)
+
+        with (
+            patch(
+                "vntts.game_narrator_ui.VoiceAuditionPreviewService",
+                return_value=self.service,
+            ),
+            patch.object(self.service, "warmup", side_effect=load) as warmup,
+            patch.object(self.service, "close", side_effect=released.set) as close,
+        ):
+            dialog = GameNarratorDialog(
+                settings,
+                importer=self.importer,
+                thread_pool=self.pool,
+                player=self.player,
+                voice_library=self.library,
+                use_offline_engine=False,
+                model_setup=Mock(),
+            )
+            warmup.assert_not_called()
+            dialog.show()
+            self.assertTrue(started.wait(5))
+            self.close_editor(dialog)
+            self.assertTrue(warmup.call_args.kwargs["cancel_event"].is_set())
+            self.assertTrue(released.wait(5))
+            close.assert_called_once()
+
+    def test_pocket_preset_preview_ignores_profile_retained_from_another_engine(self):
+        plan = narrator_preview_plan(
+            AppSettings(speech_backend="pocket-tts", tts_profile="stable"),
+            None,
+            "preset:alba",
+            "Hello.",
+        )
+        self.assertEqual(plan.synthesis_profile, "default")
+
+    def test_pocket_assignment_policy_uses_default_profile(self):
+        dialog = self.editor(
+            settings=self.settings.updated(
+                speech_backend="pocket-tts", tts_profile="stable"
+            )
+        )
+        with patch.object(dialog.voice_panel, "start_policy") as show_policy:
+            dialog._show_policy("automatic", "Automatic")
+        self.assertEqual(show_policy.call_args.args[0].synthesis_profile, "default")
+
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(installed_speech_models())
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -912,8 +968,8 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(dialog.status.isHidden())
 
     @patch(
-        "vntts.game_narrator_ui.speech_backend_options",
-        return_value=(("Qwen", "qwen-tts", True),),
+        "vntts.model_download_ui.ModelSetup.ready_models",
+        return_value={"qwen-tts": "Qwen"},
     )
     def test_clearing_qwen_transcript_persists_voice_only_binding(self, _options):
         document = json.loads(self.manifest.read_text())
@@ -1250,7 +1306,7 @@ class GameNarratorTest(unittest.TestCase):
         before = self.library.bindings()
         group = dialog.voice_panel.current_group()
         dialog._capture_save(None)
-        with self.assertRaisesRegex(ValueError, "Set up the Pocket cloning model"):
+        with self.assertRaisesRegex(ValueError, "Add voice cloning to Pocket TTS"):
             dialog.remember_many(((group, "character:rhiannon"),))
         self.assertEqual(self.library.bindings(), before)
         self.assertIsNone(dialog.result_settings)
@@ -1520,7 +1576,7 @@ class GameNarratorTest(unittest.TestCase):
             settings=self.settings.updated(speech_backend="pocket-tts")
         )
         self.select(dialog, "narrator", role="Aderyn")
-        self.assertIn("Pocket cloning model", dialog.status.text())
+        self.assertIn("Settings > Models", dialog.status.text())
         self.assertFalse(dialog.voice_panel.a_play.isVisibleTo(dialog))
         self.assertEqual(self.library.binding("Narrator"), before)
         self.assertEqual(self.backend.requests, [])

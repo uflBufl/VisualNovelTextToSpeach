@@ -285,6 +285,8 @@ class RetainedMossRuntime:
     def __call__(
         self, registry: CharacterVoiceRegistry, **options: object
     ) -> BenchmarkBackend | _MossBackendLease:
+        if moss_cpp_requested(options.get("model_name")):
+            options.setdefault("allow_download", False)
         return self.backend_for(registry, **options)
 
     def benchmark_backend(

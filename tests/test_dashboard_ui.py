@@ -33,7 +33,6 @@ from vntts.dashboard_ui import (  # noqa: E402
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.ui_text import plain_label_text, set_labeled_text  # noqa: E402
 from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
@@ -136,14 +135,14 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(
             dashboard.game_window.currentText(), "Closed game (unavailable)"
         )
-        for index in range(dashboard.game_window.count()):
-            if dashboard.game_window.itemData(index) == "screen":
-                self.assertTrue(dashboard.game_window.model().item(index).isEnabled())
-                continue
-            self.assertFalse(dashboard.game_window.model().item(index).isEnabled())
-            dashboard.game_window.activated.emit(index)
-        self.assertEqual(requested, [])
-        self.assertIn("duplicate", dashboard.game_window.model().item(0).toolTip())
+        for row, window in enumerate(windows):
+            self.assertIn(str(window.process_id), dashboard.game_window.itemText(row))
+            dashboard.game_window.activated.emit(row)
+        self.assertEqual(requested, windows)
+        requested.clear()
+        unavailable = dashboard.game_window.findText("Closed game (unavailable)")
+        self.assertFalse(dashboard.game_window.model().item(unavailable).isEnabled())
+        dashboard.game_window.activated.emit(unavailable)
         provider.return_value = []
         dashboard.refresh_windows()
         self.assertIn("Start the game", dashboard.game_window.accessibleDescription())
@@ -155,6 +154,28 @@ class ControlDashboardTest(unittest.TestCase):
         )
         self.assertEqual(requested, [])
         dashboard.deleteLater()
+
+    def test_refresh_keeps_closed_selected_window_unavailable_when_its_twin_survives(
+        self,
+    ):
+        selected = WindowInfo(8, "Game", 101)
+        other = WindowInfo(9, "Game", 101)
+        settings = AppSettings(capture_mode="window", game_window_title="Game")
+        dashboard = ControlDashboard(
+            settings,
+            window_provider=lambda: [other],
+            selected_window_provider=lambda: selected,
+        )
+        self.addCleanup(dashboard.deleteLater)
+        dashboard.refresh_windows()
+        dashboard.set_configuration(settings)
+        picker = dashboard.game_window
+        self.assertEqual(picker.currentText(), "Game (unavailable)")
+        self.assertFalse(picker.model().item(picker.currentIndex()).isEnabled())
+        requested = []
+        dashboard.game_window_requested.connect(requested.append)
+        picker.activated.emit(picker.find_window(other))
+        self.assertEqual(requested, [other])
 
     def test_primary_reading_controls_stay_put_when_status_and_dialogue_change(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="window"))
@@ -514,7 +535,7 @@ class ControlDashboardTest(unittest.TestCase):
         requested = []
         dashboard.auto_advance_requested.connect(requested.append)
         self.assertEqual(
-            dashboard.auto_advance_check.text(), "Auto advance after speech using Right"
+            dashboard.auto_advance_check.text(), "Press Right arrow after speech"
         )
         self.assertTrue(dashboard.auto_advance_check.isChecked())
         dashboard.auto_advance_check.setChecked(False)
@@ -525,7 +546,7 @@ class ControlDashboardTest(unittest.TestCase):
         )
         self.assertFalse(dashboard.auto_advance_check.isEnabled())
         self.assertFalse(dashboard.auto_advance_check.isChecked())
-        self.assertIn("game window selected", dashboard.auto_advance_reason.text())
+        self.assertIn("selected game window", dashboard.auto_advance_reason.text())
         self.assertIn("selected game window", dashboard.auto_advance_check.toolTip())
         self.assertEqual(requested, [False])
         dashboard.deleteLater()
@@ -579,21 +600,23 @@ class ControlDashboardTest(unittest.TestCase):
                 native_window.setSharingType_.assert_called_once_with(expected)
 
     def test_structured_identity_is_selectable_escaped_and_copies_plain_text(self):
-        dashboard = ControlDashboard(AppSettings())
-        label = dashboard.speech_configuration
-        set_labeled_text(
-            label, (("Narrator", '<Centurion> & "child"'), ("Engine", "MOSS"))
-        )
-        expected = 'Narrator: <Centurion> & "child"\nEngine: MOSS'
-        self.assertEqual(plain_label_text(label), expected)
-        self.assertIn("<b>Narrator:</b>", label.text())
-        self.assertNotIn("<Centurion>", label.text())
+        settings = AppSettings(speech_backend="moss-tts")
+        dashboard = ControlDashboard(settings)
+        narrator = '<Centurion> & "child"'
+        dashboard.set_speech_identity(settings, narrator=narrator)
+        label = dashboard.speech_narrator
+        self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
+        self.assertEqual(label.text(), narrator)
+        self.assertEqual(dashboard.speech_engine.text(), "MOSS")
         dashboard.show_voices()
         dashboard.show()
         self.application.processEvents()
         label.setFocus()
-        label.setSelection(0, len(expected))
+        label.setSelection(0, len(narrator))
         QTest.keyClick(label, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.application.clipboard().text(), narrator)
+        dashboard.copy_speech_configuration_button.click()
+        expected = f"Narrator: {narrator}\nEngine: MOSS\nModel: {dashboard.speech_model.text()}"
         self.assertEqual(self.application.clipboard().text(), expected)
         for form in dashboard.findChildren(QFormLayout):
             for row in range(form.rowCount()):
@@ -648,7 +671,7 @@ class ControlDashboardTest(unittest.TestCase):
 
     def test_playback_status_is_short_and_exact_diagnostics_remain_copyable(self):
         message = "Audio source for Cornerstone: Generated audio (line private-id)\nRecorded with: moss-tts; model: private-model; voice ID: private-voice"
-        summary = "Cornerstone: Prepared recording · no generation"
+        summary = "Cornerstone: Prepared recording"
         dashboard = ControlDashboard(AppSettings())
         dashboard.set_status(message)
         self.assertEqual(dashboard.status.text(), summary)
@@ -1122,6 +1145,7 @@ class ControlDashboardTest(unittest.TestCase):
         )
         dashboard.set_runtime_controls(runtime)
         self.assertFalse(dashboard.dialogue_info_button.isHidden())
+        self.assertFalse(dashboard.line_audio_summary.isHidden())
         self.assertTrue(dashboard.current_audio.isHidden())
         dashboard.dialogue_info_button.click()
         self.assertFalse(dashboard.current_audio.isHidden())
@@ -1144,6 +1168,7 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_dialogue("Tennant", "A new line.")
         self.assertTrue(dashboard.dialogue_info_button.isHidden())
         self.assertTrue(dashboard.current_audio.isHidden())
+        self.assertTrue(dashboard.line_audio_summary.isHidden())
         self.assertFalse(dashboard.dialogue_info_button.isChecked())
         self.assertEqual(dashboard.voice.text(), "")
         self.assertEqual(dashboard.audio_source.text(), "")
@@ -1215,7 +1240,9 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_speech_identity(
             AppSettings(speech_backend="moss-tts"), narrator=diagnostic
         )
-        self.assertNotIn(identity, dashboard.speech_configuration.text())
+        self.assertEqual(dashboard.speech_narrator.text(), "Centurion")
+        self.assertEqual(dashboard.speech_engine.text(), "MOSS")
+        self.assertTrue(dashboard.speech_model.text())
         self.assertIn(diagnostic, dashboard.reading_report())
         dashboard.deleteLater()
 
@@ -1414,20 +1441,29 @@ class ControlDashboardTest(unittest.TestCase):
     def test_current_line_info_does_not_mislabel_recordings(self):
         dashboard = ControlDashboard(AppSettings(speech_backend="pocket-tts"))
         dashboard.set_dialogue("Speaker", "A line")
-        dashboard.set_runtime_controls(
-            RuntimeControlState(
-                ready=True,
-                speaking_character="Speaker",
-                speaking_text="A line",
-                playback_voice="Alba",
-                audio_source="Generated audio (line 1)\nRecorded with: moss-tts; model: custom-model",
-            )
+        recorded = RuntimeControlState(
+            ready=True,
+            speaking_character="Speaker",
+            speaking_text="A line",
+            playback_voice="Alba",
+            audio_source="Generated audio (line 1)\nRecorded with: moss-tts; model: custom-model",
         )
+        dashboard.set_runtime_controls(recorded)
         self.assertNotIn("Alba", dashboard.voice.text())
-        self.assertIn("custom-model", dashboard.audio_source.text())
-        self.assertIn("no generation", dashboard.audio_source.text())
+        self.assertEqual(dashboard.audio_source.text(), "Prepared recording")
+        self.assertFalse(dashboard.line_audio_summary.isHidden())
         self.assertTrue(dashboard.current_audio.isHidden())
+        dashboard.dialogue_info_button.click()
+        self.assertFalse(dashboard.current_audio.isHidden())
+        self.assertIn("MOSS", dashboard.audio_engine.text())
+        self.assertEqual(dashboard.audio_model.text(), "custom-model")
         self.assertTrue(dashboard.dialogue_card.isAncestorOf(dashboard.current_audio))
+        dashboard.set_runtime_controls(
+            replace(recorded, audio_source="Original game audio (line 1)")
+        )
+        self.assertEqual(dashboard.audio_source.text(), "Original game audio")
+        self.assertTrue(dashboard.audio_engine.isHidden())
+        self.assertTrue(dashboard.audio_model.isHidden())
         dashboard.deleteLater()
 
     def test_disabled_controls_explain_recovery_and_keep_setup_available(self):

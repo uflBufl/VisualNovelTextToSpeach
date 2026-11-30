@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QAccessible  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractScrollArea,
@@ -66,8 +67,13 @@ class DiagnosticHistoryUITest(unittest.TestCase):
         self.assertEqual(self.dialog.reading_history.columnCount(), 3)
         self.assertEqual(row.text(2), "3.0 MB")
         self.assertIn("video: 1", self.dialog.reading_history_detail.toPlainText())
-        self.assertRegex(self.dialog.reading_storage.text(), r"\b2\b")
-        self.assertIn("3.0 MB", self.dialog.reading_storage.text())
+        self.assertEqual(self.dialog.reading_session_count.text(), "2")
+        self.assertEqual(self.dialog.reading_storage.text(), "3.0 MB")
+        for field in (self.dialog.reading_session_count, self.dialog.reading_storage):
+            self.assertEqual(
+                QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name),
+                field.text(),
+            )
         self.dialog.reading_history.setCurrentItem(
             self.dialog.reading_history.topLevelItem(1)
         )
@@ -214,16 +220,26 @@ class DiagnosticHistoryUITest(unittest.TestCase):
         self.assertEqual(self.dialog.selected_diagnostic_session(), older)
 
     def test_unavailable_and_empty_history_are_explicit(self):
-        self.dialog.set_diagnostic_sessions(
-            [session_entry(1, size=None, available=False)]
-        )
-        self.assertIn("size unavailable for 1", self.dialog.reading_storage.text())
+        self.assertFalse(self.dialog.reading_storage_loading.isHidden())
+        self.assertTrue(self.dialog.reading_session_count.isHidden())
+        self.assertTrue(self.dialog.reading_storage.isHidden())
+        unfinished = session_entry(1, size=None, available=False)
+        self.dialog.set_diagnostic_sessions([unfinished])
+        self.assertTrue(self.dialog.reading_storage_loading.isHidden())
+        self.assertEqual(self.dialog.reading_session_count.text(), "1")
+        self.assertEqual(self.dialog.reading_storage.text(), "Unavailable")
         self.assertIn("not finished", self.dialog.reading_history_detail.toPlainText())
         self.assertIn("Unfinished", self.dialog.reading_history.topLevelItem(0).text(1))
         self.assertFalse(self.dialog.reading_export.isEnabled())
         self.assertFalse(self.dialog.reading_delete.isEnabled())
+        self.dialog.set_diagnostic_sessions([unfinished, session_entry(2)])
+        self.assertEqual(self.dialog.reading_session_count.text(), "2")
+        self.assertEqual(
+            self.dialog.reading_storage.text(), "1.5 KB known (size unavailable for 1)"
+        )
         self.dialog.set_diagnostic_sessions([])
-        self.assertIn("0 B total", self.dialog.reading_storage.text())
+        self.assertEqual(self.dialog.reading_session_count.text(), "0")
+        self.assertEqual(self.dialog.reading_storage.text(), "0 B")
         self.assertIsNone(self.dialog.selected_diagnostic_session())
 
     def test_file_details_use_observed_files_instead_of_requested_media(self):
@@ -344,6 +360,7 @@ class DiagnosticHistoryUITest(unittest.TestCase):
             self.dialog.reading_media,
             self.dialog.reading_start,
             self.dialog.reading_status,
+            self.dialog.reading_session_count,
             self.dialog.reading_storage,
             self.dialog.reading_history,
             self.dialog.reading_export,

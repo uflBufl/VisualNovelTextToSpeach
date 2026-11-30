@@ -39,7 +39,7 @@ from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.path_safety import read_regular_bytes
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.settings import load_app_settings
-from vntts.text_detection import prepare_text_detection_models
+from vntts.text_detection import cached_text_detection_models
 from vntts.text_detection_worker import TextDetectionWorker
 from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget
 
@@ -901,7 +901,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 and frame.canonical_image is not None
             ):
                 if text_worker is None:
-                    paths = prepare_text_detection_models()
+                    paths = cached_text_detection_models()
                     text_worker = TextDetectionWorker(*paths)
                 return select_caption(
                     frame,

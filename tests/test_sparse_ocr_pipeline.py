@@ -21,7 +21,15 @@ class SparseOCRPipelineTest(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((70, 60, 74, 85), fill="black")
         return image
 
-    def recognize(self, sparse, *, text="", language="eng", cancelled=None):
+    def recognize(
+        self,
+        sparse,
+        *,
+        text="",
+        language="eng",
+        cancelled=None,
+        diagnose_missing_sparse_model=False,
+    ):
         return recognize_dialog_image_result(
             self.image(),
             recognize_text=Mock(return_value=text),
@@ -33,7 +41,56 @@ class SparseOCRPipelineTest(unittest.TestCase):
             ),
             language=language,
             cancelled=cancelled,
+            diagnose_missing_sparse_model=diagnose_missing_sparse_model,
         )
+
+    def test_missing_model_diagnostic_uses_real_sparse_crops_without_inference(self):
+        fixtures = Path(__file__).parent / "fixtures" / "ocr-sparse-dialogue"
+        for path in sorted(fixtures.glob("*.png")):
+            with self.subTest(fixture=path.name), Image.open(path) as image:
+                result = recognize_dialog_image_result(
+                    image,
+                    recognize_text=Mock(return_value=""),
+                    recognize_data=Mock(return_value={"text": [], "conf": []}),
+                    diagnose_missing_sparse_model=True,
+                )
+                self.assertTrue(result.sparse_model_needed)
+                self.assertEqual(result.text, "")
+                self.assertEqual(result.profile, "sauvola")
+                self.assertEqual(result.attempts, 1)
+                self.assertFalse(result.is_readable())
+                self.assertFalse(result.source_text_confirmed)
+
+    def test_missing_model_diagnostic_is_opt_in_and_skips_recognized_or_other_languages(
+        self,
+    ):
+        with patch("vntts.sparse_ocr.isolate_sparse_line") as isolate:
+            self.assertFalse(self.recognize(None).sparse_model_needed)
+            for text, language in (("Hello", "eng"), ("", "rus"), ("", "eng+rus")):
+                with self.subTest(text=text, language=language):
+                    result = self.recognize(
+                        None,
+                        text=text,
+                        language=language,
+                        diagnose_missing_sparse_model=True,
+                    )
+                    self.assertFalse(result.sparse_model_needed)
+            isolate.assert_not_called()
+
+    def test_blank_frame_does_not_request_missing_sparse_model(self):
+        with patch.object(
+            self, "image", return_value=Image.new("L", (400, 100), "white")
+        ):
+            result = self.recognize(None, diagnose_missing_sparse_model=True)
+        self.assertFalse(result.sparse_model_needed)
+
+    def test_existing_model_recovery_ignores_missing_model_diagnostic(self):
+        sparse = Mock(return_value=("I ...", 98))
+        result = self.recognize(sparse, diagnose_missing_sparse_model=True)
+        self.assertEqual(result.text, "I ...")
+        self.assertEqual(result.profile, "ppocrv5-sparse")
+        self.assertFalse(result.sparse_model_needed)
+        sparse.assert_called_once()
 
     def test_real_sparse_frames_reach_shared_recovery_with_measured_confidence(self):
         fixtures = Path(__file__).parent / "fixtures" / "ocr-sparse-dialogue"
@@ -147,6 +204,26 @@ class SparseOCRPipelineTest(unittest.TestCase):
                 self.assertEqual(result.dialogue_confidence, confidence)
                 self.assertEqual(result.attempts, 2)
                 sparse.assert_called_once()
+
+    def test_derived_dialogue_retains_missing_model_diagnostic(self):
+        with patch(
+            "vntts.ocr.recognize_speaker_from_data",
+            return_value=("Marcus", OCRLine("Marcus", 10, 5, 100, 25)),
+        ):
+            result = _recognize_preprocessed_dialog(
+                self.image(),
+                None,
+                Mock(),
+                Mock(),
+                "eng",
+                Mock(return_value=("", {"text": [], "conf": []})),
+                lambda: None,
+                diagnose_missing_sparse_model=True,
+            )
+        self.assertTrue(result.sparse_model_needed)
+        self.assertEqual(result.character, "Marcus")
+        self.assertEqual(result.text, "")
+        self.assertEqual(result.attempts, 1)
 
 
 if __name__ == "__main__":

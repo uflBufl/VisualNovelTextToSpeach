@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.pocket_model_fixtures import installed_speech_models, pocket_model_readiness
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -52,6 +52,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(installed_speech_models())
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
@@ -132,6 +133,21 @@ class StoryVoicePreviewTest(unittest.TestCase):
         while self.pool.tasks:
             self.pool.run_next()
             self.application.processEvents()
+
+    def test_missing_model_opens_catalog_without_queuing_preview(self):
+        settings = self.dialog.settings
+        with (
+            patch.object(self.dialog.model_setup, "is_ready_for_use", return_value=False),
+            patch.object(self.dialog.model_setup, "open_catalog") as catalog,
+        ):
+            self.row_button(self.group).click()
+            catalog.assert_called_once_with()
+            self.service.generate.assert_not_called()
+            self.assertEqual(self.pool.tasks, [])
+            self.assertEqual(self.dialog.settings, settings)
+        self.row_button(self.group).click()
+        self.run_tasks()
+        self.service.generate.assert_called_once()
 
     def test_unavailable_runtime_fails_before_generation_and_retry_can_start(self):
         preview = self.dialog.summary_voice_preview

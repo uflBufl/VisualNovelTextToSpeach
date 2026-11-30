@@ -21,7 +21,13 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QPixmap, QStandardItemModel
+from PySide6.QtGui import (
+    QCloseEvent,
+    QHideEvent,
+    QPixmap,
+    QShowEvent,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -53,14 +59,17 @@ from vntts.game_narrator import (
     game_character_preview_plan,
     narrator_preview_plan,
 )
-from vntts.model_download_ui import QwenModelSetup
+from vntts.model_download_ui import ModelSetup
 from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionPreviewService,
 )
-from vntts.pregeneration_audition_queue import VoiceAuditionSession
+from vntts.pregeneration_audition_queue import (
+    VoiceAuditionCoordinator,
+    VoiceAuditionSession,
+)
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel, VoiceAuditionUIError
 from vntts.pregeneration_voices import (
     PregenerationVoiceError,
@@ -71,7 +80,6 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
 )
 from vntts.qt_audio import QtPcmPlayer
-from vntts.release_backends import speech_backend_options
 from vntts.settings import AppSettings
 from vntts.speech_presentation import engine_model_label, speech_model_label
 from vntts.tts_benchmark import create_backend
@@ -174,9 +182,10 @@ class GameNarratorDialog(QDialog):
         voice_library: VoiceLibrary | None = None,
         voice_binding_rollback: VoiceBindingRollback | None = None,
         use_offline_engine: bool = True,
-        model_setup: QwenModelSetup | None = None,
+        model_setup: ModelSetup | None = None,
     ) -> None:
         super().__init__(parent)
+        self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.setWindowTitle("Narrator and character voices")
         self.resize(1100, 800)
         self.setMinimumSize(900, 650)
@@ -203,20 +212,45 @@ class GameNarratorDialog(QDialog):
         content.setSpacing(8)
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         self._build_voice_sources(content)
-        self.pocket_setup = PocketSetupControl(self)
+        self.pocket_setup = PocketSetupControl(
+            self, model_setup=self.model_setup, catalog_only=True
+        )
         self.pocket_setup.readyChanged.connect(self._pocket_setup_changed)
         content.addWidget(self.pocket_setup)
-        self.voice_panel = VoiceAuditionPanel(
-            self,
-            preview_service=preview_service
-            or VoiceAuditionPreviewService(
+        if preview_service is None:
+            preview_service = VoiceAuditionPreviewService(
                 backend_factory=partial(
                     create_backend, terms_accepted=settings.xtts_terms_accepted
                 )
-            ),
+            )
+            if (
+                model_setup is not None
+                and self.settings_value.speech_backend == "pocket-tts"
+            ):
+                # Modal editors outside the dashboard have their own renderer.
+                owner = VoiceAuditionCoordinator(preview_service)
+                preview_service = owner.session()
+                close_renderer: Callable[[], None] | None = owner.close
+
+                def release_renderer() -> None:
+                    nonlocal close_renderer
+                    if close_renderer is not None:
+                        QThreadPool.globalInstance().start(close_renderer)
+                        close_renderer = None
+
+                self.finished.connect(release_renderer)
+                self.destroyed.connect(release_renderer)
+        self._audition_session = (
+            preview_service
+            if isinstance(preview_service, VoiceAuditionSession)
+            else None
+        )
+        self.voice_panel = VoiceAuditionPanel(
+            self,
+            preview_service=preview_service,
             thread_pool=thread_pool,
             player=player,
-            model_setup=model_setup,
+            model_setup=self.model_setup,
             parent=self,
         )
         self.voice_panel.completed.connect(self._saved)
@@ -242,6 +276,20 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.installEventFilter(self)
         self._build_editor_layout()
         self._connect_voice_controls()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if (
+            self._audition_session is not None
+            and not self._closing
+            and self.settings_value.speech_backend == "pocket-tts"
+        ):
+            self._audition_session.warmup(self.settings_value)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        if self._audition_session is not None:
+            self._audition_session.cancel_warmup()
+        super().hideEvent(event)
 
     def _connect_voice_controls(self) -> None:
         self.source.currentIndexChanged.connect(self._source_changed)
@@ -1182,7 +1230,7 @@ class GameNarratorDialog(QDialog):
             synthesis_backend=settings.speech_backend,
             synthesis_model=settings.tts_model,
             synthesis_language=settings.tts_language,
-            synthesis_profile=settings.tts_profile,
+            synthesis_profile=settings.effective_tts_profile,
             pocket_voice_cloning=pocket_model_ready(),
             xtts_terms_accepted=settings.xtts_terms_accepted,
             synthesis_controls_sha256="",
@@ -1559,7 +1607,7 @@ class GameNarratorDialog(QDialog):
             return
         if settings.speech_backend == "pocket-tts" and not pocket_model_ready():
             raise ValueError(
-                "Set up the Pocket cloning model with Prepare voice cloning before saving a game voice"
+                "Add voice cloning to Pocket TTS in Settings > Models before saving a game voice."
             )
         if not self._selection_engine_available:
             raise ValueError(
@@ -1669,10 +1717,7 @@ class GameNarratorDialog(QDialog):
         backend = self.settings_value.speech_backend
         return (
             backend != "coqui-xtts" or self.settings_value.xtts_terms_accepted
-        ) and any(
-            option == backend and available
-            for _label, option, available in speech_backend_options(backend)
-        )
+        ) and backend in self.model_setup.ready_models(self.settings_value)
 
     def _update_reference_source(self) -> None:
         mode = self.source.currentData()
@@ -1750,6 +1795,7 @@ class GameNarratorDialog(QDialog):
             self.settings_value.speech_backend == "pocket-tts"
             and not self.pocket_setup.is_ready
             and self.source.currentData() not in {"preset", "automatic"}
+            and bool(self.voice_panel.reference_source_names)
         )
         self.pocket_setup.setEnabled(idle)
         self.progress.setVisible(self.runner.active)

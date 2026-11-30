@@ -149,6 +149,8 @@ class ModelActivityTests(unittest.TestCase):
                     if ending == "failure"
                     else {
                         "type": "health",
+                        "backend": "qwen-tts",
+                        "runtime_site": str(root / "site-packages"),
                         "interpreter": str(root / "python"),
                         "prefix": str(root),
                         "sample_rate": 24_000,

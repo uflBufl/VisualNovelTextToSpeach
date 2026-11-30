@@ -23,7 +23,10 @@ from vntts_artifacts import write_story_index_document  # noqa: E402
 from vntts_artifacts.story_index import load_story_index_document  # noqa: E402
 
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
-from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
+from tests.pocket_model_fixtures import (  # noqa: E402
+    installed_speech_models,
+    pocket_model_readiness,
+)
 from tests.pregeneration_fixtures import fixture  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import (  # noqa: E402
@@ -934,6 +937,7 @@ class PregenerationSetupTest(unittest.TestCase):
 
             self.assertEqual(inspect.call_count, 2)
 
+    @installed_speech_models()
     def test_story_summary_escapes_visible_names_and_copies_plain_details(self):
         with TemporaryDirectory() as temporary_directory:
             application = QApplication.instance() or QApplication([])
@@ -1308,6 +1312,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+        self.enterContext(installed_speech_models())
         self._voice_library_directory = TemporaryDirectory()
         self._voice_library = VoiceLibrary(
             Path(self._voice_library_directory.name) / "library"
@@ -1485,14 +1490,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIs(dialog.summary.parentWidget(), dialog.selection_details)
             self.assertIn("3 dialogue lines", plain_label_text(dialog.summary))
             dialog.selection_details_toggle.setChecked(False)
-            with patch.object(
-                dialog, "_generation_engine_available", return_value=False
-            ):
-                dialog._selection_changed()
+            with patch.object(dialog.model_setup, "ready_models", return_value={}):
+                dialog._models_changed()
                 self.application.processEvents()
+                self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+                self.assertEqual(dialog.engine_choice.count(), 0)
+                self.assertEqual(dialog.settings.offline_speech_backend, "moss-tts")
                 self.assertTrue(dialog.summary.isVisibleTo(dialog))
                 self.assertIn(
-                    "Choose an available generation engine",
+                    "Open Settings > Models",
                     plain_label_text(dialog.summary),
                 )
                 self.assertFalse(dialog.continue_button.isEnabled())
@@ -2658,6 +2664,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertFalse(dialog.selection_details_toggle.isChecked())
             self.assertTrue(dialog.selection_options_scroll.isHidden())
             self.assertTrue(dialog.selection_configuration.isVisibleTo(dashboard))
+            configuration = dialog.selection_configuration.layout()
+            for column, caption in enumerate(("Narrator", "Engine", "Model")):
+                label = configuration.itemAtPosition(0, column).widget()
+                value = configuration.itemAtPosition(1, column).widget()
+                self.assertEqual(label.text(), caption)
+                self.assertEqual(value.accessibleName(), caption)
+                self.assertTrue(value.text())
+                self.assertTrue(value.wordWrap())
+                self.assertEqual(value.x(), label.x())
+                self.assertGreater(value.y(), label.geometry().bottom())
             self.assertNotIn("Engine:", plain_label_text(dialog.narrator_status))
             self.assertNotIn("Model:", plain_label_text(dialog.narrator_status))
             self.assertFalse(dialog.content_scroll.isVisibleTo(dashboard))
@@ -3628,8 +3644,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(parent.child(0).text(1), "1/2")
             self.assertEqual(parent.child(1).text(1), "1/1")
             self.assertFalse(parent.isExpanded())
-            self.assertIn("1 selected story", dialog.progress_scope.text())
-            self.assertIn("2 selected chapters", dialog.progress_scope.text())
+            self.assertEqual(dialog.progress_game_title.text(), content.display_name)
+            self.assertEqual(dialog.progress_selected_stories.text(), "1 story")
+            self.assertEqual(dialog.progress_selected_chapters.text(), "2 chapters")
             dialog.show()
             tree.setFocus()
             tree.setCurrentItem(parent)
@@ -4568,8 +4585,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 "Last confirmed compute: GPU: RTX 2070 SUPER",
                 dialog.progress_runtime.text(),
             )
-            self.assertIn("Prepared: 2", plain_label_text(dialog.progress_counts))
-            self.assertIn("Failed: 1", plain_label_text(dialog.progress_counts))
+            self.assertEqual(dialog.progress_outcome_values["Prepared"].text(), "2")
+            self.assertEqual(dialog.progress_outcome_values["Failed"].text(), "1")
             self.assertIn(
                 "only unfinished lines", dialog.progress_cancel_consequence.text()
             )
@@ -4767,7 +4784,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 plain_label_text(dialog.progress_counts).count("12 of 80"), 1
             )
-            self.assertNotIn("Prepared: 12", plain_label_text(dialog.progress_counts))
+            self.assertTrue(dialog.progress_outcomes.isHidden())
             self.assertFalse(dialog.resume_status.isVisibleTo(dialog))
             self.assertFalse(dialog.progress_configuration.isVisibleTo(dialog))
             self.assertTrue(dialog.play_ready_button.isVisibleTo(dialog))
@@ -4860,7 +4877,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(dialog.progress_bar.maximum(), 0)
             self.assertEqual(dialog.progress_bar.format(), "")
             self.assertIn("3 of 3 lines processed", dialog.progress_counts.text())
-            self.assertIn("Failed: 1", dialog.progress_counts.text())
+            self.assertEqual(dialog.progress_outcome_values["Failed"].text(), "1")
             self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
 
             dialog._progress_finished(OfflineGenerationProgress(generated=3), None)
@@ -4870,6 +4887,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 plain_label_text(dialog.progress_counts), "3 of 3 lines processed"
             )
+            self.assertTrue(dialog.progress_outcomes.isHidden())
             self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
             dialog.recovering = False
             dialog.close()
@@ -5163,8 +5181,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertIn(
             "4 of 4 lines processed", plain_label_text(dialog.progress_counts)
         )
-        self.assertIn(
-            "Live fallback or omitted: 1", plain_label_text(dialog.progress_counts)
+        self.assertEqual(
+            dialog.progress_outcome_values["Fallback or omitted"].text(), "1"
         )
         self.assertIn("final checks", plain_label_text(dialog.progress_timing))
         dialog.generating = False
@@ -5269,16 +5287,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.progress_phase.text(),
                 "Ready with live speech for remaining lines",
             )
-            self.assertIn(
-                "Original game audio: 1 in this selection",
-                plain_label_text(dialog.progress_coverage),
+            self.assertEqual(
+                dialog.progress_outcome_values["Original game audio"].text(), "1"
             )
-            self.assertIn(
-                "Prepared: 2 in the saved pack",
-                plain_label_text(dialog.progress_coverage),
+            self.assertEqual(dialog.progress_outcome_values["Prepared"].text(), "2")
+            self.assertEqual(
+                dialog.progress_outcome_values["Live fallback"].text(), "1"
             )
-            self.assertIn(
-                "Live fallback: 1", plain_label_text(dialog.progress_coverage)
+            self.assertTrue(
+                dialog.progress_outcome_values["Fallback or omitted"].isHidden()
             )
             self.assertEqual(dialog.continue_button.text(), "Use prepared audio")
             self.assertFalse(dialog.progress_counts.text())

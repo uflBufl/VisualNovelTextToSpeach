@@ -1,20 +1,32 @@
 import os
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel  # noqa: E402
 
+from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
 from vntts.model_download_ui import (  # noqa: E402
+    COQUI_BACKEND,
+    MOSS_BACKEND,
+    POCKET_BACKEND,
+    POCKET_CLONING,
     QWEN_BACKEND,
+    ModelCatalogPanel,
     ModelDownloadPanel,
-    QwenModelSetup,
+    ModelSetup,
 )
+from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
+from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
+from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
+from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
 
 
 class ModelDownloadUITest(unittest.TestCase):
@@ -22,8 +34,17 @@ class ModelDownloadUITest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        self.qwen_status = self.enterContext(
+            patch(
+                "vntts.model_download_ui.qwen_assets_status",
+                return_value=QwenAssetsStatus(False, "Missing files"),
+            )
+        )
+        self.enterContext(patch("vntts.model_download_ui.ensure_qwen_runtime"))
+
     def test_automatic_dialog_is_nonmodal_and_stays_closed_for_activity(self):
-        setup = QwenModelSetup()
+        setup = ModelSetup()
         self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = ManualThreadPool()
@@ -44,6 +65,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.assertEqual(
             setup._dialog.windowModality(), Qt.WindowModality.ApplicationModal
         )
+
         setup._dialog.close()
         activity.close()
         next_activity = begin_model_activity(
@@ -58,8 +80,145 @@ class ModelDownloadUITest(unittest.TestCase):
             setup._dialog.windowModality(), Qt.WindowModality.ApplicationModal
         )
 
+    def test_cloning_renews_and_resumes_download_in_shared_models_window(self):
+        ready = self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        self.enterContext(
+            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl", return_value=True)
+        )
+        clipboard = self.enterContext(
+            patch("vntts.ui_text.QApplication.clipboard")
+        ).return_value
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        owner = QDialog()
+        control = PocketSetupControl(owner, model_setup=setup)
+        attempts = []
+
+        def prepare(*, authorize, progress, cancel_event, continue_event):
+            attempts.append(cancel_event)
+            code = "CODE-0001" if len(attempts) == 1 else "CODE-0002"
+            authorize("https://huggingface.co/device", code, 600)
+            self.assertEqual(clipboard.setText.call_args.args, (code,))
+            if len(attempts) == 1:
+                panel.cloning.retry_button.click()
+                self.assertTrue(cancel_event.is_set())
+                self.assertFalse(pool.tasks)
+            else:
+                authorize("https://huggingface.co/kyutai/pocket-tts", "", 0)
+                panel.cloning.continue_button.click()
+                self.assertTrue(continue_event.is_set())
+                progress("Downloading model", 37)
+                self.assertIs(setup._dialog, dialog)
+                self.assertTrue(panel.cloning.copy_button.isHidden())
+                self.assertEqual(panel.progress.value(), 37)
+                ready.return_value = True
+
+        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
+            control.button.click()
+            dialog = setup._dialog
+            self.assertEqual(dialog.windowTitle(), "Pocket TTS voice cloning")
+            panel = dialog.findChild(ModelDownloadPanel)
+            self.assertEqual(setup.backend, POCKET_CLONING)
+            self.assertIsNone(panel.findChild(QComboBox))
+            pool.run_next()
+            self.app.processEvents()
+            pool.run_next()
+            self.app.processEvents()
+        self.assertIsNone(setup._dialog)
+        self.assertTrue(control.is_ready)
+        self.assertFalse(control.button.isEnabled())
+
+    def test_optional_cloning_is_explicit_and_close_cancels_before_reopen(self):
+        self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        owner = QDialog()
+        owner.show()
+        control = PocketSetupControl(owner, model_setup=setup)
+        with patch("vntts.pocket_setup_ui.prepare_pocket_model") as prepare:
+            setup.open_dialog(backend=POCKET_CLONING)
+            dialog = setup._dialog
+            panel = dialog.findChild(ModelDownloadPanel)
+            self.assertFalse(pool.tasks)
+            self.assertEqual(panel.button.text(), "Prepare voice cloning")
+            control.button.click()
+            previous = panel.cloning.cancel_event
+            owner.close()
+            self.assertTrue(previous.is_set())
+            self.assertFalse(dialog.isVisible())
+            owner.show()
+            control.button.click()
+            self.assertIs(setup._dialog, dialog)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(len(pool.tasks), 1)
+            pool.run_next()
+            self.app.processEvents()
+            self.assertIsNot(panel.cloning.cancel_event, previous)
+            self.assertEqual(len(pool.tasks), 1)
+            dialog.close()
+            pool.run_next()
+            self.app.processEvents()
+            self.assertIsNone(setup._dialog)
+            self.assertFalse(control.is_ready)
+            self.assertEqual(prepare.call_count, 2)
+        owner.close()
+
+    def test_disposing_standalone_editor_retires_its_cloning_request(self):
+        self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        self.enterContext(patch("vntts.pocket_setup_ui.prepare_pocket_model"))
+        owner = QDialog()
+        control = PocketSetupControl(owner)
+        control.button.click()
+        setup = control.model_setup
+        self.assertIs(setup, ModelSetup.for_standalone_editor())
+        self.addCleanup(setup.deleteLater)
+        self.addCleanup(setup.shutdown)
+        dialog = setup._dialog
+        cancelled = setup._cloning_panel.cancel_event
+        owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(cancelled.is_set())
+        self.assertIsNone(setup._request_owner)
+        self.assertIsNone(setup._pending)
+        self.assertFalse(dialog.isVisible())
+        pool.run_next()
+        self.app.processEvents()
+        self.assertIsNone(setup._dialog)
+
+    def test_preparing_cloning_directly_in_models_refreshes_the_voice_editor(self):
+        ready = self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        control = PocketSetupControl(model_setup=setup)
+        setup.open_dialog(backend=POCKET_CLONING)
+        panel = setup._dialog.findChild(ModelDownloadPanel)
+        with patch("vntts.pocket_setup_ui.prepare_pocket_model"):
+            panel.button.click()
+            ready.return_value = True
+            pool.run_next()
+            self.app.processEvents()
+        self.assertTrue(control.is_ready)
+        self.assertTrue(panel.cloning.isHidden())
+        self.assertIn("ready", panel.phase_label.text().lower())
+
     def test_one_dialog_for_first_use_settings_and_progress(self):
-        setup = QwenModelSetup()
+        setup = ModelSetup()
         self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         pool = ManualThreadPool()
@@ -85,18 +244,27 @@ class ModelDownloadUITest(unittest.TestCase):
             )
 
         panel = dialog.findChild(ModelDownloadPanel)
-        self.assertEqual(
-            panel.detail.text(), "3.0 GiB total · 1.0 GiB on disk · 2.0 GiB to download"
-        )
+        self.assertEqual(panel.total_size.text(), "3.0 GiB")
+        self.assertEqual(panel.cached_size.text(), "1.0 GiB")
+        self.assertEqual(panel.cached_size_label.text(), "On disk")
+        self.assertEqual(panel.progress_caption.text(), "2.0 GiB to download")
         self.assertEqual(panel.button.text(), "Download model")
         activity = begin_model_activity(
             QWEN_BACKEND,
-            AssetProgress("downloading", "Model", completed_files=6, total_files=9),
+            AssetProgress(
+                "downloading",
+                "Model",
+                completed_files=6,
+                total_files=9,
+                completed_bytes=512,
+            ),
         )
         self.addCleanup(activity.close)
         setup._refresh_activity()
         self.assertEqual(panel.progress.maximum(), 0)
-        self.assertIn("6 of 9 files", panel.detail.text())
+        self.assertEqual(panel.progress_caption.text(), "6 / 9 files")
+        self.assertEqual(panel.progress_amount.text(), "512 B transferred")
+        self.assertTrue(panel.cached_size.isHidden())
         activity.report(
             AssetProgress(
                 "downloading", "Model", completed_bytes=1024, total_bytes=4096
@@ -104,14 +272,26 @@ class ModelDownloadUITest(unittest.TestCase):
         )
         setup._refresh_activity()
         self.assertEqual(panel.progress.value(), 25)
-        self.assertIn("1 KiB of 4 KiB", panel.detail.text())
+        self.assertEqual(panel.progress_amount.text(), "File: 1 KiB / 4 KiB")
+        self.assertEqual(panel.progress_caption.text(), "3 KiB left")
+        activity.report(
+            AssetProgress(
+                "downloading", "Model", model_bytes=(2 * 1024**3, 3 * 1024**3)
+            )
+        )
+        setup._refresh_activity()
+        self.assertEqual(panel.progress.value(), 67)
+        self.assertEqual(panel.progress_amount.text(), "2.0 GiB / 3.0 GiB")
+        self.assertEqual(panel.progress_caption.text(), "1.0 GiB left")
+        self.assertTrue(panel.transfer_fields.isHidden())
         activity.report(AssetProgress("loading", "Model"))
         setup._refresh_activity()
         self.assertEqual(panel.progress.maximum(), 0)
         self.assertIn("memory", panel.phase_label.text())
+        self.assertTrue(panel.progress_labels.isHidden())
 
     def test_stalled_download_refreshes_saved_files_and_allows_retry(self):
-        setup = QwenModelSetup()
+        setup = ModelSetup()
         self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         pool = ManualThreadPool()
@@ -137,17 +317,1018 @@ class ModelDownloadUITest(unittest.TestCase):
         ):
             setup.open_dialog()
             finish_task()
+            panel = setup._dialog.findChild(ModelDownloadPanel)
+            self.assertEqual(panel.progress_caption.text(), "4 KiB to download")
+            self.assertTrue(panel.transfer_fields.isHidden())
             setup.action()
             finish_task()
             finish_task()
             state = setup.state()
             self.assertIn("Download stalled", state.detail)
-            self.assertIn("1 KiB on disk", state.detail)
+            self.assertEqual(panel.cached_size.text(), "1 KiB")
+            self.assertEqual(panel.progress_caption.text(), "3 KiB to download")
             self.assertEqual(state.action, "Download model")
 
             setup.action()
+
+            def downloaded(*args, **kwargs):
+                kwargs["progress"](
+                    AssetProgress(
+                        "downloading",
+                        "Qwen",
+                        completed_bytes=128,
+                        reconstructed_bytes=1024,
+                    )
+                )
+                self.assertEqual(setup.state().progress_amount, "2 KiB / 4 KiB")
+                self.assertEqual(setup.state().progress_caption, "2 KiB left")
+                self.qwen_status.return_value = QwenAssetsStatus(True, "Ready")
+
+            self.qwen_status.return_value = QwenAssetsStatus(
+                False,
+                "Partial download",
+                SnapshotSize(setup.revision, 4096, 1024, 3072, 2, 1),
+            )
+            download.side_effect = downloaded
             finish_task()
             self.assertTrue(setup.is_ready_for_use(QWEN_BACKEND))
-            self.assertEqual(setup.state().detail, "4 KiB on disk.")
+            self.assertEqual(panel.cached_size.text(), "4 KiB")
+            self.assertTrue(panel.total_size.isHidden())
             for call in download.call_args_list:
                 self.assertEqual(call.kwargs["cache_dir"], setup.cache_dir)
+
+    def make_setup(self):
+        setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
+        self.addCleanup(setup.shutdown)
+        setup.runner.thread_pool = ManualThreadPool()
+        return setup
+
+    def finish_task(self, setup):
+        setup.runner.thread_pool.tasks.pop(0).run()
+        self.app.processEvents()
+
+    def test_progress_has_no_model_picker_or_ocr_catalogue_entries(self):
+        setup = self.make_setup()
+        setup.open_dialog()
+        panel = setup._dialog.findChild(ModelDownloadPanel)
+        self.assertIsNone(panel.findChild(QComboBox))
+        setup.request_ready(None, Mock())
+        setup.select_backend(POCKET_CLONING)
+        self.assertNotEqual(setup.backend, POCKET_CLONING)
+        setup.select_backend("story-ocr")
+        self.assertNotEqual(setup.backend, "story-ocr")
+
+    def test_fixed_ocr_dependencies_cannot_enter_speech_installation(self):
+        for backend in ("story-ocr", "sparse-ocr"):
+            with self.subTest(backend=backend):
+                setup = self.make_setup()
+                resume, cancel = Mock(), Mock()
+                setup.request_ready(backend, resume, on_cancel=cancel)
+                cancel.assert_called_once_with()
+                resume.assert_not_called()
+                self.assertFalse(setup._supports_backend(backend))
+                self.assertNotEqual(setup.backend, backend)
+                self.assertNotEqual(setup._operation, "download")
+
+    def test_public_pocket_choice_download_requires_consent_then_resumes_once(self):
+        setup = self.make_setup()
+        ready = Mock()
+        status = PocketPublicAssetsStatus(False, "Missing files")
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                side_effect=lambda: status,
+            ),
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 4096, 1024, 3072, 4, 1),
+            ),
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+        ):
+            setup.request_ready(None, ready)
+            dialog = setup._dialog
+            panel = dialog.findChild(ModelDownloadPanel)
+            self.assertEqual(setup.backend, POCKET_BACKEND)
+            self.assertIn(QWEN_BACKEND, setup.models)
+            self.finish_task(setup)
+            prepare.assert_not_called()
+            ready.assert_not_called()
+            self.assertEqual(panel.progress_caption.text(), "3 KiB to download")
+            self.assertEqual(panel.button.text(), "Download model")
+            setup.request_ready(None, Mock())
+            self.assertIs(setup._dialog, dialog)
+            self.assertFalse(setup.runner.thread_pool.tasks)
+            setup.action()
+            self.assertIsNone(panel.findChild(QComboBox))
+            self.assertEqual(panel.button.text(), "Stop download")
+            status = PocketPublicAssetsStatus(True, "Ready")
+            self.finish_task(setup)
+            prepare.assert_called_once()
+            ready.assert_called_once_with(POCKET_BACKEND)
+            self.assertIsNone(setup._dialog)
+
+    def test_cached_pocket_first_choice_is_offline_and_requires_use(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size"
+            ) as estimate,
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+        ):
+            setup.request_ready(None, ready)
+            self.finish_task(setup)
+            self.assertEqual(setup.state().action, "Use model")
+            ready.assert_not_called()
+            setup.action()
+            ready.assert_called_once_with(POCKET_BACKEND)
+            estimate.assert_not_called()
+            prepare.assert_not_called()
+            explicit = Mock()
+            setup.request_ready(POCKET_BACKEND, explicit)
+            explicit.assert_called_once_with(POCKET_BACKEND)
+            self.assertIsNone(setup._dialog)
+
+    def test_qwen_cached_check_continues_without_showing_dialog(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with patch(
+            "vntts.model_download_ui.inspect_snapshot",
+            return_value=SnapshotSize(setup.revision, 4096, 4096, 0, 2, 2),
+        ):
+            setup.request_ready(QWEN_BACKEND, ready)
+            self.assertIsNone(setup._dialog)
+            self.qwen_status.return_value = QwenAssetsStatus(True, "Ready")
+            self.finish_task(setup)
+        ready.assert_called_once_with(QWEN_BACKEND)
+        self.assertIsNone(setup._dialog)
+
+    def test_missing_runtime_shows_real_error_and_retries_before_continuing(self):
+        setup = self.make_setup()
+        ready = Mock()
+        snapshot = SnapshotSize(setup.revision, 4096, 4096, 0, 2, 2)
+        self.qwen_status.return_value = QwenAssetsStatus(
+            False, "Missing runtime", snapshot
+        )
+        with patch("vntts.model_download_ui.ensure_qwen_runtime") as prepare:
+            prepare.side_effect = RuntimeError("runtime executable is not writable")
+            setup.request_ready(QWEN_BACKEND, ready)
+            # A slow size check exposes the same dialog before a transfer starts.
+            setup._refresh_activity()
+            self.assertTrue(setup._dialog.isVisible())
+            self.assertTrue(setup.state().busy)
+            prepare.assert_not_called()
+            self.finish_task(setup)
+            self.assertEqual(setup.state().action, "Prepare runtime")
+            setup.action()
+            self.finish_task(setup)
+            self.finish_task(setup)
+            self.assertIn("runtime executable is not writable", setup.state().detail)
+            ready.assert_not_called()
+
+            def installed(**_kwargs):
+                self.qwen_status.return_value = QwenAssetsStatus(
+                    True, "Ready", snapshot
+                )
+
+            prepare.side_effect = installed
+            setup.action()
+            self.finish_task(setup)
+            ready.assert_called_once_with(QWEN_BACKEND)
+            self.assertIsNone(setup._dialog)
+
+    def test_cancel_request_only_retires_its_owner_and_closes_prompt(self):
+        setup = self.make_setup()
+        owner, other = QDialog(), QDialog()
+        ready, cancel = Mock(), Mock()
+        snapshot = SnapshotSize(setup.revision, 4096, 0, 4096, 2, 0)
+        with patch("vntts.model_download_ui.inspect_snapshot", return_value=snapshot):
+            setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
+            self.finish_task(setup)
+            self.assertIsNotNone(setup._dialog)
+            self.assertFalse(setup.cancel_request(other))
+            self.assertTrue(setup.cancel_request(owner))
+            self.assertIsNone(setup._dialog)
+            self.assertFalse(setup.cancel_request(owner))
+            cancel.assert_called_once_with()
+            ready.assert_not_called()
+
+    def test_configured_moss_install_requires_consent_then_retries_real_error(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.moss_cpp_paths",
+                side_effect=TTSConfigurationError(
+                    "Native server executable is missing"
+                ),
+            ) as paths,
+            patch(
+                "vntts.model_download_ui.managed_download_space",
+                return_value=(4 * 1024**3, 5 * 1024**3, 8 * 1024**3),
+            ),
+            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+        ):
+            setup.request_ready(
+                MOSS_BACKEND, ready, model_name="configured.gguf", configured_model=True
+            )
+            self.finish_task(setup)
+            panel = setup._dialog.findChild(ModelDownloadPanel)
+            self.assertEqual(setup.backend, MOSS_BACKEND)
+            self.assertIsNone(panel.findChild(QComboBox))
+            self.assertNotIn(MOSS_BACKEND, setup.models)
+            self.assertEqual(panel.progress_caption.text(), "4.0 GiB to download")
+            self.assertTrue(panel.total_size.isHidden())
+            install.assert_not_called()
+            ready.assert_not_called()
+
+            install.side_effect = TTSConfigurationError(
+                "Native runtime checksum mismatch"
+            )
+            setup.action()
+            self.finish_task(setup)
+            self.finish_task(setup)
+            self.assertIn("Native runtime checksum mismatch", setup.state().detail)
+            ready.assert_not_called()
+
+            def installed(*_args, **kwargs):
+                kwargs["progress"]("Verifying OpenMOSS runtime")
+                paths.side_effect = None
+                paths.return_value = ("server.exe", "configured.gguf", "audio.gguf")
+
+            install.side_effect = installed
+            setup.action()
+            self.finish_task(setup)
+            self.assertEqual(install.call_args.args, ("configured.gguf",))
+            self.assertTrue(install.call_args.kwargs["allow_download"])
+            ready.assert_called_once_with(MOSS_BACKEND)
+            self.assertIsNone(setup._dialog)
+
+    def test_configured_moss_repair_does_not_treat_existing_files_as_verified(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch("vntts.model_download_ui.moss_cpp_requested", return_value=True),
+            patch(
+                "vntts.model_download_ui.moss_cpp_paths",
+                return_value=("server", "model", "audio"),
+            ),
+            patch(
+                "vntts.model_download_ui.managed_download_space",
+                return_value=(0, 0, 16384),
+            ),
+            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+        ):
+            setup.request_ready(MOSS_BACKEND, ready, configured_model=True)
+            self.finish_task(setup)
+            self.assertIsNotNone(setup._dialog)
+            self.assertEqual(setup.state().action, "Prepare OpenMOSS")
+            self.assertIn("Download size is unavailable", setup.state().detail)
+            install.assert_not_called()
+            ready.assert_not_called()
+
+    def test_cancelled_configured_moss_prompt_never_installs_or_changes_fresh_choices(
+        self,
+    ):
+        setup = self.make_setup()
+        owner = QDialog()
+        ready, cancel = Mock(), Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.moss_cpp_paths",
+                side_effect=TTSConfigurationError("Model GGUF is missing"),
+            ),
+            patch(
+                "vntts.model_download_ui.managed_download_space",
+                return_value=(4096, 8192, 16384),
+            ),
+            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+        ):
+            setup.request_ready(
+                MOSS_BACKEND,
+                ready,
+                owner=owner,
+                on_cancel=cancel,
+                configured_model=True,
+            )
+            self.finish_task(setup)
+            self.assertTrue(setup.cancel_request(owner))
+            install.assert_not_called()
+            ready.assert_not_called()
+            cancel.assert_called_once_with()
+            setup.request_ready(None, Mock())
+            self.finish_task(setup)
+            self.assertEqual(setup.backend, POCKET_BACKEND)
+
+    def test_configured_coqui_verifies_in_download_worker_and_resumes_without_ui_hashing(
+        self,
+    ):
+        setup = self.make_setup()
+        ready = Mock()
+        with patch("vntts.model_download_ui.ModelAssetManager") as assets:
+            setup.request_ready(
+                COQUI_BACKEND,
+                ready,
+                model_name="configured-xtts",
+                configured_model=True,
+            )
+            self.finish_task(setup)
+            panel = setup._dialog.findChild(ModelDownloadPanel)
+            self.assertEqual(setup.backend, COQUI_BACKEND)
+            self.assertIsNone(panel.findChild(QComboBox))
+            self.assertNotIn(COQUI_BACKEND, setup.models)
+            self.assertEqual(setup.state().action, "Download without size estimate")
+            assets.return_value.download.assert_not_called()
+            assets.return_value.is_ready.assert_not_called()
+
+            def downloaded(_model_name, **kwargs):
+                kwargs["progress"](100, "Model download completed and checksums passed")
+
+            assets.return_value.download.side_effect = downloaded
+            setup.action()
+            self.finish_task(setup)
+            self.assertEqual(
+                assets.return_value.download.call_args.args, ("configured-xtts",)
+            )
+            assets.return_value.is_ready.assert_not_called()
+            ready.assert_called_once_with(COQUI_BACKEND)
+            self.assertIsNone(setup._dialog)
+
+    def test_configured_readiness_uses_local_catalogue_admission(self):
+        setup = self.make_setup()
+        with patch(
+            "vntts.speech_catalog.configured_speech_ready", return_value=False
+        ) as ready:
+            for backend in (MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"):
+                with self.subTest(backend=backend):
+                    self.assertFalse(
+                        setup.is_ready_for_use(backend, model_name="configured")
+                    )
+                    ready.assert_called_with(backend, "configured")
+            self.assertIsNone(setup._dialog)
+
+    def test_catalogue_has_separate_cards_for_distinct_saved_live_and_story_models(
+        self,
+    ):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        settings = SimpleNamespace(
+            speech_backend=COQUI_BACKEND,
+            tts_model="live-xtts",
+            offline_speech_backend=COQUI_BACKEND,
+            offline_tts_model="story-xtts",
+            xtts_terms_accepted=True,
+        )
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={COQUI_BACKEND: ("XTTS", "live-xtts")},
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch.object(setup, "download_backend") as download,
+        ):
+            panel = ModelCatalogPanel(setup, owner, settings=settings)
+            panel.rows[(COQUI_BACKEND, "story-xtts")][1].click()
+            download.assert_called_once_with(COQUI_BACKEND, "story-xtts")
+            panel.rows[COQUI_BACKEND][1].click()
+            self.assertEqual(download.call_args.args, (COQUI_BACKEND, "live-xtts"))
+
+    def test_models_navigation_uses_settings_receiver_without_a_standalone_dialog(self):
+        setup = self.make_setup()
+        requested = Mock()
+        setup.catalog_requested.connect(requested)
+        setup.open_catalog()
+        requested.assert_called_once_with()
+        self.assertIsNone(setup._catalog_dialog)
+
+    def test_comparison_reflows_without_losing_download_options(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={
+                    POCKET_BACKEND: ("Pocket TTS", None),
+                    QWEN_BACKEND: ("Qwen3-TTS", None),
+                },
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            owner.resize(860, 640)
+            owner.show()
+            panel.include_cloning.setChecked(True)
+            for width, compact in ((820, False), (335, True), (820, False)):
+                with self.subTest(width=width):
+                    panel.resize(width, 480)
+                    self.app.processEvents()
+                    self.assertTrue(panel.include_cloning.isChecked())
+                    self.assertEqual(panel._headers[1].isVisible(), not compact)
+                    self.assertEqual(panel._local_headers[0].isVisible(), compact)
+                    identity, builtin, cloning, files, specifications = panel._cells[0]
+                    self.assertEqual(builtin.x(), panel._cells[1][1].x())
+                    self.assertLess(builtin.geometry().right(), cloning.x())
+                    self.assertLess(files.geometry().right(), panel.width())
+                    self.assertEqual(builtin.y() > identity.y(), compact)
+                    fields = {
+                        label.text(): label
+                        for label in specifications.findChildren(QLabel)
+                    }
+                    self.assertLess(fields["Languages"].y(), fields["Hardware"].y())
+                    self.assertEqual(fields["Languages"].y(), fields["English"].y())
+                    self.assertEqual(fields["Hardware"].y(), fields["CPU"].y())
+                    self.assertEqual(fields["English"].x(), fields["CPU"].x())
+                    self.assertEqual(
+                        fields["CPU"].accessibleDescription(), "Pocket TTS, Hardware"
+                    )
+                    self.assertLess(
+                        fields["CPU"].geometry().right(), specifications.width()
+                    )
+                    if compact:
+                        self.assertGreater(
+                            specifications.y(), identity.geometry().bottom()
+                        )
+                        self.assertGreater(
+                            builtin.y(), specifications.geometry().bottom()
+                        )
+                    else:
+                        self.assertIs(specifications.parentWidget(), identity)
+
+    def test_catalogue_download_uses_row_model_without_a_second_selection(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={QWEN_BACKEND: ("Qwen", "pinned-model")},
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+            patch.object(setup, "download_backend") as download,
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            panel.rows[QWEN_BACKEND][1].click()
+            download.assert_called_once_with(QWEN_BACKEND, "pinned-model")
+            self.assertIsNone(setup._dialog)
+
+    def test_catalogue_refresh_changes_installed_state_and_gates_xtts_consent(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={COQUI_BACKEND: ("XTTS", "configured-xtts")},
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False) as ready,
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ) as removable,
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            status, download, remove = panel.rows[COQUI_BACKEND]
+            self.assertFalse(download.isEnabled())
+            panel.set_xtts_terms(True)
+            self.assertTrue(download.isEnabled())
+            ready.return_value = removable.return_value = True
+            setup.models_changed.emit()
+            self.assertIn("Installed", status.text())
+            self.assertTrue(download.isHidden())
+            self.assertFalse(remove.isHidden())
+
+    def test_pocket_cloning_options_share_one_catalogue_row_and_download(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        installed = set()
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={POCKET_BACKEND: ("Pocket TTS", None)},
+            ),
+            patch.object(
+                setup,
+                "is_ready_for_use",
+                side_effect=lambda backend, **_: backend in installed,
+            ),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+            patch.object(setup, "download_backend") as download,
+            patch.object(setup, "open_pocket_cloning") as clone,
+        ):
+            # Earlier profiles could retain an XTTS model name after switching to Pocket.
+            settings = SimpleNamespace(
+                offline_speech_backend=POCKET_BACKEND, offline_tts_model="old-xtts"
+            )
+            panel = ModelCatalogPanel(setup, owner, settings=settings)
+            self.assertEqual(list(panel.rows), [POCKET_BACKEND])
+            status, action, _remove = panel.rows[POCKET_BACKEND]
+            self.assertFalse(panel.include_cloning.isHidden())
+            action.click()
+            download.assert_called_once_with(POCKET_BACKEND)
+            panel.include_cloning.click()
+            clone.assert_not_called()
+            action.click()
+            clone.assert_called_once_with(panel, panel.refresh)
+            download.assert_called_once()
+
+            installed.add(POCKET_BACKEND)
+            setup.models_changed.emit()
+            self.assertTrue(panel.include_cloning.isHidden())
+            self.assertTrue(action.isHidden())
+            self.assertFalse(panel.cloning_button.isHidden())
+            clone.reset_mock()
+            panel.cloning_button.click()
+            clone.assert_called_once_with(panel, panel.refresh)
+            # Cancelling sign-in leaves the installed presets usable.
+            panel.refresh()
+            self.assertIn("Installed", status.text())
+            self.assertEqual(panel._pocket_cloning_value.text(), "Optional download")
+            installed.add(POCKET_CLONING)
+            setup.pocket_cloning_installed.emit()
+            self.assertEqual(panel._pocket_cloning_value.text(), "Enabled")
+            self.assertTrue(panel.cloning_button.isHidden())
+
+    def test_catalogue_pocket_runtime_failure_stays_unavailable_until_repaired(self):
+        setup = self.make_setup()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
+        ):
+            setup.require_pocket_repair("Pocket worker cannot import")
+            setup.select_backend(POCKET_BACKEND, check=False)
+            setup.select_backend(QWEN_BACKEND, check=False)
+            self.assertFalse(setup.is_ready_for_use(POCKET_BACKEND))
+            setup.download_backend(POCKET_BACKEND)
+            self.assertEqual(setup._operation, "download")
+            self.finish_task(setup)
+            repair.assert_called_once()
+            self.assertTrue(setup.is_ready_for_use(POCKET_BACKEND))
+
+    def test_explicit_catalogue_download_checks_then_starts_shared_transfer(self):
+        setup = self.make_setup()
+        with patch.object(
+            setup, "_inspect", return_value=SnapshotSize("public", 1, 0, 1, 1, 0)
+        ):
+            setup.download_backend(POCKET_BACKEND)
+            self.finish_task(setup)
+            self.assertEqual(setup._operation, "download")
+            panel = setup._dialog.findChild(ModelDownloadPanel)
+            self.assertIsNone(panel.findChild(QComboBox))
+            self.assertEqual(setup.backend, POCKET_BACKEND)
+            setup.runner.thread_pool.tasks.clear()
+
+    def test_closing_configured_prompt_restores_normal_model_downloads(self):
+        setup = self.make_setup()
+        with patch(
+            "vntts.model_download_ui.pocket_public_assets_status",
+            return_value=PocketPublicAssetsStatus(True, "Ready"),
+        ):
+            setup.request_ready(
+                COQUI_BACKEND,
+                Mock(),
+                model_name="configured-xtts",
+                configured_model=True,
+            )
+            self.finish_task(setup)
+            setup._dialog.close()
+            self.assertIsNone(setup._configured_backend)
+            self.assertIn(setup.backend, setup.models)
+            setup.open_dialog()
+            self.finish_task(setup)
+            panel = setup._dialog.findChild(ModelDownloadPanel)
+            self.assertIsNone(panel.findChild(QComboBox))
+
+    def test_fresh_request_during_configured_transfer_is_cancelled_without_joining(
+        self,
+    ):
+        setup = self.make_setup()
+        configured_ready, configured_cancel = Mock(), Mock()
+        fresh_ready, fresh_cancel = Mock(), Mock()
+        with patch("vntts.model_download_ui.ModelAssetManager") as assets:
+            setup.request_ready(
+                COQUI_BACKEND,
+                configured_ready,
+                model_name="configured-xtts",
+                configured_model=True,
+                on_cancel=configured_cancel,
+            )
+            self.finish_task(setup)
+            setup.action()
+            setup._dialog.close()
+            self.assertTrue(setup.runner.active)
+            configured_cancel.assert_called_once_with()
+
+            setup.request_ready(None, fresh_ready, on_cancel=fresh_cancel)
+            fresh_cancel.assert_called_once_with()
+            self.assertIsNone(setup._pending)
+            self.assertEqual(setup.backend, COQUI_BACKEND)
+            self.assertIsNotNone(setup._dialog)
+            self.finish_task(setup)
+            assets.return_value.download.assert_called_once()
+            configured_ready.assert_not_called()
+            fresh_ready.assert_not_called()
+            self.assertIsNone(setup._configured_backend)
+            self.assertIn(setup.backend, setup.models)
+
+    def test_pocket_runtime_repair_requires_explicit_verification_despite_cached_status(
+        self,
+    ):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+        ):
+            setup.request_ready(
+                POCKET_BACKEND,
+                ready,
+                repair_reason="Pocket worker runtime import failed: missing module",
+            )
+            self.assertFalse(setup.runner.thread_pool.tasks)
+            self.assertFalse(setup._ready)
+            self.assertEqual(setup.state().action, "Repair Pocket TTS")
+            self.assertFalse(setup.is_ready_for_use(POCKET_BACKEND))
+            self.assertIn("missing module", setup.state().detail)
+            ready.assert_not_called()
+            repair.assert_not_called()
+            setup.action()
+            self.finish_task(setup)
+            repair.assert_called_once()
+            prepare.assert_not_called()
+            ready.assert_called_once_with(POCKET_BACKEND)
+
+    def test_user_managed_pocket_runtime_error_stays_actionable_and_can_retry(self):
+        setup = self.make_setup()
+        ready = Mock()
+        paths = (Path("runtime"), Path("runtime/python"), Path("runtime/site-packages"))
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch(
+                "vntts.runtime_installation.ensure_speech_runtime", return_value=paths
+            ),
+            patch(
+                "vntts.runtime_installation.runtime_installation_available",
+                return_value=False,
+            ),
+            patch("vntts.runtime_ownership.owned_generation", return_value=None),
+            patch(
+                "vntts.speech_worker.probe_speech_runtime",
+                side_effect=TTSConfigurationError("Pocket worker import failed"),
+            ) as probe,
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+        ):
+            setup.request_ready(
+                POCKET_BACKEND, ready, repair_reason="Pocket runtime failed"
+            )
+            setup.action()
+            self.finish_task(setup)
+            self.assertFalse(setup.runner.thread_pool.tasks)
+            self.assertEqual(setup.state().action, "Retry repair")
+            self.assertIn("Pocket worker import failed", setup.state().detail)
+            self.assertIn(
+                "cannot replace this Pocket TTS runtime", setup.state().detail
+            )
+            self.assertIn("VNTTS_POCKET_TTS_RUNTIME", setup.state().detail)
+            ready.assert_not_called()
+            prepare.assert_not_called()
+            probe.side_effect = None
+            setup.action()
+            self.finish_task(setup)
+            ready.assert_called_once_with(POCKET_BACKEND)
+
+    def test_saved_ready_pocket_has_manual_runtime_repair_in_models(self):
+        setup = self.make_setup()
+        setup.select_backend(POCKET_BACKEND, check=False)
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
+        ):
+            setup.open_dialog()
+            self.finish_task(setup)
+            self.assertEqual(setup.state().action, "Repair Pocket TTS")
+            repair.assert_not_called()
+            setup.action()
+            self.finish_task(setup)
+            repair.assert_called_once()
+            self.assertTrue(setup._ready)
+
+    def test_cancelled_pocket_runtime_repair_never_resumes_the_reading_test(self):
+        setup = self.make_setup()
+        ready, cancel = Mock(), Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch("vntts.model_download_ui.repair_pocket_runtime"),
+        ):
+            setup.request_ready(
+                POCKET_BACKEND,
+                ready,
+                on_cancel=cancel,
+                repair_reason="Pocket runtime failed",
+            )
+            setup.action()
+            setup.action()
+            self.finish_task(setup)
+            cancel.assert_called_once_with()
+            ready.assert_not_called()
+
+    def test_damaged_managed_pocket_runtime_downloads_only_after_repair_action(self):
+        setup = self.make_setup()
+        ready = Mock()
+        paths = (Path("runtime"), Path("runtime/python"), Path("runtime/site-packages"))
+        visible_progress = []
+
+        def installed(*_args, **kwargs):
+            kwargs["report"]("Downloading Pocket runtime dependencies")
+            visible_progress.append(setup.state().detail)
+            return paths
+
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch(
+                "vntts.speech_worker.resolve_speech_runtime_paths", return_value=paths
+            ),
+            patch(
+                "vntts.speech_worker.probe_speech_runtime",
+                side_effect=TTSConfigurationError("Managed runtime import failed"),
+            ),
+            patch("vntts.runtime_ownership.owned_generation", return_value=object()),
+            patch("vntts.runtime_installation.owned_generation", return_value=object()),
+            patch(
+                "vntts.runtime_installation.runtime_installation_available",
+                return_value=True,
+            ),
+            patch(
+                "vntts.runtime_installation.managed_runtime_location",
+                return_value=Path("managed"),
+            ),
+            patch(
+                "vntts.runtime_installation.source_runtime_project",
+                return_value=Path("recipe"),
+            ),
+            patch("vntts.runtime_installation.shutil.which", return_value="uv"),
+            patch("vntts.runtime_installation.cleanup_managed_runtimes"),
+            patch(
+                "vntts.runtime_installation._install_runtime_generation",
+                side_effect=installed,
+            ) as install,
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
+        ):
+            setup.request_ready(
+                POCKET_BACKEND,
+                ready,
+                repair_reason="Managed Pocket runtime import failed",
+            )
+            install.assert_not_called()
+            setup.action()
+            self.finish_task(setup)
+            install.assert_called_once()
+            self.assertIn(
+                "Downloading Pocket runtime dependencies", visible_progress[0]
+            )
+            weights.assert_not_called()
+            ready.assert_called_once_with(POCKET_BACKEND)
+
+    def test_closing_pocket_repair_discards_late_ready_callback(self):
+        setup = self.make_setup()
+        ready, cancel = Mock(), Mock()
+        later_ready, later_cancel = Mock(), Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+            patch("vntts.model_download_ui.repair_pocket_runtime"),
+        ):
+            setup.request_ready(
+                POCKET_BACKEND,
+                ready,
+                on_cancel=cancel,
+                repair_reason="Pocket runtime failed",
+            )
+            setup.action()
+            setup._dialog.close()
+            cancel.assert_called_once_with()
+            self.assertFalse(setup.is_ready_for_use(POCKET_BACKEND))
+            setup.request_ready(POCKET_BACKEND, later_ready, on_cancel=later_cancel)
+            later_cancel.assert_called_once_with()
+            later_ready.assert_not_called()
+            self.assertEqual(setup.state().action, "Stop repair")
+            self.finish_task(setup)
+            ready.assert_not_called()
+            later_ready.assert_not_called()
+
+    def test_runtime_repair_does_not_inspect_or_download_weights_before_or_after_failure(
+        self,
+    ):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch.object(
+                setup,
+                "_inspect",
+                side_effect=AssertionError("Weight metadata must not be inspected"),
+            ) as inspect,
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(False, "Model files are missing"),
+            ),
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
+            patch(
+                "vntts.model_download_ui.repair_pocket_runtime",
+                side_effect=[RuntimeError("Runtime verification failed"), None],
+            ) as repair,
+        ):
+            setup.request_ready(
+                POCKET_BACKEND, ready, repair_reason="Pocket runtime import failed"
+            )
+            setup.check()
+            self.assertFalse(setup.runner.thread_pool.tasks)
+            self.assertEqual(setup.state().detail, "Pocket runtime import failed")
+            setup.action()
+            self.assertEqual(setup.state().action, "Stop repair")
+            self.finish_task(setup)
+            self.assertFalse(setup.runner.thread_pool.tasks)
+            self.assertEqual(setup.state().action, "Retry repair")
+            self.assertIn("Runtime verification failed", setup.state().detail)
+            self.assertNotIn("to download", setup.state().detail)
+            ready.assert_not_called()
+            setup.action()
+            self.finish_task(setup)
+            self.assertEqual(repair.call_count, 2)
+            weights.assert_not_called()
+            inspect.assert_not_called()
+            ready.assert_called_once_with(POCKET_BACKEND)
+
+    def test_files_removed_before_use_offer_download_in_the_same_dialog(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ) as status,
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 1024, 0, 1024, 1, 0),
+            ),
+        ):
+            setup.request_ready(None, ready)
+            self.finish_task(setup)
+            dialog = setup._dialog
+            self.assertEqual(setup.state().action, "Use model")
+            status.return_value = PocketPublicAssetsStatus(False, "Missing files")
+            setup.action()
+            self.finish_task(setup)
+            self.assertIs(setup._dialog, dialog)
+            self.assertEqual(setup.state().action, "Download model")
+            ready.assert_not_called()
+
+    def test_closing_owner_discards_pending_check(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        owner.show()
+        ready, cancel = Mock(), Mock()
+        with patch(
+            "vntts.model_download_ui.inspect_snapshot",
+            return_value=SnapshotSize(setup.revision, 4096, 4096, 0, 2, 2),
+        ):
+            setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
+            owner.close()
+            self.finish_task(setup)
+        ready.assert_not_called()
+        cancel.assert_not_called()
+        self.assertIsNone(setup._dialog)
+
+    def test_closing_manager_during_download_keeps_transfer_and_discards_continuation(
+        self,
+    ):
+        setup = self.make_setup()
+        ready, cancel = Mock(), Mock()
+        status = PocketPublicAssetsStatus(False, "Missing files")
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                side_effect=lambda: status,
+            ),
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
+            ),
+            patch("vntts.model_download_ui.prepare_pocket_public_assets"),
+        ):
+            setup.request_ready(None, ready, on_cancel=cancel)
+            self.finish_task(setup)
+            setup.action()
+            setup._dialog.close()
+            self.assertTrue(setup.runner.active)
+            self.assertFalse(setup._cancel.is_set())
+            cancel.assert_called_once_with()
+            status = PocketPublicAssetsStatus(True, "Ready")
+            self.finish_task(setup)
+            ready.assert_not_called()
+
+    def test_stop_does_not_resume_and_failed_pocket_verification_can_retry(self):
+        setup = self.make_setup()
+        ready, cancel = Mock(), Mock()
+        status = PocketPublicAssetsStatus(False, "Missing files")
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                side_effect=lambda: status,
+            ),
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
+            ),
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+        ):
+            setup.request_ready(None, ready, on_cancel=cancel)
+            self.finish_task(setup)
+            setup.action()
+            setup.action()
+            cancel.assert_called_once_with()
+            self.finish_task(setup)
+            self.finish_task(setup)
+            ready.assert_not_called()
+            self.assertIn("Download stopped", setup.state().detail)
+            self.assertEqual(setup.state().action, "Download model")
+            setup.action()
+            status = PocketPublicAssetsStatus(True, "Ready")
+            self.finish_task(setup)
+            self.assertTrue(setup.is_ready_for_use(POCKET_BACKEND))
+            self.assertEqual(prepare.call_count, 2)
+            ready.assert_not_called()
+
+    def test_qwen_worker_activity_is_shown_after_selecting_pocket(self):
+        setup = self.make_setup()
+        setup.select_backend(POCKET_BACKEND, check=False)
+        activity = begin_model_activity(QWEN_BACKEND, AssetProgress("loading", "Qwen"))
+        self.addCleanup(activity.close)
+        setup._refresh_activity()
+        self.assertEqual(setup.backend, QWEN_BACKEND)
+        self.assertIsNotNone(setup._dialog)
+        self.assertIn("memory", setup.state().title)
+        self.assertFalse(setup.runner.active)
+        setup._dialog.close()
+        setup._refresh_activity()
+        self.assertIsNone(setup._dialog)
+
+    def test_package_without_qwen_hides_choice_and_rejects_preparation(self):
+        with patch(
+            "vntts.model_download_ui.packaged_speech_backend_available",
+            side_effect=lambda backend: backend == POCKET_BACKEND,
+        ):
+            setup = self.make_setup()
+            ready, cancel = Mock(), Mock()
+            with patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ):
+                setup.request_ready(QWEN_BACKEND, ready, on_cancel=cancel)
+                self.finish_task(setup)
+                self.assertNotIn(QWEN_BACKEND, setup.models)
+                self.assertFalse(setup.is_ready_for_use(QWEN_BACKEND))
+                self.assertIn("not included", setup.state().detail)
+                cancel.assert_called_once_with()
+                ready.assert_not_called()
