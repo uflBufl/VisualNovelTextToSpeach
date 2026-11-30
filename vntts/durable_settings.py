@@ -87,6 +87,38 @@ def _target_key(mode: str, title: str | None) -> str:
     return f"window:{name}" if name else ""
 
 
+_empty_game_content = AppSettings().game_content()
+
+
+def _game_content_history_path(settings_path: Path) -> Path:
+    return settings_path.with_name(f"{settings_path.stem}.game-content.json")
+
+
+def remembered_game_content(
+    settings_path: Path, current: AppSettings
+) -> Callable[[str, str | None], dict[str, str | None]]:
+    try:
+        history, _ = _capture_snapshot(_game_content_history_path(settings_path))
+    except OSError, ValueError:
+        history = {}
+    current_key = _target_key(current.capture_mode, current.game_window_title)
+
+    def lookup(mode: str, title: str | None) -> dict[str, str | None]:
+        key = _target_key(mode, title)
+        if key == current_key:
+            return user_preferences(current).game_content()
+        entry = history.get(key)
+        content = _empty_game_content.copy()
+        if isinstance(entry, dict):
+            for name in content:
+                value = entry.get(name)
+                if isinstance(value, str):
+                    content[name] = value
+        return content
+
+    return lookup
+
+
 def remembered_capture_areas(
     current: AppSettings,
     dialogue: DialogRegion | None,
@@ -212,7 +244,7 @@ def _replace_capture_document(
         None,
         {k: updated.get(k, _MISSING) for k in before.keys() | updated.keys()},
         lambda: write_json_if_unchanged(
-            path, updated, revision=revision, document_name="Capture areas"
+            path, updated, revision=revision, document_name="Capture target settings"
         ),
         rollback,
         snapshot=snapshot,
@@ -310,8 +342,15 @@ class DurableSettingsMixin:
             values = asdict(candidate)
             if persisted := self._last_saved_settings:
                 current = asdict(self.settings)
+                switching = capture_target_identity(
+                    self.settings.capture_mode, self.settings.game_window_title
+                ) != capture_target_identity(
+                    candidate.capture_mode, candidate.game_window_title
+                )
                 # Unchanged runtime overrides must not replace saved values.
                 for name, saved_value in asdict(persisted).items():
+                    if switching and name in _empty_game_content:
+                        continue
                     if current[name] != saved_value and values[name] == current[name]:
                         values[name] = saved_value
             values = preference_values(values)
@@ -342,6 +381,17 @@ class DurableSettingsMixin:
                 if edited_active is not None:
                     dialog_region, story_region = edited_active
                 if old_target != target:
+                    key = _target_key(*old_target)
+                    if key:
+                        path = _game_content_history_path(self._settings_path)
+                        snapshot = _capture_snapshot(path)
+                        history = dict(snapshot[0])
+                        outgoing = user_preferences(previous).game_content()
+                        if outgoing != _empty_game_content:
+                            history[key] = outgoing
+                        else:
+                            history.pop(key, None)
+                        _replace_capture_document(path, snapshot, history, rollback)
                     if previous.active_profile_id and old_target in edits:
                         self._save_setup_capture_regions(
                             previous,
@@ -666,11 +716,16 @@ class DurableSettingsMixin:
             self.controller.select_game_window(wizard.draft_window, bind_current=True)
         self.settings = candidate
         reading_settings = None
-        if self._onboarding_reading_settings is not None:
+        selected = self._onboarding_reading_settings
+        if selected is not None and capture_target_identity(
+            selected.capture_mode, selected.game_window_title
+        ) == capture_target_identity(
+            candidate.capture_mode, candidate.game_window_title
+        ):
             reading_settings = self._onboarding_runtime_settings(candidate)
             self._retain_preparation_reading(reading_settings)
-            self._onboarding_reading_settings = None
             self._bind_preparation_callbacks()
+        self._onboarding_reading_settings = None
         self._update_auto_advance_action()
         # A recorded-audio test can succeed before the live reader is initialized.
         self.dashboard.set_configuration(candidate)

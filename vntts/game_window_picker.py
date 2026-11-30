@@ -37,9 +37,10 @@ class GameWindowPicker(QComboBox):
         self.activated.connect(self._remember_selection)
 
     def selected_text(self) -> str:
-        if self._manual_entry:
-            return self._editor.text()
-        return "" if self._searching else self._committed_text
+        return "" if self._searching else self.committed_text()
+
+    def committed_text(self) -> str:
+        return self._editor.text() if self._manual_entry else self._committed_text
 
     def selected_window(self) -> WindowInfo | None:
         if self._manual_entry or self._searching:

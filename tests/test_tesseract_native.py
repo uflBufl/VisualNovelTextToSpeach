@@ -1,6 +1,5 @@
 import ctypes as ct
 import os
-import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +14,6 @@ from vntts.ocr import (
 )
 from vntts.tesseract_config import (
     SAUVOLA_PARAMETERS,
-    require_sauvola_cli,
     tesseract_config,
 )
 from vntts.tesseract_native import (
@@ -179,70 +177,12 @@ class NativeTesseractTest(unittest.TestCase):
 
 
 class TesseractConfigTest(unittest.TestCase):
-    def setUp(self):
-        cache = patch("vntts.tesseract_config._SAUVOLA_CLI_EXECUTABLES", set())
-        cache.start()
-        self.addCleanup(cache.stop)
-
-    def test_subprocess_config_uses_fixed_sauvola_settings(self):
+    def test_native_request_config_uses_fixed_sauvola_settings(self):
         self.assertEqual(
             tesseract_config(7),
             "--psm 7 -c thresholding_method=2 -c thresholding_window_size=0.33 "
             "-c thresholding_kfactor=0.5",
         )
-
-    def test_supported_cli_is_checked_once_per_executable_with_bounded_timeout(self):
-        parameters = "\n".join(f"{name}\t{value}" for name, value in SAUVOLA_PARAMETERS)
-        with patch(
-            "vntts.tesseract_config.run_process",
-            return_value=Mock(stdout=parameters),
-        ) as run:
-            require_sauvola_cli("configured", None)
-            require_sauvola_cli("configured", 2.5)
-            run.assert_called_once_with(
-                ["configured", "--print-parameters"],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=10.0,
-            )
-            require_sauvola_cli("another", 2.5)
-            self.assertEqual(run.call_count, 2)
-            self.assertEqual(run.call_args.kwargs["timeout"], 2.5)
-
-    def test_cli_rejects_each_missing_parameter_without_caching_failure(self):
-        for missing, _value in SAUVOLA_PARAMETERS:
-            with self.subTest(parameter=missing):
-                parameters = "\n".join(
-                    f"{name}\t{value}"
-                    for name, value in SAUVOLA_PARAMETERS
-                    if name != missing
-                )
-                with patch(
-                    "vntts.tesseract_config.run_process",
-                    return_value=Mock(stdout=parameters),
-                ) as run:
-                    for _attempt in range(2):
-                        with self.assertRaisesRegex(
-                            RuntimeError, f"Sauvola settings: {missing}.*Tesseract 5"
-                        ):
-                            require_sauvola_cli("configured", 2.5)
-                    self.assertEqual(run.call_count, 2)
-
-    def test_cli_probe_errors_are_actionable(self):
-        for error in (
-            FileNotFoundError("missing executable"),
-            subprocess.CalledProcessError(1, "configured"),
-            subprocess.TimeoutExpired("configured", 2.5),
-        ):
-            with (
-                self.subTest(error=type(error).__name__),
-                patch("vntts.tesseract_config.run_process", side_effect=error),
-            ):
-                with self.assertRaisesRegex(
-                    RuntimeError, "Sauvola support.*Tesseract 5"
-                ):
-                    require_sauvola_cli("configured", 2.5)
 
 
 class TesseractDiscoveryTest(unittest.TestCase):
@@ -379,10 +319,9 @@ class CombinedOcrInjectionTest(unittest.TestCase):
                 ("Hello world.\n", {"text": ["Hello world."], "conf": [95]}),
             ]
         )
-        text, data = Mock(), Mock()
+        data = Mock()
         result = recognize_dialog_image_result(
             Image.new("L", (200, 100)),
-            recognize_text=text,
             recognize_data=data,
             recognize_combined=combined,
             language="eng+rus",
@@ -394,7 +333,6 @@ class CombinedOcrInjectionTest(unittest.TestCase):
         self.assertEqual(combined.call_count, 2)
         self.assertEqual(combined.call_args.args[1], "eng+rus")
         self.assertIsNone(combined.call_args.args[2]())
-        text.assert_not_called()
         data.assert_not_called()
 
     def test_isolated_dialogue_uses_combined_callback_and_speaker_keeps_psm7(self):

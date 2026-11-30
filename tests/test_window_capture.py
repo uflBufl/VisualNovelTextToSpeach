@@ -1,5 +1,7 @@
+import json
 import os
 import unittest
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -30,11 +32,13 @@ class FakeQuartz:
     kCGWindowNumber = "number"
     kCGWindowOwnerPID = "pid"
     kCGWindowIsOnscreen = "onscreen"
+    kCGWindowAlpha = "alpha"
     kCGWindowListOptionAll = 0
     kCGWindowListOptionOnScreenOnly = 1
     kCGWindowListExcludeDesktopElements = 2
     kCGWindowListOptionIncludingWindow = 4
     kCGNullWindowID = 0
+    kCGStatusWindowLevelKey = 9
 
     def __init__(self, windows):
         self.windows = windows
@@ -52,6 +56,9 @@ class FakeQuartz:
 
     def CGGetActiveDisplayList(self, _maximum, _displays, _count):
         return 0, (1,), 1
+
+    def CGWindowLevelForKey(self, key):
+        return {self.kCGStatusWindowLevelKey: 25}[key]
 
     def CGDisplayBounds(self, _display_id):
         return SimpleNamespace(
@@ -522,6 +529,45 @@ class MacOSWindowBackendTest(unittest.TestCase):
             [WindowInfo(10, "Reverse: 1999 - Game", os.getpid() + 10)],
         )
 
+    def test_lists_named_status_level_fullscreen_window_and_excludes_panels(self):
+        fullscreen = self.window(10, "Game", name="Game", layer=25)
+        fullscreen["bounds"] = {"X": 0, "Y": 0, "Width": 1920, "Height": 1080}
+        panel = self.window(20, "Game", name="Panel", layer=25)
+        unnamed_overlay = self.window(30, "Game", layer=25)
+        unnamed_overlay["bounds"] = fullscreen["bounds"]
+        menu = self.window(40, "Game", name="Menu", layer=101)
+        menu["bounds"] = fullscreen["bounds"]
+        backend = MacOSWindowBackend(
+            FakeQuartz([panel, unnamed_overlay, menu, fullscreen])
+        )
+
+        selected = WindowInfo(10, "Game", fullscreen["pid"])
+        self.assertEqual(backend.list_windows(), [selected])
+        self.assertEqual(backend.get_window(10), selected)
+        self.assertEqual(backend.get_foreground_handle(), 10)
+        for overlay in (20, 30, 40):
+            self.assertIsNone(backend.get_window(overlay))
+
+        fullscreen["onscreen"] = False
+        fullscreen["bounds"] = {"X": 0, "Y": -120, "Width": 2000, "Height": 1200}
+        self.assertEqual(
+            backend.get_window(10),
+            WindowInfo(10, "Game", fullscreen["pid"], minimized=True),
+        )
+
+    def test_transparent_window_is_excluded_from_listing_lookup_and_focus(self):
+        helper = self.window(10, "Game")
+        helper["alpha"] = 0.0
+        visible = self.window(20, "Game")
+        visible["alpha"] = 1.0
+        duplicate = self.window(30, "Game")
+        helper["pid"] = duplicate["pid"] = visible["pid"]
+        backend = MacOSWindowBackend(FakeQuartz([helper, visible, duplicate]))
+
+        self.assertEqual([window.handle for window in backend.list_windows()], [20, 30])
+        self.assertIsNone(backend.get_window(10))
+        self.assertEqual(backend.get_foreground_handle(), 20)
+
     def test_returns_quartz_window_geometry(self):
         quartz = FakeQuartz([self.window(10, "Reverse: 1999")])
         backend = MacOSWindowBackend(quartz)
@@ -644,6 +690,160 @@ class MacOSWindowBackendTest(unittest.TestCase):
                 "selected_pid": 84,
                 "focused": False,
             },
+        )
+
+    def test_calibration_switches_workspace_then_focuses_exact_window(self):
+        selected = self.window(10, "Game", onscreen=False)
+        other = self.window(20, "Game")
+        other["pid"] = selected["pid"]
+        backend = MacOSWindowBackend(FakeQuartz([selected, other]))
+        window = backend.get_window(10)
+        listing = json.dumps(
+            [
+                {"window-id": 20, "app-pid": selected["pid"], "workspace": "other"},
+                {"window-id": 10, "app-pid": selected["pid"], "workspace": "game"},
+            ]
+        )
+        with (
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(
+                backend, "_run_aerospace", side_effect=[listing, "", ""]
+            ) as run,
+            patch.object(backend, "_window_is_on_display", return_value=True),
+            patch.object(backend, "_activate_application") as activate,
+        ):
+            backend.reveal_for_calibration(window)
+        self.assertEqual(
+            run.call_args_list[1].args, ("aerospace", "workspace", "--", "game")
+        )
+        self.assertEqual(
+            run.call_args_list[2].args, ("aerospace", "focus", "--window-id", "10")
+        )
+        activate.assert_not_called()
+
+    def test_calibration_prefers_parked_exact_title_over_visible_launcher(self):
+        game = self.window(10, "Game", onscreen=False)
+        launcher = self.window(20, "Game Launcher")
+        backend = MacOSWindowBackend(FakeQuartz([launcher, game]))
+        target = WindowCaptureTarget("Game", backend)
+        with (
+            patch.object(target, "_check_process_identity"),
+            patch.object(
+                MacOSWindowBackend, "reveal_for_calibration", autospec=True
+            ) as reveal,
+        ):
+            target.prepare_calibration()
+        self.assertEqual(reveal.call_args.args[1].handle, 10)
+        self.assertEqual(target.selected_window.handle, 10)
+
+    def test_calibration_ignores_hidden_untitled_helpers_of_real_game_window(self):
+        for onscreen in (True, False):
+            with self.subTest(onscreen=onscreen):
+                game = self.window(
+                    10, "Reverse: 1999", name="Reverse: 1999", onscreen=onscreen
+                )
+                helpers = [
+                    self.window(handle, "Reverse: 1999", onscreen=False)
+                    for handle in (11, 12)
+                ]
+                for helper, height in zip(helpers, (500, 37), strict=True):
+                    helper["pid"] = game["pid"]
+                    helper["bounds"].update(Width=500, Height=height)
+                quartz = FakeQuartz([*helpers, game])
+                backend = MacOSWindowBackend(quartz)
+                self.assertEqual(
+                    [window.handle for window in backend.list_calibration_windows()],
+                    [10],
+                )
+                target = WindowCaptureTarget("Reverse: 1999", backend)
+                with (
+                    patch.object(target, "_check_process_identity"),
+                    patch.object(
+                        MacOSWindowBackend, "reveal_for_calibration", autospec=True
+                    ) as reveal,
+                ):
+                    target.prepare_calibration()
+                self.assertEqual(reveal.call_args.args[1].handle, 10)
+
+                application = Mock()
+                appkit = SimpleNamespace(
+                    NSApplicationActivateIgnoringOtherApps=2,
+                    NSRunningApplication=SimpleNamespace(
+                        runningApplicationWithProcessIdentifier_=lambda _pid: (
+                            application
+                        ),
+                    ),
+                )
+                with patch.dict("sys.modules", {"AppKit": appkit}):
+                    self.assertTrue(
+                        backend._activate_application(backend.get_window(10))
+                    )
+                application.activateWithOptions_.assert_called_once_with(2)
+
+                duplicate = self.window(20, "Reverse: 1999", name="Reverse: 1999")
+                duplicate["pid"] = game["pid"]
+                quartz.windows.append(duplicate)
+                self.assertFalse(backend._activate_application(backend.get_window(10)))
+
+    def test_unbound_partial_title_remains_capturable_without_activation(self):
+        launcher = self.window(20, "Game Launcher")
+        backend = MacOSWindowBackend(FakeQuartz([launcher]))
+        target = WindowCaptureTarget("Game", backend)
+        with patch.object(MacOSWindowBackend, "reveal_for_calibration") as reveal:
+            target.prepare_calibration()
+            self.assertEqual(target.get_geometry(), WindowGeometry(120, 80, 1600, 900))
+            target.prepare_calibration()
+        reveal.assert_not_called()
+        self.assertIsNone(target.selected_window)
+
+    def test_calibration_does_not_focus_same_process_wrong_window(self):
+        selected = self.window(10, "Game")
+        other = self.window(20, "Game")
+        other["pid"] = selected["pid"]
+        backend = MacOSWindowBackend(FakeQuartz([selected, other]))
+        listing = json.dumps(
+            [{"window-id": 20, "app-pid": selected["pid"], "workspace": "other"}]
+        )
+        with (
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(backend, "_run_aerospace", return_value=listing) as run,
+        ):
+            backend.reveal_for_calibration(backend.get_window(10))
+        self.assertEqual(run.call_count, 1)
+
+    def test_calibration_does_not_settle_for_parked_window_with_visible_sliver(self):
+        selected = self.window(10, "Game")
+        selected["bounds"]["X"] = 1919
+        quartz = FakeQuartz([selected])
+        backend = MacOSWindowBackend(quartz)
+
+        self.assertFalse(backend._window_is_on_display(backend.get_window(10)))
+
+    def test_calibration_cancellation_after_workspace_skips_focus(self):
+        from vntts.native_capture import CaptureError
+
+        selected = self.window(10, "Game")
+        backend = MacOSWindowBackend(FakeQuartz([selected]))
+        cancelled = Event()
+        listing = json.dumps(
+            [{"window-id": 10, "app-pid": selected["pid"], "workspace": "game"}]
+        )
+
+        def run(_executable, command, *args):
+            if command == "list-windows":
+                return listing
+            cancelled.set()
+            return ""
+
+        with (
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(backend, "_run_aerospace", side_effect=run) as command,
+            self.assertRaises(CaptureError),
+        ):
+            backend.reveal_for_calibration(backend.get_window(10), cancel=cancelled)
+        self.assertEqual(
+            [call.args[1] for call in command.call_args_list],
+            ["list-windows", "workspace"],
         )
 
     def test_reports_window_that_disappeared(self):

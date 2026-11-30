@@ -136,6 +136,7 @@ class SettingsCaptureAreasTest(unittest.TestCase):
     def test_settings_summary_does_not_invent_a_saved_default_region(self):
         owner = Mock()
         owner.settings = AppSettings()
+        owner._settings_path = self.root / "settings.json"
         owner._capture_setup_pending = False
         owner.profile_store = GameProfileStore(self.root / "profiles.json")
         owner.controller._story_region.return_value = None

@@ -32,7 +32,8 @@ from vntts.generated_audio import (
 from vntts.live import RecognizedDialog, SpeechChunk
 from vntts.live_sequence import StoryCursorState
 from vntts.live_snapshot import read_live_snapshot
-from vntts.ocr import OCRResult, recognize_dialog_image_result
+from vntts.ocr import OCRResult
+from vntts.ocr_worker import PersistentOCR
 from vntts.settings import AppSettings
 from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.voices import CharacterVoiceRegistry
@@ -917,6 +918,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
     def test_retained_frames_reach_the_canonical_generated_recording(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
         fixtures = Path(__file__).resolve().parent / "fixtures" / "ocr-prepared-lines"
         cases = (
             (66, "So, where is it?", "Grundriss"),
@@ -933,7 +936,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.subTest(line=number),
                 Image.open(fixtures / f"line{number:03d}.png") as image,
             ):
-                raw = recognize_dialog_image_result(image)
+                raw = worker.recognize(image)
                 controller = self.controller(rows)
                 resolved = controller._resolve_story_ocr_result(raw).ocr_result
                 self.assertEqual((resolved.character, resolved.text), (speaker, text))

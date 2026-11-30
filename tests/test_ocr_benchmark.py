@@ -30,6 +30,56 @@ class FakeOCRBackend:
 
 
 class OCRBenchmarkTest(unittest.TestCase):
+    def test_default_backend_reuses_one_worker_for_the_complete_run(self):
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("first.png", "second.png")]
+            for path in paths:
+                Image.new("RGB", (20, 10), "white").save(path)
+            worker = Mock()
+            worker.name = "tesseract"
+            worker.distribution_names = ("pytesseract",)
+            worker.recognize.side_effect = FakeOCRBackend().recognize
+            with patch.object(
+                ocr_benchmark, "PersistentOCR", return_value=worker
+            ) as create:
+                report = benchmark_ocr(paths, repeats=2, warmups=1)
+
+        create.assert_called_once_with()
+        self.assertEqual(worker.recognize.call_count, 6)
+        self.assertEqual(report["backend"], "tesseract")
+        self.assertEqual(report["summary"]["images"], 2)
+        worker.close.assert_called_once_with()
+
+    def test_recognition_error_survives_worker_cleanup_failure(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "dialog.png"
+            Image.new("RGB", (20, 10), "white").save(path)
+            worker = Mock()
+            worker.recognize.side_effect = RuntimeError("recognition failed")
+            worker.close.side_effect = RuntimeError("worker failed to close")
+            with (
+                patch.object(ocr_benchmark, "PersistentOCR", return_value=worker),
+                self.assertLogs("vntts.cleanup", level="ERROR"),
+                self.assertRaisesRegex(RuntimeError, "recognition failed") as failure,
+            ):
+                benchmark_ocr([path], repeats=1, warmups=0)
+            worker.close.assert_called_once_with()
+            self.assertIn(
+                "worker failed to close", " ".join(failure.exception.__notes__)
+            )
+
+    def test_injected_backend_remains_caller_owned(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "dialog.png"
+            Image.new("RGB", (20, 10), "white").save(path)
+            backend = Mock(wraps=FakeOCRBackend())
+            backend.name = "fake-ocr"
+            backend.close = Mock()
+            with patch.object(ocr_benchmark, "PersistentOCR") as create:
+                benchmark_ocr([path], backend=backend, repeats=1, warmups=0)
+            create.assert_not_called()
+            backend.close.assert_not_called()
+
     def test_records_latency_confidence_and_expected_output_similarity(self):
         with TemporaryDirectory() as temporary_directory:
             image_path = Path(temporary_directory) / "dialog.png"
@@ -305,7 +355,7 @@ class OCRBenchmarkTest(unittest.TestCase):
                         patch.object(
                             ocr_benchmark.CharacterVoiceRegistry, "from_file"
                         ) as registry,
-                        patch.object(ocr_benchmark, "TesseractOCRBackend") as backend,
+                        patch.object(ocr_benchmark, "PersistentOCR") as backend,
                         patch.object(ocr_benchmark, "benchmark_ocr") as benchmark,
                         contextlib.redirect_stderr(errors),
                     ):
@@ -344,11 +394,12 @@ class OCRBenchmarkTest(unittest.TestCase):
                 patch.object(
                     ocr_benchmark, "find_default_voice_manifest", return_value=None
                 ),
-                patch.object(
-                    ocr_benchmark, "TesseractOCRBackend", return_value=FakeOCRBackend()
-                ),
+                patch.object(ocr_benchmark, "PersistentOCR") as create,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
+                create.return_value.name = "tesseract"
+                create.return_value.distribution_names = ("pytesseract",)
+                create.return_value.recognize.side_effect = FakeOCRBackend().recognize
                 self.assertEqual(
                     main(
                         [
@@ -369,6 +420,8 @@ class OCRBenchmarkTest(unittest.TestCase):
             self.assertEqual(report["summary"]["images"], 1)
             self.assertEqual(report["minimum_confidence"], 60)
             self.assertEqual(image.read_bytes(), original)
+            create.assert_called_once_with()
+            create.return_value.close.assert_called_once_with()
 
     def test_cli_reports_malformed_expectations_without_traceback(self):
         with TemporaryDirectory() as temporary_directory:

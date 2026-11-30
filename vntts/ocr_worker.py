@@ -19,10 +19,14 @@ from PIL import Image
 from pytesseract import pytesseract as runtime
 
 from vntts.ocr import (
+    OcrCombinedRecognizer,
     OcrData,
+    OcrDataRecognizer,
     OCRPreviewCancelled,
     OCRRegions,
     OCRResult,
+    OcrSparseRecognizer,
+    OcrTextRecognizer,
     VoiceRegistry,
     _ocr_budget,
     default_minimum_ocr_confidence,
@@ -127,6 +131,9 @@ def _worker_main(
 
 
 class PersistentOCR:
+    name = "tesseract"
+    distribution_names = ("pytesseract",)
+
     def __init__(self, sparse_model_path: str | Path | None = None) -> None:
         self._lock = Lock()
         self._state_lock = Lock()
@@ -266,6 +273,18 @@ class PersistentOCR:
             raise RuntimeError("Invalid OCR worker result")
         return result["text"], result["data"]
 
+    def _recognize_combined(
+        self, image: Image.Image, language: str, remaining: Callable[[], float | None]
+    ) -> tuple[str, OcrData]:
+        return self._run_native(
+            image,
+            remaining,
+            lang=language,
+            config=tesseract_config(6),
+            text=True,
+            data=True,
+        )
+
     def _run_sparse(
         self, image: Image.Image, check: Callable[[], float | None]
     ) -> tuple[str, float]:
@@ -316,6 +335,10 @@ class PersistentOCR:
         ocr_regions: OCRRegions | None = None,
         timeout: float | None = None,
         cancelled: Callable[[], bool] | None = None,
+        recognize_text: OcrTextRecognizer | None = None,
+        recognize_data: OcrDataRecognizer | None = None,
+        recognize_combined: OcrCombinedRecognizer | None = None,
+        recognize_sparse: OcrSparseRecognizer | None = None,
         diagnose_missing_sparse_model: bool = False,
     ) -> OCRResult:
         def is_cancelled() -> bool:
@@ -347,29 +370,35 @@ class PersistentOCR:
                 check()
             worker_started = monotonic()
             check()
+            if (
+                recognize_text is None
+                and recognize_data is None
+                and recognize_combined is None
+            ):
+                recognize_combined = self._recognize_combined
             result = recognize_pipeline(
                 image,
                 voice_registry,
-                recognize_text=lambda img, **kw: self._run_native(
-                    img, check, text=True, data=False, **kw
-                )[0],
-                recognize_data=lambda img, **kw: self._run_native(
-                    img, check, text=False, data=True, **kw
-                )[1],
-                recognize_combined=lambda img, lang, remaining: self._run_native(
-                    img,
-                    check,
-                    lang=lang,
-                    config=tesseract_config(6),
-                    text=True,
-                    data=True,
+                recognize_text=recognize_text
+                or (
+                    lambda img, **kw: self._run_native(
+                        img, check, text=True, data=False, **kw
+                    )[0]
                 ),
+                recognize_data=recognize_data
+                or (
+                    lambda img, **kw: self._run_native(
+                        img, check, text=False, data=True, **kw
+                    )[1]
+                ),
+                recognize_combined=recognize_combined,
                 minimum_confidence=minimum_confidence,
                 language=language,
                 ocr_regions=ocr_regions,
                 timeout=check(),
                 cancelled=is_cancelled,
-                recognize_sparse=self._run_sparse if self._sparse_model_path else None,
+                recognize_sparse=recognize_sparse
+                or (self._run_sparse if self._sparse_model_path else None),
                 diagnose_missing_sparse_model=diagnose_missing_sparse_model,
             )
             check()

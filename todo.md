@@ -14,7 +14,6 @@
 ### Reading controls and copy
 
 - [ ] **Remove messages that repeat the controls.** Put step count and title on one line when they fit. Audit related copy, including “Choose Set up and start on Reading” and “OCR review closed”. Keep empty-list recovery beside the picker, reading state beside its controls, generation progress in preparation and technical events in diagnostics. Keep unresolved global alerts visible through routine updates.
-- [ ] **Repeat the [Reading journey](docs/reader-experience.md) after the fixes.** On an unlocked Mac with a running game and a fresh profile, filter for its window, leave auto advance off, and measure launch to first paint, feedback after Play and first audible captured line. Record model download separately from local startup. Instrumented macOS first paint varied from 1.5 s to 28.9 s across clean profiles. The first offline Alba preview took 17.6 s from Play to playback, including 16.3 s of model startup and 0.8 s of synthesis. Recheck immediate Play after a reboot to capture a genuinely cold filesystem cache. Have a first-time and a returning player choose a window, hear a line, switch games, stop and find page turning without prompting. Verify in the game that turning stays manual with the checkbox off and that the configured key arrives after speech with it on.
 
 ## Active - Support 31 Reading and recorder defects
 
@@ -229,10 +228,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       select only a qualified stack from detected hardware. Exercise absent runtime,
       interrupted download, retry and restart on clean macOS and Windows. Users
       must not choose Python or CUDA wheels manually.
-
-## Deferred
-
-- [ ] Prepare the application for distribution.
 
 ## Dialogue history on Windows
 

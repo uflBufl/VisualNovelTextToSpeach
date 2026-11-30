@@ -45,7 +45,7 @@ from tests.pocket_model_fixtures import (
     public_pocket_model_readiness,
 )
 from tests.pregeneration_fixtures import ambiguous_fixture, fixture  # noqa: E402
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import ManualThreadPool, destruction_threads  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import (  # noqa: E402
     SettingsDialog,
@@ -464,10 +464,7 @@ class TrayApplicationTest(unittest.TestCase):
                 def observe_deletion():
                     for tray in case.trays:
                         for value in (tray.dashboard, tray.compact_controller, tray):
-                            value.destroyed.connect(
-                                lambda: destroyed.append(get_ident()),
-                                Qt.ConnectionType.DirectConnection,
-                            )
+                            destroyed.append(destruction_threads(value))
                     original_delete()
 
                 case._delete_qt_objects = observe_deletion
@@ -490,7 +487,7 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                 )
                 self.assertTrue(case.trays)
-                self.assertEqual(destroyed, [get_ident()] * (3 * len(case.trays)))
+                self.assertEqual(destroyed, [[get_ident()]] * (3 * len(case.trays)))
                 self.assertTrue(
                     all(
                         not isValid(value)
@@ -1159,6 +1156,7 @@ class TrayApplicationTest(unittest.TestCase):
                 delete_dialog(tray_application.compact_controller)
 
     def test_tray_menu_and_commands_follow_their_native_owner_lifetimes(self):
+        gui_thread = get_ident()
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -1167,17 +1165,24 @@ class TrayApplicationTest(unittest.TestCase):
         menu = tray.menu
         actions = [value for value in vars(tray).values() if isinstance(value, QAction)]
         self.assertTrue(actions)
+        native_tray = destruction_threads(tray.tray)
+        native_menu = destruction_threads(menu)
+        native_actions = [destruction_threads(action) for action in actions]
 
         tray.shutdown()
         tray.shutdown()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertFalse(isValid(tray.tray))
         self.assertFalse(isValid(menu))
+        self.assertEqual(native_tray, [gui_thread])
+        self.assertEqual(native_menu, [gui_thread])
+        self.assertTrue(all(not threads for threads in native_actions))
         self.assertTrue(all(isValid(action) for action in actions))
 
         tray.deleteLater()
         QCoreApplication.sendPostedEvents(tray, QEvent.Type.DeferredDelete)
         self.assertTrue(all(not isValid(action) for action in actions))
+        self.assertEqual(native_actions, [[gui_thread]] * len(actions))
         delete_dialog(tray.dashboard)
         delete_dialog(tray.compact_controller)
 
@@ -5742,6 +5747,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.game_window.setCurrentIndex(1)
         tray._settings_area_dialog = dialog
         tray._calibration_capture_pending = True
+        cancelled = Event()
         with (
             patch("vntts.app.WindowCaptureTarget") as target_factory,
             patch(
@@ -5749,11 +5755,13 @@ class TrayApplicationTest(unittest.TestCase):
             ) as capture,
             patch.object(tray.calibration_capture_runner, "start") as start,
         ):
-            tray._start_calibration_capture(None)
+            tray._start_calibration_capture(None, cancelled)
             start.call_args.args[0]()
             target_factory.assert_called_once_with("Game")
             target_factory.return_value.bind_window.assert_called_once_with(chosen)
-            capture.assert_called_once_with(target_factory.return_value)
+            capture.assert_called_once_with(
+                target_factory.return_value, cancel=cancelled
+            )
         controller.select_game_window.assert_not_called()
         controller.window_capture_target.assert_not_called()
         tray._settings_area_dialog = None
@@ -7481,14 +7489,31 @@ class TrayApplicationTest(unittest.TestCase):
             controller.settings,
             controller_factory=Mock(return_value=controller),
         )
-        dialog = Mock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        gui_thread = get_ident()
+        applying = Event()
+        release = Event()
+        worker_threads = []
+
+        def apply_settings(_settings, **_kwargs):
+            worker_threads.append(get_ident())
+            applying.set()
+            if not release.wait(3):
+                raise TimeoutError("Test did not release the speech backend worker")
+            return True
+
+        self.addCleanup(release.set)
+        controller.apply_settings.side_effect = apply_settings
+        dialog = SettingsDialog(controller.settings)
+        dialog_threads = destruction_threads(dialog)
         updated = controller.settings.updated(speech_backend="moss-tts")
-        dialog.settings.return_value = updated
         tray_application._controller_ready = True
 
         with (
-            patch("vntts.app.SettingsDialog", return_value=dialog),
+            patch.object(
+                tray_application, "_create_settings_dialog", return_value=dialog
+            ),
+            patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted),
+            patch.object(dialog, "settings", return_value=updated),
             patch.object(tray_application, "start_hotkeys"),
             patch(
                 "vntts.app.TrayApplication._save_settings_candidate",
@@ -7496,8 +7521,16 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         ):
             tray_application.open_settings()
+            self.wait_until(applying.is_set)
+            delete_dialog(dialog)
+            self.assertEqual(dialog_threads, [gui_thread])
+            self.assertTrue(tray_application.configuration_runner.active)
+            self.assertTrue(isValid(tray_application.menu))
+            self.assertTrue(isValid(tray_application.settings_action))
+            release.set()
             self.wait_until(lambda: not tray_application.configuration_runner.active)
 
+        self.assertNotEqual(worker_threads, [gui_thread])
         controller.apply_settings.assert_called_once_with(updated, cancellation=ANY)
         controller.shutdown.assert_called_once_with()
         controller.start.assert_called_once_with()
@@ -8416,6 +8449,226 @@ class TrayApplicationTest(unittest.TestCase):
         for window, dialogue, story in areas[1:]:
             select(window, in_settings=True)
             check_areas(dialogue, story)
+
+    def test_settings_game_content_drafts_preserve_edits_when_switching_targets(self):
+        root = Path(os.environ["VNTTS_SETTINGS_FILE"]).parent
+        pack, *_ = write_synthetic_game_pack(root / "draft-pack", include_sequence=True)
+        first = apply_game_pack(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="First game",
+                live_speaker_corpus="independent-corpus.json",
+                live_sequence_mode="audio-manual",
+            ),
+            str(pack),
+        )
+        second = {
+            **dict.fromkeys(content_path_setting_names),
+            "game_pack": "second-pack.json",
+            "story_index": "second-story.jsonl",
+            "live_sequence_mode": "off",
+        }
+        dialog = SettingsDialog(
+            first, remembered_game_content=lambda _mode, _title: second
+        )
+        windows = [WindowInfo(1, "First game", 10), WindowInfo(2, "Second game", 20)]
+        with patch("vntts.app.list_windows", return_value=windows):
+            dialog.refresh_windows()
+            pack_before_filter = dialog.game_pack.text()
+            self.assertEqual(Path(pack_before_filter).resolve(), pack.resolve())
+            editor = dialog.game_window.lineEdit()
+            editor.selectAll()
+            QTest.keyClicks(editor, "Second")
+            self.assertEqual(dialog.game_window.selected_text(), "")
+            self.assertEqual(dialog.game_pack.text(), pack_before_filter)
+            dialog.game_window.hidePopup()
+        dialog.voice_manifest.setText("custom-voices.json")
+        dialog.game_pack.clear()
+        self.assertEqual(dialog.voice_manifest.text(), "custom-voices.json")
+        self.assertEqual(dialog.live_speaker_corpus.text(), "independent-corpus.json")
+        for name in (
+            "story_index",
+            "live_sequence_plan",
+            "generated_audio_manifest",
+        ):
+            self.assertEqual(getattr(dialog, name).text(), "")
+        self.assertEqual(dialog.live_sequence_mode.currentData(), "off")
+        with patch("vntts.app.apply_game_pack") as apply:
+            dialog.game_window.setCurrentText("Second game")
+            self.assertEqual(dialog.game_pack.text(), "second-pack.json")
+            self.assertEqual(dialog.story_index.text(), "second-story.jsonl")
+            dialog.game_pack.setText("replacement-pack.json")
+            dialog.game_window.setCurrentText("First game")
+            self.assertEqual(dialog.game_pack.text(), "")
+            self.assertEqual(dialog.story_index.text(), "")
+            self.assertEqual(dialog.voice_manifest.text(), "custom-voices.json")
+            dialog.game_window.setCurrentText("Second game")
+            self.assertEqual(dialog.game_pack.text(), "replacement-pack.json")
+            apply.assert_not_called()
+        delete_dialog(dialog)
+
+    def test_clearing_pack_preserves_standalone_paths_and_external_sequence_override(
+        self,
+    ):
+        root = Path(os.environ["VNTTS_SETTINGS_FILE"]).parent
+        pack, *_ = write_synthetic_game_pack(root / "pack", include_sequence=True)
+        standalone = AppSettings(
+            story_index=str(root / "external-story.jsonl"),
+            voice_manifest=str(root / "external-voices.json"),
+            live_sequence_plan=str(root / "external-sequence.json"),
+            generated_audio_manifest=str(root / "external-generated.json"),
+            live_sequence_mode="shadow",
+        )
+        for saved_pack in (None, str(pack)):
+            with self.subTest(saved_pack=saved_pack):
+                original = standalone.updated(game_pack=saved_pack)
+                dialog = SettingsDialog(original)
+                dialog.game_pack.setText("interim-selection.json")
+                dialog.game_pack.clear()
+                for name in content_path_setting_names:
+                    if name != "game_pack":
+                        self.assertEqual(
+                            getattr(dialog, name).text(), getattr(original, name) or ""
+                        )
+                self.assertEqual(dialog.live_sequence_mode.currentData(), "shadow")
+                delete_dialog(dialog)
+
+    def test_external_game_packs_stay_with_their_window_after_settings_and_restart(
+        self,
+    ):
+        first = WindowInfo(42, "First game", 123)
+        second = WindowInfo(43, "Second game", 124)
+        path = Path(os.environ["VNTTS_SETTINGS_FILE"])
+        root = path.parent
+        first_pack, *_ = write_synthetic_game_pack(
+            root / "first-export", include_sequence=True
+        )
+        second_pack, *_ = write_synthetic_game_pack(
+            root / "second-export", include_sequence=True
+        )
+        initial = apply_game_pack(
+            AppSettings(
+                capture_mode="window",
+                game_window_title=first.title,
+                screenshot_directory=str(root),
+                live_speaker_corpus=str(first_pack.parent / "story-index.jsonl"),
+                output_volume_percent=64,
+                speech_rate_percent=110,
+                compact_controls=True,
+            ),
+            str(first_pack),
+        )
+        initial.save(path)
+        first_paths = {
+            name: getattr(initial, name) for name in content_path_setting_names
+        }
+        self.assertTrue(all(first_paths.values()))
+        self.enterContext(patch("vntts.app.list_windows", return_value=[first, second]))
+
+        def open_tray():
+            tray = TrayApplication(
+                self.application,
+                load_app_settings(path, environment={}),
+                controller_factory=AppController,
+                profile_store=GameProfileStore.load(root / "profiles.json"),
+            )
+            tray.live_stop_runner.thread_pool = ImmediateTaskPool()
+            tray.configuration_runner.thread_pool = ImmediateTaskPool()
+            return tray
+
+        tray = open_tray()
+
+        def wait_for_settings():
+            self.wait_until(
+                lambda: (
+                    not tray.configuration_runner.active
+                    and not tray.live_stop_runner.active
+                    and tray.controller.settings == tray.settings
+                )
+            )
+
+        def select(window, *, in_settings=False):
+            if in_settings:
+                edit_settings(
+                    lambda dialog: dialog.game_window.setCurrentText(window.title)
+                )
+            else:
+                tray.dashboard.game_window_requested.emit(window)
+            wait_for_settings()
+            self.assertEqual(tray.settings.game_window_title, window.title)
+
+        def check_content(expected):
+            for settings in (
+                tray.settings,
+                tray.controller.settings,
+                load_app_settings(path, environment={}),
+            ):
+                self.assertEqual(
+                    {
+                        name: getattr(settings, name)
+                        for name in content_path_setting_names
+                    },
+                    expected,
+                )
+                self.assertEqual(settings.output_volume_percent, 64)
+                self.assertEqual(settings.speech_rate_percent, 110)
+                self.assertTrue(settings.compact_controls)
+
+        def edit_settings(edit):
+            dialog = tray._create_settings_dialog()
+            dialog.game_pack_runner.thread_pool = ImmediateTaskPool()
+
+            def edit_and_accept():
+                edit(dialog)
+                dialog.validate_and_accept()
+                self.wait_until(lambda: not dialog.game_pack_runner.active)
+                self.assertEqual(
+                    dialog.result(),
+                    QDialog.DialogCode.Accepted,
+                    dialog.validation_summary.toPlainText(),
+                )
+                return dialog.result()
+
+            with (
+                patch.object(tray, "_create_settings_dialog", return_value=dialog),
+                patch.object(dialog, "exec", side_effect=edit_and_accept),
+            ):
+                tray.open_settings()
+                wait_for_settings()
+            delete_dialog(dialog)
+
+        empty_paths = dict.fromkeys(content_path_setting_names)
+        select(second)
+        check_content(empty_paths)
+        select(first)
+        check_content(first_paths)
+        tray.shutdown()
+        tray = open_tray()
+        check_content(first_paths)
+        select(second)
+        check_content(empty_paths)
+        edit_settings(lambda dialog: dialog.game_pack.setText(str(second_pack)))
+        imported_second = apply_game_pack(AppSettings(), str(second_pack))
+        second_paths = {
+            name: getattr(imported_second, name) for name in content_path_setting_names
+        }
+        check_content(second_paths)
+        select(first, in_settings=True)
+        check_content(first_paths)
+        tray.shutdown()
+        tray = open_tray()
+        select(second, in_settings=True)
+        check_content(second_paths)
+        edit_settings(lambda dialog: dialog.game_pack.clear())
+        check_content(empty_paths)
+        select(first)
+        check_content(first_paths)
+        tray.shutdown()
+        tray = open_tray()
+        select(second)
+        check_content(empty_paths)
+        select(first)
+        check_content(first_paths)
 
     def test_window_choice_invalidates_pending_start_and_scope(self):
         controller = Mock(is_ready=False, is_live_running=False)
@@ -10127,7 +10380,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray._runtime_control_state().can_read)
         tray.shutdown()
 
-    def test_window_picker_preserves_retry_story_for_setup_button(self):
+    def test_window_picker_discards_previous_target_retry_and_prepared_story(self):
         tray, controller, _pool = self._cold_reading_tray()
         tray.settings = controller.settings = tray.settings.updated(
             capture_mode="window", game_window_title="Game"
@@ -10135,6 +10388,12 @@ class TrayApplicationTest(unittest.TestCase):
         tray._reading_window_retry_settings = tray.settings.updated(
             story_index="selected-story.jsonl"
         )
+        tray._prepared_base_settings = tray.settings
+        tray._prepared_settings = tray._reading_window_retry_settings.updated(
+            generated_audio_manifest="selected-audio.json"
+        )
+        tray._prepared_sequence_reason = SequenceUnavailableReason.MANUAL_BOUNDARY
+        tray._progress_preparation_active = True
         tray._reading_window_hint = "Open the game or choose another window."
         pool = ManualThreadPool()
         tray.configuration_runner.thread_pool = pool
@@ -10143,12 +10402,16 @@ class TrayApplicationTest(unittest.TestCase):
             tray._apply_capture_source(chosen)
         pool.run_next()
         self.application.processEvents()
+        self.assertIsNone(tray._reading_window_retry_settings)
+        self.assertIsNone(tray._prepared_settings)
+        self.assertIsNone(tray._prepared_sequence_reason)
+        self.assertFalse(tray._progress_preparation_active)
+        self.assertIsNone(tray._runtime_settings().story_index)
+        self.assertIsNone(tray._runtime_settings().generated_audio_manifest)
         with patch.object(tray, "run_onboarding") as setup:
             tray.dashboard.prepare_reading_button.click()
             setup.assert_called_once()
-            retry = setup.call_args.kwargs["reading_settings"]
-            self.assertEqual(retry.story_index, "selected-story.jsonl")
-            self.assertEqual(retry.game_window_title, chosen.title)
+            self.assertIsNone(setup.call_args.kwargs["reading_settings"])
             self.assertTrue(setup.call_args.kwargs["start_live"])
         controller.start.assert_not_called()
         controller.toggle_live.assert_not_called()
@@ -11007,7 +11270,8 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 background = object()
 
-                def capture(_target):
+                def capture(_target, *, cancel):
+                    self.assertFalse(cancel.is_set())
                     self.assertFalse(tray.dashboard.isVisible())
                     self.assertFalse(visible.isVisible())
                     self.assertFalse(closed.isVisible())
@@ -11136,7 +11400,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
 
-        def slow_capture(_target):
+        def slow_capture(_target, *, cancel):
             started.set()
             release.wait(2)
             return None, object()
@@ -14157,7 +14421,12 @@ class TrayApplicationTest(unittest.TestCase):
             root = Path(directory)
             job, inputs, generated, _items = fixture(root / "source")
             pack = OfflinePackPublisher().publish(job, inputs, generated)
-            preferences = AppSettings(speech_backend="coqui-xtts", tts_model=None)
+            preferences = AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                speech_backend="coqui-xtts",
+                tts_model=None,
+            )
             playback = PreparedPlaybackStore(root / "playback.json")
             playback.save(preferences, pack)
             controller = Mock(
@@ -14289,6 +14558,16 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.start.assert_not_called()
                 controller.model_assets.download.assert_not_called()
                 tray.shutdown()
+
+    def test_onboarding_reading_recovery_stays_with_its_requested_window(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        first = tray.settings.updated(capture_mode="window", game_window_title="First")
+        selected = first.updated(story_index="selected-story.jsonl")
+        tray._onboarding_reading_settings = selected
+        second = first.updated(game_window_title="Second")
+        self.assertEqual(tray._onboarding_runtime_settings(second), second)
+        self.assertEqual(tray._onboarding_runtime_settings(first), selected)
+        tray.shutdown()
 
     def test_onboarding_test_requires_a_coqui_model(self):
         controller = Mock()

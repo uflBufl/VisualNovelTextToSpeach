@@ -44,7 +44,7 @@ from vntts.ocr import (
     get_dialog_region,
     resolve_ocr_regions,
 )
-from vntts.ocr_backend import OCRBackend, TesseractOCRBackend
+from vntts.ocr_backend import OCRBackend
 from vntts.ocr_corrections import OCRCorrectionDictionary
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
@@ -386,18 +386,27 @@ def recognize_screenshot_result(
     ocr_regions: OCRRegions | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     raw_result_observer: Callable[[OCRResult], None] | None = None,
+    *,
+    diagnose_missing_sparse_model: bool = False,
 ) -> OCRResult:
     try:
-        backend = ocr_backend or TesseractOCRBackend(recognize_dialog_image_result)
+        if ocr_backend is not None:
+            recognize = ocr_backend.recognize
+        elif diagnose_missing_sparse_model:
+            recognize = partial(
+                recognize_dialog_image_result, diagnose_missing_sparse_model=True
+            )
+        else:
+            recognize = recognize_dialog_image_result
         if ocr_regions is None:
-            result = backend.recognize(
+            result = recognize(
                 image,
                 voice_registry,
                 minimum_confidence=minimum_confidence,
                 language=ocr_language,
             )
         else:
-            result = backend.recognize(
+            result = recognize(
                 image,
                 voice_registry,
                 minimum_confidence=minimum_confidence,
@@ -906,13 +915,8 @@ def analyze_dialog_snapshot(
                 voice_registry,
                 minimum_confidence,
                 ocr_language,
-                ocr_backend=TesseractOCRBackend(
-                    partial(
-                        recognize_dialog_image_result,
-                        diagnose_missing_sparse_model=True,
-                    )
-                ),
                 ocr_regions=ocr_regions,
+                diagnose_missing_sparse_model=True,
             )
         except OCRError as error:
             dialogue_error = error

@@ -34,7 +34,11 @@ from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.coqui_models import COQUI_MODEL_SOURCES  # noqa: E402
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
-from vntts.game_pack import GamePackError, apply_game_pack  # noqa: E402
+from vntts.game_pack import (  # noqa: E402
+    GamePackError,
+    apply_game_pack,
+    game_pack_component_paths,
+)
 from vntts.model_assets import ModelAssetManager  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
@@ -43,7 +47,11 @@ from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E4
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
 from vntts.services.tts_engine import TTSSynthesisError  # noqa: E402
-from vntts.settings import AppSettings, load_app_settings  # noqa: E402
+from vntts.settings import (  # noqa: E402
+    AppSettings,
+    content_path_setting_names,
+    load_app_settings,
+)
 from vntts.ui_text import plain_label_text  # noqa: E402
 from vntts.window_capture import (  # noqa: E402
     WindowCaptureTarget,
@@ -900,6 +908,35 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(wizard.draft_settings.auto_advance_enabled)
         self.assertEqual(wizard.draft_settings.game_window_title, "Unsaved game")
         self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
+        wizard.close()
+        wizard.deleteLater()
+
+    def test_reading_setup_preserves_content_draft_and_accepts_activated_profile(self):
+        original = AppSettings(
+            capture_mode="window",
+            game_window_title="Original",
+            story_index="first.jsonl",
+        )
+        second = original.updated(
+            game_window_title="Second", story_index="second.jsonl"
+        )
+        wizard = OnboardingWizard(
+            original,
+            reading_setup=True,
+            remembered_game_content=lambda _mode, _title: second.game_content(),
+        )
+        page = wizard.configuration_page
+        page.game_window.setCurrentText("Second")
+        wizard.select_live_model("qwen-tts")
+        wizard.resume_after_editor(original.updated(speech_backend="pocket-tts"))
+        self.assertEqual(wizard.draft_settings.story_index, "second.jsonl")
+        self.assertEqual(wizard.draft_settings.speech_backend, "qwen-tts")
+        self.assertTrue(wizard.draft_settings.live_model_selected)
+        wizard.resume_after_editor(
+            second.updated(active_profile_id="selected", story_index="profile.jsonl")
+        )
+        self.assertEqual(wizard.draft_settings.story_index, "profile.jsonl")
+        self.assertEqual(wizard.draft_settings.active_profile_id, "selected")
         wizard.close()
         wizard.deleteLater()
 
@@ -1808,7 +1845,11 @@ class OnboardingWizardTest(unittest.TestCase):
         chosen = WindowInfo(20, "Game", 200)
         windows = Mock(return_value=[first, chosen])
         wizard = OnboardingWizard(
-            AppSettings(capture_mode="window"),
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                story_index="game.jsonl",
+            ),
             reading_setup=True,
             auto_discover_windows=True,
             window_loader=windows,
@@ -1821,10 +1862,12 @@ class OnboardingWizardTest(unittest.TestCase):
         page.refresh_windows()
         self.assertEqual(picker.selected_window().identity, chosen.identity)
         self.assertTrue(wizard.next_button.isEnabled())
+        self.assertEqual(page.settings().story_index, "game.jsonl")
 
         windows.return_value = [first]
         page.refresh_windows()
         self.assertEqual(picker.selected_text(), "")
+        self.assertIsNone(page.settings().story_index)
         self.assertIn("unavailable", page.window_help.text())
         self.assertFalse(wizard.next_button.isEnabled())
         windows.side_effect = OSError("Permission denied")
@@ -1890,6 +1933,139 @@ class OnboardingWizardTest(unittest.TestCase):
         )
         self.assertEqual(wizard.draft_settings.voice_manifest, "pack/voices.json")
         wizard.deleteLater()
+
+    def test_window_filter_keeps_game_content_until_selection_is_committed(self):
+        first = WindowInfo(1, "First game", 42)
+        second = WindowInfo(2, "Second game", 42)
+        settings = AppSettings(
+            capture_mode="window",
+            game_window_title=first.title,
+            story_index="first.jsonl",
+        )
+        remembered = Mock(
+            return_value=settings.updated(story_index="second.jsonl").game_content()
+        )
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                wizard = OnboardingWizard(
+                    settings,
+                    reading_setup=reading_setup,
+                    window_loader=lambda: (first, second),
+                    auto_discover_windows=True,
+                    remembered_game_content=remembered,
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.configuration_page
+                picker = page.game_window
+                wizard.show_page(0 if reading_setup else 1)
+                remembered.reset_mock()
+                picker.lineEdit().selectAll()
+                QTest.keyClicks(picker.lineEdit(), "Second")
+                self.assertEqual(page.settings().story_index, "first.jsonl")
+                self.assertIsNone(page.settings().game_window_title)
+                remembered.assert_not_called()
+                picker.hidePopup()
+                self.assertEqual(page.settings().game_window_title, first.title)
+                picker.select_window(second)
+                self.assertEqual(page.settings().story_index, "second.jsonl")
+                remembered.assert_called_once_with("window", second.title)
+                wizard.close()
+
+    def test_capture_selection_keeps_game_content_with_its_window(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_pack, *_ = write_synthetic_game_pack(
+                root / "first", include_sequence=True
+            )
+            second_pack, *_ = write_synthetic_game_pack(
+                root / "second", include_sequence=True
+            )
+            first = apply_game_pack(
+                AppSettings(
+                    capture_mode="window",
+                    game_window_title="First",
+                    live_speaker_corpus=str(first_pack.parent / "story-index.jsonl"),
+                ),
+                str(first_pack),
+            )
+            second = apply_game_pack(
+                first.updated(game_window_title="Second"), str(second_pack)
+            )
+
+            def content(settings):
+                return {
+                    name: getattr(settings, name)
+                    for name in (*content_path_setting_names, "live_sequence_mode")
+                }
+
+            empty = {
+                **dict.fromkeys(content_path_setting_names),
+                "live_sequence_mode": "off",
+            }
+            for reading_setup in (False, True):
+                with self.subTest(reading_setup=reading_setup):
+                    wizard = OnboardingWizard(
+                        first,
+                        reading_setup=reading_setup,
+                        remembered_game_content=lambda _mode, title: (
+                            content(second) if title == "Second" else empty
+                        ),
+                    )
+                    page = wizard.configuration_page
+                    page.game_window.setCurrentText("Unconfigured")
+                    self.assertEqual(content(page.settings()), empty)
+                    self.assertEqual(page.game_pack.text(), "")
+                    page.game_window.setCurrentText("Second")
+                    self.assertEqual(content(page.settings()), content(second))
+                    self.assertEqual(page.game_pack.text(), second.game_pack)
+                    page.game_window.setCurrentText("First")
+                    self.assertEqual(content(page.settings()), content(first))
+                    self.assertEqual(page.game_pack.text(), first.game_pack)
+                    if not reading_setup:
+                        page.game_pack.clear()
+                        cleared = {
+                            **empty,
+                            "live_speaker_corpus": first.live_speaker_corpus,
+                        }
+                        self.assertEqual(content(page.settings()), cleared)
+                        page.game_window.setCurrentText("Second")
+                        page.game_window.setCurrentText("First")
+                        self.assertEqual(content(page.settings()), cleared)
+                    wizard.deleteLater()
+
+    def test_clearing_pack_keeps_separately_configured_components(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack, *_ = write_synthetic_game_pack(root / "pack")
+            external_pack, *_ = write_synthetic_game_pack(
+                root / "external", include_sequence=True
+            )
+            external = apply_game_pack(AppSettings(), str(external_pack))
+            settings = apply_game_pack(AppSettings(), str(pack)).updated(
+                capture_mode="window",
+                game_window_title="Game",
+                voice_manifest=external.voice_manifest,
+                live_sequence_plan=external.live_sequence_plan,
+                live_sequence_mode="audio-manual",
+                generated_audio_manifest=external.generated_audio_manifest,
+                live_speaker_corpus=external.story_index,
+            )
+            wizard = OnboardingWizard(settings)
+            page = wizard.configuration_page
+            expected = {
+                **settings.game_content(),
+                "game_pack": None,
+                "story_index": None,
+            }
+            with patch(
+                "vntts.onboarding_ui.game_pack_component_paths",
+                wraps=game_pack_component_paths,
+            ) as components:
+                page.game_pack.clear()
+                self.assertEqual(page.settings().game_content(), expected)
+                self.assertEqual(page.settings().game_content(), expected)
+                components.assert_called_once_with(settings.game_pack)
+            wizard.deleteLater()
 
     def test_invalid_game_pack_stays_on_configuration_with_plain_error(self):
         wizard = OnboardingWizard(AppSettings())

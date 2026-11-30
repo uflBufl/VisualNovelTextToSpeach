@@ -175,6 +175,7 @@ class CaptureProvenanceTest(unittest.TestCase):
             )
         self.assertIs(result, raw)
         recognize.assert_called_once()
+        self.assertTrue(recognize.call_args.kwargs["diagnose_missing_sparse_model"])
         resolve.assert_called_once_with(raw)
         story.assert_not_called()
 

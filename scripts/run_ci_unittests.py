@@ -13,11 +13,18 @@ import unittest
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from subprocess import run as run_process
+from typing import TextIO
 
 from vntts.cleanup import cleanup_on_exit, temporary_directory
 from vntts.cli import cli_message
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
+
+if __name__ == "__main__" and not __package__:
+    # CI also invokes this file directly, outside the scripts namespace.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.macos_test_crash_report import copy_macos_test_crash_report  # noqa: E402
 
 SHARD_TIMEOUTS = {
     "Darwin": {
@@ -260,6 +267,37 @@ def _run_exact_test_file(path: str | Path) -> int:
     return 0 if result.wasSuccessful() else 1
 
 
+def _run_shard_process(
+    command: list[str], stdout: TextIO, timeout: int
+) -> tuple[int, int]:
+    with subprocess.Popen(command, stdout=stdout, stderr=subprocess.STDOUT) as child:
+        try:
+            return child.pid, child.wait(timeout)
+        except BaseException:
+            child.kill()
+            raise
+
+
+def _save_macos_shard_failure(
+    name: str, inventory: Path, output: str, crashed_pid: int | None, started_at: float
+) -> None:
+    root = Path(os.environ.get("VNTTS_TEST_FAILURE_DIR") or "logs/unittest-failures")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        bundle = Path(tempfile.mkdtemp(dir=root, prefix=f"{name}-"))
+        (bundle / "test-ids.json").write_bytes(inventory.read_bytes())
+        (bundle / "unittest.log").write_text(output, encoding="utf-8")
+        print(f"Unittest failure files: {bundle.resolve()}", file=sys.stderr)
+        if crashed_pid is not None:
+            if copy_macos_test_crash_report(crashed_pid, started_at, bundle) is None:
+                print(
+                    f"No macOS crash report found for PID {crashed_pid}",
+                    file=sys.stderr,
+                )
+    except OSError as error:
+        print(f"Unable to save unittest failure files: {error}", file=sys.stderr)
+
+
 def _run_shard(system: str, name: str, inventory: Path) -> int:
     command = [
         sys.executable,
@@ -283,46 +321,48 @@ def _run_shard(system: str, name: str, inventory: Path) -> int:
             mode="w+", encoding="utf-8", errors="replace"
         )
     with cleanup_on_exit(transcript.close, description="Unittest transcript cleanup"):
+        started_at = time.time()
+        pid = None
+        timed_out = False
         try:
-            completed = run_process(
-                command,
-                timeout=SHARD_TIMEOUTS[system][name],
-                stdout=transcript,
-                stderr=subprocess.STDOUT,
-                text=True,
+            pid, status = _run_shard_process(
+                command, transcript, SHARD_TIMEOUTS[system][name]
             )
         except subprocess.TimeoutExpired:
-            transcript.seek(0)
-            output = transcript.read()
-            print(output, end="")
-            if os.environ.get("GITHUB_ACTIONS"):
-                print(
-                    f"::error title={system} {name} tests timed out::"
-                    f"{escape_workflow_command(workflow_failure_details(output))}",
-                    file=sys.stderr,
-                )
-            print(
-                f"{system} unittest shard {name} exceeded "
-                f"{SHARD_TIMEOUTS[system][name]} seconds",
-                file=sys.stderr,
-            )
-            return 124
+            status = 124
+            timed_out = True
+        if status == 0:
+            return 0
         transcript.seek(0)
         output = transcript.read()
-    if completed.returncode:
-        print(output, end="")
+    if system == "Darwin":
+        _save_macos_shard_failure(
+            name, inventory, output, pid if status < 0 else None, started_at
+        )
+    print(output, end="")
+    if timed_out:
         if os.environ.get("GITHUB_ACTIONS"):
-            sections = workflow_failure_sections(output)
-            for details in sections or (
-                output or f"{system} unittest shard {name} exited without output.",
-            ):
-                print(
-                    f"::error title={system} {name} tests failed::"
-                    f"{escape_workflow_command(workflow_failure_details(details))}",
-                    file=sys.stderr,
-                )
-        return completed.returncode
-    return 0
+            print(
+                f"::error title={system} {name} tests timed out::"
+                f"{escape_workflow_command(workflow_failure_details(output))}",
+                file=sys.stderr,
+            )
+        print(
+            f"{system} unittest shard {name} exceeded "
+            f"{SHARD_TIMEOUTS[system][name]} seconds",
+            file=sys.stderr,
+        )
+    elif os.environ.get("GITHUB_ACTIONS"):
+        sections = workflow_failure_sections(output)
+        for details in sections or (
+            output or f"{system} {name} tests exited without output.",
+        ):
+            print(
+                f"::error title={system} {name} tests failed::"
+                f"{escape_workflow_command(workflow_failure_details(details))}",
+                file=sys.stderr,
+            )
+    return status
 
 
 def _run_sharded_full_discovery(

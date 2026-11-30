@@ -1,3 +1,4 @@
+import json
 import shutil
 import unittest
 from pathlib import Path
@@ -26,8 +27,8 @@ from vntts.ocr import (
     speaker_glyphs_visible,
 )
 from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.ocr_worker import PersistentOCR
 from vntts.tesseract_config import tesseract_config
-from vntts.tesseract_native import NativeTesseract
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -82,27 +83,13 @@ class SplitOCRTest(unittest.TestCase):
         )
         with Image.open(fixture) as source:
             image = source.convert("RGB")
-        engine = NativeTesseract("eng")
-
-        def recognize_data(processed, **options):
-            return engine.recognize(
-                processed, int(options["config"].split()[1]), text=False, data=True
-            )[1]
-
-        try:
-            for inverted in (False, True):
-                with self.subTest(inverted=inverted):
-                    result = recognize_dialog_image_result(
-                        ImageOps.invert(image) if inverted else image,
-                        recognize_data=recognize_data,
-                        recognize_combined=lambda processed, language, remaining: (
-                            engine.recognize(processed, 6, text=True, data=True)
-                        ),
-                    )
-                    self.assertEqual(result.character, "Isolde")
-                    self.assertGreaterEqual(result.speaker_confidence, 60)
-        finally:
-            engine.close()
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        for inverted in (False, True):
+            with self.subTest(inverted=inverted):
+                result = worker.recognize(ImageOps.invert(image) if inverted else image)
+                self.assertEqual(result.character, "Isolde")
+                self.assertGreaterEqual(result.speaker_confidence, 60)
 
     def test_regions_validate_bounds_types_and_nonoverlap(self):
         self.assertEqual(OCRRegions.from_mapping(self.regions.to_json()), self.regions)
@@ -476,23 +463,28 @@ class SplitOCRTest(unittest.TestCase):
         self.assertEqual(snapshots[0].dialogue_confidence, 96)
 
     @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
-    def test_tight_x_nameplate_is_read_without_merging_dialogue(self):
-        sample = Path(__file__).resolve().parents[1] / "samples" / "02.png"
-        with Image.open(sample) as screenshot:
-            image = default_dialog_region.crop(screenshot)
-        regions = OCRRegions(
+    def test_native_worker_reads_labelled_game_dialogue(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        samples = Path(__file__).resolve().parents[1] / "samples"
+        labels = json.loads((samples / "ocr-expected.json").read_text(encoding="utf-8"))
+        tight_x_nameplate = OCRRegions(
             DialogRegion(
                 737 / 3332 - 0.005, 190 / 600 - 0.02, 49 / 3332 + 0.01, 54 / 600 + 0.04
             ),
             DialogRegion(0.19, 0.45, 0.71, 0.35),
         )
-        result = recognize_dialog_image_result(image, ocr_regions=regions)
-        self.assertEqual(result.character, "X")
-        self.assertEqual(
-            result.text,
-            "You were the perfect fulcrum! I don't know what I would have done without you.",
-        )
-        self.assertTrue(result.is_confident())
+        for filename, regions in (("01.jpeg", None), ("02.png", tight_x_nameplate)):
+            with (
+                self.subTest(filename=filename),
+                Image.open(samples / filename) as frame,
+            ):
+                result = worker.recognize(
+                    default_dialog_region.crop(frame), ocr_regions=regions
+                )
+                self.assertEqual(result.character, labels[filename]["speaker"])
+                self.assertEqual(result.text, labels[filename]["text"])
+                self.assertTrue(result.is_confident())
 
 
 if __name__ == "__main__":

@@ -114,10 +114,11 @@ from vntts.durable_settings import (
     CaptureAreaEdits,
     DurableSettingsMixin,
     remembered_capture_areas,
+    remembered_game_content,
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
 from vntts.game_narrator_ui import GameNarratorDialog
-from vntts.game_pack import apply_game_pack
+from vntts.game_pack import apply_game_pack, game_pack_component_paths
 from vntts.game_window_picker import GameWindowPicker
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history_ui import DialogueHistoryDialog
@@ -431,11 +432,14 @@ class SettingsDialog(QDialog):
             [str, str], tuple[DialogRegion | None, DialogRegion | None]
         ]
         | None = None,
+        remembered_game_content: Callable[[str, str | None], dict[str, str | None]]
+        | None = None,
         moss_runtime_action: QAction | None = None,
         model_setup: ModelSetup | None = None,
     ) -> None:
         super().__init__(parent)
         self.remembered_capture_areas = remembered_capture_areas
+        self.remembered_game_content = remembered_game_content
         self.moss_runtime_action = moss_runtime_action
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.voice_library = voice_library or application_voice_library()
@@ -1240,6 +1244,16 @@ class SettingsDialog(QDialog):
         self._resize_for_available_screen()
 
     def _connect_controls(self) -> None:
+        self._content_target = capture_target_identity(
+            self.original_settings.capture_mode,
+            self.original_settings.game_window_title,
+        )
+        self._content_drafts = {self._content_target: self._content_values()}
+        self._content_baselines = {self._content_target: self._content_values()}
+        self._content_pack = self.game_pack.text().strip()
+        self.capture_mode.currentIndexChanged.connect(self._switch_game_content)
+        self.game_window.selection_changed.connect(self._switch_game_content)
+        self.game_pack.textChanged.connect(self._game_pack_path_changed)
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.game_window.selection_changed.connect(self.update_capture_controls)
         self.tts_model.textChanged.connect(self.update_terms_control)
@@ -1272,6 +1286,70 @@ class SettingsDialog(QDialog):
         self._set_advanced_settings(False)
         self.settings_scroll.viewport().installEventFilter(self)
         make_text_copyable(self)
+
+    def _content_values(self) -> dict[str, str | None]:
+        return {
+            **{
+                name: getattr(self, name).text().strip() or None
+                for name in content_path_setting_names
+            },
+            "live_sequence_mode": self.live_sequence_mode.currentData(),
+        }
+
+    def _switch_game_content(self) -> None:
+        mode = self.capture_mode.currentData()
+        title = self.game_window.committed_text()
+        target = capture_target_identity(mode, title)
+        if target == self._content_target:
+            return
+        self._content_drafts[self._content_target] = self._content_values()
+        if target not in self._content_drafts:
+            values = (
+                self.remembered_game_content(mode, title)
+                if self.remembered_game_content
+                else AppSettings().game_content()
+            )
+            self._content_drafts[target] = values
+            self._content_baselines[target] = dict(values)
+        self._content_target = target
+        values = self._content_drafts[target]
+        self._cancel_pack_check()
+        self._game_pack_validation = None
+        self._game_pack_error = None
+        for name in content_path_setting_names:
+            field = getattr(self, name)
+            with QSignalBlocker(field):
+                field.setText(values.get(name) or "")
+        with QSignalBlocker(self.live_sequence_mode):
+            self.live_sequence_mode.setCurrentIndex(
+                max(
+                    0,
+                    self.live_sequence_mode.findData(
+                        values.get("live_sequence_mode", "off")
+                    ),
+                )
+            )
+        self._content_pack = self.game_pack.text().strip()
+
+    def _game_pack_path_changed(self, value: str) -> None:
+        if self._content_pack and not value.strip():
+            baseline = self._content_baselines[self._content_target]
+            owned = game_pack_component_paths(baseline.get("game_pack"))
+            for name, component in owned.items():
+                field = getattr(self, name)
+                current = field.text().strip()
+                if (
+                    current
+                    and current == baseline.get(name)
+                    and Path(current).expanduser().resolve() == component
+                ):
+                    with QSignalBlocker(field):
+                        field.clear()
+                    if name == "live_sequence_plan":
+                        self.live_sequence_mode.setCurrentIndex(
+                            self.live_sequence_mode.findData("off")
+                        )
+        self._content_pack = value.strip()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if (
@@ -1787,6 +1865,7 @@ class SettingsDialog(QDialog):
     def refresh_windows(self) -> None:
         message = self.game_window.refresh_windows(list_windows)
         self.game_window_help.setText(message)
+        self._switch_game_content()
         self.update_capture_controls()
         self.update_validation_summary()
 
@@ -1934,7 +2013,7 @@ class SettingsDialog(QDialog):
             self.game_pack_runner.start(
                 self._apply_game_pack,
                 settings,
-                settings.game_pack != self.original_settings.game_pack,
+                self._game_pack_key(settings)[1],
             )
             return
         self.accept()
@@ -2022,7 +2101,8 @@ class SettingsDialog(QDialog):
     ) -> tuple[str | None, bool, str | None, str, str | None]:
         return (
             settings.game_pack,
-            settings.game_pack != self.original_settings.game_pack,
+            settings.game_pack
+            != self._content_baselines[self._content_target].get("game_pack"),
             settings.live_sequence_plan,
             settings.live_sequence_mode,
             settings.voice_manifest,
@@ -2399,7 +2479,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.resume_live_after_unknown_mapping = False
         self.onboarding_cancel_event = Event()
         self._calibration_visibility: CaptureWindowVisibility | None = None
-        self._calibration_capture_generation = 0
+        self._calibration_cancelled = Event()
         self._calibration_capture_pending = False
         self._settings_area_dialog: SettingsDialog | None = None
         self._calibrating_story_area = False
@@ -2799,11 +2879,25 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         else:
             candidate = self.settings.updated(capture_mode="screen")
         try:
+            target = capture_target_identity(
+                candidate.capture_mode, candidate.game_window_title
+            )
+            if target != capture_target_identity(
+                self.settings.capture_mode, self.settings.game_window_title
+            ):
+                lookup = remembered_game_content(self._settings_path, self.settings)
+                candidate = candidate.with_game_content(lookup(*target))
             candidate, _ = self._save_capture_selection(candidate)
         except (OSError, ValueError) as error:
             self.show_error(f"Unable to save the selected capture source: {error}")
             return
         retry_settings = self._reading_window_retry_settings
+        if retry_settings is not None and capture_target_identity(
+            retry_settings.capture_mode, retry_settings.game_window_title
+        ) != capture_target_identity(
+            candidate.capture_mode, candidate.game_window_title
+        ):
+            retry_settings = None
         self.settings = candidate
         self._capture_setup_pending = not candidate.onboarding_completed
         if window is not None:
@@ -3042,6 +3136,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _playback_source(settings: AppSettings) -> tuple[str | None, ...]:
         return (
             settings.active_profile_id,
+            *capture_target_identity(settings.capture_mode, settings.game_window_title),
             *TrayApplication._reading_pack_identity(settings),
             settings.live_speaker_corpus,
         )
@@ -3054,6 +3149,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             self._prepared_base_settings = base = settings
             self._progress_preparation_active = False
+            self._prepared_sequence_reason = None
             restored = (
                 self.playback_store.restore(settings)
                 if self.playback_store is not None
@@ -4164,28 +4260,23 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             else "Capturing game window for calibration..."
         )
         visibility = self._calibration_visibility
-        self._calibration_capture_generation += 1
-        generation = self._calibration_capture_generation
+        cancelled = self._calibration_cancelled = Event()
         QTimer.singleShot(
             200 if visibility is not None else 0,
             self,
-            lambda: (
-                self._start_calibration_capture(visibility)
-                if generation == self._calibration_capture_generation
-                else None
-            ),
+            lambda: self._start_calibration_capture(visibility, cancelled),
         )
 
     def _start_calibration_capture(
-        self, visibility: CaptureWindowVisibility | None
+        self, visibility: CaptureWindowVisibility | None, cancelled: Event
     ) -> None:
         if (
-            self._shutting_down
+            cancelled.is_set()
+            or self._shutting_down
             or not self._calibration_capture_pending
             or self._calibration_visibility is not visibility
         ):
             return
-        generation = self._calibration_capture_generation
         capture = self._capture_calibration_background
         dialog = self._settings_area_dialog
         if dialog is not None:
@@ -4205,11 +4296,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             capture = partial(capture_calibration_preview, target)
         self.calibration_capture_runner.start(
             lambda: (
-                capture()
+                capture(cancel=cancelled)
                 if (
                     not self._shutting_down
                     and self._calibration_capture_pending
-                    and generation == self._calibration_capture_generation
+                    and not cancelled.is_set()
                     and (visibility is None or not visibility.finished.is_set())
                 )
                 else None
@@ -4217,9 +4308,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _capture_calibration_background(
-        self,
+        self, *, cancel: Event
     ) -> tuple[WindowGeometry | None, Image.Image]:
-        return capture_calibration_preview(self.controller.capture_target)
+        return capture_calibration_preview(
+            self.controller.capture_target, cancel=cancel
+        )
 
     def _calibration_capture_finished(
         self,
@@ -4334,7 +4427,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.readiness_dialog.update_settings(self._readiness_settings())
 
     def _cancel_calibration(self) -> None:
-        self._calibration_capture_generation += 1
+        self._calibration_cancelled.set()
         self._calibration_capture_pending = False
         self.calibration_capture_runner.cancel()
         self.controller._close_capture_source()
@@ -4580,6 +4673,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             model_setup=self.model_setup,
             needs_live_speech=not reading.story_index
             or reading.audio_source_policy == "live-tts-only",
+            remembered_game_content=remembered_game_content(
+                self._settings_path, self.settings
+            ),
             remembered_capture_areas=remembered_capture_areas(
                 self.settings,
                 dialogue_region if self.settings.onboarding_completed else None,
@@ -4730,7 +4826,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _onboarding_runtime_settings(self, settings: AppSettings) -> AppSettings:
         selected = self._onboarding_reading_settings
-        if selected is None:
+        if selected is None or capture_target_identity(
+            selected.capture_mode, selected.game_window_title
+        ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
             return self._runtime_settings(settings)
         current = self._preparation_runtime_settings()
         if current is not None and (
@@ -5079,6 +5177,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dialogue_region=dialogue_region,
             remembered_capture_areas=remembered_capture_areas(
                 self.settings, dialogue_region, story_region
+            ),
+            remembered_game_content=remembered_game_content(
+                self._settings_path, self.settings
             ),
             story_region=story_region,
         )

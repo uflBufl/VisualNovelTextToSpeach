@@ -55,7 +55,11 @@ from vntts.calibration import (
     show_calibration_overlay,
 )
 from vntts.game_narrator_ui import GameNarratorDialog
-from vntts.game_pack import GamePackError, apply_game_pack
+from vntts.game_pack import (
+    GamePackError,
+    apply_game_pack,
+    game_pack_component_paths,
+)
 from vntts.game_window_picker import GameWindowPicker
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.hotkeys import macos_hotkey_limitation
@@ -69,7 +73,11 @@ from vntts.onboarding import (
     is_diagnostic_results,
 )
 from vntts.playback_button import set_playback_button_state
-from vntts.settings import AppSettings, content_path_import_errors
+from vntts.settings import (
+    AppSettings,
+    capture_target_identity,
+    content_path_import_errors,
+)
 from vntts.speech_backend import default_moss_tts_model
 from vntts.speech_presentation import speech_configuration_rows
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
@@ -105,6 +113,8 @@ class ConfigurationPage(QWizardPage):
         window_loader: WindowLoader = list_windows,
         reading_setup: bool = False,
         model_setup: ModelSetup | None = None,
+        remembered_game_content: Callable[[str, str | None], dict[str, str | None]]
+        | None = None,
     ) -> None:
         super().__init__()
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
@@ -112,6 +122,13 @@ class ConfigurationPage(QWizardPage):
         self._build_capture_widgets(settings)
         self._build_speech_widgets(settings)
         self._build_voice_manifest_widgets(settings)
+        self.remembered_game_content = remembered_game_content
+        self._game_content_target = capture_target_identity(
+            settings.capture_mode, settings.game_window_title
+        )
+        self._game_content = settings.game_content()
+        self._game_content_drafts = {self._game_content_target: self._game_content}
+        self._game_pack_components: dict[str, dict[str, Path]] = {}
         self._build_licensing_widgets(settings)
         recommended_form = self._build_recommended_form()
         advanced_form = self._build_advanced_form(reading_setup, recommended_form)
@@ -414,6 +431,8 @@ class ConfigurationPage(QWizardPage):
         layout.addWidget(self.configuration_scroll, 1)
 
     def _connect_controls(self) -> None:
+        self.capture_mode.currentIndexChanged.connect(self._capture_content_changed)
+        self.game_window.selection_changed.connect(self._capture_content_changed)
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.tts_model.textChanged.connect(self.update_terms_control)
@@ -426,6 +445,58 @@ class ConfigurationPage(QWizardPage):
         self._set_advanced_expanded(False)
         self.update_validation_summary()
         make_text_copyable(self)
+
+    def _draft_game_content(self) -> dict[str, str | None]:
+        content = dict(self._game_content)
+        if not self.reading_setup:
+            pack = self.game_pack.text().strip() or None
+            original_pack = content["game_pack"]
+            if original_pack and not pack:
+                if original_pack not in self._game_pack_components:
+                    self._game_pack_components[original_pack] = (
+                        game_pack_component_paths(original_pack)
+                    )
+                for name, component in self._game_pack_components[
+                    original_pack
+                ].items():
+                    current = content[name]
+                    if current and Path(current).expanduser().resolve() == component:
+                        content[name] = None
+                        if name == "live_sequence_plan":
+                            content["live_sequence_mode"] = "off"
+            content["game_pack"] = pack
+            voice_manifest = self.voice_manifest.text().strip() or None
+            if pack == self._game_content["game_pack"] or (
+                voice_manifest != self._game_content["voice_manifest"]
+            ):
+                content["voice_manifest"] = voice_manifest
+        return content
+
+    def _set_game_content(self, content: dict[str, str | None]) -> None:
+        self._game_content = content
+        with QSignalBlocker(self.game_pack), QSignalBlocker(self.voice_manifest):
+            self.game_pack.setText(content.get("game_pack") or "")
+            self.voice_manifest.setText(content.get("voice_manifest") or "")
+
+    def _capture_content_changed(self) -> None:
+        mode = self.capture_mode.currentData()
+        title = self.game_window.committed_text().strip() or None
+        target = capture_target_identity(mode, title)
+        if target == self._game_content_target:
+            return
+        self._game_content_drafts[self._game_content_target] = (
+            self._draft_game_content()
+        )
+        content = self._game_content_drafts.get(target)
+        if content is None:
+            content = (
+                self.remembered_game_content(mode, title)
+                if self.remembered_game_content
+                else AppSettings().game_content()
+            )
+        self._game_content_target = target
+        self._set_game_content(content)
+        self.update_validation_summary()
 
     def _configure_reading_setup(
         self,
@@ -463,6 +534,7 @@ class ConfigurationPage(QWizardPage):
         message = self.game_window.refresh_windows(self.window_loader)
         self.window_help.setText(message)
         self.recommended_form.setRowVisible(self.window_help, bool(message))
+        self._capture_content_changed()
         self.update_validation_summary()
 
     def _game_window_changed(self) -> None:
@@ -874,11 +946,15 @@ class ConfigurationPage(QWizardPage):
     def _base_settings(self) -> AppSettings:
         """Project draft controls; recorded shortcuts are applied on save."""
         if self.reading_setup:
-            return self.reading_speech_settings().updated(
-                capture_mode=self.capture_mode.currentData(),
-                auto_advance_enabled=self.auto_advance.isChecked(),
-                game_window_title=self.game_window.selected_text().strip() or None,
-                xtts_terms_accepted=self.terms.isChecked(),
+            return (
+                self.reading_speech_settings()
+                .with_game_content(self._draft_game_content())
+                .updated(
+                    capture_mode=self.capture_mode.currentData(),
+                    auto_advance_enabled=self.auto_advance.isChecked(),
+                    game_window_title=self.game_window.selected_text().strip() or None,
+                    xtts_terms_accepted=self.terms.isChecked(),
+                )
             )
 
         def optional_text(widget: QLineEdit) -> str | None:
@@ -886,7 +962,9 @@ class ConfigurationPage(QWizardPage):
 
         return AppSettings.from_mapping(
             {
-                **asdict(self.original_settings),
+                **asdict(
+                    self.original_settings.with_game_content(self._draft_game_content())
+                ),
                 "speaker_announcement_mode": self.speaker_announcement_mode,
                 "announce_speaker_changes": self.announce_speaker_changes,
                 "capture_mode": self.capture_mode.currentData(),
@@ -909,7 +987,6 @@ class ConfigurationPage(QWizardPage):
                 "ocr_language": self.ocr_language.text().strip(),
                 "tts_language": optional_text(self.tts_language),
                 "tts_speaker_wav": optional_text(self.narrator_reference),
-                "voice_manifest": optional_text(self.voice_manifest),
                 "narrator_speaker": optional_text(self.narrator_speaker),
                 "xtts_terms_accepted": self.terms.isChecked(),
             }
@@ -917,7 +994,9 @@ class ConfigurationPage(QWizardPage):
 
     def _preview_settings(self) -> AppSettings:
         settings = self._base_settings()
-        if (settings.capture_mode, settings.game_window_title) != (
+        if capture_target_identity(
+            settings.capture_mode, settings.game_window_title
+        ) != capture_target_identity(
             self.original_settings.capture_mode,
             self.original_settings.game_window_title,
         ):
@@ -1873,12 +1952,15 @@ class OnboardingWizard(QDialog):
             [str, str], tuple[DialogRegion | None, DialogRegion | None]
         ]
         | None = None,
+        remembered_game_content: Callable[[str, str | None], dict[str, str | None]]
+        | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.needs_live_speech = needs_live_speech
         self.remembered_capture_areas = remembered_capture_areas
+        self.remembered_game_content = remembered_game_content
         self.start_live_after_save = bool(reading_setup and start_live)
         settings = settings.updated(discover_text_layouts=True)
         self._initialize_state(settings, auto_discover_windows, reading_setup)
@@ -1967,6 +2049,7 @@ class OnboardingWizard(QDialog):
             window_loader=window_loader,
             reading_setup=reading_setup,
             model_setup=self.model_setup,
+            remembered_game_content=self.remembered_game_content,
         )
         self.diagnostics_page = (
             None
@@ -2266,6 +2349,36 @@ class OnboardingWizard(QDialog):
         draft_before = page.settings()
         if settings.speech_backend != before.speech_backend:
             page.live_model_choice = None
+        target = capture_target_identity(
+            settings.capture_mode, settings.game_window_title
+        )
+        content = settings.game_content()
+        previous_content = before.game_content()
+        if (
+            target
+            != capture_target_identity(before.capture_mode, before.game_window_title)
+            or settings.active_profile_id != before.active_profile_id
+        ):
+            page._game_content_drafts[target] = content
+            if target == page._game_content_target:
+                page._set_game_content(content)
+        elif content != previous_content:
+            draft = (
+                page._draft_game_content()
+                if target == page._game_content_target
+                else page._game_content_drafts.get(target, previous_content)
+            )
+            content = {
+                **draft,
+                **{
+                    name: value
+                    for name, value in content.items()
+                    if value != previous_content[name]
+                },
+            }
+            page._game_content_drafts[target] = content
+            if target == page._game_content_target:
+                page._set_game_content(content)
         if settings.capture_mode != before.capture_mode:
             page.capture_mode.setCurrentIndex(
                 page.capture_mode.findData(settings.capture_mode)

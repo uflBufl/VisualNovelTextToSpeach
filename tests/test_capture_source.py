@@ -144,6 +144,49 @@ class NativeSourceOwnershipTest(unittest.TestCase):
         self.create.assert_called_once()
 
 
+class CalibrationCaptureFocusTest(unittest.TestCase):
+    def test_prepares_selected_window_before_capturing_preview(self):
+        from vntts.calibration import capture_calibration_preview
+
+        target = WindowCaptureTarget("Game", Mock())
+        cancelled = Event()
+        events = []
+        with (
+            patch.object(
+                target,
+                "prepare_calibration",
+                side_effect=lambda **_: events.append("prepare"),
+            ) as prepare,
+            patch.object(
+                target,
+                "capture_native",
+                side_effect=lambda **_: (events.append("capture"), native_frame())[1],
+            ) as capture,
+            patch.object(target, "close"),
+        ):
+            geometry, _ = capture_calibration_preview(target, cancel=cancelled)
+
+        self.assertEqual(events, ["prepare", "capture"])
+        prepare.assert_called_once_with(cancel=cancelled)
+        capture.assert_called_once_with(cancel=cancelled)
+        self.assertEqual((geometry.left, geometry.top), (40, 50))
+
+    def test_display_capture_does_not_prepare_a_window(self):
+        from vntts.calibration import capture_calibration_preview
+
+        target = DisplayCaptureTarget()
+        with (
+            patch.object(
+                target,
+                "capture_native",
+                return_value=native_frame(window_id=None, pid=None),
+            ),
+            patch.object(target, "close"),
+        ):
+            geometry, _ = capture_calibration_preview(target)
+        self.assertIsNone(geometry)
+
+
 class CalibrationPlacementTest(unittest.TestCase):
     def test_frozen_image_fits_negative_origin_and_scaled_displays(self):
         from PySide6.QtCore import QRect

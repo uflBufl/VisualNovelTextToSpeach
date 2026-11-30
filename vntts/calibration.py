@@ -151,6 +151,8 @@ def capture_calibration_preview(
         )
     target = capture_target or DisplayCaptureTarget()
     try:
+        if isinstance(target, WindowCaptureTarget):
+            target.prepare_calibration(cancel=cancel)
         frame = target.capture_native(cancel=cancel)
         x, y, width, height = frame.content_rect
         background = frame.to_image().crop((x, y, x + width, y + height))
