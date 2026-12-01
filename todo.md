@@ -5,7 +5,8 @@
 ### First audible line
 
 - [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
-- [ ] On macOS and Windows, download Pocket TTS from Settings on a fresh profile and play the first line in Reading. Separately run the Pocket TTS 4.0.1 release self-test with an empty model cache.
+- [ ] During the manual first-run walkthrough on macOS and Windows, install Pocket TTS from Settings and confirm the first line is audible in Reading. Use the session log for timing.
+- [ ] At the next macOS and Windows package builds with Pocket TTS 4.0.1, confirm the automatic `Bundled Pocket TTS clean-cache render` passes in each build report.
 
 ### Game and live speech setup
 
