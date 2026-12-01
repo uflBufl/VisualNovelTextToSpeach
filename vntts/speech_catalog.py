@@ -23,6 +23,7 @@ from vntts.huggingface_assets import (
 from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
 from vntts.release_backends import (
+    POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
     packaged_speech_backend_available,
 )
@@ -104,6 +105,10 @@ PINNED_FILES = {
 
 
 _mac_comparison_hardware = "Apple M3 Pro, 36 GB"
+_pocket_comparison_input = (
+    "Two English lines, Alba and two cloned voices. "
+    "Median of three runs under varying system load."
+)
 
 
 @dataclass(frozen=True)
@@ -135,8 +140,13 @@ class SpeechModelThroughput:
 
 # Uncached synthesis of the comparison dialogue. XTTS averages both voice modes.
 _model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
+    ("darwin", "pocket-tts", POCKET_18M_MODEL): SpeechModelThroughput(
+        6.4,
+        _mac_comparison_hardware,
+        _pocket_comparison_input,
+    ),
     ("darwin", "pocket-tts", None): SpeechModelThroughput(
-        9.0, _mac_comparison_hardware, "Five cloned voices, Pocket TTS 4.0.1"
+        10.8, _mac_comparison_hardware, _pocket_comparison_input
     ),
     ("darwin", "coqui-xtts", DEFAULT_XTTS): SpeechModelThroughput(
         52.8, _mac_comparison_hardware, "Ana Florence and a clone"
@@ -165,15 +175,19 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     """Compare the model files and speech capabilities of the configured runtime."""
     hardware = "CPU" if sys.platform == "darwin" else "CPU or NVIDIA CUDA"
     if backend == "pocket-tts":
+        from vntts.pocket_model import PINNED_ASSET_SIZES, public_model_assets
         from vntts.voices import pocket_tts_preset_voices
 
+        size_bytes = sum(
+            PINNED_ASSET_SIZES[asset] for asset in public_model_assets(model_name)
+        )
         return SpeechModelDetails(
             "English",
             "CPU",
-            "~385 MB",
+            f"~{size_bytes / 1e6:.0f} MB",
             f"{len(pocket_tts_preset_voices)} voices",
             "Optional download",
-            memory=SpeechModelMemory(0.7),
+            memory=SpeechModelMemory(0.4 if model_name == POCKET_18M_MODEL else 0.7),
         )
     if backend == "coqui-xtts":
         if model_name not in {None, DEFAULT_XTTS}:
@@ -253,11 +267,13 @@ def speech_catalog_entries(settings=None) -> dict[str, tuple[str, str | None]]:
             models[settings.offline_speech_backend] = settings.offline_tts_model
         if settings.speech_backend in models and settings.tts_model:
             models[settings.speech_backend] = settings.tts_model
-    return {
-        backend: (label, models.get(backend))
-        for backend, label in SPEECH_BACKEND_LABELS.items()
-        if packaged_speech_backend_available(backend)
-    }
+    entries = {}
+    for backend, label in SPEECH_BACKEND_LABELS.items():
+        if packaged_speech_backend_available(backend):
+            entries[backend] = (label, models.get(backend))
+            if backend == "pocket-tts":
+                entries[POCKET_18M_MODEL] = ("Pocket TTS 18M", POCKET_18M_MODEL)
+    return entries
 
 
 def hub_cache() -> Path:

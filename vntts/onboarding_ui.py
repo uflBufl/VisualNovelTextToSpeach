@@ -74,6 +74,7 @@ from vntts.onboarding import (
     is_diagnostic_results,
 )
 from vntts.playback_button import set_playback_button_state
+from vntts.release_backends import POCKET_18M_MODEL, speech_model_selection
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
@@ -148,7 +149,7 @@ class ConfigurationPage(QWizardPage):
         self.reading_setup = reading_setup
         self.original_settings = settings
         self.live_model_choice: str | None = None
-        self._speech_backend_value = settings.speech_backend
+        self._speech_backend_value = settings.live_model_choice
         self.voice_library = application_voice_library()
         self.speaker_announcement_mode = settings.speaker_announcement_mode
         self.announce_speaker_changes = settings.announce_speaker_changes
@@ -579,7 +580,7 @@ class ConfigurationPage(QWizardPage):
         if self.reading_setup:
             self.flow.request_voices()
             return
-        if self._base_settings().speech_backend not in self.model_setup.ready_models(
+        if self._base_settings().live_model_choice not in self.model_setup.ready_models(
             self._base_settings()
         ):
             self.model_setup.open_catalog()
@@ -599,9 +600,9 @@ class ConfigurationPage(QWizardPage):
         candidate = dialog.result_settings
         if candidate is None:
             raise RuntimeError("Narrator dialog accepted without settings")
-        self._speech_backend_value = candidate.speech_backend
+        self._speech_backend_value = candidate.live_model_choice
         self.speech_backend.setCurrentIndex(
-            self.speech_backend.findData(candidate.speech_backend)
+            self.speech_backend.findData(candidate.live_model_choice)
         )
         self.tts_model.setText(candidate.tts_model or "")
         self.tts_profile = candidate.tts_profile
@@ -706,18 +707,20 @@ class ConfigurationPage(QWizardPage):
         self._speech_backend_value = backend
         uses_xtts = backend == "coqui-xtts"
         uses_moss = backend == "moss-tts"
-        if backend == "pocket-tts":
+        if backend in {"pocket-tts", POCKET_18M_MODEL}:
             self.tts_profile = "default"
         elif self.tts_profile == "default":
             self.tts_profile = "stable"
         if uses_moss and self.tts_model.text().strip() in {
             "",
             default_onboarding_model,
+            POCKET_18M_MODEL,
         }:
             self.tts_model.setText(default_moss_tts_model)
         elif uses_xtts and self.tts_model.text().strip() in {
             "",
             default_moss_tts_model,
+            POCKET_18M_MODEL,
         }:
             self.tts_model.setText(default_onboarding_model)
         self.tts_model.setEnabled(uses_xtts or uses_moss)
@@ -733,7 +736,7 @@ class ConfigurationPage(QWizardPage):
             else self.reading_speech_settings()
         )
         self.speech_backend.set_models(
-            self.model_setup.ready_models(settings), settings.speech_backend
+            self.model_setup.ready_models(settings), settings.live_model_choice
         )
         if hasattr(self, "speech_summary"):
             self.update_validation_summary()
@@ -878,10 +881,7 @@ class ConfigurationPage(QWizardPage):
             speech_configuration_rows(
                 self.reading_speech_settings()
                 if self.reading_setup
-                else self.original_settings.updated(
-                    speech_backend=self.speech_backend.currentData()
-                    or self._speech_backend_value,
-                    tts_model=self.tts_model.text().strip() or None,
+                else self._base_settings().updated(
                     narrator_speaker=self.narrator_speaker.text().strip() or None,
                     tts_speaker_wav=self.narrator_reference.text().strip() or None,
                 ),
@@ -961,6 +961,10 @@ class ConfigurationPage(QWizardPage):
         def optional_text(widget: QLineEdit) -> str | None:
             return widget.text().strip() or None
 
+        backend, model = speech_model_selection(
+            self.speech_backend.currentData() or self._speech_backend_value,
+            optional_text(self.tts_model),
+        )
         return AppSettings.from_mapping(
             {
                 **asdict(
@@ -972,18 +976,17 @@ class ConfigurationPage(QWizardPage):
                 "auto_advance_enabled": self.auto_advance.isChecked(),
                 "game_window_title": self.game_window.selected_text().strip() or None,
                 "game_pack": optional_text(self.game_pack),
-                "speech_backend": self.speech_backend.currentData()
-                or self._speech_backend_value,
+                "speech_backend": backend,
                 "live_model_selected": (
                     self.original_settings.live_model_selected
                     or self.live_model_choice is not None
                     or (
                         self.speech_backend.currentData() is not None
                         and self.speech_backend.currentData()
-                        != self.original_settings.speech_backend
+                        != self.original_settings.live_model_choice
                     )
                 ),
-                "tts_model": optional_text(self.tts_model),
+                "tts_model": model,
                 "tts_profile": self.tts_profile,
                 "ocr_language": self.ocr_language.text().strip(),
                 "tts_language": optional_text(self.tts_language),
@@ -2386,7 +2389,7 @@ class OnboardingWizard(QDialog):
         page = self.configuration_page
         before = page.original_settings
         draft_before = page.settings()
-        if settings.speech_backend != before.speech_backend:
+        if settings.live_model_choice != before.live_model_choice:
             page.live_model_choice = None
         target = capture_target_identity(
             settings.capture_mode, settings.game_window_title
@@ -2429,7 +2432,7 @@ class OnboardingWizard(QDialog):
         if settings.xtts_terms_accepted != before.xtts_terms_accepted:
             page.terms.setChecked(settings.xtts_terms_accepted)
         page.original_settings = settings
-        page._speech_backend_value = settings.speech_backend
+        page._speech_backend_value = settings.live_model_choice
         page._refresh_speech_models()
         self.draft_settings = page.settings()
         if self.diagnostics_page is not None:
@@ -2466,7 +2469,7 @@ class OnboardingWizard(QDialog):
         page.live_model_choice = backend
         page.speech_backend.setCurrentIndex(page.speech_backend.findData(backend))
         self.draft_settings = page.settings()
-        if previous.speech_backend != backend:
+        if previous.live_model_choice != backend:
             if self.diagnostics_page is not None:
                 self.diagnostics_page.complete = False
             self.test_page.successful = False
@@ -2484,7 +2487,7 @@ class OnboardingWizard(QDialog):
         settings = self.configuration_page.reading_speech_settings()
         return (
             not self.needs_live_speech
-            or settings.speech_backend in self.model_setup.ready_models(settings)
+            or settings.live_model_choice in self.model_setup.ready_models(settings)
         )
 
     def request_voices(self) -> None:

@@ -1158,6 +1158,18 @@ class IsolatedSpeechBackend:
         if backend == "pocket-tts":
             self.generation_profile = "default"
         self.model_name = str(worker_options.get("model_name") or backend)
+        if backend == "pocket-tts":
+            from vntts.pocket_model import (
+                POCKET_DEFAULT_MODEL,
+                normalize_pocket_model_name,
+            )
+
+            selected_model = normalize_pocket_model_name(
+                worker_options.get("model_name")
+            )
+            self.model_name = (
+                backend if selected_model == POCKET_DEFAULT_MODEL else selected_model
+            )
         self.audio_output: AudioOutput | None = audio_output
         self.clock = clock
         self.process_factory = process_factory
@@ -1441,7 +1453,9 @@ class IsolatedSpeechBackend:
             from vntts.pocket_model import configure_pocket_playback_environment
 
             configure_pocket_playback_environment(
-                environment, packaged=self.bundle_root is not None
+                environment,
+                packaged=self.bundle_root is not None,
+                model_name=self.model_name,
             )
         self._report_loading_assets(environment)
         if self._runtime_use is not None:
@@ -2527,10 +2541,17 @@ class RetainedWorkerRuntime:
         }
         model_cache = None
         if self.backend == "pocket-tts":
-            from vntts.pocket_model import pocket_model_cache, pocket_public_model_cache
+            from vntts.pocket_model import (
+                normalize_pocket_model_name,
+                pocket_model_cache,
+                pocket_public_model_cache,
+            )
 
-            cache = pocket_model_cache() or pocket_public_model_cache()
-            model_cache = str(cache) if cache is not None else None
+            model_name = normalize_pocket_model_name(options.get("model_name"))
+            cloning_cache = pocket_model_cache(model_name)
+            cache = cloning_cache or pocket_public_model_cache(model_name)
+            if cache is not None:
+                model_cache = (str(cache), cloning_cache is not None)
         return json.dumps(
             [_serialize_registry(registry), stable_options, model_cache],
             sort_keys=True,

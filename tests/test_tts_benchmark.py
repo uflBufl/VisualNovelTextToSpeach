@@ -229,6 +229,21 @@ class TTSBenchmarkTest(unittest.TestCase):
         self.assertFalse(create.call_args.kwargs["allow_download"])
         self.assertEqual(backend.stop_calls, 1)
 
+    def test_pocket_factory_forwards_selected_model(self):
+        registry = CharacterVoiceRegistry()
+        backend = FakeRenderingBackend()
+        backend.registry = registry
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.tts_benchmark.create_pocket_worker_backend", return_value=backend
+            ) as create,
+        ):
+            create_backend(
+                "pocket-tts", registry, directory, model_name="english_18m_2026-10"
+            )
+        self.assertEqual(create.call_args.kwargs["model_name"], "english_18m_2026-10")
+
     def test_speech_workers_forward_offline_startup_policy(self):
         registry = CharacterVoiceRegistry()
         backend = FakeRenderingBackend()

@@ -48,6 +48,7 @@ class PocketCloningPanel(QWidget):
 
     def __init__(self, parent: QWidget, *, status: QLabel) -> None:
         super().__init__(parent)
+        self.model_name: str | None = None
         self.status = status
         self.activity: AssetProgress | None = None
         self.cancel_event = Event()
@@ -132,6 +133,7 @@ class PocketCloningPanel(QWidget):
         self._signals = signals
         self.runner.start(
             prepare_pocket_model,
+            model_name=self.model_name,
             cancel_event=self.cancel_event,
             continue_event=self.continue_event,
             progress=lambda activity: _emit(signals, "progress", activity),
@@ -263,7 +265,7 @@ class PocketCloningPanel(QWidget):
         self._show_progress(None)
         self._clear_authorization()
         self.retry_button.setText("Retry")
-        ready = error is None and pocket_model_ready()
+        ready = error is None and pocket_model_ready(self.model_name)
         if error is not None:
             self.status.setText(f"Unable to prepare Pocket voice cloning: {error}")
             self.retry_button.show()
@@ -292,11 +294,13 @@ class PocketSetupControl(QWidget):
         *,
         model_setup: "ModelSetup | None" = None,
         catalog_only: bool = False,
+        model_name: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._ready = False
         self.model_setup = model_setup
         self.catalog_only = catalog_only
+        self.model_name = model_name
         if model_setup is not None:
             model_setup.pocket_cloning_installed.connect(self.refresh)
         self.status = QLabel()
@@ -323,7 +327,7 @@ class PocketSetupControl(QWidget):
         return self._ready
 
     def refresh(self) -> None:
-        ready = pocket_model_ready()
+        ready = pocket_model_ready(self.model_name)
         changed = self._ready != ready
         self._ready = ready
         self.status.setText(
@@ -350,4 +354,6 @@ class PocketSetupControl(QWidget):
         if self.catalog_only:
             self.model_setup.open_catalog()
         else:
-            self.model_setup.open_pocket_cloning(self.window(), self.refresh)
+            self.model_setup.open_pocket_cloning(
+                self.window(), self.refresh, self.model_name
+            )

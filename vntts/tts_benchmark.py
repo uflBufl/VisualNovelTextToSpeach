@@ -307,6 +307,7 @@ def create_backend(
             create_pocket_worker_backend(
                 registry,
                 voice_state_cache_directory=cache_root / "voices",
+                **({"model_name": str(model_name)} if model_name is not None else {}),
                 **common,
             ),
             name,

@@ -879,6 +879,7 @@ class PocketTTSBackendTest(unittest.TestCase):
         model=None,
         audio_output=_default_audio_output,
         cache_directory=None,
+        model_name=None,
     ):
         model = model or FakePocketModel()
         if audio_output is _default_audio_output:
@@ -890,6 +891,7 @@ class PocketTTSBackendTest(unittest.TestCase):
         backend = PocketTTSVoiceRouterBackend(
             registry or CharacterVoiceRegistry(),
             model_factory=Mock(return_value=model),
+            model_name=model_name,
             state_exporter=export_state,
             audio_output=audio_output,
             voice_state_cache_directory=(
@@ -901,6 +903,72 @@ class PocketTTSBackendTest(unittest.TestCase):
             ),
         )
         return backend, model, audio_output
+
+    def test_variants_keep_generated_audio_and_voice_states_separate(self):
+        default, _model, _output = self.create_backend()
+        small, small_model, _output = self.create_backend(
+            model_name="english_18m_2026-10"
+        )
+        request = SynthesisRequest(
+            "Narrator", "A quiet morning.", generation_profile="default"
+        )
+        self.assertNotEqual(
+            default.synthesis_key(request), small.synthesis_key(request)
+        )
+        self.assertNotEqual(
+            default._voice_state_cache_path("Narrator", "alba"),
+            small._voice_state_cache_path("Narrator", "alba"),
+        )
+        default.render(request).collect()
+        result = small.render(request)
+        result.collect()
+        self.assertEqual(len(small_model.stream_calls), 1)
+        self.assertEqual(small_model.prompt_calls, ["alba"])
+        self.assertEqual(small.model_name, "english_18m_2026-10")
+
+    def test_full_english_selection_preserves_legacy_cache_identity(self):
+        legacy, _model, _output = self.create_backend()
+        selected, _model, _output = self.create_backend(model_name="english_2026-10")
+        request = SynthesisRequest(
+            "Narrator", "An old saved line.", generation_profile="default"
+        )
+        self.assertEqual(legacy.synthesis_key(request), selected.synthesis_key(request))
+        self.assertEqual(
+            legacy._voice_state_cache_path("Narrator", "alba"),
+            selected._voice_state_cache_path("Narrator", "alba"),
+        )
+        self.assertEqual(selected.model_name, "pocket-tts")
+
+    def test_selected_model_loader_supplies_variant_presets(self):
+        model = FakePocketModel()
+        small_preset = Path(self.temporary_directory.name) / "small-alba.safetensors"
+        pocket = SimpleNamespace(TTSModel=Mock(), export_model_state=Mock())
+        with (
+            patch("vntts.speech_backend.activate_pocket_tts_runtime"),
+            patch.dict(sys.modules, {"pocket_tts": pocket}),
+            patch("vntts.pocket_model.verify_pocket_runtime_version"),
+            patch(
+                "vntts.pocket_model.load_prepared_pocket_model",
+                return_value=(model, {"alba": small_preset}),
+            ) as load,
+        ):
+            backend = PocketTTSVoiceRouterBackend(
+                CharacterVoiceRegistry(),
+                model_name="english_18m_2026-10",
+                runtime_directory="runtime",
+                voice_state_cache_directory=Path(self.temporary_directory.name)
+                / "voices",
+                persistent_audio_cache_directory=Path(self.temporary_directory.name)
+                / "audio",
+            )
+        load.assert_called_once_with(
+            pocket.TTSModel.load_model,
+            explicit_runtime=True,
+            model_name="english_18m_2026-10",
+        )
+        backend._resolve_voice_state("Narrator")
+        self.assertEqual(model.prompt_calls, [str(small_preset)])
+        self.assertIn("english_18m_2026-10", backend._model_identity)
 
     def test_runtime_activation_requires_an_installed_private_environment(self):
         with TemporaryDirectory() as temporary_directory:

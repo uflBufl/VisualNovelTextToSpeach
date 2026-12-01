@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts.huggingface_assets import SnapshotSize
+from vntts.release_backends import POCKET_18M_MODEL
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_catalog import (
     CHATTERBOX_REPO,
@@ -82,7 +83,13 @@ class SpeechCatalogTest(unittest.TestCase):
             "vntts.speech_catalog.packaged_speech_backend_available",
             side_effect=lambda backend: backend == "pocket-tts",
         ):
-            self.assertEqual(set(speech_catalog_entries()), {"pocket-tts"})
+            self.assertEqual(
+                speech_catalog_entries(),
+                {
+                    "pocket-tts": ("Pocket TTS", None),
+                    POCKET_18M_MODEL: ("Pocket TTS 18M", POCKET_18M_MODEL),
+                },
+            )
 
     def test_speech_details_compare_voice_capabilities(self):
         from vntts.voices import pocket_tts_preset_voices

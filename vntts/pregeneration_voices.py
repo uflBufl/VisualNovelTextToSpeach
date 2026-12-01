@@ -245,7 +245,9 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
     )
     backend = settings.speech_backend
     if backend == "pocket-tts":
-        return settings.updated(tts_model=None, tts_profile="default")
+        return settings.updated(
+            tts_model=settings.effective_tts_model, tts_profile="default"
+        )
     if backend == "qwen-tts":
         return settings.updated(tts_model=None, tts_profile="stable")
     if backend == "moss-tts":
@@ -848,7 +850,7 @@ class VoicePlanStore:
             voice_manifest=str(manifest_path) if manifest_path else None,
             voice_manifest_sha256=manifest_sha256,
             synthesis_backend=settings.speech_backend,
-            synthesis_model=settings.tts_model,
+            synthesis_model=settings.effective_tts_model,
             synthesis_language=settings.tts_language,
             synthesis_profile=controls["profile"],
             pocket_voice_cloning=bool(controls["pocket_voice_cloning"]),
@@ -2033,7 +2035,10 @@ def _saved_original_source(
 
 
 def _public_pocket_mode(settings: AppSettings) -> bool:
-    return bool(settings.speech_backend == "pocket-tts" and not pocket_model_ready())
+    return bool(
+        settings.speech_backend == "pocket-tts"
+        and not pocket_model_ready(settings.effective_tts_model)
+    )
 
 
 def _text_values(value: object) -> tuple[str, ...]:
@@ -2774,7 +2779,7 @@ def _sample_texts(
 def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
     return {
         "backend": settings.speech_backend,
-        "model": settings.tts_model,
+        "model": settings.effective_tts_model,
         "language": settings.tts_language,
         "profile": (
             "default"
@@ -2782,7 +2787,9 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
             else settings.tts_profile
         ),
         "pocket_voice_cloning": (
-            pocket_model_ready() if settings.speech_backend == "pocket-tts" else None
+            pocket_model_ready(settings.effective_tts_model)
+            if settings.speech_backend == "pocket-tts"
+            else None
         ),
         "xtts_terms_accepted": (
             settings.xtts_terms_accepted

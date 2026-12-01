@@ -212,7 +212,7 @@ class BackendConfig(NamedTuple):
             language,
             profile,
             # Pocket presets and clones share the currently installed model.
-            pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(),
+            pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(model),
             xtts_terms_accepted=backend == "coqui-xtts" and xtts_terms_accepted,
         )
 
@@ -316,12 +316,12 @@ class VoiceAuditionPreviewService:
             _raise_if_cancelled(cancellation)
             if (
                 settings.speech_backend == "pocket-tts"
-                and not pocket_public_assets_status().ready
+                and not pocket_public_assets_status(settings.effective_tts_model).ready
             ):
                 return
             config = BackendConfig.for_preview(
                 settings.speech_backend,
-                settings.tts_model,
+                settings.effective_tts_model,
                 settings.tts_language,
                 settings.effective_tts_profile,
                 xtts_terms_accepted=settings.xtts_terms_accepted,

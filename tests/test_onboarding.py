@@ -1674,6 +1674,39 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(page.validatePage())
         wizard.deleteLater()
 
+    def test_pocket_variant_selection_roundtrips_and_survives_missing_assets(self):
+        small = "english_18m_2026-10"
+        ready = {"pocket-tts": "Pocket TTS", small: "Pocket TTS 18M"}
+        with patch(
+            "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+        ):
+            wizard = OnboardingWizard(
+                AppSettings(
+                    offline_speech_backend="moss-tts",
+                    offline_tts_model="custom-moss.gguf",
+                )
+            )
+            self.addCleanup(wizard.deleteLater)
+            page = wizard.configuration_page
+            for choice in (small, "pocket-tts", small):
+                wizard.select_live_model(choice)
+                selected = page._base_settings()
+                self.assertEqual(selected.live_model_choice, choice)
+                self.assertEqual(selected.offline_tts_model, "custom-moss.gguf")
+                self.assertTrue(wizard.speech_model_ready())
+            with patch.object(
+                wizard.model_setup,
+                "ready_models",
+                return_value={"pocket-tts": "Pocket TTS"},
+            ):
+                page._refresh_speech_models()
+                self.assertEqual(page.speech_backend.currentIndex(), -1)
+                self.assertEqual(page._base_settings().tts_model, small)
+                self.assertFalse(wizard.speech_model_ready())
+            page._refresh_speech_models()
+            self.assertEqual(page.speech_backend.currentData(), small)
+            self.assertTrue(wizard.speech_model_ready())
+
     def test_configuration_defaults_pocket_to_public_presets_and_refreshes_setup(self):
         wizard = OnboardingWizard(AppSettings(speech_backend="pocket-tts"))
         page = wizard.configuration_page
@@ -1710,7 +1743,7 @@ class OnboardingWizardTest(unittest.TestCase):
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator()
             with pocket_model_readiness(True):
-                wizard.model_setup.pocket_cloning_installed.emit()
+                wizard.model_setup.pocket_cloning_installed.emit("pocket-tts")
         ready.assert_called()
         self.assertEqual(page._base_settings(), before)
         wizard.deleteLater()

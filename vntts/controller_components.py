@@ -363,7 +363,9 @@ class RuntimeLifecycleComponent:
             ):
                 self._filter_pocket_voices(
                     registry,
-                    voice_cloning_ready=pocket_model_ready(),
+                    voice_cloning_ready=pocket_model_ready(
+                        controller.settings.effective_tts_model
+                    ),
                 )
             backend_factory = {
                 "chatterbox-nano": controller.chatterbox_backend_factory,
@@ -386,7 +388,7 @@ class RuntimeLifecycleComponent:
                 backend_options["allow_download"] = False
             if controller.settings.speech_backend == "pocket-tts":
                 if (
-                    not pocket_model_ready()
+                    not pocket_model_ready(controller.settings.effective_tts_model)
                     and narrator_reference is not None
                     and str(narrator_reference) not in pocket_tts_preset_voices
                 ):
@@ -410,10 +412,15 @@ class RuntimeLifecycleComponent:
                 backend_options["startup_progress"] = controller.status_handler
             if controller.settings.speech_backend == "moss-tts":
                 backend_options.update(
-                    model_name=controller.settings.tts_model,
+                    model_name=controller.settings.effective_tts_model,
                     language=controller.settings.tts_language or "English",
                     generation_profile=controller.settings.tts_profile,
                 )
+            elif (
+                controller.settings.speech_backend == "pocket-tts"
+                and controller.settings.effective_tts_model
+            ):
+                backend_options["model_name"] = controller.settings.effective_tts_model
             elif controller.settings.speech_backend == "qwen-tts":
                 backend_options["generation_profile"] = "stable"
             backend = backend_factory(registry, **backend_options)

@@ -136,6 +136,7 @@ from vntts.prepared_sequence_status import (
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
+from vntts.release_backends import speech_model_selection
 from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
@@ -1995,7 +1996,7 @@ class OfflineAudioPreparationDialog(QDialog):
             QSignalBlocker(self.model_choice),
         ):
             self.engine_choice.setCurrentIndex(
-                self.engine_choice.findData(settings.offline_speech_backend)
+                self.engine_choice.findData(settings.offline_model_choice)
             )
             self.model_choice.setText(settings.offline_tts_model or "")
         self.model_choice.setVisible(
@@ -2030,12 +2031,14 @@ class OfflineAudioPreparationDialog(QDialog):
         backend = self.engine_choice.currentData()
         if backend is None:
             return
+        backend, model = speech_model_selection(backend)
         self.settings = self.settings.updated(
             offline_speech_backend=backend,
-            offline_tts_model=None,
+            offline_tts_model=model,
             offline_tts_profile="default" if backend == "pocket-tts" else "stable",
         )
-        self.model_choice.clear()
+        with QSignalBlocker(self.model_choice):
+            self.model_choice.setText(model or "")
         self.model_choice.setEnabled(backend in {"coqui-xtts", "moss-tts"})
         self.model_choice.setVisible(backend in {"coqui-xtts", "moss-tts"})
         self._update_pocket_setup_visibility()
@@ -2053,7 +2056,7 @@ class OfflineAudioPreparationDialog(QDialog):
         return (
             self.settings.offline_speech_backend != "coqui-xtts"
             or self.settings.xtts_terms_accepted
-        ) and self.settings.offline_speech_backend in self.model_setup.ready_models(
+        ) and self.settings.offline_model_choice in self.model_setup.ready_models(
             resolve_pregeneration_settings(self.settings)
         )
 
@@ -2062,7 +2065,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self.model_setup.ready_models(
                 resolve_pregeneration_settings(self.settings)
             ),
-            self.settings.offline_speech_backend,
+            self.settings.offline_model_choice,
         )
 
     def _models_changed(self) -> None:
@@ -2119,6 +2122,14 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _update_pocket_setup_visibility(self) -> None:
         settings = resolve_pregeneration_settings(self.settings)
+        model = (
+            settings.effective_tts_model
+            if settings.speech_backend == "pocket-tts"
+            else None
+        )
+        if self.pocket_setup.model_name != model:
+            self.pocket_setup.model_name = model
+            self.pocket_setup.refresh()
         custom_reference = bool(settings.tts_speaker_wav) or any(
             binding.route == "voice" and binding.source_sha256s
             for binding in self.voice_library.bindings()
@@ -2162,7 +2173,8 @@ class OfflineAudioPreparationDialog(QDialog):
             engine_model_label(
                 settings.speech_backend,
                 settings.tts_model,
-                pocket_cloning=pocket_model_ready(),
+                pocket_cloning=settings.speech_backend == "pocket-tts"
+                and pocket_model_ready(settings.effective_tts_model),
             )
         )
 
@@ -2204,7 +2216,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 for name in pocket_tts_preset_voices
             )
         if isinstance(plan.voice_manifest, (str, bytes)) and (
-            backend != "pocket-tts" or pocket_model_ready()
+            backend != "pocket-tts" or pocket_model_ready(plan.synthesis_model)
         ):
             registry = CharacterVoiceRegistry.from_file(plan.voice_manifest)
             choices.extend(registry.choices())
@@ -2785,7 +2797,8 @@ class OfflineAudioPreparationDialog(QDialog):
         ) or (
             self._voice_plan is not None
             and self._voice_plan.synthesis_backend == "pocket-tts"
-            and self._voice_plan.pocket_voice_cloning != pocket_model_ready()
+            and self._voice_plan.pocket_voice_cloning
+            != pocket_model_ready(self._voice_plan.synthesis_model)
         )
 
     def _play_narrator_reference(self) -> None:
@@ -2869,7 +2882,9 @@ class OfflineAudioPreparationDialog(QDialog):
         controls_changed = (
             self._voice_plan.synthesis_backend == "pocket-tts"
             and isinstance(planned_cloning, bool)
-            and (planned_cloning != pocket_model_ready())
+            and (
+                planned_cloning != pocket_model_ready(self._voice_plan.synthesis_model)
+            )
         )
         narrator_changed = source_id is not None and source_id != current
         if controls_changed or narrator_changed:

@@ -1,5 +1,6 @@
 """Conservative removal of pinned speech snapshots in the application's cache."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,7 +8,12 @@ from huggingface_hub import scan_cache_dir
 from huggingface_hub.utils import CacheNotFound, DeleteCacheStrategy
 
 from vntts.application_directories import get_local_data_directory
-from vntts.pocket_model import model_assets, pocket_model_cache, public_model_assets
+from vntts.pocket_model import (
+    asset_path,
+    model_assets,
+    pocket_model_cache,
+    public_model_assets,
+)
 from vntts.qwen_backend import (
     QWEN_CUDA_MODEL,
     QWEN_CUDA_REVISION,
@@ -17,7 +23,10 @@ from vntts.qwen_backend import (
 
 
 def _eligible_snapshots(
-    backend: str, cache_dir: Path, snapshots: set[tuple[str, str]] | None
+    backend: str,
+    cache_dir: Path,
+    snapshots: set[tuple[str, str]] | None,
+    model_name: str | None = None,
 ) -> tuple[Path, set[tuple[str, str]]]:
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
@@ -33,8 +42,8 @@ def _eligible_snapshots(
             snapshots = {
                 (repo, revision)
                 for repo, revision, _filename in (
-                    *public_model_assets(),
-                    *model_assets(),
+                    *public_model_assets(model_name),
+                    *model_assets(model_name),
                 )
             }
         elif backend == "qwen-tts":
@@ -64,18 +73,53 @@ def _eligible_snapshots(
     return root, eligible
 
 
+def _pocket_files(
+    root: Path, snapshots: set[tuple[str, str]], model_name: str | None
+) -> Iterator[Path]:
+    if not snapshots:
+        return
+    assets = (
+        *public_model_assets(model_name),
+        *model_assets(model_name),
+    )
+    for asset in set(assets):
+        if asset[:2] not in snapshots:
+            continue
+        path = asset_path(root, asset)
+        snapshot = (
+            root / f"models--{asset[0].replace('/', '--')}" / "snapshots" / asset[1]
+        )
+        if path.is_file() and not any(
+            parent.is_symlink() or parent.is_junction()
+            for parent in path.parents
+            if parent != snapshot and parent.is_relative_to(snapshot)
+        ):
+            yield path
+
+
 def managed_model_removable(
-    backend: str, cache_dir: Path, *, snapshots: set[tuple[str, str]] | None = None
+    backend: str,
+    cache_dir: Path,
+    *,
+    snapshots: set[tuple[str, str]] | None = None,
+    model_name: str | None = None,
 ) -> bool:
     """Cheap display eligibility; the removal worker validates every deletion target."""
-    return bool(_eligible_snapshots(backend, cache_dir, snapshots)[1])
+    root, eligible = _eligible_snapshots(backend, cache_dir, snapshots, model_name)
+    if backend == "pocket-tts":
+        return any(_pocket_files(root, eligible, model_name))
+    return bool(eligible)
 
 
 def managed_snapshot_removal(
-    backend: str, cache_dir: Path, *, snapshots: set[tuple[str, str]] | None = None
+    backend: str,
+    cache_dir: Path,
+    *,
+    snapshots: set[tuple[str, str]] | None = None,
+    model_name: str | None = None,
 ) -> DeleteCacheStrategy | None:
     """Validate owned revisions and shared blob references only for explicit removal."""
-    root, snapshots = _eligible_snapshots(backend, cache_dir, snapshots)
+    root, snapshots = _eligible_snapshots(backend, cache_dir, snapshots, model_name)
     if not snapshots:
         return None
     try:
@@ -102,7 +146,20 @@ def managed_snapshot_removal(
     }
     if not revisions:
         return None
-    strategy = replace(cache, repos=repos).delete_revisions(*revisions)
+    if backend == "pocket-tts":
+        paths = set(_pocket_files(root.resolve(), snapshots, model_name))
+        files = [
+            file
+            for repo in repos
+            for revision in repo.revisions
+            for file in revision.files
+            if file.file_path in paths
+        ]
+        if not files:
+            return None
+        strategy = cache.delete_files(*files)
+    else:
+        strategy = replace(cache, repos=repos).delete_revisions(*revisions)
     for path in (
         *strategy.blobs,
         *strategy.refs,
@@ -115,8 +172,10 @@ def managed_snapshot_removal(
     return strategy
 
 
-def remove_managed_model(backend: str, cache_dir: Path) -> None:
-    strategy = managed_snapshot_removal(backend, cache_dir)
+def remove_managed_model(
+    backend: str, cache_dir: Path, *, model_name: str | None = None
+) -> None:
+    strategy = managed_snapshot_removal(backend, cache_dir, model_name=model_name)
     if strategy is None:
         raise ValueError("Only models in the application's own cache can be removed.")
     strategy.execute()

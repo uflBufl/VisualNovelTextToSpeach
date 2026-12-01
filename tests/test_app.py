@@ -6755,7 +6755,7 @@ class TrayApplicationTest(unittest.TestCase):
 
                 def prepare_and_close():
                     readiness.return_value = True
-                    tray.model_setup.pocket_cloning_installed.emit()
+                    tray.model_setup.pocket_cloning_installed.emit("pocket-tts")
                     self.application.processEvents()
                     self.assertIs(controller.tts, state.public_backend)
                     self.assertFalse(pool.tasks)
@@ -6811,7 +6811,11 @@ class TrayApplicationTest(unittest.TestCase):
         tray.live_stop_runner.thread_pool = stop_pool
         tray.configuration_runner.thread_pool = reload_pool
         readiness.return_value = True
-        tray.model_setup.pocket_cloning_installed.emit()
+        tray.model_setup.pocket_cloning_installed.emit("english_18m_2026-10")
+        self.application.processEvents()
+        self.assertFalse(stop_pool.tasks)
+        self.assertFalse(tray._pocket_model_reload_pending)
+        tray.model_setup.pocket_cloning_installed.emit("pocket-tts")
         self.wait_until(lambda: bool(stop_pool.tasks))
         self.assertFalse(reload_pool.tasks)
         controller.shutdown.assert_not_called()
@@ -6840,7 +6844,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.narrator_dialog = dialog
         tray._resume_live_after_narrator = True
         state.readiness.return_value = True
-        tray.model_setup.pocket_cloning_installed.emit()
+        tray.model_setup.pocket_cloning_installed.emit("pocket-tts")
         self.application.processEvents()
         self.assertEqual(pool.tasks, [])
         self.assertTrue(tray._resume_live_after_narrator)
@@ -6856,6 +6860,61 @@ class TrayApplicationTest(unittest.TestCase):
             resume.assert_called_once_with()
         self.assertIs(state.controller.tts, state.cloning_backend)
         tray.shutdown()
+
+    def test_settings_select_both_pocket_variants_independently_and_retain_missing_choice(
+        self,
+    ):
+        small = "english_18m_2026-10"
+        ready = {
+            "pocket-tts": "Pocket TTS",
+            small: "Pocket TTS 18M",
+            "moss-tts": "MOSS",
+        }
+        with patch(
+            "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+        ):
+            original = AppSettings(
+                speech_backend="pocket-tts",
+                live_model_selected=True,
+                offline_speech_backend="moss-tts",
+                offline_tts_model="custom-moss.gguf",
+                offline_tts_profile="natural",
+            )
+            dialog = SettingsDialog(original)
+            dialog.output_volume.setValue(37)
+            dialog.speech_backend.setCurrentIndex(dialog.speech_backend.findData(small))
+            selected = dialog._raw_settings()
+            self.assertEqual(selected.tts_model, small)
+            self.assertEqual(selected.speech_backend, "pocket-tts")
+            self.assertEqual(selected.offline_tts_model, "custom-moss.gguf")
+            self.assertEqual(selected.offline_tts_profile, "natural")
+            dialog.offline_speech_backend.setCurrentIndex(
+                dialog.offline_speech_backend.findData(small)
+            )
+            self.assertEqual(dialog._raw_settings().offline_tts_model, small)
+            dialog.speech_backend.setCurrentIndex(
+                dialog.speech_backend.findData("pocket-tts")
+            )
+            switched = dialog._raw_settings()
+            self.assertIsNone(switched.tts_model)
+            self.assertEqual(switched.offline_tts_model, small)
+            self.assertEqual(switched.output_volume_percent, 37)
+            with patch.object(
+                dialog.model_setup,
+                "ready_models",
+                return_value={"pocket-tts": "Pocket TTS"},
+            ):
+                dialog._refresh_ready_models()
+                self.assertEqual(dialog.offline_speech_backend.currentIndex(), -1)
+                self.assertEqual(dialog._raw_settings().offline_tts_model, small)
+                self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
+            dialog._refresh_ready_models()
+            self.assertEqual(dialog.offline_speech_backend.currentData(), small)
+            dialog.offline_speech_backend.setCurrentIndex(
+                dialog.offline_speech_backend.findData("pocket-tts")
+            )
+            self.assertIsNone(dialog._raw_settings().offline_tts_model)
+            delete_dialog(dialog)
 
     def test_settings_offer_default_streaming_backend(self):
         dialog = SettingsDialog(AppSettings(speech_backend="pocket-tts"))

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from vntts.pocket_model import pocket_model_ready
-from vntts.release_backends import SPEECH_BACKEND_LABELS
+from vntts.release_backends import POCKET_18M_MODEL, SPEECH_BACKEND_LABELS
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import pocket_tts_preset_voices, voice_binding_label
@@ -46,10 +46,9 @@ def _engine_model_identity(
 ) -> tuple[str, str]:
     engine = SPEECH_BACKEND_LABELS.get(backend, backend)
     if backend == "pocket-tts":
+        name = "Pocket TTS 18M" if model == POCKET_18M_MODEL else "Pocket TTS"
         model = (
-            "Pocket TTS with voice cloning"
-            if pocket_cloning
-            else "Pocket TTS preset-only"
+            f"{name} with voice cloning" if pocket_cloning else f"{name} preset-only"
         )
     elif backend == "moss-tts":
         from vntts.moss_cpp_backend import moss_cpp_requested
@@ -113,8 +112,9 @@ def speech_configuration_rows(
 ) -> tuple[tuple[str, str], ...]:
     engine, model = _engine_model_identity(
         settings.speech_backend,
-        settings.tts_model,
-        pocket_cloning=pocket_model_ready(),
+        settings.effective_tts_model,
+        pocket_cloning=settings.speech_backend == "pocket-tts"
+        and pocket_model_ready(settings.effective_tts_model),
     )
     return (
         (
@@ -290,10 +290,11 @@ def speech_configuration_label(
         f"Narrator voice: {readable_voice_label(str(narrator or narrator_voice_label(settings)))}\n"
         + engine_model_label(
             settings.speech_backend,
-            settings.tts_model,
-            pocket_cloning=pocket_model_ready(),
+            settings.effective_tts_model,
+            pocket_cloning=settings.speech_backend == "pocket-tts"
+            and pocket_model_ready(settings.effective_tts_model),
         )
-        + f"\nConfigured model: {settings.tts_model or '(automatic)'}"
+        + f"\nConfigured model: {settings.effective_tts_model or '(automatic)'}"
     )
 
 

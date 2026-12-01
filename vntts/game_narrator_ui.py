@@ -214,7 +214,12 @@ class GameNarratorDialog(QDialog):
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         self._build_voice_sources(content)
         self.pocket_setup = PocketSetupControl(
-            self, model_setup=self.model_setup, catalog_only=True
+            self,
+            model_setup=self.model_setup,
+            catalog_only=True,
+            model_name=self.settings_value.effective_tts_model
+            if self.settings_value.speech_backend == "pocket-tts"
+            else None,
         )
         self.pocket_setup.readyChanged.connect(self._pocket_setup_changed)
         content.addWidget(self.pocket_setup)
@@ -1230,10 +1235,11 @@ class GameNarratorDialog(QDialog):
             voice_manifest=None,
             voice_manifest_sha256=None,
             synthesis_backend=settings.speech_backend,
-            synthesis_model=settings.tts_model,
+            synthesis_model=settings.effective_tts_model,
             synthesis_language=settings.tts_language,
             synthesis_profile=settings.effective_tts_profile,
-            pocket_voice_cloning=pocket_model_ready(),
+            pocket_voice_cloning=settings.speech_backend == "pocket-tts"
+            and pocket_model_ready(settings.effective_tts_model),
             xtts_terms_accepted=settings.xtts_terms_accepted,
             synthesis_controls_sha256="",
             groups=(group,),
@@ -1606,7 +1612,9 @@ class GameNarratorDialog(QDialog):
                 tts_speaker_wav=None if is_narrator(role) else settings.tts_speaker_wav
             )
             return
-        if settings.speech_backend == "pocket-tts" and not pocket_model_ready():
+        if settings.speech_backend == "pocket-tts" and not pocket_model_ready(
+            settings.effective_tts_model
+        ):
             raise ValueError(
                 "Add voice cloning to Pocket TTS in Settings > Models before saving a game voice."
             )
@@ -1718,7 +1726,9 @@ class GameNarratorDialog(QDialog):
         backend = self.settings_value.speech_backend
         return (
             backend != "coqui-xtts" or self.settings_value.xtts_terms_accepted
-        ) and backend in self.model_setup.ready_models(self.settings_value)
+        ) and self.settings_value.live_model_choice in self.model_setup.ready_models(
+            self.settings_value
+        )
 
     def _update_reference_source(self) -> None:
         mode = self.source.currentData()
@@ -1781,8 +1791,9 @@ class GameNarratorDialog(QDialog):
         else:
             backend, model, cloning = (
                 self.settings_value.speech_backend,
-                self.settings_value.tts_model,
-                pocket_model_ready(),
+                self.settings_value.effective_tts_model,
+                self.settings_value.speech_backend == "pocket-tts"
+                and pocket_model_ready(self.settings_value.effective_tts_model),
             )
         self.tts_model_label.setText(
             "<b>TTS model:</b> "

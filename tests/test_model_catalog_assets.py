@@ -23,15 +23,23 @@ class ModelCatalogAssetsTest(unittest.TestCase):
             )
         )
 
-    def snapshot(self, repo=QWEN_MODEL, revision=QWEN_REVISION, blob="weight"):
+    def snapshot(
+        self,
+        repo=QWEN_MODEL,
+        revision=QWEN_REVISION,
+        blob="weight",
+        filename="model.bin",
+    ):
         directory = self.cache / f"models--{repo.replace('/', '--')}"
         snapshot = directory / "snapshots" / revision
-        snapshot.mkdir(parents=True)
+        snapshot.mkdir(parents=True, exist_ok=True)
         blobs = directory / "blobs"
         blobs.mkdir(exist_ok=True)
         target = blobs / blob
         target.write_bytes(b"model")
-        (snapshot / "model.bin").symlink_to(target)
+        path = snapshot / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
         return snapshot, target
 
     def test_display_eligibility_never_scans_the_hub_cache(self):
@@ -60,30 +68,85 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         self.assertFalse(managed_model_removable("qwen-tts", self.cache))
         self.assertIsNone(managed_snapshot_removal("qwen-tts", self.cache))
 
-    def test_pocket_removal_includes_owned_cloning_but_preserves_external_copies(self):
+    def test_pocket_removal_preserves_other_variant_shared_files_and_external_cache(
+        self,
+    ):
         from vntts.pocket_model import (
-            MODEL_REPO,
-            MODEL_REVISION,
-            PUBLIC_REPO,
-            PUBLIC_REVISION,
+            POCKET_18M_MODEL,
+            POCKET_DEFAULT_MODEL,
+            asset_path,
+            model_assets,
+            public_model_assets,
         )
 
-        gated, _ = self.snapshot(MODEL_REPO, MODEL_REVISION)
-        public, _ = self.snapshot(PUBLIC_REPO, PUBLIC_REVISION)
-        external = (
-            self.local
-            / "shared-hub"
-            / f"models--{MODEL_REPO.replace('/', '--')}"
-            / "snapshots"
-            / MODEL_REVISION
-        )
-        external.mkdir(parents=True)
+        for selected, retained in (
+            (POCKET_DEFAULT_MODEL, POCKET_18M_MODEL),
+            (POCKET_18M_MODEL, POCKET_DEFAULT_MODEL),
+        ):
+            with self.subTest(model=selected):
+                selected_assets = set(
+                    (*model_assets(selected), *public_model_assets(selected))
+                )
+                retained_assets = set(
+                    (*model_assets(retained), *public_model_assets(retained))
+                )
+                for index, asset in enumerate(
+                    sorted(selected_assets | retained_assets)
+                ):
+                    repo, revision, filename = asset
+                    path = asset_path(self.cache, asset)
+                    if not path.exists():
+                        self.snapshot(
+                            repo, revision, blob=f"asset-{index}", filename=filename
+                        )
+                repo, revision, filename = public_model_assets(selected)[0]
+                selected_path = asset_path(self.cache, (repo, revision, filename))
+                shared_blob = selected_path.readlink()
+                shared_file = selected_path.parents[2] / "shared-file.bin"
+                shared_file.symlink_to(shared_blob)
+                external = self.local / "shared-hub" / selected / "model.safetensors"
+                external.parent.mkdir(parents=True, exist_ok=True)
+                external.write_bytes(b"user model")
+                with patch(
+                    "vntts.model_catalog_assets.scan_cache_dir",
+                    side_effect=AssertionError("Display must not scan"),
+                ):
+                    self.assertTrue(
+                        managed_model_removable(
+                            "pocket-tts", self.cache, model_name=selected
+                        )
+                    )
+                remove_managed_model("pocket-tts", self.cache, model_name=selected)
+                self.assertTrue(
+                    all(not asset_path(self.cache, a).exists() for a in selected_assets)
+                )
+                self.assertTrue(
+                    all(asset_path(self.cache, a).exists() for a in retained_assets)
+                )
+                self.assertTrue(shared_file.exists())
+                self.assertTrue(shared_blob.exists())
+                self.assertTrue(external.exists())
+                self.assertFalse(
+                    managed_model_removable(
+                        "pocket-tts", self.cache, model_name=selected
+                    )
+                )
+                shared_file.unlink()
+
+    def test_pocket_removal_rejects_an_aliased_language_directory(self):
+        from vntts.pocket_model import model_assets
+
+        repo, revision, _filename = model_assets()[0]
+        snapshot, _blob = self.snapshot(repo, revision)
+        language = snapshot / "languages" / "english"
+        language.parent.mkdir()
+        external = self.local / "external-language"
+        external.mkdir()
         user_weight = external / "model.safetensors"
-        user_weight.write_bytes(b"user model")
-        self.assertTrue(managed_model_removable("pocket-tts", self.cache))
-        remove_managed_model("pocket-tts", self.cache)
-        self.assertFalse(gated.exists())
-        self.assertFalse(public.exists())
+        user_weight.write_bytes(b"user-owned")
+        language.symlink_to(external, target_is_directory=True)
+        self.assertFalse(managed_model_removable("pocket-tts", self.cache))
+        self.assertIsNone(managed_snapshot_removal("pocket-tts", self.cache))
         self.assertTrue(user_weight.exists())
 
     def test_removal_preserves_other_revisions_and_shared_blobs(self):

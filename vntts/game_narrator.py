@@ -181,9 +181,10 @@ def _preview_plan(
         repr(
             (
                 settings.speech_backend,
-                settings.tts_model,
+                settings.effective_tts_model,
                 settings.effective_tts_profile,
-                pocket_model_ready(),
+                settings.speech_backend == "pocket-tts"
+                and pocket_model_ready(settings.effective_tts_model),
             )
         ).encode()
     ).hexdigest()
@@ -215,10 +216,12 @@ def _preview_plan(
         voice_manifest=None if preset else str(manifest),
         voice_manifest_sha256=None if preset else identity,
         synthesis_backend=settings.speech_backend,
-        synthesis_model=settings.tts_model,
+        synthesis_model=settings.effective_tts_model,
         synthesis_language=settings.tts_language,
         synthesis_profile=settings.effective_tts_profile,
-        pocket_voice_cloning=pocket_model_ready() and not preset,
+        pocket_voice_cloning=settings.speech_backend == "pocket-tts"
+        and pocket_model_ready(settings.effective_tts_model)
+        and not preset,
         xtts_terms_accepted=settings.xtts_terms_accepted,
         synthesis_controls_sha256=controls,
         groups=(group,),

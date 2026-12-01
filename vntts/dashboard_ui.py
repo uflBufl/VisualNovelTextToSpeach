@@ -1142,12 +1142,13 @@ class ControlDashboard(QMainWindow):
         self._report["Speech engine"] = (
             engine_model_label(
                 settings.speech_backend,
-                settings.tts_model,
-                pocket_cloning=pocket_model_ready(),
+                settings.effective_tts_model,
+                pocket_cloning=settings.speech_backend == "pocket-tts"
+                and pocket_model_ready(settings.effective_tts_model),
             )
             + (
-                f"\nConfigured model: {settings.tts_model}"
-                if settings.tts_model
+                f"\nConfigured model: {settings.effective_tts_model}"
+                if settings.effective_tts_model
                 else ""
             )
             + (

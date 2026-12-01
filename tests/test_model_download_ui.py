@@ -18,6 +18,7 @@ from vntts.model_download_ui import (  # noqa: E402
     MOSS_BACKEND,
     POCKET_BACKEND,
     POCKET_CLONING,
+    POCKET_CLONING_CHOICES,
     QWEN_BACKEND,
     ModelCatalogPanel,
     ModelDownloadPanel,
@@ -26,6 +27,7 @@ from vntts.model_download_ui import (  # noqa: E402
 from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
+from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
 from vntts.speech_catalog import SpeechModelThroughput  # noqa: E402
 
@@ -99,7 +101,8 @@ class ModelDownloadUITest(unittest.TestCase):
         control = PocketSetupControl(owner, model_setup=setup)
         attempts = []
 
-        def prepare(*, authorize, progress, cancel_event, continue_event):
+        def prepare(*, authorize, progress, cancel_event, continue_event, model_name):
+            self.assertIsNone(model_name)
             attempts.append(cancel_event)
             code = "CODE-0001" if len(attempts) == 1 else "CODE-0002"
             authorize("https://huggingface.co/device", code, 600)
@@ -406,7 +409,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch(
                 "vntts.model_download_ui.pocket_public_assets_status",
-                side_effect=lambda: status,
+                side_effect=lambda _model: status,
             ),
             patch(
                 "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
@@ -748,14 +751,15 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
+            include, _, _ = panel._pocket_options[POCKET_BACKEND]
             owner.resize(860, 640)
             owner.show()
-            panel.include_cloning.setChecked(True)
+            include.setChecked(True)
             for width, compact in ((820, False), (335, True), (820, False)):
                 with self.subTest(width=width):
                     panel.resize(width, 480)
                     self.app.processEvents()
-                    self.assertTrue(panel.include_cloning.isChecked())
+                    self.assertTrue(include.isChecked())
                     self.assertEqual(panel._headers[1].isVisible(), not compact)
                     self.assertEqual(panel._local_headers[0].isVisible(), compact)
                     identity, builtin, cloning, files, specifications = panel._cells[0]
@@ -894,33 +898,83 @@ class ModelDownloadUITest(unittest.TestCase):
                 offline_speech_backend=POCKET_BACKEND, offline_tts_model="old-xtts"
             )
             panel = ModelCatalogPanel(setup, owner, settings=settings)
+            include, cloning_button, cloning_value = panel._pocket_options[
+                POCKET_BACKEND
+            ]
             self.assertEqual(list(panel.rows), [POCKET_BACKEND])
             status, action, _remove = panel.rows[POCKET_BACKEND]
-            self.assertFalse(panel.include_cloning.isHidden())
+            self.assertFalse(include.isHidden())
             action.click()
-            download.assert_called_once_with(POCKET_BACKEND)
-            panel.include_cloning.click()
+            download.assert_called_once_with(POCKET_BACKEND, None)
+            include.click()
             clone.assert_not_called()
             action.click()
-            clone.assert_called_once_with(panel, panel.refresh)
+            clone.assert_called_once_with(panel, panel.refresh, None)
             download.assert_called_once()
 
             installed.add(POCKET_BACKEND)
             setup.models_changed.emit()
-            self.assertTrue(panel.include_cloning.isHidden())
+            self.assertTrue(include.isHidden())
             self.assertTrue(action.isHidden())
-            self.assertFalse(panel.cloning_button.isHidden())
+            self.assertFalse(cloning_button.isHidden())
             clone.reset_mock()
-            panel.cloning_button.click()
-            clone.assert_called_once_with(panel, panel.refresh)
+            cloning_button.click()
+            clone.assert_called_once_with(panel, panel.refresh, None)
             # Cancelling sign-in leaves the installed presets usable.
             panel.refresh()
             self.assertIn("Installed", status.text())
-            self.assertEqual(panel._pocket_cloning_value.text(), "Optional download")
+            self.assertEqual(cloning_value.text(), "Optional download")
             installed.add(POCKET_CLONING)
-            setup.pocket_cloning_installed.emit()
-            self.assertEqual(panel._pocket_cloning_value.text(), "Enabled")
-            self.assertTrue(panel.cloning_button.isHidden())
+            setup.pocket_cloning_installed.emit("pocket-tts")
+            self.assertEqual(cloning_value.text(), "Enabled")
+            self.assertTrue(cloning_button.isHidden())
+
+    def test_18m_row_prepares_only_its_own_presets_or_cloning(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        installed = {None}
+        with (
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                side_effect=lambda model: PocketPublicAssetsStatus(
+                    model in installed, ""
+                ),
+            ),
+            patch("vntts.model_download_ui.pocket_model_ready", return_value=False),
+            patch(
+                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 16, 0, 16, 2, 0),
+            ) as estimate,
+            patch(
+                "vntts.model_download_ui.prepare_pocket_public_assets",
+                side_effect=lambda **kw: installed.add(kw["model_name"]),
+            ) as prepare,
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertNotIn(POCKET_18M_MODEL, setup.ready_models())
+            self.assertIn(POCKET_BACKEND, setup.ready_models())
+            panel.rows[POCKET_18M_MODEL][1].click()
+            self.assertIn("18M", setup._dialog.windowTitle())
+            self.finish_task(setup)
+            self.finish_task(setup)
+            estimate.assert_called_once_with(POCKET_18M_MODEL)
+            self.assertEqual(prepare.call_args.kwargs["model_name"], POCKET_18M_MODEL)
+            self.assertIn(POCKET_18M_MODEL, setup.ready_models())
+            setup._dialog.close()
+            include, add_cloning, _ = panel._pocket_options[POCKET_18M_MODEL]
+            self.assertTrue(include.isHidden())
+            self.assertFalse(add_cloning.isHidden())
+            with patch("vntts.pocket_setup_ui.PocketCloningPanel.start") as start:
+                add_cloning.click()
+                start.assert_called_once()
+                self.assertEqual(
+                    setup.backend, POCKET_CLONING_CHOICES[POCKET_18M_MODEL]
+                )
+                self.assertEqual(setup._cloning_panel.model_name, POCKET_18M_MODEL)
 
     def test_catalogue_pocket_runtime_failure_stays_unavailable_until_repaired(self):
         setup = self.make_setup()
@@ -1308,7 +1362,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch(
                 "vntts.model_download_ui.pocket_public_assets_status",
-                side_effect=lambda: status,
+                side_effect=lambda _model: status,
             ),
             patch(
                 "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
@@ -1334,7 +1388,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch(
                 "vntts.model_download_ui.pocket_public_assets_status",
-                side_effect=lambda: status,
+                side_effect=lambda _model: status,
             ),
             patch(
                 "vntts.model_download_ui.estimate_pocket_public_assets_download_size",

@@ -22,6 +22,47 @@ from vntts.settings import (
 
 
 class SettingsTest(unittest.TestCase):
+    def test_legacy_pocket_ignores_model_retained_from_another_engine(self):
+        for model in ("xtts_v2", "tts_models/en/vctk/vits", "custom-moss.gguf"):
+            with self.subTest(model=model):
+                settings = AppSettings.from_mapping(
+                    {"speech_backend": "pocket-tts", "tts_model": model}
+                )
+                self.assertEqual(settings.tts_model, model)
+                self.assertIsNone(settings.effective_tts_model)
+                self.assertEqual(settings.live_model_choice, "pocket-tts")
+        split = AppSettings.from_mapping(
+            {
+                "speech_backend": "pocket-tts",
+                "tts_model": "inactive-xtts",
+                "offline_speech_backend": "moss-tts",
+                "offline_tts_model": "custom-moss.gguf",
+            }
+        )
+        self.assertIsNone(split.effective_tts_model)
+        self.assertEqual(split.offline_tts_model, "custom-moss.gguf")
+        reverse = AppSettings.from_mapping(
+            {
+                "speech_backend": "coqui-xtts",
+                "tts_model": "custom-xtts",
+                "offline_speech_backend": "pocket-tts",
+                "offline_tts_model": "inactive-moss",
+            }
+        )
+        self.assertEqual(reverse.tts_model, "custom-xtts")
+        self.assertEqual(reverse.offline_model_choice, "pocket-tts")
+
+    def test_pocket_model_variants_roundtrip_and_switch_without_changing_offline(self):
+        original = AppSettings(
+            offline_speech_backend="moss-tts", offline_tts_model="custom.gguf"
+        )
+        for choice in ("english_18m_2026-10", "pocket-tts"):
+            original = original.with_live_model(choice)
+            restored = AppSettings.from_mapping(asdict(original))
+            self.assertEqual(restored.live_model_choice, choice)
+            self.assertEqual(restored.offline_speech_backend, "moss-tts")
+            self.assertEqual(restored.offline_tts_model, "custom.gguf")
+
     def test_retired_reference_preference_is_ignored(self):
         for former_choice in (True, False):
             with self.subTest(former_choice=former_choice):

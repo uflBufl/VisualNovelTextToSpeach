@@ -178,6 +178,26 @@ class BackendFactoryTests(unittest.TestCase):
         runtime.shutdown()
         second.shutdown.assert_called_once_with()
 
+    def test_retained_pocket_cache_lookup_uses_selected_variant(self):
+        registry = CharacterVoiceRegistry()
+        worker = MagicMock(narrator_reference="alba")
+        worker.process.poll.return_value = None
+        runtime = RetainedWorkerRuntime(
+            "pocket-tts", backend_factory=MagicMock(return_value=worker)
+        )
+        self.addCleanup(runtime.shutdown)
+        with (
+            patch(
+                "vntts.pocket_model.pocket_model_cache", return_value=None
+            ) as cloning,
+            patch(
+                "vntts.pocket_model.pocket_public_model_cache", return_value=None
+            ) as public,
+        ):
+            runtime(registry, model_name="english_18m_2026-10").shutdown()
+        cloning.assert_called_once_with("english_18m_2026-10")
+        public.assert_called_once_with("english_18m_2026-10")
+
     def test_retained_pocket_worker_reloads_after_local_model_setup(self):
         registry = CharacterVoiceRegistry()
         public = MagicMock(narrator_reference="alba")
@@ -187,9 +207,15 @@ class BackendFactoryTests(unittest.TestCase):
         factory = MagicMock(side_effect=(public, original))
         runtime = RetainedWorkerRuntime("pocket-tts", backend_factory=factory)
         self.addCleanup(runtime.shutdown)
-        with patch(
-            "vntts.pocket_model.pocket_model_cache",
-            side_effect=[None, Path("/prepared-original")],
+        with (
+            patch(
+                "vntts.pocket_model.pocket_model_cache",
+                side_effect=[None, Path("/same-hub")],
+            ),
+            patch(
+                "vntts.pocket_model.pocket_public_model_cache",
+                return_value=Path("/same-hub"),
+            ),
         ):
             runtime(registry).shutdown()
             runtime(registry).shutdown()
@@ -219,6 +245,13 @@ class DeferredWorkerStartupTests(unittest.TestCase):
         )
         self.addCleanup(backend.shutdown)
         self.assertEqual(backend.generation_profile, "default")
+
+    def test_pocket_worker_exposes_distinct_variant_and_legacy_full_model(self):
+        small = self.backend(model_name="english_18m_2026-10")
+        full = self.backend(model_name="english_2026-10")
+        self.assertEqual(small.model_name, "english_18m_2026-10")
+        self.assertEqual(small.worker_options["model_name"], "english_18m_2026-10")
+        self.assertEqual(full.model_name, "pocket-tts")
 
     def backend(self, **options):
         backend = IsolatedSpeechBackend(

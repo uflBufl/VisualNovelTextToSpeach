@@ -74,6 +74,7 @@ from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import (  # noqa: E402
     PregenerationVoiceCancelled,
     VoicePlan,
+    resolve_pregeneration_settings,
 )
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.source_audio_progress import SourceAudioProgress  # noqa: E402
@@ -1454,6 +1455,50 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
     def run_next_task(self, pool):
         pool.tasks.pop().run()
         self.application.processEvents()
+
+    def test_offline_pocket_variants_preserve_live_model_and_missing_selection(self):
+        small = "english_18m_2026-10"
+        ready = {"pocket-tts": "Pocket TTS", small: "Pocket TTS 18M"}
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+            ),
+        ):
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(
+                    speech_backend="moss-tts",
+                    tts_model="custom-live.gguf",
+                    offline_speech_backend="pocket-tts",
+                ),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+                thread_pool=ManualThreadPool(),
+            )
+            self.addCleanup(dialog.deleteLater)
+            for choice in (small, "pocket-tts", small):
+                dialog.engine_choice.setCurrentIndex(
+                    dialog.engine_choice.findData(choice)
+                )
+                selected = resolve_pregeneration_settings(dialog.settings)
+                self.assertEqual(selected.live_model_choice, choice)
+                self.assertEqual(dialog.settings.tts_model, "custom-live.gguf")
+                self.assertEqual(dialog.settings.speech_backend, "moss-tts")
+                self.assertTrue(dialog._generation_engine_available())
+                self.assertEqual(dialog.pocket_setup.model_name, selected.tts_model)
+            with patch.object(
+                dialog.model_setup,
+                "ready_models",
+                return_value={"pocket-tts": "Pocket TTS"},
+            ):
+                dialog._models_changed()
+                self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+                self.assertFalse(dialog._generation_engine_available())
+                self.assertEqual(dialog.settings.offline_tts_model, small)
+            dialog._models_changed()
+            self.assertEqual(dialog.engine_choice.currentData(), small)
 
     def test_selection_estimate_and_engine_remedy_are_visible_in_the_shared_flow(self):
         with TemporaryDirectory() as directory:

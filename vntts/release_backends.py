@@ -18,6 +18,28 @@ SPEECH_BACKEND_LABELS = {
     "qwen-tts": "Qwen3-TTS",
 }
 
+POCKET_DEFAULT_MODEL = "english_2026-10"
+POCKET_18M_MODEL = "english_18m_2026-10"
+
+
+def speech_model_choice(backend: str, model_name: str | None) -> str:
+    """Key of a concrete model in installed-model pickers and preparation."""
+    return (
+        POCKET_18M_MODEL
+        if backend == "pocket-tts" and model_name == POCKET_18M_MODEL
+        else backend
+    )
+
+
+def speech_model_selection(
+    choice: str, custom_model: str | None = None
+) -> tuple[str, str | None]:
+    if choice == POCKET_18M_MODEL:
+        return "pocket-tts", POCKET_18M_MODEL
+    if choice == "pocket-tts":
+        return choice, None
+    return choice, custom_model
+
 
 def _frozen_moss_backend_available() -> bool:
     if sys.platform == "win32" and platform.machine().casefold() in {"amd64", "x86_64"}:

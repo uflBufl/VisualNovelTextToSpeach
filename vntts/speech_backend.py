@@ -1106,6 +1106,7 @@ class PocketTTSVoiceRouterBackend:
         registry: CharacterVoiceRegistry,
         *,
         narrator_reference: str | Path | None = None,
+        model_name: object = None,
         volume: int | float = 1.0,
         model_factory: _PocketTTSModelFactory | None = None,
         state_exporter: Callable[[object, Path], object] | None = None,
@@ -1127,6 +1128,12 @@ class PocketTTSVoiceRouterBackend:
         stream_prefill_seconds = _finite_streaming_seconds(
             stream_prefill_seconds, "stream_prefill_seconds"
         )
+        from vntts.pocket_model import POCKET_DEFAULT_MODEL, normalize_pocket_model_name
+
+        selected_model = normalize_pocket_model_name(model_name)
+        self.model_name = (
+            self.name if selected_model == POCKET_DEFAULT_MODEL else selected_model
+        )
         prepared_presets: dict[str, Path] = {}
         if model_factory is None:
             runtime_site_packages = activate_pocket_tts_runtime(runtime_directory)
@@ -1145,7 +1152,9 @@ class PocketTTSVoiceRouterBackend:
 
             verify_pocket_runtime_version()
             model, prepared_presets = load_prepared_pocket_model(
-                TTSModel.load_model, explicit_runtime=runtime_directory is not None
+                TTSModel.load_model,
+                explicit_runtime=runtime_directory is not None,
+                model_name=selected_model,
             )
             state_exporter = export_model_state
         else:
@@ -1161,7 +1170,15 @@ class PocketTTSVoiceRouterBackend:
                 if getattr(self.model, "has_voice_cloning", False)
                 else PUBLIC_REVISION
             )
-            self._model_identity = f"pocket-tts:english:{revision}"
+            identity = (
+                "english" if selected_model == POCKET_DEFAULT_MODEL else selected_model
+            )
+            self._model_identity = f"pocket-tts:{identity}:{revision}"
+        elif selected_model != POCKET_DEFAULT_MODEL:
+            self._model_identity = (
+                f"pocket-tts:{selected_model}:"
+                f"{type(model).__module__}.{type(model).__qualname__}"
+            )
         self.registry = registry
         self.narrator_speaker = "Pocket TTS default"
         self.narrator_reference = narrator_reference or "alba"

@@ -150,10 +150,11 @@ def _download_asset(
                 cache_dir=target,
                 tqdm_class=progress_bar,
                 force_download=force_download,
+                token=None if repo == "kyutai/pocket-tts" else False,
             )
             break
         except DeviceCodeError:
-            if authenticated:
+            if repo != "kyutai/pocket-tts" or authenticated:
                 raise
             _authorize()
             authenticated = True

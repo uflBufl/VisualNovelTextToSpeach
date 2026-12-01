@@ -1361,7 +1361,7 @@ class AppController:
                 and role not in self.narrator_fallback_speakers
                 and role not in registry.assignments
                 and role not in registry.voices
-                and pocket_model_ready()
+                and pocket_model_ready(self.settings.effective_tts_model)
             ):
                 for catalog in snapshot.catalogs:
                     if catalog.game_id != "reverse1999":
@@ -5669,7 +5669,8 @@ class AppController:
             id(getattr(backend, "process", None)),
             getattr(backend, "narrator_reference", None),
             registry.resolve("Narrator") if registry is not None else None,
-            pocket_model_ready(),
+            self.settings.speech_backend == "pocket-tts"
+            and pocket_model_ready(self.settings.effective_tts_model),
             self.settings.effective_speaker_announcement_mode,
         )
 

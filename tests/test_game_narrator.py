@@ -1690,6 +1690,38 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(dialog._closed)
         self.assertEqual(self.library.bindings(), ())
 
+    def test_offline_pocket_variant_keeps_its_model_and_checks_its_own_assets(self):
+        small = "english_18m_2026-10"
+        settings = self.settings.updated(
+            tts_model="custom-live.gguf",
+            offline_speech_backend="pocket-tts",
+            offline_tts_model=small,
+        )
+        with patch(
+            "vntts.model_download_ui.ModelSetup.ready_models",
+            return_value={"pocket-tts": "Pocket TTS"},
+        ):
+            dialog = GameNarratorDialog(
+                settings,
+                importer=self.importer,
+                preview_service=self.service,
+                thread_pool=self.pool,
+                player=self.player,
+                voice_library=self.library,
+            )
+            self.addCleanup(self.close_editor, dialog)
+            self.assertEqual(dialog.settings_value.tts_model, small)
+            self.assertEqual(dialog.pocket_setup.model_name, small)
+            self.assertFalse(dialog._engine_available())
+            with patch.object(
+                dialog.model_setup,
+                "ready_models",
+                return_value={small: "Pocket TTS 18M"},
+            ):
+                self.assertTrue(dialog._engine_available())
+            self.assertEqual(settings.tts_model, "custom-live.gguf")
+            self.assertEqual(settings.speech_backend, "moss-tts")
+
     def test_offline_engine_selection_is_scoped_to_the_editor(self):
         settings = self.settings.updated(
             tts_model="live-model",

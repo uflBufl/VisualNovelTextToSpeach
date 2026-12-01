@@ -14,6 +14,10 @@ from vntts.application_directories import (
 from vntts.application_directories import get_config_directory, get_local_data_directory
 from vntts.hotkeys import default_hotkey
 from vntts.numeric_values import optional_milliseconds_seconds
+from vntts.release_backends import (
+    speech_model_choice,
+    speech_model_selection,
+)
 from vntts.versioned_json import load_versioned_json, write_versioned_json
 
 if TYPE_CHECKING:
@@ -650,13 +654,27 @@ class AppSettings:
     def updated(self, **changes: Unpack[AppSettingsChanges]) -> Self:
         return replace(self, **changes)
 
-    def with_live_model(self, backend: str) -> Self:
-        if backend == self.speech_backend:
+    @property
+    def live_model_choice(self) -> str:
+        return speech_model_choice(self.speech_backend, self.tts_model)
+
+    @property
+    def effective_tts_model(self) -> str | None:
+        # Older Pocket profiles can retain the inactive XTTS or MOSS model field.
+        return speech_model_selection(self.live_model_choice, self.tts_model)[1]
+
+    @property
+    def offline_model_choice(self) -> str:
+        return speech_model_choice(self.offline_speech_backend, self.offline_tts_model)
+
+    def with_live_model(self, choice: str) -> Self:
+        if choice == self.live_model_choice:
             return self.updated(live_model_selected=True)
+        backend, model = speech_model_selection(choice)
         return self.updated(
             live_model_selected=True,
             speech_backend=backend,
-            tts_model=None,
+            tts_model=model,
             tts_profile="default" if backend == "pocket-tts" else "stable",
         )
 

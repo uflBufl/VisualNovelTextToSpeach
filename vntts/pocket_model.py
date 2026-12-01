@@ -21,6 +21,7 @@ from vntts.huggingface_assets import (
     SnapshotSize,
     with_model_download_progress,
 )
+from vntts.release_backends import POCKET_18M_MODEL, POCKET_DEFAULT_MODEL
 from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.subprocess_utils import terminate_running_process
 
@@ -30,6 +31,7 @@ MODEL_REVISION = "db04f0e653473e5c7333c69686ac92b7460b0c1d"
 PUBLIC_REPO = "kyutai/pocket-tts-without-voice-cloning"
 PUBLIC_REVISION = "a7056f505a4a8ca72d8b5fb1440071d6f1a35739"
 TOKENIZER_REVISION = "00eac05ed3d16bdc3f6b5d598874019c34a89214"
+TOKENIZER_18M_REVISION = "08ffc58775e62aad9409511b9591c9af626270f3"
 MODEL_URL = "https://huggingface.co/kyutai/pocket-tts"
 
 
@@ -76,6 +78,74 @@ PINNED_ASSET_SIZES = {
 }
 
 
+PINNED_ASSET_SIZES.update(
+    {
+        (repo, revision, f"languages/{POCKET_18M_MODEL}/model.safetensors"): 111728528
+        for repo, revision in (
+            (MODEL_REPO, MODEL_REVISION),
+            (PUBLIC_REPO, PUBLIC_REVISION),
+        )
+    }
+)
+PINNED_ASSET_SIZES.update(
+    {
+        (
+            PUBLIC_REPO,
+            TOKENIZER_18M_REVISION,
+            f"languages/{POCKET_18M_MODEL}/tokenizer.model",
+        ): 59339,
+        **{
+            (
+                PUBLIC_REPO,
+                PUBLIC_REVISION,
+                f"languages/{POCKET_18M_MODEL}/embeddings/{voice}.safetensors",
+            ): size
+            for voice, size in {
+                "alba": 4163992,
+                "anna": 5081496,
+                "azelma": 4786584,
+                "bill_boerst": 4360600,
+                "caro_davy": 3377560,
+                "charles": 4131224,
+                "cosette": 4163992,
+                "eponine": 4622744,
+                "estelle": 5048728,
+                "eve": 4098456,
+                "fantine": 4295064,
+                "george": 3934616,
+                "giovanni": 2754960,
+                "jane": 4884888,
+                "javert": 4098456,
+                "jean": 4065688,
+                "juergen": 4065688,
+                "lola": 3639704,
+                "marius": 4163992,
+                "mary": 3967384,
+                "michael": 4753816,
+                "paul": 4557208,
+                "peter_yearsley": 2427280,
+                "rafael": 4163992,
+                "stuart_bell": 3377560,
+                "vera": 4458904,
+            }.items()
+        },
+    }
+)
+
+
+def normalize_pocket_model_name(model_name: object = None) -> str:
+    if model_name is None or model_name in ("", "pocket-tts"):
+        return POCKET_DEFAULT_MODEL
+    if model_name in (POCKET_DEFAULT_MODEL, POCKET_18M_MODEL):
+        return str(model_name)
+    raise ValueError(f"Unsupported Pocket TTS model: {model_name}")
+
+
+def _model_directory(model_name: str | None) -> str:
+    model_name = normalize_pocket_model_name(model_name)
+    return "english" if model_name == POCKET_DEFAULT_MODEL else model_name
+
+
 def verify_pocket_runtime_version() -> str:
     from vntts.services.tts_engine import TTSConfigurationError
 
@@ -91,16 +161,19 @@ def verify_pocket_runtime_version() -> str:
     return installed
 
 
-def public_model_assets() -> tuple[tuple[str, str, str], ...]:
+def public_model_assets(
+    model_name: str | None = None,
+) -> tuple[tuple[str, str, str], ...]:
+    directory = _model_directory(model_name)
     return (
-        (PUBLIC_REPO, PUBLIC_REVISION, "languages/english/model.safetensors"),
-        *model_assets()[1:],
+        (PUBLIC_REPO, PUBLIC_REVISION, f"languages/{directory}/model.safetensors"),
+        *model_assets(model_name)[1:],
     )
 
 
-def pocket_public_model_cache() -> Path | None:
+def pocket_public_model_cache(model_name: str | None = None) -> Path | None:
     """Inspect the pinned public files locally, including after cache removal."""
-    assets = public_model_assets()
+    assets = public_model_assets(model_name)
     return next((root for root in cache_roots() if _asset_bytes(root, assets)), None)
 
 
@@ -119,16 +192,16 @@ def _asset_bytes(root: Path, assets: tuple[tuple[str, str, str], ...]) -> int:
     return total
 
 
-def _existing_cloning_cache() -> Path | None:
-    cache = pocket_model_cache()
+def _existing_cloning_cache(model_name: str | None = None) -> Path | None:
+    cache = pocket_model_cache(model_name)
     if (
         cache is not None
         and cache in cache_roots()
-        and _asset_bytes(cache, model_assets())
+        and _asset_bytes(cache, model_assets(model_name))
     ):
         return cache
     pocket_model_cache.cache_clear()
-    return pocket_model_cache()
+    return pocket_model_cache(model_name)
 
 
 @dataclass(frozen=True)
@@ -138,21 +211,28 @@ class PocketPublicAssetsStatus:
     snapshot: SnapshotSize | None = None
 
 
-def pocket_public_assets_status() -> PocketPublicAssetsStatus:
+def pocket_public_assets_status(
+    model_name: str | None = None,
+) -> PocketPublicAssetsStatus:
     from vntts.services.tts_engine import TTSConfigurationError
     from vntts.speech_worker import resolve_speech_runtime_paths
 
+    model_name = normalize_pocket_model_name(model_name)
     try:
         resolve_speech_runtime_paths("pocket-tts", None)
     except OSError, TTSConfigurationError:
         return PocketPublicAssetsStatus(False, "Pocket TTS runtime is not prepared")
-    cloning = _existing_cloning_cache()
-    cache = cloning or pocket_public_model_cache()
+    cloning = _existing_cloning_cache(model_name)
+    cache = cloning or pocket_public_model_cache(model_name)
     if cache is None:
         return PocketPublicAssetsStatus(
             False, "Pocket TTS public model files are not prepared"
         )
-    assets = model_assets() if cloning is not None else public_model_assets()
+    assets = (
+        model_assets(model_name)
+        if cloning is not None
+        else public_model_assets(model_name)
+    )
     cached_bytes = _asset_bytes(cache, assets)
     if not cached_bytes:
         return PocketPublicAssetsStatus(False, "Pocket TTS model files are missing")
@@ -165,15 +245,17 @@ def pocket_public_assets_status() -> PocketPublicAssetsStatus:
     )
 
 
-def _public_asset_groups() -> tuple[tuple[str, str, list[str]], ...]:
+def _public_asset_groups(
+    model_name: str | None = None,
+) -> tuple[tuple[str, str, list[str]], ...]:
     groups: dict[tuple[str, str], list[str]] = {}
-    for repo, revision, filename in public_model_assets():
+    for repo, revision, filename in public_model_assets(model_name):
         groups.setdefault((repo, revision), []).append(filename)
     return tuple((repo, revision, files) for (repo, revision), files in groups.items())
 
 
 def estimate_pocket_public_assets_download_size(
-    *, timeout: float = 5.0
+    model_name: str | None = None, *, timeout: float = 5.0
 ) -> SnapshotSize:
     from vntts.huggingface_assets import inspect_snapshot
 
@@ -186,7 +268,7 @@ def estimate_pocket_public_assets_download_size(
             timeout=timeout,
             token=False,
         )
-        for repo, revision, files in _public_asset_groups()
+        for repo, revision, files in _public_asset_groups(model_name)
     ]
 
     def total(values: list[int | None]) -> int | None:
@@ -246,24 +328,31 @@ def repair_pocket_runtime(
 
 
 def prepare_pocket_public_assets(
-    *, cancelled: threading.Event, progress: Callable[[AssetProgress], None]
+    *,
+    cancelled: threading.Event,
+    progress: Callable[[AssetProgress], None],
+    model_name: str | None = None,
 ) -> None:
     """Prepare public preset speech without credentials or the cloning repository."""
     from vntts.model_download_worker import download_model_snapshot
     from vntts.runtime_installation import ensure_speech_runtime
     from vntts.services.tts_engine import TTSConfigurationError
 
+    model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancelled)
     ensure_speech_runtime(
         "pocket-tts",
         cancellation=cancelled,
         progress=lambda message: progress(AssetProgress("runtime", message)),
     )
-    if _existing_cloning_cache() is not None or pocket_public_model_cache() is not None:
+    if (
+        _existing_cloning_cache(model_name) is not None
+        or pocket_public_model_cache(model_name) is not None
+    ):
         progress(AssetProgress("ready", "Pocket TTS public voices"))
         return
     target = cache_roots()[0]
-    groups = _public_asset_groups()
+    groups = _public_asset_groups(model_name)
     group_totals = [
         sum(PINNED_ASSET_SIZES[(repo, revision, file)] for file in files)
         for repo, revision, files in groups
@@ -297,7 +386,7 @@ def prepare_pocket_public_assets(
         )
         complete_bytes += total - cached
     check_runtime_cancelled(cancelled)
-    if pocket_public_model_cache() is None:
+    if pocket_public_model_cache(model_name) is None:
         raise TTSConfigurationError(
             "Pocket public model files are unavailable. Retry preparation in Models."
         )
@@ -305,7 +394,10 @@ def prepare_pocket_public_assets(
 
 
 def load_prepared_pocket_model[Model](
-    factory: Callable[..., Model], *, explicit_runtime: bool = False
+    factory: Callable[..., Model],
+    *,
+    explicit_runtime: bool = False,
+    model_name: str | None = None,
 ) -> tuple[Model, dict[str, Path]]:
     """Give the SDK local weights and tokenizer, avoiding its gated-first fallback."""
     from tempfile import TemporaryDirectory
@@ -315,19 +407,29 @@ def load_prepared_pocket_model[Model](
 
     from vntts.services.tts_engine import TTSConfigurationError
 
-    cloning = _existing_cloning_cache()
-    cache = cloning or pocket_public_model_cache()
+    model_name = normalize_pocket_model_name(model_name)
+    cloning = _existing_cloning_cache(model_name)
+    cache = cloning or pocket_public_model_cache(model_name)
     if cache is None:
         # Explicit source runtimes retain the SDK's CLI download behavior.
         if (
             explicit_runtime or os.environ.get("VNTTS_POCKET_TTS_RUNTIME")
         ) and os.environ.get("VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY") != "1":
-            return factory(), {}
+            return (
+                factory()
+                if model_name == POCKET_DEFAULT_MODEL
+                else factory(config=model_name)
+            ), {}
         raise TTSConfigurationError(
             "Download Pocket TTS in Settings > Models to use it for speech."
         )
-    assets = model_assets() if cloning is not None else public_model_assets()
-    with (CONFIGS_DIR / "english.yaml").open(encoding="utf-8") as source:
+    assets = (
+        model_assets(model_name)
+        if cloning is not None
+        else public_model_assets(model_name)
+    )
+    config_name = "english" if model_name == POCKET_DEFAULT_MODEL else model_name
+    with (CONFIGS_DIR / f"{config_name}.yaml").open(encoding="utf-8") as source:
         config = yaml.safe_load(source)
     config["weights_path"] = str(asset_path(cache, assets[0]))
     config["weights_path_without_voice_cloning"] = None
@@ -343,17 +445,26 @@ def load_prepared_pocket_model[Model](
     return model, presets
 
 
-def model_assets() -> tuple[tuple[str, str, str], ...]:
+def model_assets(
+    model_name: str | None = None,
+) -> tuple[tuple[str, str, str], ...]:
     from vntts.voices import pocket_tts_preset_voices
 
+    model_name = normalize_pocket_model_name(model_name)
+    directory = _model_directory(model_name)
+    tokenizer_revision, tokenizer_name = (
+        (TOKENIZER_18M_REVISION, "tokenizer.model")
+        if model_name == POCKET_18M_MODEL
+        else (TOKENIZER_REVISION, "tokenizer.json")
+    )
     return (
-        (MODEL_REPO, MODEL_REVISION, "languages/english/model.safetensors"),
-        (PUBLIC_REPO, TOKENIZER_REVISION, "languages/english/tokenizer.json"),
+        (MODEL_REPO, MODEL_REVISION, f"languages/{directory}/model.safetensors"),
+        (PUBLIC_REPO, tokenizer_revision, f"languages/{directory}/{tokenizer_name}"),
         *(
             (
                 PUBLIC_REPO,
                 PUBLIC_REVISION,
-                f"languages/english/embeddings/{voice}.safetensors",
+                f"languages/{directory}/embeddings/{voice}.safetensors",
             )
             for voice in pocket_tts_preset_voices
         ),
@@ -391,16 +502,20 @@ def cache_roots() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(root.expanduser().absolute() for root in roots))
 
 
-@lru_cache(maxsize=1)
-def pocket_model_cache() -> Path | None:
+@lru_cache(maxsize=2)
+def pocket_model_cache(model_name: str | None = None) -> Path | None:
     return next(
-        (root for root in cache_roots() if _asset_bytes(root, model_assets())),
+        (
+            root
+            for root in cache_roots()
+            if _asset_bytes(root, model_assets(model_name))
+        ),
         None,
     )
 
 
-def pocket_model_ready() -> bool:
-    return _existing_cloning_cache() is not None
+def pocket_model_ready(model_name: str | None = None) -> bool:
+    return _existing_cloning_cache(model_name) is not None
 
 
 def _setup_environment() -> dict[str, str]:
@@ -511,6 +626,7 @@ def prepare_pocket_model(
     continue_event: threading.Event,
     progress: Callable[[AssetProgress], None],
     authorize: Callable[[str, str, int], None],
+    model_name: str | None = None,
 ) -> None:
     """Run the pinned runtime's HF client without changing the application's environment."""
     from vntts.runtime_installation import ensure_speech_runtime
@@ -518,9 +634,10 @@ def prepare_pocket_model(
     from vntts.runtime_paths import get_bundle_root
     from vntts.services.tts_engine import TTSConfigurationError
 
+    model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancel_event)
     pocket_model_cache.cache_clear()
-    if pocket_model_ready():
+    if pocket_model_ready(model_name):
         progress(AssetProgress("ready", "Pocket TTS is ready"))
         return
     _root, interpreter, _site = ensure_speech_runtime(
@@ -564,7 +681,8 @@ def prepare_pocket_model(
                 {
                     "roots": [str(path) for path in cache_roots()],
                     "assets": [
-                        (*asset, PINNED_ASSET_SIZES[asset]) for asset in model_assets()
+                        (*asset, PINNED_ASSET_SIZES[asset])
+                        for asset in model_assets(model_name)
                     ],
                     "model_url": MODEL_URL,
                 }
@@ -582,7 +700,7 @@ def prepare_pocket_model(
             )
         check_runtime_cancelled(cancel_event)
         pocket_model_cache.cache_clear()
-        if not pocket_model_ready():
+        if not pocket_model_ready(model_name):
             raise TTSConfigurationError(
                 "Pocket model files are unavailable. Retry model setup."
             )
@@ -598,9 +716,12 @@ def prepare_pocket_model(
 
 
 def configure_pocket_playback_environment(
-    environment: dict[str, str], *, packaged: bool
+    environment: dict[str, str],
+    *,
+    packaged: bool,
+    model_name: str | None = None,
 ) -> None:
-    cache = pocket_model_cache() or pocket_public_model_cache()
+    cache = pocket_model_cache(model_name) or pocket_public_model_cache(model_name)
     if cache is not None:
         environment["HF_HUB_CACHE"] = str(cache)
         environment["HF_HUB_OFFLINE"] = "1"

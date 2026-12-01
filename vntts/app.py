@@ -192,6 +192,7 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
+from vntts.release_backends import speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
     default_smoke_test_model,
@@ -581,8 +582,8 @@ class SettingsDialog(QDialog):
         self.speech_backend = InstalledModelPicker()
         self.offline_speech_backend = InstalledModelPicker()
         self.offline_speech_backend.setAccessibleName("Offline preparation engine")
-        self._live_choice = settings.speech_backend
-        self._offline_choice = settings.offline_speech_backend
+        self._live_choice = settings.live_model_choice
+        self._offline_choice = settings.offline_model_choice
         self._refresh_ready_models()
         self.audio_source_policy = QComboBox()
         self.audio_source_policy.addItem(
@@ -619,8 +620,9 @@ class SettingsDialog(QDialog):
                 self.offline_tts_model.text(),
             ),
         ):
+            engine, selected_model = speech_model_selection(current, model or None)
             ready = self.model_setup.ready_models(
-                scope.updated(speech_backend=current, tts_model=model or None)
+                scope.updated(speech_backend=engine, tts_model=selected_model)
             )
             selected = (
                 current
@@ -634,6 +636,8 @@ class SettingsDialog(QDialog):
 
     def _live_choice_changed(self) -> None:
         if backend := self.speech_backend.currentData():
+            if self._live_choice != backend:
+                self.tts_model.setText(speech_model_selection(backend)[1] or "")
             self._live_choice = backend
             self._live_model_selected = True
         self.update_speech_backend_controls()
@@ -1807,7 +1811,7 @@ class SettingsDialog(QDialog):
             return
         if not offline_qwen:
             self.speech_backend.setCurrentIndex(
-                self.speech_backend.findData(candidate.speech_backend)
+                self.speech_backend.findData(candidate.live_model_choice)
             )
             self.tts_model.setText(candidate.tts_model or "")
             self.tts_profile.setCurrentText(candidate.tts_profile)
@@ -1923,7 +1927,7 @@ class SettingsDialog(QDialog):
     def _offline_backend_changed(self) -> None:
         if backend := self.offline_speech_backend.currentData():
             self._offline_choice = backend
-        self.offline_tts_model.clear()
+            self.offline_tts_model.setText(speech_model_selection(backend)[1] or "")
         self.update_speech_backend_controls()
 
     def update_speech_backend_controls(self) -> None:
@@ -2042,6 +2046,12 @@ class SettingsDialog(QDialog):
         def optional_text(widget: QLineEdit) -> str | None:
             return widget.text().strip() or None
 
+        live, model = speech_model_selection(
+            self._live_choice, optional_text(self.tts_model)
+        )
+        offline, offline_model = speech_model_selection(
+            self._offline_choice, optional_text(self.offline_tts_model)
+        )
         return AppSettings.from_mapping(
             {
                 **asdict(self.original_settings),
@@ -2055,15 +2065,15 @@ class SettingsDialog(QDialog):
                 "ocr_minimum_confidence": self.ocr_minimum_confidence.value(),
                 "ocr_language": self.ocr_language.text().strip(),
                 "discover_text_layouts": self.discover_text_layouts.isChecked(),
-                "speech_backend": self._live_choice,
+                "speech_backend": live,
                 "live_model_selected": self._live_model_selected,
-                "offline_speech_backend": self._offline_choice,
+                "offline_speech_backend": offline,
                 "audio_source_policy": self.audio_source_policy.currentData(),
-                "tts_model": optional_text(self.tts_model),
-                "offline_tts_model": optional_text(self.offline_tts_model),
+                "tts_model": model,
+                "offline_tts_model": offline_model,
                 "offline_tts_profile": (
                     "default"
-                    if self._offline_choice == "pocket-tts"
+                    if offline == "pocket-tts"
                     else self.original_settings.offline_tts_profile
                     if self._offline_choice
                     == self.original_settings.offline_speech_backend
@@ -2083,7 +2093,7 @@ class SettingsDialog(QDialog):
                 "narrator_speaker": optional_text(self.narrator_speaker),
                 "tts_profile": (
                     "default"
-                    if self._live_choice == "pocket-tts"
+                    if live == "pocket-tts"
                     else self.tts_profile.currentText()
                 ),
                 "output_volume_percent": self.output_volume.value(),
@@ -5208,17 +5218,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         return dialog
 
-    def _remember_pocket_model_setup(self, ready: bool) -> None:
-        if ready and not self._shutting_down:
-            loaded = getattr(self.controller, "settings", None)
-            if (
-                isinstance(loaded, AppSettings)
-                and loaded.speech_backend == "pocket-tts"
-            ):
-                self._pocket_model_reload_pending = True
-
-    def _pocket_cloning_installed(self) -> None:
-        self._remember_pocket_model_setup(True)
+    def _pocket_cloning_installed(self, choice: str) -> None:
+        loaded = getattr(self.controller, "settings", None)
+        if (
+            self._shutting_down
+            or not isinstance(loaded, AppSettings)
+            or loaded.live_model_choice != choice
+        ):
+            return
+        self._pocket_model_reload_pending = True
         if getattr(self, "_active_settings_dialog", None) is None:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
@@ -5963,7 +5971,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         elif self._onboarding_voice_wizard is not None:
             speech = self._onboarding_voice_wizard.configuration_page.reading_speech_settings()
-            settings = settings.with_live_model(speech.speech_backend)
+            settings = settings.with_live_model(speech.live_model_choice)
         session = self._voices_landing_session or self.voice_auditions.session()
         self._voices_landing_session = None
         if settings.speech_backend != "pocket-tts":

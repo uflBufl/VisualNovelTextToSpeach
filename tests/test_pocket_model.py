@@ -14,9 +14,12 @@ from huggingface_hub.errors import GatedRepoError
 from vntts.huggingface_assets import AssetProgress
 from vntts.pocket_model import (
     PINNED_ASSET_SIZES,
+    POCKET_18M_MODEL,
+    POCKET_DEFAULT_MODEL,
     asset_path,
     load_prepared_pocket_model,
     model_assets,
+    normalize_pocket_model_name,
     pocket_model_cache,
     pocket_model_ready,
     pocket_public_assets_status,
@@ -73,6 +76,185 @@ class PocketModelTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)
             self.fixture_asset_sizes[asset] = len(payload)
+
+    def test_model_selection_preserves_the_full_english_default(self):
+        for value in (None, "", "pocket-tts", POCKET_DEFAULT_MODEL):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    normalize_pocket_model_name(value), POCKET_DEFAULT_MODEL
+                )
+        self.assertEqual(
+            normalize_pocket_model_name(POCKET_18M_MODEL), POCKET_18M_MODEL
+        )
+        with self.assertRaises(ValueError):
+            model_assets("unsupported")
+        self.assertEqual(model_assets(), model_assets(POCKET_DEFAULT_MODEL))
+
+    def test_18m_assets_pin_own_weights_tokenizer_and_all_supported_presets(self):
+        from vntts.voices import pocket_tts_preset_voices
+
+        assets = model_assets(POCKET_18M_MODEL)
+        public = public_model_assets(POCKET_18M_MODEL)
+        self.assertNotEqual(assets[0][0], public[0][0])
+        self.assertEqual(assets[1:], public[1:])
+        self.assertTrue(all(repo == public[0][0] for repo, _, _ in public))
+        self.assertEqual(assets[1][1], "08ffc58775e62aad9409511b9591c9af626270f3")
+        self.assertTrue(assets[1][2].endswith("/tokenizer.model"))
+        self.assertEqual(PINNED_ASSET_SIZES[assets[0]], 111728528)
+        self.assertEqual(PINNED_ASSET_SIZES[public[0]], 111728528)
+        self.assertEqual(PINNED_ASSET_SIZES[assets[1]], 59339)
+        self.assertEqual(
+            {Path(asset[2]).stem for asset in assets[2:]},
+            set(pocket_tts_preset_voices),
+        )
+        self.assertTrue(
+            all(asset in PINNED_ASSET_SIZES for asset in (*assets, *public))
+        )
+        self.assertTrue(set(assets).isdisjoint(model_assets()))
+
+    def test_variant_readiness_does_not_admit_other_model_or_missing_presets(self):
+        full = model_assets()
+        small = model_assets(POCKET_18M_MODEL)
+        public_small = public_model_assets(POCKET_18M_MODEL)
+        self.write_assets(self.root, full)
+        with (
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+        ):
+            self.assertTrue(pocket_model_ready())
+            self.assertFalse(pocket_model_ready(POCKET_18M_MODEL))
+            self.assertFalse(pocket_public_assets_status(POCKET_18M_MODEL).ready)
+            self.write_assets(self.root, public_small)
+            self.assertTrue(pocket_public_assets_status(POCKET_18M_MODEL).ready)
+            self.assertFalse(pocket_model_ready(POCKET_18M_MODEL))
+            self.write_assets(self.root, small[:1])
+            self.assertTrue(pocket_model_ready(POCKET_18M_MODEL))
+            asset_path(self.root, small[-1]).unlink()
+            self.assertFalse(pocket_model_ready(POCKET_18M_MODEL))
+            self.assertFalse(pocket_public_assets_status(POCKET_18M_MODEL).ready)
+            self.assertTrue(pocket_model_ready())
+
+    def test_18m_preparation_downloads_only_selected_public_assets(self):
+        self.fixture_asset_sizes.update(PINNED_ASSET_SIZES)
+        assets = public_model_assets(POCKET_18M_MODEL)
+        with (
+            patch("vntts.runtime_installation.ensure_speech_runtime"),
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch(
+                "vntts.pocket_model.pocket_public_model_cache",
+                side_effect=[None, self.root],
+            ),
+            patch("vntts.model_download_worker.download_model_snapshot") as download,
+        ):
+            prepare_pocket_public_assets(
+                cancelled=Event(), progress=Mock(), model_name=POCKET_18M_MODEL
+            )
+        requested = {
+            (call.args[0], call.kwargs["revision"], filename)
+            for call in download.call_args_list
+            for filename in call.kwargs["allow_patterns"]
+        }
+        self.assertEqual(requested, set(assets))
+
+    def test_18m_sdk_load_uses_selected_config_and_local_public_assets(self):
+        import yaml
+
+        config_root = self.root / "config"
+        config_root.mkdir()
+        (config_root / f"{POCKET_18M_MODEL}.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "variant": "18m",
+                    "weights_path": "remote",
+                    "flow_lm": {"lookup_table": {"tokenizer_path": "remote"}},
+                }
+            )
+        )
+        assets = public_model_assets(POCKET_18M_MODEL)
+        self.write_assets(self.root, assets)
+        loaded = []
+
+        def load(*, config):
+            loaded.append(yaml.safe_load(config.read_text()))
+            return SimpleNamespace(has_voice_cloning=True)
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    "pocket_tts": SimpleNamespace(),
+                    "pocket_tts.utils": SimpleNamespace(),
+                    "pocket_tts.utils.config": SimpleNamespace(CONFIGS_DIR=config_root),
+                },
+            ),
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+        ):
+            model, presets = load_prepared_pocket_model(
+                load, model_name=POCKET_18M_MODEL
+            )
+        self.assertEqual(loaded[0]["variant"], "18m")
+        self.assertFalse(model.has_voice_cloning)
+        self.assertEqual(
+            loaded[0]["weights_path"], str(asset_path(self.root, assets[0]))
+        )
+        self.assertEqual(
+            loaded[0]["flow_lm"]["lookup_table"]["tokenizer_path"],
+            str(asset_path(self.root, assets[1])),
+        )
+        self.assertEqual(presets["alba"], asset_path(self.root, assets[2]))
+
+    def test_public_download_never_uses_credentials_or_requests_authorization(self):
+        config = self.config()
+        config["assets"][0][0] = "kyutai/pocket-tts-without-voice-cloning"
+        with (
+            patch(
+                "huggingface_hub.hf_hub_download", side_effect=self.access_error(401)
+            ) as download,
+            patch("vntts.pocket_model_worker._authorize") as authorize,
+            patch("vntts.pocket_model_worker._event"),
+            self.assertRaises(GatedRepoError),
+        ):
+            _download_originals(config)
+        self.assertIs(download.call_args.kwargs["token"], False)
+        authorize.assert_not_called()
+
+    def test_invalid_selection_fails_before_preparing_a_runtime(self):
+        with patch("vntts.runtime_installation.ensure_speech_runtime") as prepare:
+            with self.assertRaises(ValueError):
+                prepare_pocket_public_assets(
+                    cancelled=Event(), progress=Mock(), model_name="unsupported"
+                )
+            with self.assertRaises(ValueError):
+                prepare_pocket_model(
+                    cancel_event=Event(),
+                    continue_event=Event(),
+                    progress=Mock(),
+                    authorize=Mock(),
+                    model_name="unsupported",
+                )
+        prepare.assert_not_called()
+
+    def test_18m_size_preflight_uses_only_selected_public_pinned_files(self):
+        from vntts.huggingface_assets import SnapshotSize
+        from vntts.pocket_model import estimate_pocket_public_assets_download_size
+
+        def inspect(repo, *, revision, allow_patterns, **kwargs):
+            self.assertIs(kwargs["token"], False)
+            self.assertEqual(repo, "kyutai/pocket-tts-without-voice-cloning")
+            total = sum(PINNED_ASSET_SIZES[(repo, revision, f)] for f in allow_patterns)
+            return SnapshotSize(revision, total, 0, total, len(allow_patterns), 0)
+
+        with (
+            patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch("vntts.huggingface_assets.inspect_snapshot", side_effect=inspect),
+        ):
+            snapshot = estimate_pocket_public_assets_download_size(POCKET_18M_MODEL)
+        assets = public_model_assets(POCKET_18M_MODEL)
+        self.assertEqual(
+            snapshot.total_bytes, sum(PINNED_ASSET_SIZES[a] for a in assets)
+        )
+        self.assertEqual(snapshot.remaining_bytes, snapshot.total_bytes)
+        self.assertEqual(snapshot.total_files, len(assets))
 
     def test_pocket_runtime_rejects_the_previous_sdk(self):
         from vntts.services.tts_engine import TTSConfigurationError
@@ -757,6 +939,33 @@ class PocketSetupProcessTests(unittest.TestCase):
             stdout=io.StringIO("".join(json.dumps(event) + "\n" for event in events)),
             wait=Mock(),
             returncode=0,
+        )
+
+    def test_18m_cloning_setup_sends_only_selected_assets_to_worker(self):
+        process = self.process([{"kind": "ready"}])
+        with (
+            patch(
+                "vntts.pocket_model.pocket_model_ready", side_effect=[False, True]
+            ) as ready,
+            patch("vntts.pocket_model.launch_process", return_value=process),
+        ):
+            prepare_pocket_model(
+                cancel_event=self.cancel,
+                continue_event=self.continue_event,
+                progress=Mock(),
+                authorize=Mock(),
+                model_name=POCKET_18M_MODEL,
+            )
+        payload = json.loads(process.stdin.write.call_args.args[0])
+        self.assertEqual(
+            payload["assets"],
+            [
+                [*asset, PINNED_ASSET_SIZES[asset]]
+                for asset in model_assets(POCKET_18M_MODEL)
+            ],
+        )
+        self.assertTrue(
+            all(call.args == (POCKET_18M_MODEL,) for call in ready.call_args_list)
         )
 
     def test_parent_delivers_auth_and_terms_then_publishes_local_ready(self):
