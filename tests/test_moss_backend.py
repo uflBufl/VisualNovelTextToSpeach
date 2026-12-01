@@ -263,14 +263,10 @@ class MossTTSBackendTest(unittest.TestCase):
                                 "mlx_audio.utils": SimpleNamespace(
                                     _is_local_path=lambda _: False
                                 ),
-                                "huggingface_hub": SimpleNamespace(
-                                    snapshot_download=snapshot
-                                ),
-                                "huggingface_hub.utils.tqdm": SimpleNamespace(
-                                    tqdm=Progress
-                                ),
                             },
                         ),
+                        patch("huggingface_hub.snapshot_download", snapshot),
+                        patch("huggingface_hub.utils.tqdm.tqdm", Progress),
                         open_asset(
                             "codec", "example/codec", ["*.json"], progress.append
                         ) as snapshot_dir,
