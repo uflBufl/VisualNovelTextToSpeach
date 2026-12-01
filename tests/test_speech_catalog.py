@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +24,19 @@ from vntts.speech_catalog import (
 
 
 class SpeechCatalogTest(unittest.TestCase):
+    def test_catalogue_import_works_in_an_isolated_mlx_worker(self):
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys\n"
+                "sys.modules['pynput'] = sys.modules['soundfile'] = None\n"
+                "import vntts.speech_catalog\n",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
     def setUp(self):
         self.local = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(

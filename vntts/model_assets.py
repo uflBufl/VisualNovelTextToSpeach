@@ -13,13 +13,13 @@ from urllib.request import Request, urlopen
 
 from durable_file import atomic_write_json
 
+from vntts.application_directories import get_local_data_directory
 from vntts.asset_integrity import AssetError, ModelIntegrityError, asset_manifest_name
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.document_identity import file_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_text
-from vntts.settings import get_local_data_directory
 
 _ASSET_MANIFEST_READ_LIMIT = 64 * 1024
 

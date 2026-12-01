@@ -1347,7 +1347,11 @@ class ModelCatalogPanel(QWidget):
 
     def __init__(self, setup: ModelSetup, parent: QWidget, *, settings=None) -> None:
         super().__init__(parent)
-        from vntts.speech_catalog import speech_catalog_entries, speech_model_details
+        from vntts.speech_catalog import (
+            speech_catalog_entries,
+            speech_model_details,
+            speech_model_throughput,
+        )
 
         self.setup = setup
         self.rows: dict[
@@ -1375,6 +1379,20 @@ class ModelCatalogPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 0)
+        measurements = {
+            row_key: speech_model_throughput(backend, model)
+            for row_key, (backend, _label, model) in self._row_models.items()
+        }
+        hardware = sorted(
+            {result.hardware for results in measurements.values() for result in results}
+        )
+        if len(hardware) == 1:
+            provenance = self._caption(f"Speed measured on {hardware[0]}")
+            provenance.setContentsMargins(6, 0, 0, 3)
+            provenance.setToolTip(
+                "Same dialogue on an idle computer. Models and voices are ready before timing fresh synthesis."
+            )
+            layout.addWidget(provenance)
         self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(14)
         self.grid.setVerticalSpacing(0)
@@ -1426,14 +1444,25 @@ class ModelCatalogPanel(QWidget):
             specs.setHorizontalSpacing(8)
             specs.setVerticalSpacing(1)
             specs.setColumnStretch(1, 1)
-            for field_row, (field, content) in enumerate(
-                (("Languages", details.languages), ("Hardware", details.hardware))
-            ):
+            fields = [
+                ("Languages", details.languages, ""),
+                ("Hardware", details.hardware, ""),
+            ]
+            for result in measurements[row_key]:
+                speed = f"{result.seconds_per_audio_minute:g} s per minute of audio"
+                if len(hardware) > 1:
+                    speed = f"{speed} on {result.hardware}"
+                fields.append((result.label, speed, f"Benchmark voice: {result.voice}"))
+            if details.voice_notes:
+                fields.append(("Speech", details.voice_notes, ""))
+            for field_row, (field, content, tooltip) in enumerate(fields):
                 heading = self._caption(field)
                 heading.setWordWrap(False)
                 value = self._caption(content)
                 value.setForegroundRole(QPalette.ColorRole.WindowText)
                 value.setAccessibleDescription(f"{label}, {field}")
+                if tooltip:
+                    value.setToolTip(tooltip)
                 specs.addWidget(heading, field_row, 0, Qt.AlignmentFlag.AlignTop)
                 specs.addWidget(value, field_row, 1)
             if details.custom_model:

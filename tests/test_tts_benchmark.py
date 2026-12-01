@@ -26,6 +26,7 @@ from vntts.synthesis import (
 )
 from vntts.tts_benchmark import (
     benchmark_backend,
+    benchmark_seconds_per_audio_minute,
     create_backend,
     load_tts_benchmark_corpus,
     main,
@@ -133,6 +134,101 @@ class FakeRenderingBackend(FakeBackend):
 
 
 class TTSBenchmarkTest(unittest.TestCase):
+    def test_xtts_throughput_routes_presets_and_warm_clones_separately(self):
+        registry = CharacterVoiceRegistry()
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.tts_benchmark.TTSEngine") as engine,
+            patch("vntts.tts_benchmark.CharacterVoiceRouter") as router,
+            patch("vntts.tts_benchmark.XTTSVoiceRouterBackend"),
+        ):
+            create_backend(
+                "coqui-xtts",
+                registry,
+                directory,
+                narrator_preset="Ana Florence",
+                terms_accepted=True,
+            )
+            self.assertEqual(
+                router.call_args.kwargs["narrator_speaker"], "Ana Florence"
+            )
+            self.assertNotIn("narrator_voice", router.call_args.kwargs)
+
+            reference = Path(directory) / "reference.wav"
+            create_backend(
+                "coqui-xtts",
+                registry,
+                directory,
+                narrator_reference=reference,
+                warm_reference_voice=True,
+                terms_accepted=True,
+            )
+            self.assertFalse(router.call_args.kwargs["force_reference_audio"])
+            self.assertEqual(
+                router.call_args.kwargs["narrator_voice"].reference, reference
+            )
+            self.assertEqual(
+                engine.call_args.kwargs["synthesis_options"]["voice_dir"],
+                str(Path(directory) / "voices"),
+            )
+
+    def test_throughput_uses_uncached_render_time_and_pcm_length(self):
+        backend = FakeRenderingBackend()
+
+        self.assertAlmostEqual(
+            benchmark_seconds_per_audio_minute(backend, ("First", "Second")), 3.0
+        )
+        self.assertEqual(
+            [r.text for r in backend.render_requests], ["First", "First", "Second"]
+        )
+        self.assertTrue(
+            all(
+                r.cache_policy is SynthesisCachePolicy.BYPASS
+                for r in backend.render_requests
+            )
+        )
+
+        cached = FakeRenderingBackend(
+            cache_sources=("fresh-generation", "memory-cache")
+        )
+        with self.assertRaisesRegex(RuntimeError, "expected 'fresh-generation'"):
+            benchmark_seconds_per_audio_minute(cached, ("First",))
+
+    def test_throughput_cli_reports_one_metric_with_hardware(self):
+        backend = FakeRenderingBackend()
+        output = StringIO()
+        with (
+            patch("vntts.tts_benchmark.create_backend", return_value=backend) as create,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(
+                main(
+                    [
+                        "--backend",
+                        "pocket-tts",
+                        "--throughput-only",
+                        "--hardware",
+                        "Test chip, 32 GB",
+                    ]
+                ),
+                0,
+            )
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["hardware"], "Test chip, 32 GB")
+        self.assertEqual(report["seconds_per_audio_minute"], 3.0)
+        self.assertEqual(
+            set(report),
+            {
+                "backend",
+                "seconds_per_audio_minute",
+                "hardware",
+                "platform",
+                "voice",
+            },
+        )
+        self.assertFalse(create.call_args.kwargs["allow_download"])
+        self.assertEqual(backend.stop_calls, 1)
+
     def test_speech_workers_forward_offline_startup_policy(self):
         registry = CharacterVoiceRegistry()
         backend = FakeRenderingBackend()
@@ -226,6 +322,8 @@ class TTSBenchmarkTest(unittest.TestCase):
             model_name="tts_models/multilingual/multi-dataset/xtts_v2",
             language="ru",
             persisted_voice_cache=False,
+            synthesis_options=None,
+            allow_download=True,
         )
         route.assert_called_once_with(engine, registry, force_reference_audio=True)
         wrap.assert_called_once_with(router)

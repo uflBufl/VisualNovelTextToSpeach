@@ -10,7 +10,6 @@ import io
 import json
 import math
 import os
-import platform
 import re
 import secrets
 import socket
@@ -33,6 +32,8 @@ import soundfile as sf
 
 from vntts.audio_output import AudioOutput
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
+from vntts.moss_cpp_installation import moss_cpp_paths as moss_cpp_paths
+from vntts.moss_cpp_installation import moss_cpp_requested as moss_cpp_requested
 from vntts.native_resources import NativeResourceSampler, NativeResourceSnapshot
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary
@@ -757,40 +758,6 @@ def _native_stage_timings(
         "gen_frame_decoder_s": seconds(header="x-moss-frame-decoder-seconds"),
         "gen_input_embedding_s": seconds(header="x-moss-input-embedding-seconds"),
     }
-
-
-def moss_cpp_requested(model_name: object | None = None) -> bool:
-    return bool(
-        sys.platform != "darwin"
-        or platform.machine().casefold() != "arm64"
-        or os.environ.get("VNTTS_MOSS_CPP_EXECUTABLE")
-        or os.environ.get("VNTTS_MOSS_GGUF")
-        or str(model_name or "").lower().endswith(".gguf")
-    )
-
-
-def moss_cpp_paths(model_name: str | Path | None = None) -> tuple[Path, Path, Path]:
-    from vntts.moss_cpp_installation import configured_paths
-
-    executable, model, sidecar = configured_paths(model_name)
-    problems = []
-    if not executable.is_file():
-        problems.append(f"Native server executable is missing: {executable}")
-    if not model.is_file():
-        problems.append(f"Model GGUF is missing: {model}")
-    if model.suffix.lower() != ".gguf":
-        problems.append(f"Model must be a .gguf file, not a model directory: {model}")
-    if not sidecar.is_file():
-        problems.append(f"Audio sidecar is missing: {sidecar}")
-    if problems:
-        raise TTSConfigurationError(
-            "MOSS C++/GGUF file check failed:\n"
-            + "\n".join(problems)
-            + "\nCheck the server path and existing Local v1.5 GGUF pair. "
-            "For the native comparison, use --model PATH if weights are stored "
-            "outside the configured location."
-        )
-    return executable.resolve(), model.resolve(), sidecar.resolve()
 
 
 def _integer_setting(name: str, default: int, minimum: int, maximum: int) -> int:

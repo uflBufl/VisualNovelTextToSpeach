@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import json
 import os
 import platform
 import re
@@ -7,6 +8,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
+from math import isfinite
 from pathlib import Path
 from time import perf_counter, process_time
 from typing import NotRequired, Protocol, TypeAlias, TypedDict, TypeGuard, overload
@@ -15,14 +17,14 @@ import numpy as np
 from durable_file import atomic_write_json
 from vntts_artifacts.audio import write_pcm16_wav
 
+from vntts.application_directories import get_local_data_directory
 from vntts.authoring.publication import no_replace_destination, staged_directory
 from vntts.cleanup import attempt_cleanup, temporary_directory
-from vntts.cli import cli_error, cli_messages
+from vntts.cli import cli_error, cli_messages, cli_success
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_utf8_text
 from vntts.path_safety import ensure_separate_output
-from vntts.services.tts_engine import TTSEngine
-from vntts.settings import get_local_data_directory
+from vntts.services.tts_engine import TTSEngine, default_tts_profile, get_tts_profile
 from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.speech_backend_contract import RenderableBackend, is_renderable_backend
 from vntts.speech_backend_runtime import shutdown_speech_backend
@@ -41,6 +43,7 @@ from vntts.synthesis import (
 )
 from vntts.versioned_json import read_versioned_json
 from vntts.voices import (
+    CharacterVoice,
     CharacterVoiceRegistry,
     CharacterVoiceRouter,
     find_default_voice_manifest,
@@ -49,6 +52,14 @@ from vntts.voices import (
 
 default_output = get_local_data_directory() / "benchmarks" / "tts"
 default_text = "The tide is turning. We should return before the storm arrives."
+comparison_dialogue = (
+    "Did you hear the bell? The ferry is already leaving.",
+    "Wait here. I'll ask the woman at the ticket window what happened.",
+    "We have time. The gate stays open until the last passenger is aboard.",
+    "Look, someone left a blue scarf by the stairs. Is it yours?",
+    "No, but I think I saw its owner walking towards the cafe.",
+    "Then let's bring it along. We can hand it to her on the way back.",
+)
 TTS_BENCHMARK_CORPUS_VERSION = 1
 TTS_BENCHMARK_CORPUS_SCHEMA = "vntts.tts-benchmark-corpus"
 TTS_BENCHMARK_REPORT_SCHEMA = "vntts.tts-benchmark-report"
@@ -200,6 +211,8 @@ def create_backend(
     language: str | None = None,
     model_revision: object | None = None,
     narrator_reference: PathInput | None = None,
+    narrator_preset: str | None = None,
+    warm_reference_voice: bool = False,
     moss_streaming_first_chunk_frames: int | None = None,
     moss_streaming_interval: float | None = None,
     startup_cancellation: object | None = None,
@@ -230,6 +243,8 @@ def create_backend(
         "language",
         "model_revision",
         "narrator_reference",
+        "narrator_preset",
+        "warm_reference_voice",
         "moss_streaming_first_chunk_frames",
         "moss_streaming_interval",
         "startup_cancellation",
@@ -252,6 +267,8 @@ def create_backend(
     model_name = options.get("model_name")
     model_revision = options.get("model_revision")
     narrator_reference = options.get("narrator_reference")
+    narrator_preset = options.get("narrator_preset")
+    warm_reference_voice = options.get("warm_reference_voice") is True
     moss_streaming_first_chunk_frames = options.get("moss_streaming_first_chunk_frames")
     moss_streaming_interval = options.get("moss_streaming_interval")
     startup_cancellation = options.get("startup_cancellation")
@@ -284,6 +301,8 @@ def create_backend(
         ),
     }
     if name == "pocket-tts":
+        if narrator_preset is not None:
+            common["narrator_reference"] = narrator_preset
         return _require_benchmark_backend(
             create_pocket_worker_backend(
                 registry,
@@ -366,20 +385,47 @@ def create_backend(
                 "License in the model-variant document"
             )
         os.environ["COQUI_TOS_AGREED"] = "1"
+        synthesis_options = None
+        if warm_reference_voice:
+            synthesis_options = {
+                **get_tts_profile(default_tts_profile),
+                "voice_dir": str(cache_root / "voices"),
+            }
         engine = TTSEngine(
             model_name=str(
                 model_name or "tts_models/multilingual/multi-dataset/xtts_v2"
             ),
             language=str(options.get("language") or "en"),
             persisted_voice_cache=False,
-            **(
-                {"allow_download": allow_download} if allow_download is not None else {}
-            ),
+            synthesis_options=synthesis_options,
+            allow_download=True if allow_download is None else bool(allow_download),
         )
         voice_router_factory: Callable[..., object] = CharacterVoiceRouter
         xtts_backend_factory: Callable[..., BenchmarkBackend] = XTTSVoiceRouterBackend
         return xtts_backend_factory(
-            voice_router_factory(engine, registry, force_reference_audio=True)
+            voice_router_factory(
+                engine,
+                registry,
+                force_reference_audio=not warm_reference_voice,
+                **(
+                    {"narrator_speaker": narrator_preset}
+                    if narrator_preset is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "narrator_voice": CharacterVoice(
+                            "Narrator",
+                            f"benchmark-{cache_root.name}"
+                            if warm_reference_voice
+                            else "Narrator",
+                            reference=Path(narrator_reference),
+                        )
+                    }
+                    if isinstance(narrator_reference, (str, os.PathLike))
+                    else {}
+                ),
+            )
         )
     raise ValueError(f"Unsupported benchmark backend: {name}")
 
@@ -536,6 +582,109 @@ def _benchmark_render(
             "underrun": None,
             "generation_limited": False,
         },
+    )
+
+
+def benchmark_seconds_per_audio_minute(
+    backend: RenderableBackend,
+    dialogue: Sequence[str],
+) -> float:
+    """Time warm, uncached synthesis against the actual duration of its PCM."""
+    if not dialogue:
+        raise ValueError("The comparison dialogue is empty")
+    profile = getattr(backend, "generation_profile", "stable")
+    request = SynthesisRequest(
+        voice="Narrator",
+        text=dialogue[0],
+        generation_profile=profile,
+        cache_policy=SynthesisCachePolicy.BYPASS,
+    )
+    _validate_render_result(
+        backend.render(request).collect(),
+        request,
+        "Warm-up",
+        expected_cache_source="fresh-generation",
+    )
+    wall_ms = 0.0
+    audio_seconds = 0.0
+    for text in dialogue:
+        sample_request = replace(request, text=text)
+        result = _validate_render_result(
+            backend.render(sample_request).collect(),
+            sample_request,
+            "Comparison",
+            expected_cache_source="fresh-generation",
+        )
+        elapsed_ms = result.timing.total_ms
+        if not isfinite(elapsed_ms) or elapsed_ms <= 0:
+            raise RuntimeError("The renderer returned an invalid synthesis time")
+        wall_ms += elapsed_ms
+        audio_seconds += len(result.pcm) / result.sample_rate
+    return (wall_ms / 1000) * (60 / audio_seconds)
+
+
+def _compare_installed_backend(arguments: argparse.Namespace) -> int:
+    reference = arguments.narrator_reference
+    preset = arguments.narrator_preset
+    if preset is not None and arguments.backend not in {"coqui-xtts", "pocket-tts"}:
+        raise ValueError("This model has no built-in voice")
+    if reference is not None:
+        reference = reference.expanduser().resolve()
+        if not reference.is_file():
+            raise ValueError(f"Narrator reference does not exist: {reference}")
+    elif preset is None and arguments.backend != "pocket-tts":
+        raise ValueError("Pass --narrator-reference for this model")
+
+    dialogue = (
+        tuple(
+            sample["text"]
+            for sample in load_tts_benchmark_corpus(arguments.corpus)["samples"]
+        )
+        if arguments.corpus is not None
+        else comparison_dialogue
+    )
+    with temporary_directory(
+        description="Model throughput benchmark cache cleanup"
+    ) as cache:
+        backend = create_backend(
+            arguments.backend,
+            CharacterVoiceRegistry(),
+            cache,
+            narrator_reference=reference,
+            narrator_preset=preset,
+            warm_reference_voice=(
+                arguments.backend == "coqui-xtts" and reference is not None
+            ),
+            terms_accepted=arguments.accept_xtts_terms,
+            allow_download=False,
+        )
+        primary_error: BaseException | None = None
+        try:
+            seconds = benchmark_seconds_per_audio_minute(backend, dialogue)
+        except BaseException as error:
+            primary_error = error
+            raise
+        finally:
+            shutdown_speech_backend(backend, primary_error=primary_error)
+
+    mac_version = platform.mac_ver()[0]
+    os_release = (
+        f"macOS {mac_version}"
+        if mac_version
+        else f"{platform.system()} {platform.release()}"
+    )
+    return cli_success(
+        json.dumps(
+            {
+                "backend": arguments.backend,
+                "seconds_per_audio_minute": round(seconds, 2),
+                "platform": f"{os_release} ({platform.machine()})",
+                "hardware": arguments.hardware.strip(),
+                "voice": "Reference recording"
+                if reference is not None
+                else (f"Built-in voice ({preset})" if preset else "Built-in voice"),
+            }
+        )
     )
 
 
@@ -863,7 +1012,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--text", default=default_text)
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--narrator-reference", type=Path)
+    voice = parser.add_mutually_exclusive_group()
+    voice.add_argument("--narrator-reference", type=Path)
+    voice.add_argument("--narrator-preset", help="Built-in voice for --throughput-only")
     parser.add_argument(
         "--model",
         help="Local model path or backend model identifier (recommended offline)",
@@ -877,12 +1028,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--moss-streaming-interval", type=float)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--output", type=Path, default=default_output)
+    parser.add_argument(
+        "--throughput-only",
+        action="store_true",
+        help="Compare warm synthesis on idle hardware without using cached audio",
+    )
+    parser.add_argument(
+        "--hardware", help="Test computer chip and memory for --throughput-only"
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     try:
+        if arguments.throughput_only:
+            if not (arguments.hardware or "").strip():
+                raise ValueError(
+                    "Pass --hardware with the test computer's chip and memory"
+                )
+            if arguments.model is not None:
+                raise ValueError(
+                    "The throughput comparison uses the default model variant"
+                )
+            return _compare_installed_backend(arguments)
+        if arguments.narrator_preset is not None:
+            raise ValueError("--narrator-preset requires --throughput-only")
         manifest = arguments.manifest or find_default_voice_manifest()
         narrator_reference = (
             arguments.narrator_reference.expanduser().resolve()

@@ -8,7 +8,8 @@
 
 ### Game and live speech setup
 
-- [ ] Compare the models on the same short dialogue. Record first-line latency and peak memory on named hardware. [Speech engines](docs/speech-engines.md)
+- [ ] After Hugging Face sign-in with access to `kyutai/pocket-tts`, benchmark both Alba and the cloned sample voice on the same cloning-enabled Pocket TTS checkpoint. Use `vntts-benchmark-tts --throughput-only` with the default comparison dialogue and `samples/speakers/01.wav` for cloning, then publish the matched results in Models.
+- [ ] Qualify a separate Apple Silicon runtime for [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/1.3.3/). Verify installation, the pinned Nano weights, built-in and custom voices (including short clips), continuity and cancellation followed by another request. Retain the current Resemble runtime on Windows until a streaming Nano implementation qualifies there.
 - [ ] Apply searchable selection to long profile, voice, character and preparation lists where appropriate. Keep intentional free-text fields editable.
 
 ### Reading controls and copy

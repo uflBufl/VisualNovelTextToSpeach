@@ -81,6 +81,38 @@ def configured_paths(
     return server, model, model.with_suffix(".extras.gguf")
 
 
+def moss_cpp_requested(model_name: object | None = None) -> bool:
+    return bool(
+        sys.platform != "darwin"
+        or platform.machine().casefold() != "arm64"
+        or os.environ.get("VNTTS_MOSS_CPP_EXECUTABLE")
+        or os.environ.get("VNTTS_MOSS_GGUF")
+        or str(model_name or "").lower().endswith(".gguf")
+    )
+
+
+def moss_cpp_paths(model_name: PathInput | None = None) -> tuple[Path, Path, Path]:
+    executable, model, sidecar = configured_paths(model_name)
+    problems = []
+    if not executable.is_file():
+        problems.append(f"Native server executable is missing: {executable}")
+    if not model.is_file():
+        problems.append(f"Model GGUF is missing: {model}")
+    if model.suffix.lower() != ".gguf":
+        problems.append(f"Model must be a .gguf file, not a model directory: {model}")
+    if not sidecar.is_file():
+        problems.append(f"Audio sidecar is missing: {sidecar}")
+    if problems:
+        raise TTSConfigurationError(
+            "MOSS C++/GGUF file check failed:\n"
+            + "\n".join(problems)
+            + "\nCheck the server path and existing Local v1.5 GGUF pair. "
+            "For the native comparison, use --model PATH if weights are stored "
+            "outside the configured location."
+        )
+    return executable.resolve(), model.resolve(), sidecar.resolve()
+
+
 def _remaining_download_bytes(output: Path, size: int) -> int:
     if not output.is_symlink() and output.is_file() and output.stat().st_size == size:
         return 0

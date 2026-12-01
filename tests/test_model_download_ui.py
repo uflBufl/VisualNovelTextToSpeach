@@ -27,6 +27,7 @@ from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
+from vntts.speech_catalog import SpeechModelThroughput  # noqa: E402
 
 
 class ModelDownloadUITest(unittest.TestCase):
@@ -728,6 +729,21 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
             patch(
+                "vntts.speech_catalog.speech_model_throughput",
+                side_effect=lambda backend, _model: (
+                    (
+                        SpeechModelThroughput(
+                            8.5, "Test computer", "Alba", "Built-in speed"
+                        ),
+                        SpeechModelThroughput(
+                            9.1, "Test computer", label="Cloned speed"
+                        ),
+                    )
+                    if backend == POCKET_BACKEND
+                    else ()
+                ),
+            ),
+            patch(
                 "vntts.model_download_ui.managed_model_removable", return_value=False
             ),
         ):
@@ -754,6 +770,19 @@ class ModelDownloadUITest(unittest.TestCase):
                     self.assertLess(fields["Languages"].y(), fields["Hardware"].y())
                     self.assertEqual(fields["Languages"].y(), fields["English"].y())
                     self.assertEqual(fields["Hardware"].y(), fields["CPU"].y())
+                    self.assertIn("8.5 s per minute of audio", fields)
+                    self.assertEqual(
+                        fields["Built-in speed"].y(),
+                        fields["8.5 s per minute of audio"].y(),
+                    )
+                    self.assertEqual(
+                        fields["Cloned speed"].y(),
+                        fields["9.1 s per minute of audio"].y(),
+                    )
+                    self.assertIn(
+                        "Speed measured on Test computer",
+                        {label.text() for label in panel.findChildren(QLabel)},
+                    )
                     self.assertEqual(fields["English"].x(), fields["CPU"].x())
                     self.assertEqual(
                         fields["CPU"].accessibleDescription(), "Pocket TTS, Hardware"

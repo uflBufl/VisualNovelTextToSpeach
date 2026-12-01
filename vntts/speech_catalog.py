@@ -21,7 +21,7 @@ from vntts.huggingface_assets import (
     with_model_download_progress,
 )
 from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
-from vntts.moss_cpp_backend import moss_cpp_paths, moss_cpp_requested
+from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
 from vntts.release_backends import (
     SPEECH_BACKEND_LABELS,
     packaged_speech_backend_available,
@@ -111,6 +111,51 @@ class SpeechModelDetails:
     built_in_voices: str
     voice_cloning: str
     custom_model: str | None = None
+    voice_notes: str | None = None
+
+
+@dataclass(frozen=True)
+class SpeechModelThroughput:
+    seconds_per_audio_minute: float
+    hardware: str
+    voice: str = "Voice recording"
+    label: str = "Speed"
+
+
+# vntts-benchmark-tts --throughput-only, on the default comparison dialogue.
+_mac_comparison_hardware = "Apple M3 Pro, 36 GB"
+_model_throughput: dict[
+    tuple[str, str, str | None], tuple[SpeechModelThroughput, ...]
+] = {
+    ("darwin", "pocket-tts", None): (
+        SpeechModelThroughput(9.1, _mac_comparison_hardware, "Alba", "Built-in speed"),
+    ),
+    ("darwin", "coqui-xtts", DEFAULT_XTTS): (
+        SpeechModelThroughput(
+            52.7, _mac_comparison_hardware, "Ana Florence", "Built-in speed"
+        ),
+        SpeechModelThroughput(52.9, _mac_comparison_hardware, label="Cloned speed"),
+    ),
+    ("darwin", "chatterbox-nano", None): (
+        SpeechModelThroughput(31.7, _mac_comparison_hardware),
+    ),
+    ("darwin", "qwen-tts", None): (
+        SpeechModelThroughput(32.9, _mac_comparison_hardware),
+    ),
+    ("darwin", "moss-tts", DEFAULT_MOSS): (
+        SpeechModelThroughput(58.5, _mac_comparison_hardware),
+    ),
+}
+
+
+def speech_model_throughput(
+    backend: str, model_name: str | None
+) -> tuple[SpeechModelThroughput, ...]:
+    if model_name is None:
+        model_name = {"moss-tts": DEFAULT_MOSS, "coqui-xtts": DEFAULT_XTTS}.get(backend)
+    if backend == "moss-tts" and moss_cpp_requested(model_name):
+        return ()
+    return _model_throughput.get((sys.platform, backend, model_name), ())
 
 
 def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDetails:
@@ -137,6 +182,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "~1.9 GB",
             "58 voices",  # Speaker entries in the pinned speakers_xtts.pth.
             "Included",
+            voice_notes="Transfers emotion and speaking style from the recording.",
         )
     if backend == "chatterbox-nano":
         return SpeechModelDetails(
@@ -148,7 +194,14 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             if sys.platform == "win32"
             else ("Apple Silicon", "~3.1 GB")
         )
-        return SpeechModelDetails("English", hardware, size, "None", "Included")
+        return SpeechModelDetails(
+            "English",
+            hardware,
+            size,
+            "None",
+            "Included",
+            voice_notes="A transcript can help preserve the recording's intonation and rhythm.",
+        )
     if backend == "moss-tts":
         hardware, size = (
             ("CPU or Vulkan GPU", "~9.1 GB")
@@ -159,7 +212,14 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             return SpeechModelDetails(
                 "Unknown", hardware, "Unknown", "Unknown", "Unknown", model_name
             )
-        return SpeechModelDetails("31 languages", hardware, size, "None", "Included")
+        return SpeechModelDetails(
+            "31 languages",
+            hardware,
+            size,
+            "None",
+            "Included",
+            voice_notes="Handles short lines from longer voice recordings.",
+        )
     raise ValueError(f"Unknown speech model {backend}")
 
 
