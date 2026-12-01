@@ -158,7 +158,7 @@ from vntts.ocr_corrections_ui import OCRCorrectionsDialog
 from vntts.ocr_review_ui import OCRReviewDialog
 from vntts.onboarding import OnboardingDiagnostics
 from vntts.onboarding_ui import OnboardingWizard
-from vntts.package_self_test import run_package_self_test
+from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.playback_observer import observe_playback_start
 from vntts.player_session import PlayerSessionOwner
 from vntts.pregeneration_activation import (
@@ -7561,6 +7561,10 @@ def _dispatch_application_worker(
 
         return _worker_exit_code(live_sequence_main(qt_arguments))
     if arguments.package_self_test:
+        if arguments.package_self_test == "ocr":
+            return run_package_ocr_self_test(
+                arguments.package_self_test_report
+            ).exit_code
         return run_package_self_test(arguments.package_self_test_report).exit_code
     if release_smoke:
         return run_release_smoke_test(
@@ -7592,7 +7596,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="NEW_JSONL",
         help="Opt in to a bounded identity/timing journal in a new file (no dialogue or pixels).",
     )
-    parser.add_argument("--package-self-test", action="store_true")
+    parser.add_argument(
+        "--package-self-test", nargs="?", const="full", choices=("full", "ocr")
+    )
     parser.add_argument("--package-self-test-report")
     configure_release_smoke_arguments(parser)
     parser.add_argument(

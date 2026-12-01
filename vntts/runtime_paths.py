@@ -120,7 +120,7 @@ def resolve_speech_runtime_root(
     else:
         selected = default_source_speech_runtime(backend)
     runtime = selected.expanduser().resolve()
-    if bundle_root is not None and not runtime.is_relative_to(bundle_root.resolve()):
+    if bundle_root is not None and not is_bundled_path(runtime, bundle_root):
         raise TTSConfigurationError(
             f"{backend} runtime is outside the application package. "
             "Reinstall the application from a complete release package."
@@ -135,6 +135,20 @@ def get_bundle_root() -> Path | None:
     return Path(bundle_root).resolve() if bundle_root else None
 
 
+def is_bundled_path(path: Path, bundle_root: Path) -> bool:
+    root = bundle_root.resolve()
+    target = path.resolve()
+    if target.is_relative_to(root):
+        return True
+    # PyInstaller cross-links bundled data from Frameworks to Resources on macOS.
+    return (
+        sys.platform == "darwin"
+        and root.parts[-2:] == ("Contents", "Frameworks")
+        and root.parent.parent.suffix == ".app"
+        and target.is_relative_to(root.parent / "Resources")
+    )
+
+
 def find_bundled_speech_runtime(
     backend: str, bundle_root: PathInput | None = None
 ) -> Path | None:
@@ -147,7 +161,7 @@ def find_bundled_speech_runtime(
     runtime_root = (bundle_root / "speech-runtimes" / backend).resolve()
     return (
         runtime_root
-        if runtime_root.is_relative_to(bundle_root) and runtime_root.is_dir()
+        if is_bundled_path(runtime_root, bundle_root) and runtime_root.is_dir()
         else None
     )
 
@@ -159,18 +173,17 @@ def find_bundled_espeak(
     if bundle_root is None:
         return None
     bundle_root = bundle_root.absolute()
-    allowed_root = bundle_root.resolve()
     espeak_root = bundle_root / "espeak-ng"
     executables = [
         executable
         for name in ("espeak-ng.exe", "espeak-ng")
         for executable in espeak_root.rglob(name)
-        if executable.is_file() and executable.resolve().is_relative_to(allowed_root)
+        if executable.is_file() and is_bundled_path(executable, bundle_root)
     ]
     data_directories = [
         directory
         for directory in espeak_root.rglob("espeak-ng-data")
-        if directory.is_dir() and directory.resolve().is_relative_to(allowed_root)
+        if directory.is_dir() and is_bundled_path(directory, bundle_root)
     ]
     if not executables or not data_directories:
         return None
@@ -182,7 +195,6 @@ def configure_bundled_dependencies(bundle_root: PathInput | None = None) -> Path
     if bundle_root is None:
         return None
     bundle_root = bundle_root.absolute()
-    allowed_root = bundle_root.resolve()
 
     bundled_espeak = find_bundled_espeak(bundle_root)
     if bundled_espeak is not None:
@@ -200,7 +212,7 @@ def configure_bundled_dependencies(bundle_root: PathInput | None = None) -> Path
             candidate
             for name in ("tesseract.exe", "tesseract")
             if (candidate := tesseract_directory / name).is_file()
-            and candidate.resolve().is_relative_to(allowed_root)
+            and is_bundled_path(candidate, bundle_root)
         ),
         None,
     )
@@ -208,9 +220,7 @@ def configure_bundled_dependencies(bundle_root: PathInput | None = None) -> Path
     if tesseract_executable is None:
         return None
     language_data = tessdata_directory / "eng.traineddata"
-    if not (
-        language_data.is_file() and language_data.resolve().is_relative_to(allowed_root)
-    ):
+    if not (language_data.is_file() and is_bundled_path(language_data, bundle_root)):
         return None
 
     import pytesseract

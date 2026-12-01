@@ -18,6 +18,7 @@ from vntts.package_self_test import (
     probe_bundled_pocket_render,
     probe_bundled_pocket_runtime,
     required_modules,
+    run_package_ocr_self_test,
     run_package_self_test,
 )
 from vntts.runtime_paths import (
@@ -252,6 +253,30 @@ class RuntimePathsTest(unittest.TestCase):
 
                 self.assertEqual(configured, tesseract)
                 self.assertEqual(pytesseract.pytesseract.tesseract_cmd, str(tesseract))
+
+    def test_macos_bundle_accepts_sibling_resources_and_rejects_external_data(self):
+        with TemporaryDirectory() as directory:
+            contents = Path(directory) / "Reader.app" / "Contents"
+            frameworks = contents / "Frameworks"
+            executable = frameworks / "tesseract" / "tesseract"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            data = contents / "Resources" / "tesseract" / "tessdata"
+            data.mkdir(parents=True)
+            (data / "eng.traineddata").touch()
+            link = executable.parent / "tessdata"
+            symlink_or_skip(link, data, target_is_directory=True)
+            with (
+                patch.object(sys, "platform", "darwin"),
+                patch.dict(os.environ, {}),
+                patch.object(pytesseract.pytesseract, "tesseract_cmd", "tesseract"),
+            ):
+                self.assertEqual(configure_bundled_dependencies(frameworks), executable)
+                data.rename(Path(directory) / "external")
+                symlink_or_skip(
+                    data, Path(directory) / "external", target_is_directory=True
+                )
+                self.assertIsNone(configure_bundled_dependencies(frameworks))
 
     def test_configures_espeak_path_and_voice_data_from_frozen_bundle(self):
         with TemporaryDirectory() as temporary_directory:
@@ -736,6 +761,38 @@ class RuntimePathsTest(unittest.TestCase):
                 any(check["name"] == "Tesseract OCR" for check in report["checks"])
             )
             importer.assert_any_call("r1999extractor.whisper_beam_cache")
+
+    def test_ocr_report_fails_when_only_dialogue_is_recognized(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "ocr.json"
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", directory, create=True),
+                patch(
+                    "vntts.package_self_test.configure_bundled_dependencies",
+                    return_value=root / "tesseract",
+                ),
+                patch(
+                    "vntts.package_self_test.probe_dialogue_ocr",
+                    return_value={"text": "The package is ready."},
+                ),
+                patch(
+                    "vntts.package_self_test.probe_caption_ocr",
+                    side_effect=RuntimeError("Missing caption model"),
+                ),
+            ):
+                result = run_package_ocr_self_test(path)
+            report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertFalse(report["success"])
+        self.assertEqual(
+            [(check["name"], check["message"]) for check in report["checks"]],
+            [
+                ("Dialogue OCR", "The package is ready."),
+                ("Caption OCR", "Missing caption model"),
+            ],
+        )
 
     def test_package_self_test_reports_source_asr_import_failure(self):
         module_name = "r1999extractor.whisper_beam_cache"

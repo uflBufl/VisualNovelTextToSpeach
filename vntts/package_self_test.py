@@ -23,6 +23,7 @@ from vntts.game_audio_decoder import (
 from vntts.json_types import is_json_object
 from vntts.native_capture import worker_command
 from vntts.onboarding import probe_tesseract
+from vntts.package_ocr_probe import probe_caption_ocr, probe_dialogue_ocr
 from vntts.release_runtime import runtime_probe_script, validate_runtime_provenance
 from vntts.runtime_paths import (
     configure_bundled_dependencies,
@@ -387,6 +388,31 @@ def _probe_game_decoder() -> object:
     return probe_game_decoder(path)
 
 
+def run_package_ocr_self_test(report_path: str | Path | None = None) -> CLIReportResult:
+    checks: ReportChecks = []
+    if get_bundle_root() is None or configure_bundled_dependencies() is None:
+        checks.append(
+            {
+                "name": "Bundled Tesseract",
+                "status": "error",
+                "message": "A frozen application with Tesseract and English data is required",
+            }
+        )
+    else:
+        for name, probe in (
+            ("Dialogue OCR", probe_dialogue_ocr),
+            ("Caption OCR", probe_caption_ocr),
+        ):
+            _append_probe_check(
+                checks,
+                name,
+                probe,
+                lambda result: str(result["text"]),
+                include_details=True,
+            )
+    return _write_package_report(checks, report_path)
+
+
 def run_package_self_test(
     report_path: str | Path | None = None,
     *,
@@ -437,10 +463,16 @@ def run_package_self_test(
             include_details=True,
         )
 
+    return _write_package_report(checks, report_path)
+
+
+def _write_package_report(
+    checks: ReportChecks, report_path: str | Path | None
+) -> CLIReportResult:
     successful = all(check["status"] == "ok" for check in checks)
     report = {
         "success": successful,
-        "frozen": frozen,
+        "frozen": bool(getattr(sys, "frozen", False)),
         "python_executable": str(Path(sys.executable).resolve()),
         "bundle_root": str(get_bundle_root() or ""),
         "checks": checks,

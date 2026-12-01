@@ -48,6 +48,7 @@ if [[ ! -x $executable ]]; then
     echo "Application executable is missing: $executable" >&2
     exit 1
 fi
+"$(dirname "$0")/verify-macos-ocr.sh" "$app_path" "${report_path%.json}-ocr.json"
 env \
     -u PYTHONHOME \
     -u PYTHONPATH \

@@ -15447,6 +15447,24 @@ class TrayApplicationTest(unittest.TestCase):
         self_test.assert_called_once_with("custom-report.json")
         application.assert_not_called()
 
+    def test_package_ocr_mode_runs_without_qt_or_speech_checks(self):
+        with (
+            patch("vntts.app.configure_bundled_dependencies"),
+            patch(
+                "vntts.app.run_package_ocr_self_test",
+                return_value=CLIReportResult(False, Path("ocr.json")),
+            ) as ocr,
+            patch("vntts.app.run_package_self_test") as full,
+            patch("vntts.app.QApplication") as application,
+        ):
+            result = main(
+                ["--package-self-test", "ocr", "--package-self-test-report", "ocr.json"]
+            )
+        self.assertNotEqual(result, 0)
+        ocr.assert_called_once_with("ocr.json")
+        full.assert_not_called()
+        application.assert_not_called()
+
     def test_release_smoke_test_does_not_start_qt_application(self):
         with (
             patch("vntts.app.configure_bundled_dependencies"),
