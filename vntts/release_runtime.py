@@ -26,6 +26,7 @@ PROBE_MODULES = (
     "safetensors",
     "scipy",
     "torch",
+    "tokenizers",
     "vntts",
     "vntts_artifacts",
 )

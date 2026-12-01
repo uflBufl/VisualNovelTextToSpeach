@@ -2686,7 +2686,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.onboarding_capture_released.connect(
             self._restore_onboarding_capture_windows
         )
-        self.signals.status_changed.connect(self.set_status)
+        self.signals.status_changed.connect(self._set_controller_status)
         self.signals.dialog_changed.connect(self.set_dialog)
         self.signals.screen_observation_changed.connect(self.set_screen_observation)
         self.signals.ready_changed.connect(self.set_ready)
@@ -3060,6 +3060,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else ""
             )
         )
+        availability_reason = (
+            self.dashboard.auto_advance_save_error or availability_reason
+        )
         self.auto_advance_action.setEnabled(allowed and not self._controller_busy)
         self.auto_advance_action.setToolTip(availability_reason or reason)
         self.auto_advance_reason_action.setText(availability_reason)
@@ -3067,6 +3070,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.set_auto_advance_configuration(
             settings, busy=self._controller_busy
         )
+
+    def _set_auto_advance_save_error(self, message: str) -> None:
+        if message:
+            self.support_log.add("error", message)
+        self.dashboard.auto_advance_save_error = message
+        self._update_auto_advance_action()
 
     def _application_icon(self) -> QIcon:
         return create_application_icon(self.application.style())
@@ -5476,21 +5485,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _reload_game_narrator(
         self,
-        profile_synced: bool,
-        saved_assignment: str | None = None,
         *,
         after_apply: Callable[[], object] | None = None,
     ) -> None:
-        suffix = "" if profile_synced else " Active profile could not be updated."
-        saved = (
-            f"Voice saved for {saved_assignment}."
-            if saved_assignment
-            else "Voices saved."
-        )
         self._start_configuration_apply(
             self.settings,
-            progress_status="Applying your selected voices...",
-            success_status=f"{saved} Prepared recordings are unchanged.{suffix}",
+            progress_status=None,
+            success_status=None,
             restart=self._controller_ready,
             after_apply=after_apply,
         )
@@ -5853,7 +5854,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.controller.refresh_corrections()
-        self.set_status("OCR corrections saved")
 
     def open_ocr_review(self) -> None:
         profile_id = self.settings.active_profile_id
@@ -5867,7 +5867,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.controller.refresh_corrections,
         )
         dialog.exec()
-        self.set_status("OCR review closed")
 
     def open_voice_previews(
         self,
@@ -6015,12 +6014,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.show_dashboard()
         self.dashboard.embed_narrator(dialog)
         self._apply_controller_action_state()
-        self.set_status(
-            "Current story preparation keeps its confirmed voices."
-            if self.pregeneration_dialog is not None
+        if (
+            self.pregeneration_dialog is not None
             and self.pregeneration_dialog.has_pending_work()
-            else ""
-        )
+        ):
+            self.set_status("Current story preparation keeps its confirmed voices.")
 
     def _prepare_narrator_playback(
         self, dialog: GameNarratorDialog, play: Callable[[], None]
@@ -6093,7 +6091,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self, dialog: GameNarratorDialog, *, offline: bool = False
     ) -> AppSettings | None:
         if dialog.result_settings is None:
-            self.show_error("Voice selection finished without saved settings")
+            self._show_voice_save_error(
+                "Voice selection finished without saved settings"
+            )
             return None
         candidate = dialog.result_settings.updated(
             speech_backend=self.settings.speech_backend,
@@ -6113,19 +6113,23 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             try:
                 dialog.restore_initial_voice_bindings()
             except (OSError, ValueError) as rollback_error:
-                self.show_error(
-                    f"Unable to save voices: {error}. Restoring the previous "
-                    f"voice selection also failed: {rollback_error}."
+                self._show_voice_save_error(
+                    f"Unable to save voices. {error}\n"
+                    f"Could not restore the previous voice. {rollback_error}"
                 )
             else:
-                self.show_error(
-                    f"Unable to save voices: {error}. Previous settings and "
-                    "voices are unchanged."
+                self._show_voice_save_error(
+                    f"Unable to save voices. {error}\nThe previous voice was restored."
                 )
             return None
         self.settings = candidate
         self.dashboard.set_configuration(candidate)
         return candidate
+
+    def _show_voice_save_error(self, message: str) -> None:
+        self.support_log.add("error", message)
+        self.dashboard.set_voice_save_error(message)
+        self.dashboard.show_voices()
 
     def _apply_narrator_to_preparation(
         self,
@@ -6144,13 +6148,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if self._defer_narrator_result(dialog, result):
             return
-        saved_assignment = (
-            dialog.saved_assignment_summary()
-            if result == QDialog.DialogCode.Accepted
-            else None
-        )
-        if not isinstance(saved_assignment, str) or not saved_assignment:
-            saved_assignment = None
         mapping_speaker = self.unknown_speaker_mapping_in_progress
         mapping_resolved = False
         self.narrator_dialog = None
@@ -6182,25 +6179,24 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 candidate = self._save_narrator_candidate(dialog, offline=offline)
                 if candidate is None:
                     resume_live = False
+                    return_to_stories = False
                     return
                 mapping_resolved = bool(
                     mapping_speaker
                     and dialog.voice_library.binding(mapping_speaker) is not None
                 )
-                profile_synced = self._sync_active_profile()
+                self.dashboard.set_voice_save_error("")
+                if not self._sync_active_profile(
+                    report_error=self._show_voice_save_error
+                ):
+                    return_to_stories = False
                 self._apply_narrator_to_preparation(candidate, preparation)
                 completion_deferred = bool(mapping_speaker or resume_live)
                 self.unknown_speaker_mapping_in_progress = None
                 if self._controller_ready:
                     self._pocket_model_reload_pending = False
                 self._reload_game_narrator(
-                    profile_synced,
-                    saved_assignment,
                     after_apply=finish_mapping if completion_deferred else None,
-                )
-            else:
-                self.set_status(
-                    "Voice selection cancelled. Your saved voices are unchanged."
                 )
         finally:
             if not completion_deferred:
@@ -6814,6 +6810,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             raise OSError("the operating system refused the folder-open request")
         return path
 
+    def _set_controller_status(self, message: str) -> None:
+        if (
+            self._configuration_generation is not None
+            and self._configuration_success_status is None
+        ):
+            self.support_log.add("status", message)
+            return
+        self.set_status(message)
+
     def set_status(self, message: str | None, *, details: str | None = None) -> None:
         message = message or ""
         self.support_log.add("status", message if details is None else details)
@@ -7036,15 +7041,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else unavailable_reason or "VNTTS is shutting down."
                 if self._shutting_down
                 else unavailable_reason
+                or self._reading_window_hint
                 or (
-                    self._reading_window_hint
-                    if self._reading_window_hint
-                    else f"{self.last_controller_error} Select Check readiness to recover."
+                    f"{self.last_controller_error} Select Check readiness to recover."
                     if self.last_controller_error
-                    else "Start reading when you are ready."
-                    if not self._controller_ready and self.settings.onboarding_completed
-                    else "Choose Set up and start on Reading."
-                    if not self._controller_ready
                     else None
                 )
             ),

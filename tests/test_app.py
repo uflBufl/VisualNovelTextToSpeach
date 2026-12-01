@@ -1626,10 +1626,13 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(status_text, message)
             self.assertNotIn(message, reason_text)
             self.assertFalse(controls.live_button.isEnabled())
-        self.assertIn("Set up and start", tray.dashboard.action_reason.text())
+        self.assertEqual(
+            tray.dashboard.prepare_reading_button.text(), "Set up and start"
+        )
+        self.assertTrue(tray.dashboard.action_reason.isHidden())
         self.assertEqual(
             tray.compact_controller.action_reason.toPlainText(),
-            "Choose Set up and start on Reading.",
+            "Open Reading to finish setup.",
         )
         self.assertNotIn(message, tray.live_action.toolTip())
         tray.shutdown()
@@ -3313,7 +3316,7 @@ class TrayApplicationTest(unittest.TestCase):
                                     for settings in saved_settings
                                 )
                             )
-                            reload.assert_called_once_with(True, None, after_apply=None)
+                            reload.assert_called_once_with(after_apply=None)
                             if same_preparation:
                                 preparation.apply_narrator_settings.assert_called_once_with(
                                     candidate,
@@ -3349,6 +3352,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.narrator_dialog = Mock(result_settings=candidate)
+        tray.set_status("Existing reading status")
         with (
             patch.object(tray.dashboard, "remove_narrator"),
             patch("vntts.app.TrayApplication._save_settings_candidate"),
@@ -3363,10 +3367,23 @@ class TrayApplicationTest(unittest.TestCase):
             self.wait_until(lambda: not tray._controller_busy)
         self.assertEqual(tray.settings, candidate)
         controller.apply_settings.assert_called_once_with(candidate, cancellation=ANY)
-        self.assertIn("Voices saved", tray.status_action.toolTip())
         self.assertIn(
-            "Active profile could not be updated", tray.status_action.toolTip()
+            "active profile could not be updated: disk full",
+            tray.dashboard.voice_save_error.text(),
         )
+        self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
+        self.assertFalse(tray.dashboard.voice_save_error.isHidden())
+
+        tray.narrator_dialog = Mock(result_settings=candidate)
+        with (
+            patch.object(tray.dashboard, "remove_narrator"),
+            patch.object(tray, "_save_settings_candidate"),
+            patch.object(tray, "_sync_active_profile", return_value=True),
+        ):
+            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            self.wait_until(lambda: not tray._controller_busy)
+        self.assertTrue(tray.dashboard.voice_save_error.isHidden())
+        self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
         tray.shutdown()
 
     def test_sequence_resync_action_selects_the_visible_canonical_event(self):
@@ -5173,10 +5190,15 @@ class TrayApplicationTest(unittest.TestCase):
                         side_effect=OSError("disk full"),
                     ),
                     patch.object(tray, "_reload_game_narrator") as reload,
-                    patch.object(tray, "show_error") as show_error,
                 ):
                     tray._narrator_finished(QDialog.DialogCode.Accepted)
-                show_error.assert_called_once()
+                self.assertIn(
+                    "disk full" if failure == "settings-write" else "saved settings",
+                    tray.dashboard.voice_save_error.text(),
+                )
+                self.assertIs(
+                    tray.dashboard.sections.currentWidget(), tray.dashboard.voices_stack
+                )
                 reload.assert_not_called()
                 controller.toggle_live.assert_not_called()
                 self.assertIsNone(tray.unknown_speaker_prompt)
@@ -5186,14 +5208,14 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application = TrayApplication(self.application, AppSettings())
         with (
             patch.object(tray_application, "_save_settings_candidate") as save,
-            patch.object(tray_application, "show_error") as show_error,
         ):
             self.assertIsNone(
                 tray_application._save_narrator_candidate(Mock(result_settings=None))
             )
         save.assert_not_called()
-        show_error.assert_called_once_with(
-            "Voice selection finished without saved settings"
+        self.assertEqual(
+            tray_application.dashboard.voice_save_error.text(),
+            "Voice selection finished without saved settings",
         )
         tray_application.shutdown()
 
@@ -5425,21 +5447,30 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(icon.isMask())
 
     def test_saved_ocr_corrections_are_reloaded_by_controller(self):
-        controller = Mock()
-        tray_application = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        dialog = Mock()
-        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        for message in ("", "Speech model failed to load."):
+            with self.subTest(message=message):
+                controller = Mock()
+                tray_application = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                dialog = Mock()
+                dialog.exec.return_value = QDialog.DialogCode.Accepted
+                details = (
+                    f"{message} Model weights could not be opened." if message else ""
+                )
+                tray_application.set_status(message, details=details)
 
-        with patch("vntts.app.OCRCorrectionsDialog", return_value=dialog):
-            tray_application.open_corrections()
+                with patch("vntts.app.OCRCorrectionsDialog", return_value=dialog):
+                    tray_application.open_corrections()
 
-        controller.refresh_corrections.assert_called_once_with()
-        self.assertEqual(tray_application.status_action.text(), "OCR corrections saved")
-        tray_application.shutdown()
+                controller.refresh_corrections.assert_called_once_with()
+                self.assertEqual(tray_application.dashboard.status.text(), message)
+                self.assertEqual(tray_application.dashboard.status.toolTip(), details)
+                self.assertEqual(tray_application.status_action.text(), message)
+                self.assertEqual(tray_application.status_action.toolTip(), details)
+                tray_application.shutdown()
 
     def test_reopened_ocr_corrections_reload_after_a_stale_save(self):
         with TemporaryDirectory() as directory:
@@ -5514,9 +5545,16 @@ class TrayApplicationTest(unittest.TestCase):
                 profile_store=profile_store,
             )
             dialog = Mock()
+            error = "Speech model failed to load."
+            details = "Speech model failed to load. Model weights could not be opened."
+            tray_application.set_status(error, details=details)
 
             with patch("vntts.app.OCRReviewDialog", return_value=dialog) as factory:
                 tray_application.open_ocr_review()
+
+            self.assertEqual(tray_application.dashboard.status.text(), error)
+            self.assertEqual(tray_application.dashboard.status.toolTip(), details)
+            self.assertEqual(tray_application.status_action.text(), error)
 
         factory.assert_called_once_with(
             "review",
@@ -7535,7 +7573,8 @@ class TrayApplicationTest(unittest.TestCase):
         controller.shutdown.assert_called_once_with()
         controller.start.assert_called_once_with()
         self.assertEqual(tray_application.settings.speech_backend, "moss-tts")
-        self.assertIn("speech reloaded", tray_application.status_action.toolTip())
+        self.assertNotIn("Settings saved", tray_application.status_action.toolTip())
+        self.assertNotIn("speech reloaded", tray_application.status_action.toolTip())
         tray_application.shutdown()
 
     def test_saved_backend_retry_reloads_restored_runtime(self):
@@ -7599,7 +7638,8 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(controller.settings, dialog.settings.return_value)
                 controller.shutdown.assert_called_once_with()
                 controller.start.assert_called_once_with()
-                self.assertIn("speech reloaded", tray.status_action.toolTip())
+                self.assertNotIn("Settings saved", tray.status_action.toolTip())
+                self.assertNotIn("speech reloaded", tray.status_action.toolTip())
                 tray.shutdown()
 
     def test_macos_permission_action_opens_recovery_dialog(self):
@@ -9123,6 +9163,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
 
+        tray_application.set_status("Existing reading status")
         with patch("vntts.app.TrayApplication._save_settings_candidate") as save:
             tray_application.dashboard.auto_advance_check.setChecked(True)
 
@@ -9130,6 +9171,9 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(tray_application.settings.auto_advance_enabled)
         controller.set_auto_advance_enabled.assert_called_once_with(True)
         save.assert_called_once_with(tray_application.settings)
+        self.assertEqual(
+            tray_application.status_action.text(), "Existing reading status"
+        )
         tray_application.shutdown()
 
     def test_auto_advance_waits_for_running_configuration_apply(self):
@@ -9152,7 +9196,10 @@ class TrayApplicationTest(unittest.TestCase):
         controller.set_auto_advance_enabled.assert_not_called()
         self.assertFalse(tray_application.settings.auto_advance_enabled)
         self.assertFalse(tray_application.dashboard.auto_advance_check.isChecked())
-        self.assertIn("Try again when ready", tray_application.status_action.text())
+        self.assertIn(
+            "Try again when ready",
+            tray_application.dashboard.auto_advance_reason.text(),
+        )
 
         tray_application._controller_busy = False
         tray_application._update_auto_advance_action()
@@ -9201,7 +9248,17 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray_application.dashboard.auto_advance_check.isChecked())
         self.assertFalse(tray_application.settings.auto_advance_enabled)
         controller.set_auto_advance_enabled.assert_not_called()
-        self.assertIn("read-only directory", tray_application.status_action.text())
+        self.assertIn(
+            "read-only directory", tray_application.auto_advance_reason_action.text()
+        )
+        self.assertIn(
+            "read-only directory", tray_application.dashboard.auto_advance_reason.text()
+        )
+        with patch("vntts.app.TrayApplication._save_settings_candidate"):
+            tray_application.auto_advance_action.setChecked(True)
+        self.assertNotIn(
+            "read-only directory", tray_application.dashboard.auto_advance_reason.text()
+        )
         tray_application.shutdown()
 
     def test_tray_rejects_auto_advance_without_capture_authority(self):
@@ -10015,7 +10072,6 @@ class TrayApplicationTest(unittest.TestCase):
                     AppSettings(onboarding_completed=configured),
                     controller_factory=Mock(return_value=controller),
                 )
-                action = "Start reading" if configured else "Set up and start"
                 for _ in range(2):
                     tray.set_status("Settings saved")
                     tray._refresh_speech_runtime()
@@ -10025,24 +10081,21 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(state.can_toggle_live, configured)
                     self.assertFalse(state.can_read)
                     self.assertFalse(tray._controller_busy)
-                    self.assertIn(action, state.unavailable_reason)
-                    self.assertNotIn("Full controls", state.unavailable_reason)
+                    self.assertIsNone(state.unavailable_reason)
                     self.assertEqual(
                         tray.compact_controller.mode.text(),
                         "Ready" if configured else "Not ready",
                     )
-                    if configured:
-                        self.assertEqual(
-                            tray.compact_controller.action_reason.toPlainText(), ""
-                        )
-                    else:
-                        self.assertIn(
-                            action, tray.compact_controller.action_reason.toPlainText()
-                        )
-                    self.assertIn(action, tray.dashboard.action_reason.text())
+                    self.assertEqual(
+                        tray.compact_controller.action_reason.toPlainText(),
+                        "" if configured else "Open Reading to finish setup.",
+                    )
+                    self.assertTrue(tray.dashboard.action_reason.isHidden())
                     self.assertEqual(
                         tray.live_action.toolTip(),
-                        "Start reading" if configured else state.unavailable_reason,
+                        "Start reading"
+                        if configured
+                        else "Finish setup before reading.",
                     )
                     for control in (
                         tray.dashboard.live_button,
@@ -10062,10 +10115,10 @@ class TrayApplicationTest(unittest.TestCase):
                     "loading", tray._runtime_control_state().unavailable_reason
                 )
                 self.assertNotIn(
-                    action, tray.compact_controller.action_reason.toPlainText()
+                    "finish setup", tray.compact_controller.action_reason.toPlainText()
                 )
                 tray._finish_controller_lifecycle()
-                self.assertIn(action, tray._runtime_control_state().unavailable_reason)
+                self.assertIsNone(tray._runtime_control_state().unavailable_reason)
 
                 tray.last_controller_error = "Speech model failed to load"
                 tray._apply_controller_action_state()
@@ -10073,7 +10126,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "Check readiness", tray._runtime_control_state().unavailable_reason
                 )
                 self.assertNotIn(
-                    action, tray.compact_controller.action_reason.toPlainText()
+                    "finish setup", tray.compact_controller.action_reason.toPlainText()
                 )
                 tray.set_ready(True)
                 self.assertIsNone(tray._runtime_control_state().unavailable_reason)
@@ -12539,6 +12592,149 @@ class TrayApplicationTest(unittest.TestCase):
 
             self.assertTrue(tray_application.profiles_action.isEnabled())
             tray_application.shutdown()
+
+    def test_settings_save_keeps_existing_and_newer_status_through_apply(self):
+        for restart in (False, True):
+            for existing in ("", "Diagnostic recording failed"):
+                with self.subTest(restart=restart, existing=existing):
+                    original = AppSettings(speech_backend="pocket-tts")
+                    candidate = original.updated(
+                        speech_backend="moss-tts" if restart else "pocket-tts",
+                        output_volume_percent=45,
+                    )
+                    controller = Mock(settings=original, is_ready=restart)
+                    controller.is_live_running = False
+                    controller.start.return_value = True
+                    tray = TrayApplication(
+                        self.application,
+                        original,
+                        controller_factory=Mock(return_value=controller),
+                    )
+                    tray._controller_ready = restart
+
+                    def reload_with_notice():
+                        tray.signals.status_changed.emit("Speech runtime ready")
+                        return True
+
+                    controller.start.side_effect = reload_with_notice
+                    pool = ManualThreadPool()
+                    tray.configuration_runner.thread_pool = pool
+                    dialog = Mock()
+                    dialog.exec.return_value = QDialog.DialogCode.Accepted
+                    dialog.settings.return_value = candidate
+                    details = f"{existing}: recorder stream stopped" if existing else ""
+                    tray.set_status(existing, details=details)
+                    with (
+                        patch.object(
+                            tray, "_create_settings_dialog", return_value=dialog
+                        ),
+                        patch.object(
+                            tray,
+                            "_save_settings_candidate",
+                            return_value=Path("settings.json"),
+                        ),
+                    ):
+                        tray.open_settings()
+                    self.assertTrue(tray.configuration_runner.active)
+                    self.assertEqual(tray.dashboard.status.text(), existing)
+                    self.assertEqual(tray.dashboard.status.toolTip(), details)
+                    self.assertEqual(tray.status_action.toolTip(), details)
+                    if existing:
+                        existing = "Audio output failed while settings were applying"
+                        details = f"{existing}: device disconnected"
+                        tray.set_status(existing, details=details)
+                    pool.run_next()
+                    self.application.processEvents()
+                    self.assertFalse(tray.configuration_runner.active)
+                    self.assertEqual(tray.dashboard.status.text(), existing)
+                    self.assertEqual(tray.dashboard.status.toolTip(), details)
+                    self.assertEqual(tray.status_action.toolTip(), details)
+                    controller.apply_settings.assert_called_once_with(
+                        candidate, cancellation=ANY
+                    )
+                    self.assertEqual(controller.start.called, restart)
+                    tray.shutdown()
+
+    def test_settings_save_keeps_profile_sync_failure_after_apply(self):
+        original = AppSettings(active_profile_id="game")
+        controller = Mock(settings=original, is_ready=False, is_live_running=False)
+        tray = TrayApplication(
+            self.application,
+            original,
+            controller_factory=Mock(return_value=controller),
+        )
+        pool = ManualThreadPool()
+        tray.configuration_runner.thread_pool = pool
+        dialog = Mock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.settings.return_value = original.updated(output_volume_percent=45)
+        with (
+            patch.object(tray, "_create_settings_dialog", return_value=dialog),
+            patch.object(
+                tray, "_save_settings_candidate", return_value=Path("settings.json")
+            ),
+            patch.object(tray.profile_store, "get", return_value=Mock()),
+            patch.object(
+                tray.profile_store,
+                "update_from_settings",
+                side_effect=OSError("profile disk full"),
+            ),
+        ):
+            tray.open_settings()
+            self.assertIn("profile disk full", tray.dashboard.status.text())
+            pool.run_next()
+            self.application.processEvents()
+        self.assertIn(
+            "active profile could not be updated", tray.dashboard.status.text()
+        )
+        self.assertIn("profile disk full", tray.status_action.toolTip())
+        tray.shutdown()
+
+    def test_quiet_settings_save_reports_runtime_apply_and_reload_failures(self):
+        for failure in ("apply failed", "reload failed", "reload refused"):
+            with self.subTest(failure=failure):
+                restart = failure.startswith("reload")
+                original = AppSettings(speech_backend="pocket-tts")
+                controller = Mock(settings=original, is_ready=restart)
+                controller.is_live_running = False
+                if failure == "reload refused":
+                    controller.start.side_effect = [False, True]
+                elif restart:
+                    controller.start.side_effect = [RuntimeError(failure), True]
+                else:
+                    controller.apply_settings.side_effect = RuntimeError(failure)
+                tray = TrayApplication(
+                    self.application,
+                    original,
+                    controller_factory=Mock(return_value=controller),
+                )
+                tray._controller_ready = restart
+                pool = ManualThreadPool()
+                tray.configuration_runner.thread_pool = pool
+                dialog = Mock()
+                dialog.exec.return_value = QDialog.DialogCode.Accepted
+                dialog.settings.return_value = original.updated(
+                    speech_backend="moss-tts" if restart else "pocket-tts",
+                    output_volume_percent=45,
+                )
+                with (
+                    patch.object(tray, "_create_settings_dialog", return_value=dialog),
+                    patch.object(
+                        tray,
+                        "_save_settings_candidate",
+                        return_value=Path("settings.json"),
+                    ),
+                ):
+                    tray.open_settings()
+                pool.run_next()
+                self.application.processEvents()
+                self.assertIn(
+                    "runtime reconfiguration failed", tray.dashboard.status.text()
+                )
+                if failure != "reload refused":
+                    self.assertIn(failure, tray.status_action.toolTip())
+                self.assertNotIn("cancelled", tray.status_action.toolTip())
+                tray.shutdown()
 
     def test_settings_and_assets_apply_without_blocking_qt_events(self):
         original = AppSettings()

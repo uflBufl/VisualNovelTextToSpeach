@@ -1465,13 +1465,8 @@ class LiveSessionComponent:
             controller.live_reader.set_auto_advance(
                 controller._live_auto_advance_callback()
             )
-        controller.status_handler(
-            reason
-            if enabled and not allowed
-            else "Auto advance enabled"
-            if effective
-            else "Auto advance disabled"
-        )
+        if enabled and not allowed:
+            controller.status_handler(reason)
         return bool(effective)
 
 

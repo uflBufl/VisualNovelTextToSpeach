@@ -1367,8 +1367,6 @@ def _voice_audition_story(
         action()
     elif state in {"preview-ready", "preview-playing"}:
         _voice_preview_playback_story(panel, state, resources, write_sample)
-    elif state == "content-warning":
-        _voice_content_check_story(panel, state, resources, write_sample)
     elif state == "preview-failure":
         panel.a_play.click()
         with patch("vntts.support.record_game_import"):
@@ -1434,59 +1432,6 @@ def _voice_preview_playback_story(
     assert panel.a_play.accessibleName() == "Stop voice preview"
     if state == "preview-ready":
         panel.a_play.click()
-
-
-def _voice_content_check_story(
-    panel: VoiceAuditionPanel,
-    state: str,
-    resources: ExitStack,
-    write_sample: Callable[[Path], None],
-) -> None:
-    from vntts.document_identity import sha256_file
-    from vntts.pregeneration_audition import VoiceAuditionPreview, preview_identity
-    from vntts.preview_content_advisor import PreviewContentCheck
-    from vntts.speech_content_advice import assess_speech_content
-
-    plan, group = panel._require_plan(), panel.current_group()
-    candidate = panel._current_entry()[0]
-    text = panel.preview_text.toPlainText()
-    preview_path = (
-        Path(resources.enter_context(temporary_directory(prefix="vntts-ui-catalog-")))
-        / "preview.wav"
-    )
-    write_sample(preview_path)
-    prepared_preview = VoiceAuditionPreview(
-        identity=preview_identity(
-            candidate,
-            text,
-            backend=plan.synthesis_backend,
-            model=plan.synthesis_model,
-            language=plan.synthesis_language,
-            profile=plan.synthesis_profile,
-        ),
-        group_id=group.group_id,
-        candidate_source_id=candidate.source_id,
-        text=text,
-        backend=plan.synthesis_backend,
-        model=plan.synthesis_model,
-        generation_profile=plan.synthesis_profile,
-        seed=0,
-        path=preview_path,
-        audio_sha256=sha256_file(preview_path),
-        sample_rate=24000,
-        duration_seconds=1.0,
-        reused=True,
-    )
-    panel._previews[panel._preview_key(candidate)] = prepared_preview
-    panel._content_checks[candidate.source_id] = PreviewContentCheck(
-        source_id=candidate.source_id,
-        preview_identity=prepared_preview.identity,
-        audio_sha256=prepared_preview.audio_sha256,
-        text=text,
-        seed=0,
-        advice=assess_speech_content(text, text + " Wait."),
-    )
-    panel._show_current_candidate()
 
 
 def _catalog_support_log(state: str) -> RuntimeSupportLog:
@@ -4355,7 +4300,6 @@ def _render_stories(
         "offline-preparation.failure": lambda: offline_preparation("failure"),
         "offline-preparation.completed": lambda: offline_preparation("completed"),
         "voice-audition.reference": lambda: voice_audition("reference"),
-        "voice-audition.content-warning": lambda: voice_audition("content-warning"),
         "voice-audition.anonymous-source": lambda: voice_audition("anonymous-source"),
         "voice-audition.original-playing": lambda: voice_audition("original-playing"),
         "voice-audition.preview-generating": lambda: voice_audition(

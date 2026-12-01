@@ -2085,6 +2085,60 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIn("Clear filters", dialog.story_filter_status.text())
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
 
+    def test_source_search_preserves_story_selection_and_switches_sources(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = replace(
+                inspect_story_index(write_story_index(root / "content")),
+                game="Original game",
+            )
+            other = replace(content, story_index_sha256="b" * 64, game="Other game")
+            store = PregenerationJobStore(root / "jobs")
+            store.mark_prepared(store.create_or_resume(content, ("rhiannon",)))
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content, other)),
+                job_store=store,
+            )
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            dialog.show()
+            picker = dialog.source
+            picker.setFocus()
+            self.application.processEvents()
+            self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+
+            with patch.object(
+                dialog, "_populate_stories", wraps=dialog._populate_stories
+            ) as populate:
+                QTest.keyClicks(picker.lineEdit(), "oThEr")
+                self.assertTrue(picker.view().isRowHidden(0))
+                self.assertFalse(picker.view().isRowHidden(1))
+                QTest.keyClick(picker.view(), Qt.Key.Key_Escape)
+                self.assertEqual(dialog.current_content(), content)
+                self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+
+                QTest.keyClicks(picker.lineEdit(), "missing")
+                QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+                self.assertEqual(dialog.current_content(), content)
+                self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+
+                picker.hidePopup()
+                QTest.keyClicks(picker.lineEdit(), "rIgInAl")
+                QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+                self.assertEqual(dialog.current_content(), content)
+                self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+                populate.assert_not_called()
+
+                QTest.keyClicks(picker.lineEdit(), "oThEr")
+                QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+                self.assertEqual(dialog.current_content(), other)
+                dialog.select_all_button.click()
+                QTest.keyClicks(picker.lineEdit(), "rIgInAl")
+                QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+                self.assertEqual(dialog.current_content(), content)
+                self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+
     def test_refresh_does_not_restore_current_story_hidden_by_filter(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

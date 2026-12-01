@@ -742,6 +742,69 @@ class GameProfilesDialogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_search_selects_profile_without_applying_until_use(self):
+        with TemporaryDirectory() as directory:
+            store = GameProfileStore(Path(directory) / "profiles.json")
+            active = store.create(
+                "Active game",
+                AppSettings(capture_mode="window", game_window_title="Active window"),
+            )
+            other = store.create(
+                "Other game",
+                AppSettings(capture_mode="window", game_window_title="Other window"),
+            )
+            third = store.create(
+                "Third game",
+                AppSettings(capture_mode="window", game_window_title="Third window"),
+            )
+            dialog = GameProfilesDialog(AppSettings(active_profile_id=active.id), store)
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            dialog.show()
+            dialog.profiles.setFocus()
+            self.application.processEvents()
+            picker = dialog.profiles
+
+            QTest.keyClicks(picker.lineEdit(), "oThEr")
+            self.assertTrue(picker.view().isVisible())
+            self.assertTrue(picker.view().isRowHidden(picker.findData(active.id)))
+            self.assertFalse(picker.view().isRowHidden(picker.findData(other.id)))
+            self.assertTrue(picker.view().isRowHidden(picker.findData(third.id)))
+            self.assertEqual(picker.currentData(), active.id)
+            self.assertEqual(dialog.settings().active_profile_id, active.id)
+            self.assertIn("Active window", plain_label_text(dialog.summary))
+            QTest.keyClick(picker.view(), Qt.Key.Key_Escape)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(picker.currentData(), active.id)
+
+            QTest.keyClicks(picker.lineEdit(), "missing")
+            QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(picker.currentData(), active.id)
+            self.assertEqual(dialog.settings().active_profile_id, active.id)
+
+            picker.hidePopup()
+            QTest.keyClicks(picker.lineEdit(), "oThEr")
+            QTest.keyClick(picker.view(), Qt.Key.Key_Return)
+            self.assertEqual(picker.currentData(), other.id)
+            self.assertIn("Other window", plain_label_text(dialog.summary))
+            self.assertEqual(dialog.settings().active_profile_id, active.id)
+            self.assertTrue(dialog.isVisible())
+
+            QTest.keyClicks(picker.lineEdit(), "hIrD")
+            index = picker.model().index(picker.findData(third.id), 0)
+            position = picker.view().visualRect(index).center()
+            QTest.mouseClick(
+                picker.view().viewport(), Qt.MouseButton.LeftButton, pos=position
+            )
+            self.assertEqual(picker.currentData(), third.id)
+            self.assertIn("Third window", plain_label_text(dialog.summary))
+            self.assertEqual(dialog.settings().active_profile_id, active.id)
+            self.assertTrue(dialog.isVisible())
+            dialog.use_button.click()
+            self.assertEqual(dialog.settings().active_profile_id, third.id)
+            self.assertFalse(dialog.isVisible())
+
     def test_save_setup_preserves_capture_recalibration_requirement(self):
         with TemporaryDirectory() as directory:
             values = GameProfile.from_settings("Active", AppSettings()).to_mapping()

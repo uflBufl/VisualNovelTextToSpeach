@@ -737,7 +737,7 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard = ControlDashboard(AppSettings(onboarding_completed=True))
         dashboard.set_ready(False)
         self.assertEqual(dashboard.prepare_reading_button.text(), "Set up and start")
-        self.assertIn("Set up and start", dashboard.action_reason.text())
+        self.assertTrue(dashboard.action_reason.isHidden())
         self.assertFalse(dashboard.live_button.isEnabled())
         dashboard.set_ready(
             False, reason="Speech model failed to load. Check readiness."
@@ -754,6 +754,10 @@ class ControlDashboardTest(unittest.TestCase):
             )
         )
         self.assertEqual(dashboard.prepare_reading_button.text(), "Check readiness")
+        self.assertFalse(dashboard.action_reason.isHidden())
+        self.assertIn(
+            "Screen capture permission is missing", dashboard.action_reason.text()
+        )
         self.assertFalse(dashboard.prepare_reading_button.isHidden())
         self.assertTrue(dashboard.prepare_reading_button.isDefault())
         self.assertFalse(dashboard.live_button.isEnabled())
@@ -762,10 +766,13 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_configuration(AppSettings(onboarding_completed=False))
         dashboard.set_ready(False)
         self.assertEqual(dashboard.prepare_reading_button.text(), "Set up and start")
-        self.assertIn("Set up and start", dashboard.action_reason.text())
+        self.assertTrue(dashboard.action_reason.isHidden())
+        self.assertEqual(dashboard.action_reason.text(), "")
         self.assertFalse(dashboard.prepare_reading_button.isHidden())
         self.assertTrue(dashboard.prepare_reading_button.isDefault())
         self.assertFalse(dashboard.live_button.isEnabled())
+        dashboard.prepare_reading_button.click()
+        self.assertEqual(requested, ["readiness", "engine"])
         dashboard.deleteLater()
 
     def test_cold_reading_starts_from_read_without_an_extra_setup_action(self):
@@ -1478,9 +1485,9 @@ class ControlDashboardTest(unittest.TestCase):
 
         self.assertFalse(dashboard.live_button.isEnabled())
         self.assertIn("Speech model failed to load", dashboard.status.text())
-        self.assertIn("Set up and start", dashboard.action_reason.text())
+        self.assertTrue(dashboard.action_reason.isHidden())
         self.assertEqual(
-            dashboard.live_button.toolTip(), dashboard.action_reason.text()
+            dashboard.live_button.toolTip(), "Finish setup before reading."
         )
         self.assertTrue(dashboard.narrator_voice_button.isEnabled())
         self.assertTrue(
@@ -2478,6 +2485,9 @@ class ControlDashboardTest(unittest.TestCase):
                 dashboard.show_reading()
                 dashboard.setFont(font)
                 dashboard.resize(620, 340)
+                dashboard.set_ready(
+                    False, reason="Screen capture permission is missing."
+                )
                 dashboard.show()
                 compact = CompactController(platform="win32")
                 compact.setFont(font)

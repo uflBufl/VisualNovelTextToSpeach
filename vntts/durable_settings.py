@@ -297,6 +297,8 @@ class DurableSettingsMixin:
 
         def _update_auto_advance_action(self) -> None: ...
 
+        def _set_auto_advance_save_error(self, message: str) -> None: ...
+
         def _refresh_preparation_settings(self) -> None: ...
 
         def _apply_controller_action_state(self) -> None: ...
@@ -642,16 +644,14 @@ class DurableSettingsMixin:
     def toggle_auto_advance(self, enabled: bool) -> None:
         if self._controller_busy:
             self._update_auto_advance_action()
-            self.set_status("Reading controls are updating. Try again when ready.")
             return
-        allowed, effective, reason = auto_advance_control_state(
+        allowed, effective, _reason = auto_advance_control_state(
             self.settings.capture_mode,
             self.settings.live_sequence_mode,
             enabled,
         )
         if not allowed:
             self._update_auto_advance_action()
-            self.set_status(reason)
             return
         candidate = guard_auto_advance_settings(
             self.settings.updated(auto_advance_enabled=effective)
@@ -659,11 +659,10 @@ class DurableSettingsMixin:
         try:
             self._save_settings_candidate(candidate)
         except OSError as error:
-            self._update_auto_advance_action()
-            self.show_error(f"Unable to save auto-advance setting: {error}")
+            self._set_auto_advance_save_error(f"Unable to save Auto advance. {error}")
             return
         self.settings = candidate
-        self._update_auto_advance_action()
+        self._set_auto_advance_save_error("")
         self.controller.set_auto_advance_enabled(effective)
 
     def finish_onboarding(self, wizard: _OnboardingWizard, result: int) -> None:
@@ -783,18 +782,25 @@ class DurableSettingsMixin:
             return
         self.settings = candidate
 
-    def _sync_active_profile(self) -> bool:
+    def _sync_active_profile(
+        self, *, report_error: Callable[[str], None] | None = None
+    ) -> bool:
         return self._sync_profile_from_settings(
-            self._last_saved_settings or self.settings
+            self._last_saved_settings or self.settings, report_error=report_error
         )
 
-    def _sync_profile_from_settings(self, settings: AppSettings) -> bool:
+    def _sync_profile_from_settings(
+        self,
+        settings: AppSettings,
+        *,
+        report_error: Callable[[str], None] | None = None,
+    ) -> bool:
         profile_id = settings.active_profile_id
         if profile_id and self.profile_store.get(profile_id) is not None:
             try:
                 self.profile_store.update_from_settings(profile_id, settings)
             except OSError as error:
-                self.show_error(
+                (report_error or self.show_error)(
                     "Settings were saved, but the active profile could not be "
                     f"updated: {error}"
                 )

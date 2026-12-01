@@ -1,17 +1,16 @@
-import json
 import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from tests.pregeneration_fixtures import (  # noqa: E402
     ambiguous_fixture,
@@ -30,12 +29,12 @@ from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 from vntts.preview_content_advisor import PreviewContentAdvisor  # noqa: E402
 
 
-class ReferenceAdviceUITest(unittest.TestCase):
+class VoiceReferenceUITest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
-    def fixture(self, root, *, checker_installed=True):
+    def fixture(self, root):
         plan, group, manifest = ambiguous_fixture(root)
         plan, group = with_second_candidate(plan, group)
         candidates = (
@@ -48,27 +47,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
             candidate.source_id: self.preview(root, plan, group, candidate)
             for candidate in candidates
         }
-        transcript = Mock(
-            side_effect=[
-                group.sample_text + " Wine.",
-                group.sample_text,
-            ]
-        )
-        model = {"status": "installed" if checker_installed else "missing"}
-        installer = Mock(side_effect=lambda: model.update(status="installed"))
-
-        def resolve_model():
-            if model["status"] != "installed":
-                raise RuntimeError("Optional ASR checker is missing")
-            return root
-
-        advisor = PreviewContentAdvisor(
-            root,
-            transcriber_factory=lambda _: transcript,
-            model_resolver=resolve_model,
-            model_status=lambda: model,
-            model_installer=installer,
-        )
         pool, service, player, decisions = ManualThreadPool(), Mock(), Mock(), Mock()
         ready = {}
         service.root = root
@@ -92,7 +70,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
         panel = VoiceAuditionPanel(
             decisions,
             preview_service=service,
-            content_advisor=advisor,
             player=player,
             thread_pool=pool,
         )
@@ -101,9 +78,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
         return SimpleNamespace(
             panel=panel,
             pool=pool,
-            advisor=advisor,
-            transcript=transcript,
-            installer=installer,
             service=service,
             ready=ready,
             previews=previews,
@@ -127,9 +101,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
         path = root / f"{identity}.wav"
         path.write_bytes(clean_wav_bytes())
         checksum = sha256_file(path)
-        path.with_suffix(".json").write_text(
-            json.dumps({"identity": identity, "audio_sha256": checksum, "seed": 0})
-        )
         return VoiceAuditionPreview(
             identity=identity,
             group_id=group.group_id,
@@ -153,7 +124,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             if not fixture.pool.tasks:
                 return
             fixture.pool.run_next()
-        self.fail("Reference checks did not finish their bounded batch")
+        self.fail("Voice reference tasks did not finish")
 
     @staticmethod
     def select_reference(fixture, row):
@@ -187,39 +158,35 @@ class ReferenceAdviceUITest(unittest.TestCase):
             )
             f.service.prefetch.assert_not_called()
             f.service.generate.assert_not_called()
-            f.transcript.assert_not_called()
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
 
-    def test_ready_content_checks_never_select_play_or_save(self):
-        with TemporaryDirectory() as directory:
+    def test_ready_previews_never_run_asr_or_change_manual_choice(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(PreviewContentAdvisor, "check") as check,
+            patch.object(PreviewContentAdvisor, "lookup_saved") as lookup,
+        ):
             f = self.fixture(Path(directory))
             f.ready.update(f.previews)
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
+            f.panel.start(f.plan, group_id=f.group.group_id)
             self.drain(f)
-            self.assertEqual(f.transcript.call_count, 2)
-            f.installer.assert_not_called()
             self.assertEqual(self.selected_reference_row(f), 0)
-            self.assertNotIn("Suggested:", f.panel.recommendation.text())
-            self.assertIn(
-                "Possible extra or missing words", f.panel.recommendation.text()
-            )
-            self.assertIn("Check words by ear", self.reference_cell(f, 0, 0))
-            self.assertNotIn("No text mismatch", self.reference_cell(f, 1, 0))
-            self.assertEqual(
-                f.panel._content_checks[f.candidates[1].source_id].advice.status,
-                "no_asr_mismatch",
-            )
             self.assertTrue(f.panel.a_use.isEnabled())
-            f.player.play_bytes.assert_not_called()
-            f.decisions.remember_many.assert_not_called()
+            self.assertEqual(self.reference_cell(f, 0, 0), "1 - Rhiannon - Ready")
+            labels = {label.accessibleName() for label in f.panel.findChildren(QLabel)}
+            self.assertNotIn("Generated speech content check", labels)
             buttons = {button.text() for button in f.panel.findChildren(QPushButton)}
             self.assertNotIn("Check ready previews", buttons)
             self.assertNotIn("Show suggestion", buttons)
+            f.player.play_bytes.assert_not_called()
+            f.decisions.remember_many.assert_not_called()
             f.panel.play_a()
             f.player.play_bytes.assert_called_once()
-            self.assertTrue(f.panel.a_use.isEnabled())
             self.assertEqual(f.panel.current_selection[2], f.candidates[0].source_id)
+            self.drain(f)
+            check.assert_not_called()
+            lookup.assert_not_called()
 
     def test_font_scaled_playback_buttons_keep_their_size_and_alignment(self):
         with TemporaryDirectory() as directory:
@@ -259,35 +226,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
             f.service.generate.assert_not_called()
             f.player.play_bytes.assert_called_once()
 
-    def test_verified_current_warning_survives_neighbor_check_and_failure(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory))
-            first, second = f.candidates
-            f.ready[first.source_id] = f.previews[first.source_id]
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.drain(f)
-            self.assertIn(
-                "Possible extra or missing words", f.panel.recommendation.text()
-            )
-            f.ready[second.source_id] = f.previews[second.source_id]
-            f.transcript.side_effect = RuntimeError("ASR device unavailable")
-            f.panel._refresh_runtime()
-            self.assertTrue(f.panel.advice_runner.active)
-            self.assertIn(
-                "Possible extra or missing words", f.panel.recommendation.text()
-            )
-            self.drain(f)
-            self.assertIn(
-                "Possible extra or missing words", f.panel.recommendation.text()
-            )
-            self.assertIn("ASR device unavailable", f.panel._advice_error)
-            self.assertTrue(f.panel._advice_unavailable)
-            f.panel._refresh_runtime()
-            self.assertIn("ASR device unavailable", f.panel._advice_error)
-            self.assertTrue(f.panel._advice_unavailable)
-            f.player.play_bytes.assert_not_called()
-            f.decisions.remember_many.assert_not_called()
-
     def add_inventory(self, f, root):
         candidates = f.candidates + tuple(
             replace(
@@ -303,8 +241,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
             (candidate.source_id, self.preview(root, f.plan, group, candidate))
             for candidate in candidates[2:]
         )
-        f.transcript.side_effect = None
-        f.transcript.return_value = group.sample_text
         return replace(f.plan, groups=(group,)), group, candidates
 
     def test_full_inventory_last_reference_plays_matching_original_and_returns(self):
@@ -334,7 +270,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             self.assertTrue(f.panel.a_use.isEnabled())
             f.decisions.remember_many.assert_not_called()
 
-    def test_content_check_starts_with_selected_reference(self):
+    def test_ready_inventory_preserves_selected_reference(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             f = self.fixture(root)
@@ -349,11 +285,6 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 for candidate in candidates
             )
             self.drain(f)
-            self.assertEqual(f.transcript.call_count, 3)
-            self.assertEqual(
-                tuple(f.panel._content_checks),
-                tuple(candidates[index].source_id for index in (4, 0, 1)),
-            )
             self.assertIn("Ready", self.reference_cell(f, 7, 0))
             self.assertNotIn("Content not checked", self.reference_cell(f, 7, 0))
             self.assertEqual(self.selected_reference_row(f), 4)
@@ -390,9 +321,8 @@ class ReferenceAdviceUITest(unittest.TestCase):
             )
             f.service.prefetch.reset_mock()
             self.drain(f)
-            f.panel._cache_finished({}, None)
+            f.panel._cache_finished(None, None)
             f.service.prefetch.assert_not_called()
-            f.transcript.assert_not_called()
             f.service.generate.assert_not_called()
 
     def test_background_preparation_and_status_keep_compact_geometry(self):
@@ -421,7 +351,7 @@ class ReferenceAdviceUITest(unittest.TestCase):
             )
             self.assertLess(f.panel.sizeHint().width(), 900)
 
-    def test_background_content_check_preserves_manual_play_and_stop(self):
+    def test_cache_completion_preserves_manual_play_and_stop(self):
         for original in (False, True):
             with self.subTest(original=original), TemporaryDirectory() as directory:
                 f = self.fixture(Path(directory))
@@ -450,10 +380,10 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 self.assertGreater(f.player.stop.call_count, stops)
                 self.assertTrue(f.panel.a_use.isEnabled())
 
-    def test_ready_preview_is_playable_in_both_content_check_orders(self):
-        for check_first in (False, True):
+    def test_ready_preview_is_playable_before_and_after_state_refresh(self):
+        for refresh_first in (False, True):
             with (
-                self.subTest(check_first=check_first),
+                self.subTest(refresh_first=refresh_first),
                 TemporaryDirectory() as directory,
             ):
                 f = self.fixture(Path(directory))
@@ -461,32 +391,26 @@ class ReferenceAdviceUITest(unittest.TestCase):
                 self.drain(f)
                 f.ready.update(f.previews)
                 f.service.preparing = True
-                if check_first:
+                if refresh_first:
                     f.panel._refresh_runtime()
-                    self.assertTrue(f.panel.advice_runner.active)
 
                 f.panel.play_a()
                 f.player.play_bytes.assert_called_once()
                 self.assertEqual(f.panel._playing_source, "preview")
                 f.panel._refresh_runtime()
-                self.assertTrue(f.panel.advice_runner.active)
                 self.assertTrue(f.panel.a_play.isEnabled())
                 self.assertTrue(f.panel.reference_table.isEnabled())
                 f.service.prefetch.assert_not_called()
                 f.service.cancel.assert_not_called()
-                f.transcript.assert_not_called()
 
                 stops = f.player.stop.call_count
                 self.drain(f)
-                self.assertEqual(f.transcript.call_count, 2)
                 self.assertEqual(f.player.stop.call_count, stops)
                 self.assertEqual(f.panel._playing_source, "preview")
 
-    def test_cached_checks_do_not_reselect_saved_choice(self):
+    def test_cached_previews_do_not_reselect_saved_choice(self):
         with TemporaryDirectory() as directory:
             f = self.fixture(Path(directory))
-            f.advisor.check(tuple(f.previews.values()))
-            f.transcript.reset_mock()
             f.ready.update(f.previews)
             saved = replace(
                 f.group,
@@ -499,11 +423,10 @@ class ReferenceAdviceUITest(unittest.TestCase):
             self.drain(f)
             self.assertEqual(self.selected_reference_row(f), 0)
             f.service.generate.assert_not_called()
-            f.transcript.assert_not_called()
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
 
-    def test_cancel_stops_sequential_preparation_and_content_check(self):
+    def test_cancel_stops_pending_cache_restoration(self):
         with TemporaryDirectory() as directory:
             f = self.fixture(Path(directory))
             f.ready.update(f.previews)
@@ -516,23 +439,22 @@ class ReferenceAdviceUITest(unittest.TestCase):
             self.drain(f)
             self.assertEqual(f.service.prefetch.call_count, calls)
             f.service.cancel.assert_called()
-            f.transcript.assert_not_called()
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
             self.assertTrue(f.panel.isHidden())
 
-    def test_saving_cancels_pending_check_after_last_group_advances(self):
+    def test_saving_cancels_pending_cache_restoration(self):
         with TemporaryDirectory() as directory:
             f = self.fixture(Path(directory))
             f.ready.update(f.previews)
             f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            f.pool.run_next()
-            self.application.processEvents()
-            self.assertTrue(f.panel.advice_runner.active)
+            self.assertTrue(f.panel.cache_runner.active)
+            cancellation = f.panel._cache_cancel
             f.panel.play_a()
             f.panel.use_a()
+            self.assertTrue(cancellation.is_set())
+            self.assertFalse(f.panel.cache_runner.active)
             self.drain(f)
-            f.transcript.assert_not_called()
             f.decisions.remember_many.assert_called_once_with(
                 ((f.group, f.candidates[0].source_id),)
             )
@@ -554,65 +476,8 @@ class ReferenceAdviceUITest(unittest.TestCase):
             self.assertIn("Ready", self.reference_cell(f, 7, 0))
             self.assertNotIn("Content not checked", self.reference_cell(f, 7, 0))
             f.service.generate.assert_not_called()
-            self.assertEqual(f.transcript.call_count, 3)
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
-
-    def test_cached_content_evidence_is_not_rehashed_by_ui_refresh(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory))
-            f.advisor.check(tuple(f.previews.values()))
-            f.advisor.lookup_saved = Mock(wraps=f.advisor.lookup_saved)
-            f.ready.update(f.previews)
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.drain(f)
-            reads = f.advisor.lookup_saved.call_count
-            self.assertEqual(reads, 2)
-            for _ in range(5):
-                f.panel._refresh_runtime()
-                self.drain(f)
-            self.assertEqual(f.advisor.lookup_saved.call_count, reads)
-            self.assertNotIn("No text mismatch", self.reference_cell(f, 1, 0))
-            self.assertEqual(
-                f.panel._content_checks[f.candidates[1].source_id].advice.status,
-                "no_asr_mismatch",
-            )
-            f.ready.clear()
-            f.panel._refresh_runtime()
-            self.assertTrue(f.panel.recommendation.isHidden())
-
-    def test_cancelled_phrase_check_can_run_when_returning_to_original_phrase(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory))
-            f.ready.update(f.previews)
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.application.processEvents()
-            f.pool.run_next()
-            self.application.processEvents()
-            self.assertTrue(f.panel.advice_runner.active)
-            f.panel.preview_text.setPlainText(f.group.alternate_sample_text)
-            f.panel.preview_text.setPlainText(f.group.sample_text)
-            self.drain(f)
-            self.assertEqual(f.transcript.call_count, 2)
-            self.assertNotIn("No text mismatch", self.reference_cell(f, 1, 0))
-            self.assertEqual(
-                f.panel._content_checks[f.candidates[1].source_id].advice.status,
-                "no_asr_mismatch",
-            )
-
-    def test_same_audio_with_changed_seed_cannot_reuse_admitted_evidence(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory))
-            f.ready.update(f.previews)
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.drain(f)
-            check = f.panel._content_checks[f.candidates[0].source_id]
-            f.panel._content_checks[check.source_id] = replace(
-                check, seed=check.seed + 1
-            )
-            f.panel._refresh_reference_advice()
-            self.assertNotIn("Check words by ear", self.reference_cell(f, 0, 0))
-            self.assertTrue(f.panel.recommendation.isHidden())
 
     def test_preview_failure_shows_reason_without_playing_or_saving(self):
         with TemporaryDirectory() as directory:
@@ -647,39 +512,3 @@ class ReferenceAdviceUITest(unittest.TestCase):
             f.service.generate.assert_called_once()
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()
-
-    def test_failed_recognition_is_not_retried_by_ui_refresh(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory))
-            f.ready.update(f.previews)
-            f.transcript.side_effect = RuntimeError("Checker unavailable")
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.drain(f)
-            attempts = f.transcript.call_count
-            self.assertGreater(attempts, 0)
-            for _ in range(5):
-                f.panel._refresh_runtime()
-                self.drain(f)
-            self.assertEqual(f.transcript.call_count, attempts)
-            self.assertIn("unavailable", f.panel.recommendation.text().lower())
-            self.assertTrue(f.panel.a_play.isEnabled())
-            f.player.play_bytes.assert_not_called()
-            f.decisions.remember_many.assert_not_called()
-
-    def test_missing_optional_checker_never_downloads_or_blocks_preview_playback(self):
-        with TemporaryDirectory() as directory:
-            f = self.fixture(Path(directory), checker_installed=False)
-            f.ready.update(f.previews)
-            f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.drain(f)
-            f.installer.assert_not_called()
-            f.transcript.assert_not_called()
-            self.assertIn("unavailable", f.panel.recommendation.text().lower())
-            self.assertTrue(f.panel.a_play.isEnabled())
-            self.assertTrue(f.panel.a_use.isEnabled())
-            f.panel.a_play.click()
-            self.drain(f)
-            f.player.play_bytes.assert_called_once()
-            f.service.generate.assert_not_called()
-            f.installer.assert_not_called()
-            f.transcript.assert_not_called()

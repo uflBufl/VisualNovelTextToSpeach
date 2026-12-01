@@ -118,6 +118,21 @@ class SpeechCatalogTest(unittest.TestCase):
                 self.assertEqual(details.built_in_voices, "Unknown")
                 self.assertEqual(details.voice_cloning, "Unknown")
                 self.assertTrue(details.hardware)
+                self.assertIsNone(details.memory)
+
+    def test_memory_estimates_are_specific_to_the_runtime(self):
+        with patch("vntts.speech_catalog.sys", SimpleNamespace(platform="darwin")):
+            memory = speech_model_details("qwen-tts", None).memory
+            assert memory is not None
+            self.assertEqual(memory.pool, "unified memory")
+        with (
+            patch("vntts.speech_catalog.sys", SimpleNamespace(platform="win32")),
+            patch("vntts.speech_catalog.moss_cpp_requested", return_value=True),
+        ):
+            memory = speech_model_details("qwen-tts", None).memory
+            assert memory is not None
+            self.assertEqual(memory.pool, "VRAM")
+            self.assertIsNone(speech_model_details("moss-tts", None).memory)
 
     def test_moss_needs_both_model_and_codec_without_downloading(self):
         codec = self.model("codec", {"encoder_kwargs": {}, "decoder_kwargs": {}})

@@ -1,13 +1,13 @@
 import os
 import sys
 from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import TIMEOUT_MAX, Event, Lock, Thread
 from time import monotonic
-from types import MethodType
 from typing import ClassVar, Protocol, TypeAlias, TypedDict, TypeGuard, TypeVar
 
 import numpy as np
@@ -53,6 +53,7 @@ from vntts.speech_backend_runtime import (
     voice_artifact_cache_path,
 )
 from vntts.synthesis import (
+    CancellationSignal,
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
@@ -145,7 +146,9 @@ class _PocketTTSModel(Protocol):
 
     def get_state_for_audio_prompt(self, source: str) -> object: ...
 
-    def generate_audio_stream(self, state: object, text: str) -> Iterator[object]: ...
+    def generate_audio_stream(
+        self, state: object, text: str, *, stop: CancellationSignal
+    ) -> Iterator[object]: ...
 
 
 class _PocketTTSModelFactory(Protocol):
@@ -218,13 +221,13 @@ def _load_torch_module() -> _TorchModule:
     return torch
 
 
-class _CancellationSignal(Protocol):
-    def is_set(self) -> bool: ...
-
+class _WritableCancellationSignal(CancellationSignal, Protocol):
     def set(self) -> None: ...
 
 
-def _is_cancellation_signal(value: object) -> TypeGuard[_CancellationSignal]:
+def _is_writable_cancellation_signal(
+    value: object,
+) -> TypeGuard[_WritableCancellationSignal]:
     return callable(getattr(value, "is_set", None)) and callable(
         getattr(value, "set", None)
     )
@@ -1011,66 +1014,6 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         return prepared
 
 
-def _install_pocket_generation_cancellation(
-    model: object, cancel_event_provider: Callable[[], _CancellationSignal | None]
-) -> bool:
-    """Patch Pocket TTS 2.1's private latent loop with cooperative cancellation."""
-    required = (
-        "_autoregressive_generation",
-        "_run_flow_lm_and_increment_step",
-        "flow_lm",
-    )
-    if not all(hasattr(model, name) for name in required):
-        return False
-    try:
-        import torch
-    except ImportError:
-        return False
-
-    def cancellable_generation(
-        pocket_model: object,
-        model_state: object,
-        max_gen_len: int,
-        frames_after_eos: int,
-        latents_queue: Queue[object],
-    ) -> None:
-        cancel_event = cancel_event_provider()
-        flow_lm = getattr(pocket_model, "flow_lm")
-        backbone_input = torch.full(
-            (1, 1, flow_lm.ldim),
-            fill_value=float("NaN"),
-            device=next(iter(flow_lm.parameters())).device,
-            dtype=flow_lm.dtype,
-        )
-        eos_step = None
-        with torch.no_grad():
-            for generation_step in range(max_gen_len):
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                advance = getattr(pocket_model, "_run_flow_lm_and_increment_step")
-                next_latent, is_eos = advance(
-                    model_state=model_state,
-                    backbone_input_latents=backbone_input,
-                )
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                if is_eos.item() and eos_step is None:
-                    eos_step = generation_step
-                if (
-                    eos_step is not None
-                    and generation_step >= eos_step + frames_after_eos
-                ):
-                    break
-                latents_queue.put(next_latent)
-                backbone_input = next_latent
-        latents_queue.put(None)
-
-    setattr(
-        model, "_autoregressive_generation", MethodType(cancellable_generation, model)
-    )
-    return True
-
-
 def _finite_streaming_seconds(value: float, name: str) -> float:
     try:
         seconds = float(value)
@@ -1195,8 +1138,12 @@ class PocketTTSVoiceRouterBackend:
                     f"{runtime_site_packages}. Reinstall it with "
                     "`uv sync --project backends/pocket-tts`."
                 ) from error
-            from vntts.pocket_model import load_prepared_pocket_model
+            from vntts.pocket_model import (
+                load_prepared_pocket_model,
+                verify_pocket_runtime_version,
+            )
 
+            verify_pocket_runtime_version()
             model, prepared_presets = load_prepared_pocket_model(
                 TTSModel.load_model, explicit_runtime=runtime_directory is not None
             )
@@ -1238,12 +1185,7 @@ class PocketTTSVoiceRouterBackend:
         self.playback_lock = Lock()
         self.active_stream_lock = Lock()
         self.active_stream: StreamingAudioStream | None = None
-        self.active_generation_cancel: _CancellationSignal | None = None
-        self.cooperative_generation_cancellation = (
-            _install_pocket_generation_cancellation(
-                self.model, lambda: self.active_generation_cancel
-            )
-        )
+        self.active_generation_cancel: _WritableCancellationSignal | None = None
         self.playback_stop = Event()
         self.playback_active = False
         self.last_playback_underrun = False
@@ -1404,17 +1346,22 @@ class PocketTTSVoiceRouterBackend:
         chunks: list[AudioArray] = []
         completion = SynthesisCompletion.COMPLETE
         render_finished = False
-        generation_cancel: _CancellationSignal = (
+        generation_cancel: _WritableCancellationSignal = (
             request.cancellation
-            if _is_cancellation_signal(request.cancellation)
+            if _is_writable_cancellation_signal(request.cancellation)
             else Event()
         )
+        source_chunks: Iterator[object] = iter(())
         self.active_generation_cancel = generation_cancel
         self.last_synthesis_ms = 0.0 if prepared.cached_audio is not None else None
         self.last_first_audio_ms = self.last_synthesis_ms
 
         def cancelled() -> bool:
-            return self.playback_stop.is_set() or request.cancellation_requested()
+            return (
+                generation_cancel.is_set()
+                or self.playback_stop.is_set()
+                or request.cancellation_requested()
+            )
 
         def finish(final_completion: SynthesisCompletion) -> SynthesisResult:
             pcm = (
@@ -1458,7 +1405,6 @@ class PocketTTSVoiceRouterBackend:
             )
 
         try:
-            source_chunks: Iterator[object]
             if prepared.cached_audio is not None:
                 source_chunks = self._cached_chunks(prepared.cached_audio)
                 first_chunk_ms = 0.0
@@ -1472,6 +1418,7 @@ class PocketTTSVoiceRouterBackend:
                         yield from self.model.generate_audio_stream(
                             prepared.voice_state,
                             prepared.text,
+                            stop=generation_cancel,
                         )
 
                 source_chunks = generated_chunks()
@@ -1480,7 +1427,7 @@ class PocketTTSVoiceRouterBackend:
                 if cancelled():
                     generation_cancel.set()
                     completion = SynthesisCompletion.CANCELLED
-                    break
+                    continue
                 audio = self._to_numpy(raw).reshape(-1, 1)
                 if not audio.size:
                     continue
@@ -1515,6 +1462,10 @@ class PocketTTSVoiceRouterBackend:
         finally:
             if not render_finished:
                 generation_cancel.set()
+                # Let the SDK join its decoder before another render takes the model lock.
+                with suppress(Exception):
+                    for _ in source_chunks:
+                        pass
             if self.active_generation_cancel is generation_cancel:
                 self.active_generation_cancel = None
 

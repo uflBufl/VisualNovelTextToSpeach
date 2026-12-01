@@ -425,6 +425,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
                             "safetensors",
                             "scipy",
                             "torch",
+                            "tokenizers",
                             "vntts",
                             "vntts_artifacts",
                         )
@@ -499,6 +500,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
                             "safetensors",
                             "scipy",
                             "torch",
+                            "tokenizers",
                             "vntts",
                             "vntts_artifacts",
                         )

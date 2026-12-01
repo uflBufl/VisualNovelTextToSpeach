@@ -395,6 +395,7 @@ class RuntimePathsTest(unittest.TestCase):
                         "safetensors",
                         "scipy",
                         "torch",
+                        "tokenizers",
                         "vntts",
                         "vntts_artifacts",
                     )
@@ -422,19 +423,24 @@ class RuntimePathsTest(unittest.TestCase):
                 def __init__(self, *_args, **_options):
                     self.health = {"backend": "pocket-tts"}
                     cache = Path(os.environ["HF_HOME"]) / "hub"
+                    if (
+                        Path(os.environ["XDG_CACHE_HOME"]) / "huggingface"
+                        != cache.parent
+                    ):
+                        raise AssertionError("Standard Pocket cache is not isolated")
                     files = (
                         (
-                            "d29db7978e464fb90cb3359ee0c69a273b9142cc",
+                            "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
                             "languages/english/model.safetensors",
                             b"model",
                         ),
                         (
-                            "d29db7978e464fb90cb3359ee0c69a273b9142cc",
-                            "languages/english/tokenizer.model",
+                            "00eac05ed3d16bdc3f6b5d598874019c34a89214",
+                            "languages/english/tokenizer.json",
                             b"tokenizer",
                         ),
                         (
-                            "e81d79e8194ad4c7ce879c87a4258ef20cbf2487",
+                            "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
                             "languages/english/embeddings/alba.safetensors",
                             b"voice",
                         ),

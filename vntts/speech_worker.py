@@ -127,7 +127,8 @@ _COMMON_REQUIRED_MODULES = (
     "durable_file",
 )
 _REQUIRED_MODULES = {
-    "pocket-tts": _COMMON_REQUIRED_MODULES + ("pocket_tts", "torch", "safetensors"),
+    "pocket-tts": _COMMON_REQUIRED_MODULES
+    + ("pocket_tts", "torch", "safetensors", "tokenizers"),
     "chatterbox-nano": _COMMON_REQUIRED_MODULES
     + (
         "chatterbox",
@@ -771,10 +772,12 @@ def _module_health(
             raise TTSConfigurationError(
                 f"Isolated runtime loaded {name} from outside its environment: {origin}"
             ) from error
-        modules[name] = {
-            "origin": str(origin),
-            "version": str(getattr(module, "__version__", "unknown")),
-        }
+        module_version = str(getattr(module, "__version__", "unknown"))
+        if name == "pocket_tts":
+            from vntts.pocket_model import verify_pocket_runtime_version
+
+            module_version = verify_pocket_runtime_version()
+        modules[name] = {"origin": str(origin), "version": module_version}
     return modules
 
 

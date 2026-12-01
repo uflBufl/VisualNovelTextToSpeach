@@ -427,7 +427,6 @@
       "stories": [
         {"id": "voice-audition.anonymous-source", "title": "Unidentified game voice", "state": "A game source without a confirmed character name keeps internal candidate identifiers out of ordinary reference information"},
         {"id": "voice-audition.reference", "title": "Choose voice and phrase", "state": "The selected voice can be saved immediately; the complete preview phrase remains editable for optional listening"},
-        {"id": "voice-audition.content-warning", "title": "Possible speech mismatch", "state": "A prepared preview can have a word warning independently of its readiness; listening and manual choice remain available"},
         {"id": "voice-audition.alternate", "title": "Select another voice", "state": "An alternate voice can be selected directly and changed back without cycling"},
         {"id": "voice-audition.alternate-phrase", "title": "Edit the preview phrase", "state": "The complete phrase can be edited directly or replaced with the next available game phrase"},
         {"id": "voice-audition.preview-ready", "title": "Generated preview ready", "state": "After stopping playback the preview remains replayable; the explicit voice choice is saved with the same Save voice action used by Voices"},

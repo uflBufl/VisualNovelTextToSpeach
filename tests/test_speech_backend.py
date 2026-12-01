@@ -1,13 +1,12 @@
-import queue
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
-import torch
 
 from vntts.playback import (
     PlaybackOutcome,
@@ -168,32 +167,12 @@ class FakePocketModel:
         self.prompt_calls.append(source)
         return f"state:{source}"
 
-    def generate_audio_stream(self, state, text):
+    def generate_audio_stream(self, state, text, *, stop):
         self.stream_calls.append((state, text))
-        yield FakeTensor([0.0, 0.25, -0.25])
-        yield FakeTensor([0.1, -0.1, 0.0])
-
-
-class FakePrivatePocketModel(FakePocketModel):
-    class FlowModel:
-        ldim = 2
-        dtype = torch.float32
-
-        @staticmethod
-        def parameters():
-            return iter((torch.zeros(1),))
-
-    def __init__(self):
-        super().__init__()
-        self.flow_lm = self.FlowModel()
-        self.generation_calls = 0
-
-    def _autoregressive_generation(self, *_arguments):
-        raise AssertionError("Pocket TTS loop was not patched")
-
-    def _run_flow_lm_and_increment_step(self, **_arguments):
-        self.generation_calls += 1
-        return torch.zeros((1, 1, 2)), torch.tensor(False)
+        for audio in ([0.0, 0.25, -0.25], [0.1, -0.1, 0.0]):
+            if stop.is_set():
+                break
+            yield FakeTensor(audio)
 
 
 class FakeOutputStream:
@@ -959,19 +938,41 @@ class PocketTTSBackendTest(unittest.TestCase):
         self.assertEqual(len(model.prompt_calls), 1)
         self.assertEqual(len(model.stream_calls), 2)
 
-    def test_private_pocket_latent_loop_stops_before_next_generation_step(self):
-        model = FakePrivatePocketModel()
+    def test_closing_pocket_stream_cancels_and_drains_sdk_before_next_render(self):
+        model = FakePocketModel()
         backend, _model, _output = self.create_backend(model=model)
-        cancellation = Event()
-        cancellation.set()
-        backend.active_generation_cancel = cancellation
-        latents = queue.Queue()
+        stream_done = Event()
+        cancellation_event = Event()
+        cancellation = SimpleNamespace(
+            is_set=cancellation_event.is_set, set=cancellation_event.set
+        )
 
-        model._autoregressive_generation({}, 10, 2, latents)
+        def sdk_stream(_state, _text, *, stop):
+            self.assertIs(stop, cancellation)
+            yield FakeTensor([0.1, 0.2])
+            self.assertTrue(stop.is_set())
+            self.assertTrue(backend.model_lock.locked())
+            stream_done.set()
 
-        self.assertTrue(backend.cooperative_generation_cancellation)
-        self.assertEqual(model.generation_calls, 0)
-        self.assertIsNone(latents.get_nowait())
+        with patch.object(model, "generate_audio_stream", side_effect=sdk_stream):
+            stream = backend.render(
+                SynthesisRequest(
+                    "Narrator",
+                    "Stop this.",
+                    generation_profile="default",
+                    cancellation=cancellation,
+                )
+            )
+            next(stream)
+            stream.close()
+
+        self.assertTrue(stream_done.is_set())
+        self.assertFalse(backend.model_lock.locked())
+        self.assertIsNone(backend.active_generation_cancel)
+        next_result = backend.render(
+            SynthesisRequest("Narrator", "Continue.", generation_profile="default")
+        ).collect()
+        self.assertEqual(next_result.completion, SynthesisCompletion.COMPLETE)
 
     def test_streams_generated_chunks_without_waiting_for_full_waveform(self):
         backend, model, audio_output = self.create_backend()

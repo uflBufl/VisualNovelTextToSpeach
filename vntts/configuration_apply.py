@@ -110,6 +110,7 @@ class ConfigurationApplyMixin:
         _settings_area_dialog: SettingsDialog | None
         _last_saved_settings: AppSettings | None
         _controller_ready: bool
+        last_controller_error: str | None
         _capture_setup_pending: bool
         _shutting_down: bool
         live_stop_runner: LatestTaskRunner
@@ -146,7 +147,9 @@ class ConfigurationApplyMixin:
 
         def _update_auto_advance_action(self) -> None: ...
 
-        def _sync_active_profile(self) -> bool: ...
+        def _sync_active_profile(
+            self, *, report_error: Callable[[str], None] | None = None
+        ) -> bool: ...
 
         def _save_settings_candidate(
             self,
@@ -211,8 +214,8 @@ class ConfigurationApplyMixin:
         self,
         settings: AppSettings,
         *,
-        progress_status: str,
-        success_status: str,
+        progress_status: str | None,
+        success_status: str | None,
         refresh_hotkeys: bool = False,
         restart: bool = False,
         after_apply: Callable[[], object] | None = None,
@@ -234,7 +237,8 @@ class ConfigurationApplyMixin:
         self._configuration_refresh_hotkeys = bool(refresh_hotkeys)
         self._configuration_restart = restart
         self._configuration_after_apply = after_apply
-        self.set_status(progress_status)
+        if progress_status is not None:
+            self.set_status(progress_status)
         self.configuration_runner.start(
             self.session_owner.configure,
             generation,
@@ -271,6 +275,8 @@ class ConfigurationApplyMixin:
     ) -> None:
         generation = self._configuration_generation
         after_apply = self._configuration_after_apply
+        cancellation = self._configuration_cancellation
+        reported_error = self.last_controller_error
         self._configuration_after_apply = None
         self._configuration_generation = None
         self._configuration_cancellation = None
@@ -291,14 +297,21 @@ class ConfigurationApplyMixin:
         if not current:
             return
         if not applied:
-            self.set_status(
-                "Runtime apply cancelled; saved settings will take effect after restart"
-            )
+            if cancellation is not None and cancellation.is_set():
+                self.set_status(
+                    "Runtime apply cancelled; saved settings will take effect after restart"
+                )
+            elif reported_error is None:
+                self.show_error(
+                    "Settings were saved, but runtime reconfiguration failed. "
+                    "Restart the application to apply them."
+                )
             return
         if self._configuration_refresh_hotkeys:
             self.signals.hotkeys_requested.emit()
         self._configuration_refresh_hotkeys = False
-        self.set_status(self._configuration_success_status)
+        if self._configuration_success_status is not None:
+            self.set_status(self._configuration_success_status)
         self._configuration_success_status = None
         if after_apply is not None:
             after_apply()
@@ -429,7 +442,7 @@ class ConfigurationApplyMixin:
         )
         if saved is None:
             return
-        updated_settings, path = saved
+        updated_settings, _path = saved
         selected_window = dialog.game_window.selected_window()
         if (
             updated_settings.capture_mode == "window"
@@ -452,22 +465,11 @@ class ConfigurationApplyMixin:
             is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
         )
         self._update_auto_advance_action()
-        profile_synced = self._sync_active_profile()
-        profile_suffix = ""
-        if not profile_synced:
-            profile_suffix = "; active profile could not be updated"
-        if restart_changes and self._controller_ready:
-            success_status = (
-                f"Settings saved to {path}; speech reloaded with "
-                f"{updated_settings.speech_backend}"
-                f"{profile_suffix}."
-            )
-        else:
-            success_status = f"Settings saved to {path}{profile_suffix}"
+        self._sync_active_profile()
         self._start_configuration_apply(
             self.settings,
-            progress_status=f"Applying saved settings in background ({path})...",
-            success_status=success_status,
+            progress_status=None,
+            success_status=None,
             refresh_hotkeys=True,
             restart=bool(restart_changes and self._controller_ready),
         )

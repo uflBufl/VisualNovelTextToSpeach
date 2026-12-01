@@ -1,9 +1,11 @@
-"""One disposable ASR process per uncached preview-content batch."""
+"""An isolated ASR worker shared by the batches in one voice plan."""
 
 from __future__ import annotations
 
 import multiprocessing
 import os
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -21,13 +23,16 @@ if TYPE_CHECKING:
 
 _CHECK_TIMEOUT_SECONDS = 300
 
+type CheckPreviewBatch = Callable[
+    [tuple[_SavedPreview, ...], bool, _Cancellation | None],
+    tuple[PreviewContentCheck, ...],
+]
+
 
 def _check_previews(
-    sender: Connection,
+    connection: Connection,
     root: Path,
-    previews: tuple[_SavedPreview, ...],
-    install_model: bool,
-    cancel_event: _Cancellation | None = None,
+    cancel_event: _Cancellation,
 ) -> None:
     try:
         # Limit only this optional worker, including native inference pools.
@@ -40,15 +45,32 @@ def _check_previews(
         torch.set_num_interop_threads(1)
         from vntts.preview_content_advisor import PreviewContentAdvisor
 
-        # The parent owns checker.lock; the batch still owns each cache lock.
-        checks = PreviewContentAdvisor(root)._check_batch(
-            previews, install_model, cancel_event
-        )
-        sender.send(("ok", checks))
+        advisor = PreviewContentAdvisor(root)
+        transcriber: Callable[[bytes], str] | None = None
+
+        def load_transcriber(install_model: bool) -> Callable[[bytes], str]:
+            nonlocal transcriber
+            if transcriber is None:
+                transcriber = advisor._load_transcriber(install_model)
+            return transcriber
+
+        while not cancel_event.is_set():
+            previews, install_model = connection.recv()
+            try:
+                # The parent owns checker.lock; the batch still owns each cache lock.
+                checks = advisor._check_batch(
+                    previews, install_model, cancel_event, load_transcriber
+                )
+            except Exception as error:
+                connection.send(("error", str(error)))
+            else:
+                connection.send(("ok", checks))
+    except EOFError, BrokenPipeError, ConnectionResetError:
+        pass
     except Exception as error:
-        sender.send(("error", str(error)))
+        connection.send(("fatal", str(error)))
     finally:
-        sender.close()
+        connection.close()
 
 
 def _close_worker(process: BaseProcess) -> None:
@@ -106,7 +128,7 @@ def _wait_for_checks(
     process: BaseProcess,
     receiver: Connection,
     cancel_event: _Cancellation | None,
-) -> tuple[PreviewContentCheck, ...]:
+) -> tuple[PreviewContentCheck, ...] | str:
     from vntts.preview_content_advisor import (
         PreviewContentCheck,
         PreviewContentCheckError,
@@ -122,6 +144,8 @@ def _wait_for_checks(
             if isinstance(message, tuple) and len(message) == 2:
                 status, result = message
                 if status == "error" and isinstance(result, str):
+                    return result
+                if status == "fatal" and isinstance(result, str):
                     raise PreviewContentCheckError(result)
                 if (
                     status == "ok"
@@ -138,31 +162,21 @@ def _wait_for_checks(
             raise PreviewContentCheckError("Preview content check timed out")
 
 
-def check_in_process(
-    root: Path,
-    previews: tuple[_SavedPreview, ...],
-    install_model: bool,
-    cancel_event: _Cancellation | None,
-) -> tuple[PreviewContentCheck, ...]:
-    from vntts.preview_content_advisor import (
-        PreviewContentCheckError,
-        _raise_if_cancelled,
-    )
-
-    _raise_if_cancelled(cancel_event)
+@contextmanager
+def _start_worker(root: Path) -> Iterator[tuple[BaseProcess, Connection]]:
     context = multiprocessing.get_context("spawn")
-    receiver, sender = context.Pipe(duplex=False)
-    try:
-        with (
-            cleanup_on_exit(
-                receiver.close, description="Preview worker receiver close"
-            ),
-            cleanup_on_exit(sender.close, description="Preview worker sender close"),
-        ):
+    connection, child = context.Pipe()
+    with cleanup_on_exit(child.close, description="Preview child pipe close"):
+        with ExitStack() as pipes:
+            pipes.enter_context(
+                cleanup_on_exit(
+                    connection.close, description="Preview parent pipe close"
+                )
+            )
             worker_cancel = context.Event()
             process = context.Process(
                 target=_check_previews,
-                args=(sender, root, previews, install_model, worker_cancel),
+                args=(child, root, worker_cancel),
                 daemon=True,
                 name="preview-content-check",
             )
@@ -170,16 +184,64 @@ def check_in_process(
                 cleanup_on_exit(
                     lambda: _close_worker(process), description="Preview worker cleanup"
                 ),
+                pipes.pop_all(),
                 cleanup_on_exit(
                     worker_cancel.set, description="Preview worker cancellation"
                 ),
             ):
                 process.start()
-                sender.close()
-                return _wait_for_checks(process, receiver, cancel_event)
-    except PreviewContentCheckError:
-        raise
-    except Exception as error:
-        raise PreviewContentCheckError(
-            f"Preview content worker failed: {error}"
-        ) from error
+                child.close()
+                yield process, connection
+
+
+@contextmanager
+def open_preview_content_worker(root: Path) -> Iterator[CheckPreviewBatch]:
+    """Start only on the first uncached batch; reap on cancellation or completion."""
+    from vntts.preview_content_advisor import (
+        PreviewContentCheckError,
+        _raise_if_cancelled,
+    )
+
+    active: tuple[BaseProcess, Connection] | None = None
+    with ExitStack() as resources:
+
+        def check(
+            previews: tuple[_SavedPreview, ...],
+            install_model: bool,
+            cancel_event: _Cancellation | None,
+        ) -> tuple[PreviewContentCheck, ...]:
+            nonlocal active
+            try:
+                _raise_if_cancelled(cancel_event)
+                if active is None:
+                    active = resources.enter_context(_start_worker(root))
+                process, connection = active
+                connection.send((previews, install_model))
+                result = _wait_for_checks(process, connection, cancel_event)
+            except BaseException as error:
+                active = None
+                with cleanup_on_exit(
+                    resources.close, description="Preview worker reset"
+                ):
+                    if not isinstance(error, Exception) or isinstance(
+                        error, PreviewContentCheckError
+                    ):
+                        raise
+                    raise PreviewContentCheckError(
+                        f"Preview content worker failed: {error}"
+                    ) from error
+            if isinstance(result, str):
+                raise PreviewContentCheckError(result)
+            return result
+
+        yield check
+
+
+def check_in_process(
+    root: Path,
+    previews: tuple[_SavedPreview, ...],
+    install_model: bool,
+    cancel_event: _Cancellation | None,
+) -> tuple[PreviewContentCheck, ...]:
+    with open_preview_content_worker(root) as check:
+        return check(previews, install_model, cancel_event)

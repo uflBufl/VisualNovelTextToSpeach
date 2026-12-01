@@ -103,6 +103,17 @@ PINNED_FILES = {
 }
 
 
+_mac_comparison_hardware = "Apple M3 Pro, 36 GB"
+
+
+@dataclass(frozen=True)
+class SpeechModelMemory:
+    loaded_gib: float
+    pool: str = "RAM"
+    source: str = f"Measured on {_mac_comparison_hardware} after loading."
+    startup_peak_gib: float | None = None
+
+
 @dataclass(frozen=True)
 class SpeechModelDetails:
     languages: str
@@ -112,6 +123,7 @@ class SpeechModelDetails:
     voice_cloning: str
     custom_model: str | None = None
     voice_notes: str | None = None
+    memory: SpeechModelMemory | None = None
 
 
 @dataclass(frozen=True)
@@ -119,43 +131,34 @@ class SpeechModelThroughput:
     seconds_per_audio_minute: float
     hardware: str
     voice: str = "Voice recording"
-    label: str = "Speed"
 
 
-# vntts-benchmark-tts --throughput-only, on the default comparison dialogue.
-_mac_comparison_hardware = "Apple M3 Pro, 36 GB"
-_model_throughput: dict[
-    tuple[str, str, str | None], tuple[SpeechModelThroughput, ...]
-] = {
-    ("darwin", "pocket-tts", None): (
-        SpeechModelThroughput(9.1, _mac_comparison_hardware, "Alba", "Built-in speed"),
+# Uncached synthesis of the comparison dialogue. XTTS averages both voice modes.
+_model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
+    ("darwin", "pocket-tts", None): SpeechModelThroughput(
+        9.0, _mac_comparison_hardware, "Five cloned voices, Pocket TTS 4.0.1"
     ),
-    ("darwin", "coqui-xtts", DEFAULT_XTTS): (
-        SpeechModelThroughput(
-            52.7, _mac_comparison_hardware, "Ana Florence", "Built-in speed"
-        ),
-        SpeechModelThroughput(52.9, _mac_comparison_hardware, label="Cloned speed"),
+    ("darwin", "coqui-xtts", DEFAULT_XTTS): SpeechModelThroughput(
+        52.8, _mac_comparison_hardware, "Ana Florence and a clone"
     ),
-    ("darwin", "chatterbox-nano", None): (
-        SpeechModelThroughput(31.7, _mac_comparison_hardware),
+    ("darwin", "chatterbox-nano", None): SpeechModelThroughput(
+        31.7, _mac_comparison_hardware
     ),
-    ("darwin", "qwen-tts", None): (
-        SpeechModelThroughput(32.9, _mac_comparison_hardware),
-    ),
-    ("darwin", "moss-tts", DEFAULT_MOSS): (
-        SpeechModelThroughput(58.5, _mac_comparison_hardware),
+    ("darwin", "qwen-tts", None): SpeechModelThroughput(32.9, _mac_comparison_hardware),
+    ("darwin", "moss-tts", DEFAULT_MOSS): SpeechModelThroughput(
+        58.5, _mac_comparison_hardware
     ),
 }
 
 
 def speech_model_throughput(
     backend: str, model_name: str | None
-) -> tuple[SpeechModelThroughput, ...]:
+) -> SpeechModelThroughput | None:
     if model_name is None:
         model_name = {"moss-tts": DEFAULT_MOSS, "coqui-xtts": DEFAULT_XTTS}.get(backend)
     if backend == "moss-tts" and moss_cpp_requested(model_name):
-        return ()
-    return _model_throughput.get((sys.platform, backend, model_name), ())
+        return None
+    return _model_throughput.get((sys.platform, backend, model_name))
 
 
 def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDetails:
@@ -170,6 +173,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "~385 MB",
             f"{len(pocket_tts_preset_voices)} voices",
             "Optional download",
+            memory=SpeechModelMemory(0.7),
         )
     if backend == "coqui-xtts":
         if model_name not in {None, DEFAULT_XTTS}:
@@ -183,10 +187,16 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "58 voices",  # Speaker entries in the pinned speakers_xtts.pth.
             "Included",
             voice_notes="Transfers emotion and speaking style from the recording.",
+            memory=SpeechModelMemory(2.1, "RAM (CPU)", startup_peak_gib=3.7),
         )
     if backend == "chatterbox-nano":
         return SpeechModelDetails(
-            "English", hardware, "~3.0 GB", "1 narrator", "Included"
+            "English",
+            hardware,
+            "~3.0 GB",
+            "1 narrator",
+            "Included",
+            memory=SpeechModelMemory(2.2, "RAM (CPU)"),
         )
     if backend == "qwen-tts":
         hardware, size = (
@@ -201,11 +211,23 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "None",
             "Included",
             voice_notes="A transcript can help preserve the recording's intonation and rhythm.",
+            memory=(
+                # https://github.com/cheahkhing/qwen3-tts-api#verifying-the-installation
+                SpeechModelMemory(
+                    2,
+                    "VRAM",
+                    "Model allocations reported in a CUDA startup example on an RTX 4070 Ti SUPER. "
+                    "The driver and synthesis can use additional VRAM.",
+                )
+                if sys.platform == "win32"
+                else SpeechModelMemory(3.3, "unified memory")
+            ),
         )
     if backend == "moss-tts":
+        native = moss_cpp_requested(model_name)
         hardware, size = (
             ("CPU or Vulkan GPU", "~9.1 GB")
-            if moss_cpp_requested(model_name)
+            if native
             else ("Apple Silicon (MLX)", "~7.3 GB")
         )
         if model_name not in {None, DEFAULT_MOSS}:
@@ -219,6 +241,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "None",
             "Included",
             voice_notes="Handles short lines from longer voice recordings.",
+            memory=None if native else SpeechModelMemory(7, "unified memory"),
         )
     raise ValueError(f"Unknown speech model {backend}")
 

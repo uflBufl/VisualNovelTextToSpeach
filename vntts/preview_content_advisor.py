@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from durable_file import atomic_write_json
 
@@ -27,6 +27,9 @@ from vntts.speech_content_advice import (
     SpeechContentAdvice,
     assess_speech_content,
 )
+
+if TYPE_CHECKING:
+    from vntts.preview_content_worker import CheckPreviewBatch
 
 
 class PreviewContentCheckError(RuntimeError):
@@ -299,8 +302,9 @@ class PreviewContentAdvisor:
         *,
         install_model: bool = False,
         cancel_event: _Cancellation | None = None,
+        worker: CheckPreviewBatch | None = None,
     ) -> tuple[PreviewContentCheck, ...]:
-        """Check in a worker, sharing one loaded model for this bounded batch."""
+        """Check a batch, using the active Stories worker when provided."""
         _count_audition("count", len(previews))
         with exclusive_advisory_lock(
             self.root / "content-advice" / "checker.lock",
@@ -318,8 +322,6 @@ class PreviewContentAdvisor:
                 _raise_if_cancelled(cancel_event)
                 if all(result is not None for result in cached):
                     return cast(tuple[PreviewContentCheck, ...], cached)
-                from vntts.preview_content_worker import check_in_process
-
                 saved = tuple(
                     _SavedPreview(
                         preview.identity,
@@ -331,6 +333,10 @@ class PreviewContentAdvisor:
                     )
                     for preview in previews
                 )
+                if worker is not None:
+                    return worker(saved, install_model, cancel_event)
+                from vntts.preview_content_worker import check_in_process
+
                 return check_in_process(self.root, saved, install_model, cancel_event)
             return self._check_batch(previews, install_model, cancel_event)
 
@@ -339,6 +345,7 @@ class PreviewContentAdvisor:
         previews: tuple[_Preview, ...],
         install_model: bool,
         cancel_event: _Cancellation | None,
+        load_transcriber: Callable[[bool], Callable[[bytes], str]] | None = None,
     ) -> tuple[PreviewContentCheck, ...]:
         results: list[PreviewContentCheck] = []
         transcriber: Callable[[bytes], str] | None = None
@@ -361,7 +368,9 @@ class PreviewContentAdvisor:
                         continue
                     payload = self._audio(preview)
                     if transcriber is None:
-                        transcriber = self._load_transcriber(install_model)
+                        transcriber = (load_transcriber or self._load_transcriber)(
+                            install_model
+                        )
                     _raise_if_cancelled(cancel_event)
                     try:
                         observed = transcriber(payload)
@@ -393,5 +402,5 @@ class PreviewContentAdvisor:
             _raise_if_cancelled(cancel_event)
             return tuple(results)
         finally:
-            # The optional checker must not hold model memory after a batch finishes.
+            # Only the Stories worker retains its transcriber between batches.
             transcriber = None

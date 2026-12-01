@@ -60,17 +60,17 @@ ReportChecks: TypeAlias = list[ReportDocument]
 _PUBLIC_POCKET_ARTIFACTS = {
     (
         "kyutai/pocket-tts-without-voice-cloning",
-        "d29db7978e464fb90cb3359ee0c69a273b9142cc",
+        "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
         "languages/english/model.safetensors",
     ): "model",
     (
         "kyutai/pocket-tts-without-voice-cloning",
-        "d29db7978e464fb90cb3359ee0c69a273b9142cc",
-        "languages/english/tokenizer.model",
+        "00eac05ed3d16bdc3f6b5d598874019c34a89214",
+        "languages/english/tokenizer.json",
     ): "tokenizer",
     (
         "kyutai/pocket-tts-without-voice-cloning",
-        "e81d79e8194ad4c7ce879c87a4258ef20cbf2487",
+        "a7056f505a4a8ca72d8b5fb1440071d6f1a35739",
         "languages/english/embeddings/alba.safetensors",
     ): "voice",
 }
@@ -202,11 +202,13 @@ def _huggingface_snapshot_inventory(
 @contextmanager
 def _clean_pocket_environment(cache_root: str | Path) -> Iterator[None]:
     names = (
+        "XDG_CACHE_HOME",
         "HF_HOME",
         "HF_HUB_CACHE",
         "HUGGINGFACE_HUB_CACHE",
         "TRANSFORMERS_CACHE",
         "HF_TOKEN",
+        "HF_TOKEN_PATH",
         "HUGGING_FACE_HUB_TOKEN",
         "HF_HUB_DISABLE_IMPLICIT_TOKEN",
     )
@@ -214,6 +216,7 @@ def _clean_pocket_environment(cache_root: str | Path) -> Iterator[None]:
     try:
         for name in names:
             os.environ.pop(name, None)
+        os.environ["XDG_CACHE_HOME"] = str(Path(cache_root).parent)
         os.environ["HF_HOME"] = str(cache_root)
         os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
         yield

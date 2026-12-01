@@ -524,7 +524,6 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.panel.start(self.plan, group_id=self.group.group_id)
         self.assertTrue(self.panel.status.isHidden())
         self.assertEqual(self.panel.status.toPlainText(), "")
-        self.assertTrue(self.panel.recommendation.isHidden())
         self.assertFalse(self.panel.a_box.inherits("QGroupBox"))
         self.assertNotIn("Voice:", self.panel.a_reason.text())
         self.assertNotIn("Original spoken text:", self.panel.a_reason.text())

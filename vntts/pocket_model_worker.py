@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -19,37 +21,30 @@ def _event(kind: str, **fields: object) -> None:
     print(json.dumps({"kind": kind, **fields}), flush=True)
 
 
-class _DownloadProgress(tqdm):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        self._description = kwargs.get("desc") or "Downloading original Pocket files"
-        self._network_transfer = (
-            kwargs.get("name") == "huggingface_hub.xet_get.transfer"
-        )
-        self._received = kwargs.get("initial", 0)
-        self._reported_at = 0.0
-        super().__init__(*args, **kwargs)
+def _progress_bar(report: Callable[[int], None]) -> type[tqdm]:
+    class DownloadProgress(tqdm):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._network_transfer = (
+                kwargs.get("name") == "huggingface_hub.xet_get.transfer"
+            )
+            self._received = kwargs.get("initial", 0)
+            self._reported_at = 0.0
+            super().__init__(*args, **kwargs)
 
-    def update(self, amount: int | float = 1) -> bool | None:
-        self._received += amount
-        now = monotonic()
-        # The auxiliary Xet network bar must not overwrite file reconstruction progress.
-        if not self._network_transfer and (
-            now - self._reported_at >= 0.5
-            or (self.total and self._received >= self.total)
-        ):
-            self._reported_at = now
-            percent = (
-                min(100, int(self._received * 100 / self.total)) if self.total else None
-            )
-            _event(
-                "progress",
-                message=f"{self._description}: {percent}%"
-                if percent is not None
-                else f"{self._description}: {int(self._received)} bytes",
-                percent=percent,
-            )
-        updated: bool | None = super().update(amount)
-        return updated
+        def update(self, amount: int | float = 1) -> bool | None:
+            self._received += amount
+            now = monotonic()
+            # Xet's network transfer bar overlaps its logical file bytes.
+            if not self._network_transfer and (
+                now - self._reported_at >= 0.5
+                or (self.total and self._received >= self.total)
+            ):
+                self._reported_at = now
+                report(int(self._received))
+            updated: bool | None = super().update(amount)
+            return updated
+
+    return DownloadProgress
 
 
 def _asset_path(cache: Path, asset: list[str]) -> Path:
@@ -59,49 +54,93 @@ def _asset_path(cache: Path, asset: list[str]) -> Path:
     )
 
 
+def _complete_asset(path: Path, size: int) -> bool:
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == size
+
+
 def _download_originals(config: dict) -> None:
     roots = [Path(path) for path in config["roots"]]
     target = roots[0]
-    assets = config["assets"]
-    for number, asset in enumerate(assets, 1):
-        repo, revision, filename = asset
-        _event(
-            "progress",
-            message=f"Preparing Pocket model files ({number}/{len(assets)}): {Path(filename).name}",
-        )
-        destination = _asset_path(target, asset)
-        if destination.is_file():
-            continue
-        previous = next(
+    assets = [(entry[:3], entry[3]) for entry in config["assets"]]
+    sources = [
+        next(
             (
-                _asset_path(root, asset)
-                for root in roots[1:]
-                if _asset_path(root, asset).is_file()
+                path
+                for root in roots
+                if _complete_asset(path := _asset_path(root, asset), size)
             ),
             None,
         )
-        if previous is not None:
+        for asset, size in assets
+    ]
+    total = sum(size for _, size in assets)
+    complete = sum(
+        size
+        for (_, size), source in zip(assets, sources, strict=True)
+        if source is not None
+    )
+
+    def report(downloaded: int) -> None:
+        _event("download", downloaded=downloaded, total=total)
+
+    report(complete)
+    for (asset, size), source in zip(assets, sources, strict=True):
+        repo, revision, filename = asset
+        destination = _asset_path(target, asset)
+        if source == destination:
+            continue
+        if source is not None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             temporary = destination.with_name(
                 f".{destination.name}.{uuid4().hex}.copying"
             )
             try:
-                copy_regular_file(previous, temporary)
+                copy_regular_file(source, temporary)
                 os.replace(temporary, destination)
             finally:
                 temporary.unlink(missing_ok=True)
             continue
-        _download_asset(repo, revision, filename, target, config["model_url"])
+
+        def report_file(
+            received: int, offset: int = complete, expected: int = size
+        ) -> None:
+            report(offset + min(expected, max(0, received)))
+
+        _download_asset(
+            repo,
+            revision,
+            filename,
+            target,
+            config["model_url"],
+            report_file,
+            force_download=destination.is_file(),
+        )
+        if not _complete_asset(destination, size):
+            raise RuntimeError("Invalid downloaded Pocket model file size")
+        complete += size
+        report(complete)
 
 
 def _download_asset(
-    repo: str, revision: str, filename: str, target: Path, model_url: str
+    repo: str,
+    revision: str,
+    filename: str,
+    target: Path,
+    model_url: str,
+    report: Callable[[int], None],
+    *,
+    force_download: bool,
 ) -> None:
     from huggingface_hub import get_token, hf_hub_download
     from huggingface_hub.errors import DeviceCodeError, HfHubHTTPError
 
     authenticated = False
     confirmed = False
+    progress_bar = _progress_bar(report)
     while True:
         try:
             hf_hub_download(
@@ -109,7 +148,8 @@ def _download_asset(
                 filename=filename,
                 revision=revision,
                 cache_dir=target,
-                tqdm_class=_DownloadProgress,
+                tqdm_class=progress_bar,
+                force_download=force_download,
             )
             break
         except DeviceCodeError:

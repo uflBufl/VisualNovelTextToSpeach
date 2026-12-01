@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -2101,6 +2102,9 @@ class OnboardingWizard(QDialog):
     def _build_navigation(self, reading_setup: bool) -> QHBoxLayout:
         self.step_label = QLabel()
         self.step_label.setAccessibleName("Onboarding progress")
+        self.step_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.page_title = QLabel()
         self.page_title.setWordWrap(True)
         self.page_title.setSizePolicy(
@@ -2144,12 +2148,47 @@ class OnboardingWizard(QDialog):
         return navigation
 
     def _build_layout(self, navigation: QHBoxLayout) -> None:
+        self._heading = QWidget()
+        self._heading_layout = QHBoxLayout(self._heading)
+        self._heading_layout.setContentsMargins(0, 0, 0, 0)
+        self._heading_layout.setSpacing(8)
+        self._heading_layout.addWidget(self.page_title, 1)
+        self._heading_layout.addWidget(self.step_label)
+        self._heading.installEventFilter(self)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.step_label)
-        layout.addWidget(self.page_title)
+        layout.addWidget(self._heading)
         layout.addWidget(self.page_subtitle)
         layout.addWidget(self.stack, 1)
         layout.addLayout(navigation)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._heading and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.LayoutRequest,
+        ):
+            self._reflow_heading()
+        return super().eventFilter(watched, event)
+
+    def _reflow_heading(self) -> None:
+        inline_width = (
+            self.page_title.fontMetrics().horizontalAdvance(self.page_title.text())
+            + self.step_label.fontMetrics().horizontalAdvance(self.step_label.text())
+            + self._heading_layout.spacing()
+        )
+        stacked = inline_width > self._heading.width()
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if stacked
+            else QBoxLayout.Direction.LeftToRight
+        )
+        if self._heading_layout.direction() == direction:
+            return
+        self._heading_layout.setDirection(direction)
+        self.step_label.setWordWrap(stacked)
+        self.step_label.setAlignment(
+            (Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignRight)
+            | Qt.AlignmentFlag.AlignVCenter
+        )
 
     def show_page(self, index: int) -> None:
         previous = self.pages[self.current_page_index]

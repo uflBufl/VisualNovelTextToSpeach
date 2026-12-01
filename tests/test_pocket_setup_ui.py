@@ -10,8 +10,6 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
-    QLabel,
-    QProgressBar,
     QToolButton,
     QVBoxLayout,
 )
@@ -20,7 +18,12 @@ from shiboken6 import isValid  # noqa: E402
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.pocket_setup_ui import PocketCloningPanel  # noqa: E402
+from vntts.huggingface_assets import AssetProgress  # noqa: E402
+from vntts.model_download_ui import (  # noqa: E402
+    POCKET_CLONING,
+    ModelDownloadPanel,
+    ModelSetup,
+)
 
 
 class PocketCloningPanelTest(unittest.TestCase):
@@ -47,22 +50,22 @@ class PocketCloningPanelTest(unittest.TestCase):
         )
         self.enterContext(patch("vntts.pocket_setup_ui.monotonic", return_value=100))
         self.owner = QDialog()
-        self.status = QLabel()
-        self.progress = QProgressBar()
-        self.panel = PocketCloningPanel(
-            self.owner, status=self.status, progress=self.progress
-        )
+        self.setup = ModelSetup(self.owner)
+        self.setup.backend = POCKET_CLONING
+        self.download_panel = ModelDownloadPanel(self.setup, self.owner)
+        self.panel = self.download_panel.cloning
+        self.setup._cloning_panel = self.panel
+        self.status = self.download_panel.phase_label
+        self.progress = self.download_panel.progress
         layout = QVBoxLayout(self.owner)
-        layout.addWidget(self.status)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.panel)
+        layout.addWidget(self.download_panel)
         self.addCleanup(self._delete_owner)
 
     def test_uses_shared_status_and_progress_and_waits_for_explicit_start(self):
         self.assertEqual(self.pool.tasks, [])
         self.assertFalse(self.panel.active)
         self.assertIs(self.panel.status, self.status)
-        self.assertIs(self.panel.progress, self.progress)
+        self.assertEqual(self.owner.findChildren(type(self.progress)), [self.progress])
         self.assertIsInstance(self.panel.copy_button, QToolButton)
         self.assertEqual(self.panel.copy_button.text(), "")
         self.assertFalse(self.panel.copy_button.icon().isNull())
@@ -147,7 +150,9 @@ class PocketCloningPanelTest(unittest.TestCase):
                 self.assertTrue(arguments["cancel_event"].wait(3))
                 self.assertTrue(release.wait(3))
                 arguments["authorize"]("https://huggingface.co/device", "LATE-CODE", 60)
-                arguments["progress"]("late download", 99)
+                arguments["progress"](
+                    AssetProgress("downloading", "late download", percent=99)
+                )
             finally:
                 retired.set()
 
@@ -177,7 +182,9 @@ class PocketCloningPanelTest(unittest.TestCase):
             self.assertIsNot(self.panel.continue_event, old_continue)
             self.assertEqual(settled, [])
             old_callbacks[0]["authorize"]("https://huggingface.co/device", "STALE", 60)
-            old_callbacks[0]["progress"]("stale status", 99)
+            old_callbacks[0]["progress"](
+                AssetProgress("downloading", "stale status", percent=99)
+            )
             self.assertEqual(
                 self.status.text(), "Preparing the original Pocket model..."
             )
@@ -203,12 +210,16 @@ class PocketCloningPanelTest(unittest.TestCase):
         self.panel.continue_button.click()
         self.assertTrue(self.panel.continue_event.is_set())
         self.assertTrue(self.panel.continue_button.isHidden())
-        callbacks["progress"]("Downloading original model", 37)
+        callbacks["progress"](
+            AssetProgress(
+                "downloading", "Downloading original model", model_bytes=(37, 100)
+            )
+        )
         self._assert_no_code_actions()
-        self.assertEqual(self.status.text(), "Downloading original model")
+        self.assertEqual(self.status.text(), "Downloading model files")
         self.assertEqual((self.progress.minimum(), self.progress.maximum()), (0, 100))
         self.assertEqual(self.progress.value(), 37)
-        callbacks["progress"]("Verifying downloaded files")
+        callbacks["progress"](AssetProgress("runtime", "Verifying downloaded files"))
         self.assertEqual((self.progress.minimum(), self.progress.maximum()), (0, 0))
         self.readiness.return_value = True
         self.pool.run_next()
@@ -217,11 +228,66 @@ class PocketCloningPanelTest(unittest.TestCase):
         self._assert_no_code_actions()
         self.assertTrue(self.progress.isHidden())
         self.assertTrue(self.panel.retry_button.isHidden())
+        self._assert_no_transfer_progress()
+
+    def test_shared_byte_labels_reset_for_auth_runtime_retry_and_cancellation(self):
+        callbacks = self._start()
+        activity = AssetProgress(
+            "downloading", "Downloading original model", model_bytes=(1024, 4096)
+        )
+
+        def downloading():
+            callbacks["progress"](activity)
+            self.assertEqual(self.progress.value(), 25)
+            self.assertEqual(
+                self.download_panel.progress_amount.text(), "1 KiB / 4 KiB"
+            )
+            self.assertEqual(self.download_panel.progress_caption.text(), "3 KiB left")
+            self.assertFalse(self.download_panel.progress_labels.isHidden())
+            self.assertEqual(
+                self.progress.accessibleDescription(), "1 KiB / 4 KiB 3 KiB left"
+            )
+
+        downloading()
+        callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
+        self._assert_no_transfer_progress()
+        downloading()
+        callbacks["authorize"]("https://huggingface.co/kyutai/pocket-tts", "", 0)
+        self._assert_no_transfer_progress()
+        self.panel.continue_button.click()
+        self._assert_no_transfer_progress()
+        downloading()
+        callbacks["progress"](AssetProgress("runtime", "Verifying downloaded files"))
+        self._assert_no_transfer_progress()
+        self.assertEqual(self.progress.maximum(), 0)
+        downloading()
+        self.panel._retry()
+        self._assert_no_transfer_progress()
+        self.pool.run_next()
+        callbacks = self.pool.tasks[-1].function.keywords
+        self._assert_no_transfer_progress()
+        downloading()
+        self.panel.cancel()
+        self._assert_no_transfer_progress()
+        self.pool.run_next()
+        self._assert_no_transfer_progress()
+        self.assertTrue(self.progress.isHidden())
+
+    def test_ready_event_clears_transfer_progress_before_worker_finishes(self):
+        callbacks = self._start()
+        callbacks["progress"](
+            AssetProgress("downloading", "Downloading model", model_bytes=(4096, 4096))
+        )
+        callbacks["progress"](AssetProgress("ready", "Pocket model is ready"))
+        self._assert_no_transfer_progress()
+        self.assertTrue(self.progress.isHidden())
 
     def test_authorization_success_clears_pending_code_before_download(self):
         callbacks = self._start()
         callbacks["authorize"]("https://huggingface.co/device", "ABCD-EFGH", 60)
-        callbacks["progress"]("Preparing Pocket model files...", None)
+        callbacks["progress"](
+            AssetProgress("runtime", "Preparing Pocket model files...")
+        )
         self._assert_no_code_actions()
         self.assertTrue(self.panel.retry_button.isHidden())
         self.assertFalse(self.panel._code_timer.isActive())
@@ -232,7 +298,9 @@ class PocketCloningPanelTest(unittest.TestCase):
         with patch("vntts.pocket_setup_ui.monotonic", return_value=160):
             self.panel._update_countdown()
         self.assertFalse(self.panel.cancel_event.is_set())
-        callbacks["progress"]("Preparing Pocket model files...", None)
+        callbacks["progress"](
+            AssetProgress("runtime", "Preparing Pocket model files...")
+        )
         self.assertEqual(self.status.text(), "Preparing Pocket model files...")
         self.readiness.return_value = True
         self.pool.run_next()
@@ -240,13 +308,17 @@ class PocketCloningPanelTest(unittest.TestCase):
 
     def test_failure_retries_in_place_and_ignores_late_failed_attempt_callbacks(self):
         callbacks = self._start()
+        callbacks["progress"](
+            AssetProgress("downloading", "Downloading model", model_bytes=(1024, 4096))
+        )
         self.prepare.side_effect = ValueError("Account does not have model access")
         self.pool.run_next()
         self.assertIn("does not have model access", self.status.text())
+        self._assert_no_transfer_progress()
         self.assertFalse(self.panel.retry_button.isHidden())
         failure = self.status.text()
         callbacks["authorize"]("https://huggingface.co/device", "OLD", 60)
-        callbacks["progress"]("late progress", 10)
+        callbacks["progress"](AssetProgress("downloading", "late progress", percent=10))
         self.assertEqual(self.status.text(), failure)
         self.browser.assert_not_called()
         old_cancel = self.panel.cancel_event
@@ -270,7 +342,7 @@ class PocketCloningPanelTest(unittest.TestCase):
         self.panel.cancel()
         self.assertTrue(self.panel.active)
         self.assertEqual(settled, [])
-        callbacks["progress"]("late download", 50)
+        callbacks["progress"](AssetProgress("downloading", "late download", percent=50))
         callbacks["authorize"]("https://huggingface.co/device", "LATE", 60)
         self.pool.run_next()
         self.assertFalse(self.panel.active)
@@ -286,7 +358,7 @@ class PocketCloningPanelTest(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertTrue(cancel_event.is_set())
         callbacks["authorize"]("https://huggingface.co/device", "LATE", 60)
-        callbacks["progress"]("late download", 50)
+        callbacks["progress"](AssetProgress("downloading", "late download", percent=50))
         self.pool.run_next()
         self.application.processEvents()
         self.browser.assert_not_called()
@@ -303,6 +375,12 @@ class PocketCloningPanelTest(unittest.TestCase):
         self.assertTrue(self.panel.countdown.isHidden())
         if browser:
             self.assertTrue(self.panel.browser_button.isHidden())
+
+    def _assert_no_transfer_progress(self):
+        self.assertEqual(self.download_panel.progress_amount.text(), "")
+        self.assertEqual(self.download_panel.progress_caption.text(), "")
+        self.assertTrue(self.download_panel.progress_labels.isHidden())
+        self.assertEqual(self.progress.accessibleDescription(), "")
 
     def _delete_owner(self):
         if isValid(self.owner):

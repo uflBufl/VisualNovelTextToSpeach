@@ -20,6 +20,7 @@ from vntts.preview_content_advisor import (
     PreviewContentCheck,
     PreviewContentCheckCancelled,
 )
+from vntts.preview_content_worker import open_preview_content_worker
 from vntts.reference_recommendation import (
     cached_reference_checks,
     recommended_reference,
@@ -61,69 +62,79 @@ def qualify_story_references(
     if total:
         notify(f"Checking automatic voice references. Characters: {total}.")
     index = 0
-    for group in plan.groups:
-        _check_cancelled(cancellation)
-        if not _automatic_group(group):
-            continue
-        index += 1
-        context = f"Checking voice {index} of {total}: {group.character}"
-
-        def notify_group(message: str, context: str = context) -> object:
-            return notify(f"{context}. {message}")
-
-        notify(context)
-        candidates = group.candidates[:3]
-        baseline = candidates[0].source_id
-        selections[group.group_id] = baseline
-        if len(candidates) < 2 or plan.synthesis_language not in {
-            None,
-            "en",
-            "English",
-        }:
-            continue
-        checks = cached_reference_checks(
-            candidates,
-            COMPARISON_PREVIEW_TEXT,
-            backend=plan.synthesis_backend,
-            model=plan.synthesis_model,
-            language=plan.synthesis_language,
-            profile=plan.synthesis_profile,
-            advisor=content_advisor,
-        )
-        previews = _prepare_previews(
-            plan, group, candidates, checks, preview_service, cancellation, notify_group
-        )
-        if previews:
+    with open_preview_content_worker(content_advisor.root) as worker:
+        for group in plan.groups:
             _check_cancelled(cancellation)
-            notify_group("Checking preview speech...")
-            try:
-                checks.update(
-                    (check.source_id, check)
-                    for check in content_advisor.check(
-                        tuple(previews), install_model=True, cancel_event=cancellation
-                    )
-                )
-            except PreviewContentCheckCancelled as error:
-                raise PregenerationVoiceCancelled(str(error)) from error
-            except Exception as error:
+            if not _automatic_group(group):
+                continue
+            index += 1
+            context = f"Checking voice {index} of {total}: {group.character}"
+
+            def notify_group(message: str, context: str = context) -> object:
+                return notify(f"{context}. {message}")
+
+            notify(context)
+            candidates = group.candidates[:3]
+            baseline = candidates[0].source_id
+            selections[group.group_id] = baseline
+            if len(candidates) < 2 or plan.synthesis_language not in {
+                None,
+                "en",
+                "English",
+            }:
+                continue
+            checks = cached_reference_checks(
+                candidates,
+                COMPARISON_PREVIEW_TEXT,
+                backend=plan.synthesis_backend,
+                model=plan.synthesis_model,
+                language=plan.synthesis_language,
+                profile=plan.synthesis_profile,
+                advisor=content_advisor,
+            )
+            previews = _prepare_previews(
+                plan,
+                group,
+                candidates,
+                checks,
+                preview_service,
+                cancellation,
+                notify_group,
+            )
+            if previews:
                 _check_cancelled(cancellation)
-                notify_group(f"Reference content advice unavailable: {error}")
-                # A later failed check must not discard earlier exact cached evidence.
-                checks.update(
-                    cached_reference_checks(
-                        candidates,
-                        COMPARISON_PREVIEW_TEXT,
-                        backend=plan.synthesis_backend,
-                        model=plan.synthesis_model,
-                        language=plan.synthesis_language,
-                        profile=plan.synthesis_profile,
-                        advisor=content_advisor,
+                notify_group("Checking preview speech...")
+                try:
+                    checks.update(
+                        (check.source_id, check)
+                        for check in content_advisor.check(
+                            tuple(previews),
+                            install_model=True,
+                            cancel_event=cancellation,
+                            worker=worker,
+                        )
                     )
-                )
-        _check_cancelled(cancellation)
-        selections[group.group_id] = (
-            recommended_reference(candidates, checks) or baseline
-        )
+                except PreviewContentCheckCancelled as error:
+                    raise PregenerationVoiceCancelled(str(error)) from error
+                except Exception as error:
+                    _check_cancelled(cancellation)
+                    notify_group(f"Reference content advice unavailable: {error}")
+                    # A later failed check must not discard earlier exact cached evidence.
+                    checks.update(
+                        cached_reference_checks(
+                            candidates,
+                            COMPARISON_PREVIEW_TEXT,
+                            backend=plan.synthesis_backend,
+                            model=plan.synthesis_model,
+                            language=plan.synthesis_language,
+                            profile=plan.synthesis_profile,
+                            advisor=content_advisor,
+                        )
+                    )
+            _check_cancelled(cancellation)
+            selections[group.group_id] = (
+                recommended_reference(candidates, checks) or baseline
+            )
     return selections
 
 

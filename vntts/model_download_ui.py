@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 
+import psutil
 from PySide6.QtCore import (
     SIGNAL,
     QCoreApplication,
@@ -1222,9 +1223,8 @@ class ModelDownloadPanel(QWidget):
             caption = self.transfer_form.labelForField(value)
             assert isinstance(caption, QLabel)
             caption.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        self.cloning = PocketCloningPanel(
-            self, status=self.phase_label, progress=self.progress
-        )
+        self.cloning = PocketCloningPanel(self, status=self.phase_label)
+        self.cloning.progressChanged.connect(self.refresh)
         self.cloning.runner.activeChanged.connect(setup._cloning_active_changed)
         self.cloning.settled.connect(setup._cloning_settled)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -1255,7 +1255,17 @@ class ModelDownloadPanel(QWidget):
         )
         if showing_cloning:
             self.detail.hide()
-            self.progress_labels.hide()
+            activity = self.cloning.activity
+            state = (
+                self.setup._activity_state(activity)
+                if activity is not None and activity.phase != "ready"
+                else ModelDownloadState("")
+            )
+            if activity is not None:
+                self.phase_label.setText(
+                    state.title if activity.phase == "downloading" else activity.asset
+                )
+            self._refresh_progress(state)
             self.transfer_fields.hide()
             self.button.hide()
             self._previous = None
@@ -1267,6 +1277,13 @@ class ModelDownloadPanel(QWidget):
         self.phase_label.setText(state.title)
         self.detail.setText(state.detail)
         self.detail.setVisible(bool(state.detail))
+        self._refresh_progress(state)
+        self._refresh_transfer_fields(state)
+        self.button.setText(state.action)
+        self.button.setVisible(bool(state.action))
+        self.button.setDefault(bool(state.action) and not state.busy)
+
+    def _refresh_progress(self, state: ModelDownloadState) -> None:
         self.progress_caption.setText(state.progress_caption)
         self.progress_caption.setAlignment(
             (Qt.AlignmentFlag.AlignRight if state.busy else Qt.AlignmentFlag.AlignLeft)
@@ -1281,10 +1298,6 @@ class ModelDownloadPanel(QWidget):
         self.progress.setAccessibleDescription(
             " ".join(filter(None, (state.progress_amount, state.progress_caption)))
         )
-        self._refresh_transfer_fields(state)
-        self.button.setText(state.action)
-        self.button.setVisible(bool(state.action))
-        self.button.setDefault(bool(state.action) and not state.busy)
         self.progress.setRange(0, 0 if state.percent is None else 100)
         if state.percent is not None:
             self.progress.setValue(state.percent)
@@ -1379,12 +1392,16 @@ class ModelCatalogPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 0)
+        try:
+            system_ram_gib = psutil.virtual_memory().total / 1024**3
+        except OSError, psutil.Error:
+            system_ram_gib = 0
         measurements = {
             row_key: speech_model_throughput(backend, model)
             for row_key, (backend, _label, model) in self._row_models.items()
         }
         hardware = sorted(
-            {result.hardware for results in measurements.values() for result in results}
+            {result.hardware for result in measurements.values() if result is not None}
         )
         if len(hardware) == 1:
             provenance = self._caption(f"Speed measured on {hardware[0]}")
@@ -1448,11 +1465,27 @@ class ModelCatalogPanel(QWidget):
                 ("Languages", details.languages, ""),
                 ("Hardware", details.hardware, ""),
             ]
-            for result in measurements[row_key]:
+            memory_value = "No estimate"
+            memory_tooltip = "Loaded memory is unmeasured for this model and runtime."
+            if (memory := details.memory) is not None:
+                memory_value = f"~{memory.loaded_gib:g} GiB {memory.pool}"
+                memory_tooltip = memory.source
+                if memory.startup_peak_gib is not None:
+                    memory_tooltip += (
+                        f" Loading peaked at ~{memory.startup_peak_gib:g} GiB."
+                    )
+                if (
+                    memory.pool != "VRAM"
+                    and system_ram_gib
+                    and system_ram_gib - memory.loaded_gib < 2
+                ):
+                    memory_value += "\nMay leave little memory for other apps"
+            fields.append(("Memory", memory_value, memory_tooltip))
+            if (result := measurements[row_key]) is not None:
                 speed = f"{result.seconds_per_audio_minute:g} s per minute of audio"
                 if len(hardware) > 1:
                     speed = f"{speed} on {result.hardware}"
-                fields.append((result.label, speed, f"Benchmark voice: {result.voice}"))
+                fields.append(("Speed", speed, f"Benchmark input: {result.voice}"))
             if details.voice_notes:
                 fields.append(("Speech", details.voice_notes, ""))
             for field_row, (field, content, tooltip) in enumerate(fields):

@@ -31,7 +31,6 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         self.panel = VoiceAuditionPanel(
             Mock(),
             preview_service=Mock(),
-            content_advisor=Mock(),
             thread_pool=ManualThreadPool(),
         )
         self.addCleanup(self.panel.deleteLater)

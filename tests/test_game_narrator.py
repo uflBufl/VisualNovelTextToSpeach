@@ -13,8 +13,9 @@ from tests.pocket_model_fixtures import installed_speech_models, pocket_model_re
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSignalBlocker, Qt
 from PySide6.QtGui import QRegion
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,7 +38,6 @@ from vntts.game_narrator import (
 )
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
-from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
@@ -131,16 +131,6 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.library_patch.start()
         self.addCleanup(self.library_patch.stop)
-        advisor = Mock(spec=PreviewContentAdvisor)
-        advisor.root = self.root / "advice"
-        advisor.check.return_value = ()
-        advisor.lookup_saved.return_value = None
-        self.advisor_patch = patch(
-            "vntts.pregeneration_audition_ui.PreviewContentAdvisor",
-            return_value=advisor,
-        )
-        self.advisor_patch.start()
-        self.addCleanup(self.advisor_patch.stop)
 
     def drain(self):
         for _ in range(100):
@@ -838,7 +828,6 @@ class GameNarratorTest(unittest.TestCase):
         dialog._role_changed()
         self.drain()
         self.assertEqual(dialog.voice_panel.current_voice_label.text(), "Rhiannon")
-        self.assertEqual(dialog.saved_assignment_summary(), "Narrator: Rhiannon")
 
     def test_imported_voice_catalog_failure_is_logged(self):
         dialog = self.editor()
@@ -1111,6 +1100,85 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(reopened.presets.currentData(), "preset:marius")
         self.assertIsNone(self.library.binding("Narrator"))
         self.importer.prepare_voice_roles.assert_not_called()
+
+    def test_searching_sources_preserves_selection_until_choice(self):
+        dialog = self.editor()
+        self.select(dialog, "catalog", source="character:rhiannon")
+        dialog.show()
+        self.application.processEvents()
+        combo = dialog.catalog_choice
+        selected = dialog.voice_panel.current_selection
+        bindings = self.library.bindings()
+        with patch.object(dialog, "_show_source", wraps=dialog._show_source) as show:
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "TURI")
+            self.application.processEvents()
+            self.assertEqual(combo.currentData(), "character:rhiannon")
+            self.assertEqual(dialog.voice_panel.current_selection, selected)
+            self.assertFalse(
+                combo.view().isRowHidden(combo.findData("character:centurion"))
+            )
+            self.assertTrue(
+                combo.view().isRowHidden(combo.findData("character:rhiannon"))
+            )
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            self.assertEqual(combo.currentData(), "character:rhiannon")
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "no such voice")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.assertEqual(combo.currentData(), "character:rhiannon")
+            show.assert_not_called()
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "TURI")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.drain()
+            self.assertEqual(combo.currentData(), "character:centurion")
+            show.assert_called_once()
+        self.assertEqual(self.library.bindings(), bindings)
+
+    def test_searching_game_donor_prepares_only_after_keyboard_choice(self):
+        dialog = self.editor()
+        combo = dialog.characters
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItems(("Rhiannon", "Centurion"))
+            combo.setCurrentIndex(0)
+        with patch.object(dialog, "_prepare"):
+            dialog.source.setCurrentIndex(dialog.source.findData("game"))
+        dialog.show()
+        self.application.processEvents()
+        self.importer.prepare_voice_roles.return_value = self.manifest
+        self.importer.reset_mock()
+        bindings = self.library.bindings()
+        selected = dialog.voice_panel.current_selection
+        with patch.object(dialog, "_prepare", wraps=dialog._prepare) as prepare:
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "TURI")
+            self.application.processEvents()
+            self.assertEqual(combo.currentIndex(), 0)
+            self.assertEqual(dialog.voice_panel.current_selection, selected)
+            self.assertFalse(combo.view().isRowHidden(combo.findText("Centurion")))
+            self.assertTrue(combo.view().isRowHidden(combo.findText("Rhiannon")))
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            self.assertEqual(combo.currentText(), "Rhiannon")
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "no such donor")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            prepare.assert_not_called()
+            self.importer.prepare_voice_roles.assert_not_called()
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "TURI")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.drain()
+            self.assertEqual(combo.currentText(), "Centurion")
+            prepare.assert_called_once()
+            self.importer.prepare_voice_roles.assert_called_once()
+            self.assertEqual(
+                self.importer.prepare_voice_roles.call_args.args[0], ("Centurion",)
+            )
+        self.assertEqual(self.library.bindings(), bindings)
 
     def test_cancel_discards_pending_original_and_emits_aggregate_busy(self):
         dialog = self.editor()

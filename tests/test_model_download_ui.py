@@ -112,10 +112,17 @@ class ModelDownloadUITest(unittest.TestCase):
                 authorize("https://huggingface.co/kyutai/pocket-tts", "", 0)
                 panel.cloning.continue_button.click()
                 self.assertTrue(continue_event.is_set())
-                progress("Downloading model", 37)
+                progress(
+                    AssetProgress(
+                        "downloading", "Downloading model", model_bytes=(1515, 4096)
+                    )
+                )
                 self.assertIs(setup._dialog, dialog)
                 self.assertTrue(panel.cloning.copy_button.isHidden())
                 self.assertEqual(panel.progress.value(), 37)
+                self.assertEqual(panel.progress_amount.text(), "1 KiB / 4 KiB")
+                self.assertEqual(panel.progress_caption.text(), "3 KiB left")
+                self.assertFalse(panel.progress_labels.isHidden())
                 ready.return_value = True
 
         with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
@@ -731,16 +738,9 @@ class ModelDownloadUITest(unittest.TestCase):
             patch(
                 "vntts.speech_catalog.speech_model_throughput",
                 side_effect=lambda backend, _model: (
-                    (
-                        SpeechModelThroughput(
-                            8.5, "Test computer", "Alba", "Built-in speed"
-                        ),
-                        SpeechModelThroughput(
-                            9.1, "Test computer", label="Cloned speed"
-                        ),
-                    )
+                    SpeechModelThroughput(8.5, "Test computer")
                     if backend == POCKET_BACKEND
-                    else ()
+                    else None
                 ),
             ),
             patch(
@@ -770,14 +770,12 @@ class ModelDownloadUITest(unittest.TestCase):
                     self.assertLess(fields["Languages"].y(), fields["Hardware"].y())
                     self.assertEqual(fields["Languages"].y(), fields["English"].y())
                     self.assertEqual(fields["Hardware"].y(), fields["CPU"].y())
+                    self.assertEqual(fields["Memory"].y(), fields["~0.7 GiB RAM"].y())
+                    self.assertIn("after loading", fields["~0.7 GiB RAM"].toolTip())
                     self.assertIn("8.5 s per minute of audio", fields)
                     self.assertEqual(
-                        fields["Built-in speed"].y(),
+                        fields["Speed"].y(),
                         fields["8.5 s per minute of audio"].y(),
-                    )
-                    self.assertEqual(
-                        fields["Cloned speed"].y(),
-                        fields["9.1 s per minute of audio"].y(),
                     )
                     self.assertIn(
                         "Speed measured on Test computer",
@@ -799,6 +797,31 @@ class ModelDownloadUITest(unittest.TestCase):
                         )
                     else:
                         self.assertIs(specifications.parentWidget(), identity)
+
+    def test_catalogue_warns_when_model_leaves_little_system_memory(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={MOSS_BACKEND: ("MOSS Local", None)},
+            ),
+            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
+            patch(
+                "vntts.model_download_ui.psutil.virtual_memory",
+                return_value=SimpleNamespace(total=8 * 1024**3),
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertIn(
+                "~7 GiB unified memory\nMay leave little memory for other apps",
+                {label.text() for label in panel.findChildren(QLabel)},
+            )
 
     def test_catalogue_download_uses_row_model_without_a_second_selection(self):
         setup = self.make_setup()
@@ -920,8 +943,14 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_explicit_catalogue_download_checks_then_starts_shared_transfer(self):
         setup = self.make_setup()
-        with patch.object(
-            setup, "_inspect", return_value=SnapshotSize("public", 1, 0, 1, 1, 0)
+        with (
+            patch.object(
+                setup, "_inspect", return_value=SnapshotSize("public", 1, 0, 1, 1, 0)
+            ),
+            patch(
+                "vntts.model_download_ui.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(False, "Model files are missing"),
+            ),
         ):
             setup.download_backend(POCKET_BACKEND)
             self.finish_task(setup)

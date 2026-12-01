@@ -96,6 +96,7 @@ from vntts.json_types import decode_json
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.searchable_combo import SearchableComboBox
 from vntts.ui_text import copy_text, shortcut_tooltip
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -605,17 +606,12 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.collection_tree.setSelectionMode(
             QAbstractItemView.SelectionMode.NoSelection
         )
-        self.voice_search = QLineEdit()
-        self.voice_search.setClearButtonEnabled(True)
-        self.voice_search.setPlaceholderText("Search configured voices")
-        self.voice_search.setAccessibleName("Search voice references")
-        self.voice_search.setAccessibleDescription(
-            "Filter the configured voice characters available for reference preview"
+        self.voice_character = SearchableComboBox(
+            "Type to filter voices", matching_labels=self._matching_voice_names
         )
-        self.voice_character = QComboBox()
         self.voice_character.setAccessibleName("Voice character")
         self.voice_character.setAccessibleDescription(
-            "Choose a configured character voice; named characters never use narrator fallback"
+            "Type to filter voices by name or alias, then select a voice for reference preview"
         )
         self.recent_choice = QComboBox()
         self.recent_choice.setEditable(True)
@@ -666,20 +662,16 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.player.mediaStatusChanged.connect(self._media_status_changed)
 
     def _layout_voice_section(self) -> None:
-        voice_header = QHBoxLayout()
-        self.voice_search_label = QLabel("Find voice")
-        self.voice_search_label.setBuddy(self.voice_search)
         self.voice_character_label = QLabel("Voice")
         self.voice_character_label.setBuddy(self.voice_character)
-        voice_header.addWidget(self.voice_search_label)
-        voice_header.addWidget(self.voice_search)
-        voice_header.addWidget(self.voice_character_label)
-        voice_header.addWidget(self.voice_character, 1)
-        recent_header = QHBoxLayout()
         self.recent_choice_label = QLabel("Recent previews")
         self.recent_choice_label.setBuddy(self.recent_choice)
-        recent_header.addWidget(self.recent_choice_label)
-        recent_header.addWidget(self.recent_choice, 1)
+        voice_choices = QGridLayout()
+        voice_choices.setColumnStretch(1, 1)
+        voice_choices.addWidget(self.recent_choice_label, 0, 0)
+        voice_choices.addWidget(self.recent_choice, 0, 1)
+        voice_choices.addWidget(self.voice_character_label, 1, 0)
+        voice_choices.addWidget(self.voice_character, 1, 1)
         voice_controls = QHBoxLayout()
         for widget in (
             self.reference_previous,
@@ -692,14 +684,13 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.voice_box.setAccessibleName("Voice reference chooser")
         self.voice_content = QWidget()
         voice_layout = QVBoxLayout(self.voice_content)
-        voice_layout.addLayout(recent_header)
-        voice_layout.addLayout(voice_header)
+        voice_layout.addLayout(voice_choices)
         voice_layout.addWidget(self.reference_label)
         voice_layout.addLayout(voice_controls)
         self.voice_box.content_layout.addWidget(self.voice_content)
 
     def _build_review_filters(self) -> QGridLayout:
-        self.review_character = QComboBox()
+        self.review_character = SearchableComboBox("Type to filter voice roles")
         self.review_character.setAccessibleName("Filter review by voice role")
         self.review_status = QComboBox()
         self.review_status.addItems(
@@ -718,7 +709,7 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.review_status.setAccessibleDescription(
             "Show review outcomes with one decision or failure status"
         )
-        self.review_collection = QComboBox()
+        self.review_collection = SearchableComboBox("Type to filter collections")
         self.review_collection.setAccessibleName("Filter review by collection")
         self.review_collection.setAccessibleDescription(
             "Show review outcomes from one source story collection"
@@ -1071,17 +1062,16 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.inspector_scroll.setMinimumHeight(140)
 
     def _connect_signals(self) -> None:
-        self.voice_search.textChanged.connect(self._populate_voice_choices)
-        self.voice_character.currentTextChanged.connect(self._show_reference)
+        self.voice_character.selection_changed.connect(self._show_reference)
         self.voice_character.activated.connect(self._record_current_reference)
         self.recent_choice.activated.connect(self._choose_recent_reference)
         cast(QLineEdit, self.recent_choice.lineEdit()).returnPressed.connect(
             self._choose_typed_recent_reference
         )
         self.collection_tree.itemChanged.connect(self._collection_selection_changed)
-        self.review_character.currentTextChanged.connect(self._apply_review_filters)
+        self.review_character.selection_changed.connect(self._apply_review_filters)
         self.review_status.currentTextChanged.connect(self._review_status_changed)
-        self.review_collection.currentTextChanged.connect(self._apply_review_filters)
+        self.review_collection.selection_changed.connect(self._apply_review_filters)
         self.review_search.textChanged.connect(self._apply_review_filters)
         self.reset_review_filters.clicked.connect(self._reset_review_filters)
         self.reference_previous.clicked.connect(lambda: self._move_reference(-1))
@@ -1766,8 +1756,9 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
             self._show_reference()
             return
         current = None
-        if self.voice_controller is not None and self.voice_character.currentText():
-            current = self.voice_controller.current(self.voice_character.currentText())
+        character = self._selected_voice_character
+        if self.voice_controller is not None and character:
+            current = self.voice_controller.current(character)
         if current is not None:
             try:
                 controller.select(current.character, current.index)
@@ -1776,19 +1767,21 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.voice_controller = controller
         self._populate_voice_choices()
 
-    def _populate_voice_choices(self, *_arguments: object) -> None:
-        current = self.voice_character.currentText()
-        self.voice_character.blockSignals(True)
-        self.voice_character.clear()
-        if self.voice_controller is not None:
-            self.voice_character.addItems(
-                self.voice_controller.characters(self.voice_search.text())
-            )
-        if current:
+    @property
+    def _selected_voice_character(self) -> str:
+        return self.voice_character.itemText(self.voice_character.currentIndex())
+
+    def _matching_voice_names(self, query: str) -> tuple[str, ...]:
+        return self.voice_controller.characters(query) if self.voice_controller else ()
+
+    def _populate_voice_choices(self, character: str | None = None) -> None:
+        current = character or self._selected_voice_character
+        choices = self._matching_voice_names("")
+        with QSignalBlocker(self.voice_character):
+            self.voice_character.clear()
+            self.voice_character.addItems(choices)
             index = self.voice_character.findText(current)
-            if index >= 0:
-                self.voice_character.setCurrentIndex(index)
-        self.voice_character.blockSignals(False)
+            self.voice_character.setCurrentIndex(max(0, index) if choices else -1)
         self._show_reference()
 
     def _populate_recent_choices(self, narrator_character: str) -> None:
@@ -1867,9 +1860,14 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self._recent_reference_choices = values
 
     def _record_current_reference(self, *_arguments: object) -> None:
-        if self._loading_recent_choices or self.voice_controller is None:
+        character = self._selected_voice_character
+        if (
+            self._loading_recent_choices
+            or self.voice_controller is None
+            or not character
+        ):
             return
-        reference = self.voice_controller.current(self.voice_character.currentText())
+        reference = self.voice_controller.current(character)
         if reference is None:
             return
         current = (reference.character, reference.index)
@@ -1914,17 +1912,14 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
             self._record_current_reference()
             return
         self.voice_controller = controller
-        self.voice_search.clear()
-        choice = self.voice_character.findText(character)
-        if choice >= 0:
-            self.voice_character.setCurrentIndex(choice)
-        self._show_reference()
+        self._populate_voice_choices(character)
         self._record_current_reference()
 
-    def _show_reference(self, *_arguments: object) -> None:
+    def _show_reference(self) -> None:
+        character = self._selected_voice_character
         reference = (
-            self.voice_controller.current(self.voice_character.currentText())
-            if self.voice_controller is not None and self.voice_character.currentText()
+            self.voice_controller.current(character)
+            if self.voice_controller is not None and character
             else None
         )
         reference_key = (
@@ -1959,9 +1954,10 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.reference_label.setToolTip(str(reference.path))
 
     def _move_reference(self, offset: int) -> None:
-        if self.voice_controller is None or not self.voice_character.currentText():
+        character = self._selected_voice_character
+        if self.voice_controller is None or not character:
             return
-        self.voice_controller.move(self.voice_character.currentText(), offset)
+        self.voice_controller.move(character, offset)
         self._show_reference()
         self._record_current_reference()
 
@@ -1969,9 +1965,10 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         if self.reference_play.property("playbackState") != "idle":
             self.stop_preview()
             return
-        if self.voice_controller is None:
+        character = self._selected_voice_character
+        if self.voice_controller is None or not character:
             return
-        token = self.voice_controller.current(self.voice_character.currentText())
+        token = self.voice_controller.current(character)
         if token is None:
             return
         if self._playback_prepare_active:
@@ -2125,35 +2122,29 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
         self.review_character.blockSignals(False)
         if hasattr(self, "_stored_review_character_scope"):
             del self._stored_review_character_scope
-        self._replace_combo_values(
-            self.review_collection,
-            "All collections",
-            sorted(
-                {
-                    item.collection_id
-                    for item in self._all_reviews
-                    if item.collection_id is not None
-                },
-                key=str.casefold,
-            ),
+        current_collection = getattr(
+            self, "_stored_review_collection", self._selected_review_collection
         )
+        collections = sorted(
+            {
+                item.collection_id
+                for item in self._all_reviews
+                if item.collection_id is not None
+            },
+            key=str.casefold,
+        )
+        with QSignalBlocker(self.review_collection):
+            self.review_collection.clear()
+            self.review_collection.addItem("All collections")
+            self.review_collection.addItems(collections)
+            index = self.review_collection.findText(current_collection)
+            self.review_collection.setCurrentIndex(max(0, index))
         if hasattr(self, "_stored_review_collection"):
-            index = self.review_collection.findText(self._stored_review_collection)
-            self.review_collection.setCurrentIndex(index if index >= 0 else 0)
             del self._stored_review_collection
 
-    @staticmethod
-    def _replace_combo_values(
-        combo: QComboBox, all_label: str, values: Sequence[str]
-    ) -> None:
-        current = combo.currentText() or all_label
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(all_label)
-        combo.addItems(values)
-        index = combo.findText(current)
-        combo.setCurrentIndex(index if index >= 0 else 0)
-        combo.blockSignals(False)
+    @property
+    def _selected_review_collection(self) -> str:
+        return self.review_collection.itemText(self.review_collection.currentIndex())
 
     def _reset_review_filters(self) -> None:
         if hasattr(self, "_stored_review_character_scope"):
@@ -2178,7 +2169,7 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
             return
         character_scope = self.review_character.currentData()
         status = self.review_status.currentText()
-        collection = self.review_collection.currentText()
+        collection = self._selected_review_collection
         needle = self.review_search.text().strip().casefold()
         self.reset_review_filters.setEnabled(
             character_scope != self.all_speakers_scope
@@ -3152,9 +3143,7 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
             "review-character",
             self.review_character.currentData() or self.all_speakers_scope,
         )
-        self.settings.setValue(
-            "review-collection", self.review_collection.currentText()
-        )
+        self.settings.setValue("review-collection", self._selected_review_collection)
         self.settings.endGroup()
         self.settings.sync()
 
@@ -3253,7 +3242,6 @@ class AuthoringWorkbenchDialog(CloseGuardedDialog):
             self.readiness_details.header,
             self.voice_box.header,
             self.recent_choice,
-            self.voice_search,
             self.voice_character,
             self.reference_previous,
             self.reference_play,

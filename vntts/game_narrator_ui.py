@@ -80,6 +80,7 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
 )
 from vntts.qt_audio import QtPcmPlayer
+from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings
 from vntts.speech_presentation import engine_model_label, speech_model_label
 from vntts.tts_benchmark import create_backend
@@ -298,7 +299,7 @@ class GameNarratorDialog(QDialog):
         self.source_toggle.toggled.connect(self.source_controls.setVisible)
         self.source_toggle.toggled.connect(self._update)
         self.presets.currentIndexChanged.connect(self._source_changed)
-        self.catalog_choice.currentIndexChanged.connect(self._source_changed)
+        self.catalog_choice.selection_changed.connect(self._source_changed)
         self.decoderProgress.connect(self._set_status)
         self._initializing = True
         self.set_voice_context()
@@ -361,7 +362,6 @@ class GameNarratorDialog(QDialog):
         self._voice_context: VoicePlan | None = None
         self._story_titles: tuple[str, ...] = ()
         self._saving_role = "Narrator"
-        self._saved_source: str | None = None
         self._narrator_binding: VoiceBinding | None = None
         self._saved_voice_binding: VoiceBinding | None = None
         self._suppress_auto_discovery = False
@@ -436,7 +436,7 @@ class GameNarratorDialog(QDialog):
         for name in pocket_tts_preset_voices:
             self.presets.addItem(name.replace("_", " ").title(), f"preset:{name}")
         self.form.addRow("Preset", self.presets)
-        self.catalog_choice = QComboBox()
+        self.catalog_choice = SearchableComboBox("Type to filter voices")
         self.catalog_choice.setAccessibleName("Imported character voice candidate")
         self.form.addRow("Voice", self.catalog_choice)
         self._build_game_reference_controls()
@@ -550,10 +550,14 @@ class GameNarratorDialog(QDialog):
 
     def _build_game_reference_controls(self) -> None:
         self._remember_known_installation()
-        self.characters = QComboBox()
+        self.characters = SearchableComboBox("Type to filter characters")
         self.characters.setAccessibleName("Game voice donor")
-        self.characters.currentIndexChanged.connect(self._character_changed)
+        self.characters.selection_changed.connect(self._character_changed)
         self.form.addRow("Character", self.characters)
+
+    @property
+    def _selected_character(self) -> str:
+        return self.characters.itemText(self.characters.currentIndex())
 
     def select_role(self, role: str) -> bool:
         """Select a trusted application-provided role without enabling free-form UI."""
@@ -620,6 +624,9 @@ class GameNarratorDialog(QDialog):
                     voice_source_label(voice.source_character or voice.character),
                     f"character:{normalize_character_name(voice.character)}",
                 )
+            self.catalog_choice.setCurrentIndex(
+                0 if self.catalog_choice.count() else -1
+            )
         selected = character or self.selected_role or "Narrator"
         available = {
             *roles,
@@ -817,6 +824,7 @@ class GameNarratorDialog(QDialog):
             with QSignalBlocker(self.characters):
                 self.characters.clear()
                 self.characters.addItem(role)
+                self.characters.setCurrentIndex(0)
             with QSignalBlocker(self.source):
                 self.source.setCurrentIndex(self.source.findData("game"))
         self._source_changed()
@@ -996,13 +1004,6 @@ class GameNarratorDialog(QDialog):
             else "Game voice"
         )
 
-    def saved_assignment_summary(self) -> str:
-        binding, selected = self._saved_role_voice(
-            self._saving_role, is_narrator(self._saving_role)
-        )
-        label = voice_binding_label(binding) or self._source_label(selected)
-        return f"{self._saving_role}: {label}"
-
     def _capture_save(self, _selections: object) -> None:
         self._selection_settings = self.settings_value
         self._selection_manifest = self._candidate_manifest
@@ -1128,12 +1129,13 @@ class GameNarratorDialog(QDialog):
         self.form.setRowVisible(self.characters, mode == "game")
         if mode == "game":
             group = self._story_group()
+            character = self._selected_character
             if (
                 group is not None
                 and self._voice_context is not None
                 and (
-                    not self.characters.currentText()
-                    or normalize_character_name(self.characters.currentText())
+                    not character
+                    or normalize_character_name(character)
                     == normalize_character_name(self.selected_role)
                 )
             ):
@@ -1154,7 +1156,7 @@ class GameNarratorDialog(QDialog):
                     self.characters.setCurrentText(self.selected_role)
                 self._character = self.selected_role
                 self._show_plan_candidates(self._voice_context.voice_manifest, group)
-            elif self.characters.currentText():
+            elif character:
                 self._prepare()
             elif not self.runner.active and not self._suppress_auto_discovery:
                 self.discover()
@@ -1402,7 +1404,7 @@ class GameNarratorDialog(QDialog):
         if (
             not self._initializing
             and not self.runner.active
-            and self.characters.currentText()
+            and self._selected_character
         ):
             self._prepare()
 
@@ -1423,9 +1425,10 @@ class GameNarratorDialog(QDialog):
         )
 
     def _prepare(self) -> None:
-        if self.runner.active or not self.characters.currentText():
+        character = self._selected_character
+        if self.runner.active or not character:
             return
-        self._character = self.characters.currentText()
+        self._character = character
         self.voice_panel.hide()
         self._start(
             "prepare",
@@ -1475,7 +1478,7 @@ class GameNarratorDialog(QDialog):
         self._operation_context = (
             self.selected_role,
             self.source.currentData(),
-            self.characters.currentText(),
+            self._selected_character,
         )
         self.cancellation.clear()
         self._set_status(message)
@@ -1491,7 +1494,7 @@ class GameNarratorDialog(QDialog):
         if self._operation_context != (
             self.selected_role,
             self.source.currentData(),
-            self.characters.currentText(),
+            self._selected_character,
         ):
             self._source_changed()
             return
@@ -1548,8 +1551,7 @@ class GameNarratorDialog(QDialog):
         with QSignalBlocker(self.characters):
             self.characters.addItems(result)
             index = self.characters.findText(self.selected_role)
-            if index >= 0:
-                self.characters.setCurrentIndex(index)
+            self.characters.setCurrentIndex(max(0, index) if result else -1)
         self._remember_known_installation()
         if result:
             self._prepare()
@@ -1569,7 +1571,6 @@ class GameNarratorDialog(QDialog):
             and self._saved_voice_binding is not None
         ):
             self._check_saved_voice_authority(self._saved_voice_binding)
-        self._saved_source = source_id
         if self._owns_voice_binding_rollback:
             self._voice_binding_rollback = self.voice_library.binding_rollback()
         if source_id == "automatic":

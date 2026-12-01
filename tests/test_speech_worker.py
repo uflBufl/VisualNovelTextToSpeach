@@ -2767,6 +2767,10 @@ print("worker-import-ready")
                     return_value=(runtime_root, interpreter, runtime_site),
                 ),
                 patch("vntts.speech_worker.get_bundle_root", return_value=bundle_root),
+                patch("vntts.pocket_model.pocket_model_cache", return_value=None),
+                patch(
+                    "vntts.pocket_model.pocket_public_model_cache", return_value=None
+                ),
                 patch.dict(
                     os.environ,
                     {

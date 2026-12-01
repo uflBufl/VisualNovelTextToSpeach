@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -24,6 +24,7 @@ from vntts.action_icons import set_action_icon
 from vntts.ocr import CAPTURE_COORDINATE_SPACE, get_dialog_region, get_ocr_regions
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.profiles import GameProfile, GameProfileStore, resolve_story_region
+from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings
 from vntts.ui_text import copy_text_button, make_text_copyable, set_labeled_text
 
@@ -60,7 +61,7 @@ class GameProfilesDialog(QDialog):
         self.refresh_profiles(settings.active_profile_id)
 
     def _create_profile_controls(self) -> QWidget:
-        self.profiles = QComboBox()
+        self.profiles = SearchableComboBox("Type to filter profiles")
         self.profiles.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -69,7 +70,7 @@ class GameProfilesDialog(QDialog):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         self.profiles.setAccessibleName("Selected game profile")
-        self.profiles.currentIndexChanged.connect(self.update_summary)
+        self.profiles.selection_changed.connect(self.update_summary)
         self.create_button = QPushButton("Save setup...")
         set_action_icon(self.create_button, "save")
         self.duplicate_button = QPushButton("Duplicate...")
@@ -173,15 +174,16 @@ class GameProfilesDialog(QDialog):
 
     def refresh_profiles(self, selected_id: str | None = None) -> None:
         was_empty = self.profiles.count() == 0
-        self.profiles.clear()
-        for profile in sorted(
-            self.store.profiles, key=lambda item: item.name.casefold()
-        ):
-            self.profiles.addItem(profile.name, profile.id)
-        if selected_id:
-            index = self.profiles.findData(selected_id)
-            if index >= 0:
-                self.profiles.setCurrentIndex(index)
+        with QSignalBlocker(self.profiles):
+            self.profiles.clear()
+            for profile in sorted(
+                self.store.profiles, key=lambda item: item.name.casefold()
+            ):
+                self.profiles.addItem(profile.name, profile.id)
+            index = self.profiles.findData(selected_id) if selected_id else -1
+            self.profiles.setCurrentIndex(
+                max(0, index) if self.profiles.count() else -1
+            )
         self.update_summary()
         if was_empty != (self.profiles.count() == 0):
             if self.store.profiles:

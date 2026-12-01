@@ -4,17 +4,20 @@
 
 ### First audible line
 
-- [ ] Qualify the macOS and Windows release packages on fresh profiles. Recognize dialogue and captions offline before installing any speech model, then download a model in Settings and play a line in Reading.
+- [ ] Qualify the macOS and Windows release packages on fresh profiles. Recognize dialogue and captions offline before installing any speech model, then download Pocket TTS in Settings and play a line in Reading. Run the package render self-test with Pocket TTS 4.0.1.
 
 ### Game and live speech setup
 
-- [ ] After Hugging Face sign-in with access to `kyutai/pocket-tts`, benchmark both Alba and the cloned sample voice on the same cloning-enabled Pocket TTS checkpoint. Use `vntts-benchmark-tts --throughput-only` with the default comparison dialogue and `samples/speakers/01.wav` for cloning, then publish the matched results in Models.
+- [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.
+- [ ] Qualify the optional Pocket TTS `english_18m_2026-10` checkpoint separately. Compare cloning and preset voices on game dialogue, check accent, delivery, missing words and repetitions, and measure uncached throughput on the same hardware.
+- [ ] **Try [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) as the first new engine.** Measure uncached seconds per minute of audio using the same dialogue and recordings. Verify local cloning, continuous streamed playback and cancellation on Apple Silicon, and verify the build and clone path on Windows before considering integration.
+- [ ] **Qualify [MLX-Audio 0.6.9](https://github.com/Neywa-Labs/mlx-audio/releases/tag/v0.6.9) on macOS with the existing weights.** Check Qwen3-TTS decoding and MOSS Local's quantized codec load, voice cloning, and uncached throughput before changing the runtime pin.
+- [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the Pocket and ZONOS checks. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.
 - [ ] Qualify a separate Apple Silicon runtime for [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/1.3.3/). Verify installation, the pinned Nano weights, built-in and custom voices (including short clips), continuity and cancellation followed by another request. Retain the current Resemble runtime on Windows until a streaming Nano implementation qualifies there.
-- [ ] Apply searchable selection to long profile, voice, character and preparation lists where appropriate. Keep intentional free-text fields editable.
 
 ### Reading controls and copy
 
-- [ ] **Remove messages that repeat the controls.** Put step count and title on one line when they fit. Audit related copy, including “Choose Set up and start on Reading” and “OCR review closed”. Keep empty-list recovery beside the picker, reading state beside its controls, generation progress in preparation and technical events in diagnostics. Keep unresolved global alerts visible through routine updates.
+- [ ] **Remove messages that repeat the controls.** Audit remaining copy. Keep empty-list recovery beside the picker, reading state beside its controls, generation progress in preparation and technical events in diagnostics. Keep unresolved global alerts visible through routine updates.
 
 ## Active - Support 31 Reading and recorder defects
 

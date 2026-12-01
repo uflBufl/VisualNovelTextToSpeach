@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 
 
 _INITIALIZE_READING_REASON = "Read prepares the speech engine, then starts reading."
+_READING_SETUP_REQUIRED = "Finish setup before reading."
 
 
 @dataclass(frozen=True)
@@ -190,7 +191,7 @@ class RuntimeControlState:
                 or (
                     _INITIALIZE_READING_REASON
                     if self.can_initialize
-                    else "VNTTS is not ready. Select Check readiness."
+                    else _READING_SETUP_REQUIRED
                 )
             )
         reasons = {
@@ -453,7 +454,9 @@ class ControlDashboard(QMainWindow):
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         self.auto_advance_reason = QLabel()
+        self.auto_advance_save_error = ""
         self.auto_advance_reason.setWordWrap(True)
+        self.auto_advance_reason.setTextFormat(Qt.TextFormat.PlainText)
         self.auto_advance_reason.setAccessibleName("Auto advance availability")
         self.auto_advance_check.toggled.connect(self.auto_advance_requested.emit)
         self.live_button.setDefault(True)
@@ -783,6 +786,12 @@ class ControlDashboard(QMainWindow):
         voice_actions.addWidget(self.voice_libraries_button)
         voice_actions.addStretch()
         voices_layout.addLayout(voice_actions)
+        self.voice_save_error = QLabel()
+        self.voice_save_error.setTextFormat(Qt.TextFormat.PlainText)
+        self.voice_save_error.setWordWrap(True)
+        self.voice_save_error.setAccessibleName("Voice save error")
+        self.voice_save_error.hide()
+        voices_layout.addWidget(self.voice_save_error)
         voices_layout.addStretch()
         return voices_page
 
@@ -916,6 +925,10 @@ class ControlDashboard(QMainWindow):
 
     def show_voices(self) -> None:
         self.sections.setCurrentIndex(1)
+
+    def set_voice_save_error(self, message: str) -> None:
+        self.voice_save_error.setText(message)
+        self.voice_save_error.setVisible(bool(message))
 
     def embed_narrator(self, panel: QWidget) -> None:
         panel.setWindowFlags(Qt.WindowType.Widget)
@@ -1104,6 +1117,7 @@ class ControlDashboard(QMainWindow):
             )
         else:
             visible_reason = ""
+        visible_reason = self.auto_advance_save_error or visible_reason
         self.auto_advance_reason.setText(visible_reason)
         self.auto_advance_reason.setVisible(bool(visible_reason))
         explanation = (
@@ -1583,22 +1597,21 @@ class ControlDashboard(QMainWindow):
 
     def _reading_setup_reason(self) -> str:
         return self._unavailable_reason or (
-            _INITIALIZE_READING_REASON
-            if self._can_initialize
-            else "Set up and start reading for the selected game."
+            _INITIALIZE_READING_REASON if self._can_initialize else ""
         )
 
     def _set_action_reason(self, message: str) -> None:
         self.action_reason.setText(message)
         self.action_reason.setVisible(
-            not self._ready
+            bool(message)
+            and not self._ready
             and not self._window_hint
             and not self._can_initialize
             and self.loading_panel.isHidden()
         )
         if self._ready:
             return
-        description = message
+        description = message or _READING_SETUP_REQUIRED
         for button in (
             self.read_button,
             self.live_button,

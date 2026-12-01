@@ -1560,6 +1560,38 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(wizard.step_label.text(), "Step 2 of 5")
         wizard.deleteLater()
 
+    def test_heading_reflows_when_window_width_changes(self):
+        application = QApplication.instance() or QApplication([])
+        wizard = OnboardingWizard(AppSettings())
+        self.addCleanup(wizard.deleteLater)
+        wizard.page_title.setText("Configure your reading experience")
+
+        def resize(width):
+            wizard.resize(width, 700)
+            application.processEvents()
+
+        def assert_side_by_side():
+            title = wizard.page_title.geometry()
+            step = wizard.step_label.geometry()
+            self.assertLess(title.right(), step.left())
+            self.assertLessEqual(title.top(), step.bottom())
+            self.assertLessEqual(step.top(), title.bottom())
+
+        wizard.show()
+        resize(1600)
+        assert_side_by_side()
+        resize(wizard.minimumWidth())
+        assert_side_by_side()
+        font = QFont(wizard.font())
+        font.setPointSize(24)
+        wizard.setFont(font)
+        application.processEvents()
+        self.assertGreater(
+            wizard.step_label.geometry().top(), wizard.page_title.geometry().bottom()
+        )
+        resize(1600)
+        assert_side_by_side()
+
     def test_configuration_shortcut_errors_identify_each_empty_recorder(self):
         wizard = OnboardingWizard(AppSettings())
         page = wizard.configuration_page

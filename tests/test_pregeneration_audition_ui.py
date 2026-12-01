@@ -293,10 +293,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(panel._current_entry()[0].source_id, "reference:0")
             panel.reference_search.setText("Match 2")
             panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 0))
-            self.assertEqual(
-                [value.source_id for value in panel._ordered_candidates()],
-                ["reference:2", "reference:0", "reference:1"],
-            )
+            self.assertEqual(panel._current_entry()[0].source_id, "reference:2")
             panel.play_a()
             self.finish_task(pool.tasks.pop())
             self.assertEqual(service.generate.call_args.args[2], "reference:2")

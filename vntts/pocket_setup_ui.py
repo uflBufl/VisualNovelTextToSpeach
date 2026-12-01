@@ -10,7 +10,6 @@ from PySide6.QtGui import QDesktopServices, QFontDatabase, QShowEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -20,6 +19,7 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.huggingface_assets import AssetProgress
 from vntts.pocket_model import pocket_model_ready, prepare_pocket_model
 from vntts.ui_text import copy_text
 
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class _SetupSignals(QObject):
-    progress = Signal(str, object)
+    progress = Signal(object)
     authorize = Signal(str, str, int)
 
 
@@ -44,13 +44,12 @@ def _emit(signals: _SetupSignals, signal: str, *arguments: object) -> None:
 
 class PocketCloningPanel(QWidget):
     settled = Signal(bool)
+    progressChanged = Signal()
 
-    def __init__(
-        self, parent: QWidget, *, status: QLabel, progress: QProgressBar
-    ) -> None:
+    def __init__(self, parent: QWidget, *, status: QLabel) -> None:
         super().__init__(parent)
         self.status = status
-        self.progress = progress
+        self.activity: AssetProgress | None = None
         self.cancel_event = Event()
         self.continue_event = Event()
         self._signals: _SetupSignals | None = None
@@ -122,9 +121,9 @@ class PocketCloningPanel(QWidget):
         self.continue_event = Event()
         self.destroyed.connect(self.cancel_event.set)
         self._clear_authorization()
-        self.status.setText("Preparing the original Pocket model...")
-        self.progress.setRange(0, 0)
-        self.progress.show()
+        self._show_progress(
+            AssetProgress("runtime", "Preparing the original Pocket model...")
+        )
         self.retry_button.setEnabled(True)
         self.retry_button.setText("Retry")
         signals = _SetupSignals()
@@ -135,9 +134,7 @@ class PocketCloningPanel(QWidget):
             prepare_pocket_model,
             cancel_event=self.cancel_event,
             continue_event=self.continue_event,
-            progress=lambda message, percent=None: _emit(
-                signals, "progress", message, percent
-            ),
+            progress=lambda activity: _emit(signals, "progress", activity),
             authorize=lambda url, code, expires_in: _emit(
                 signals, "authorize", url, code, expires_in
             ),
@@ -151,25 +148,24 @@ class PocketCloningPanel(QWidget):
         if self.runner.active:
             self._restart_pending = True
             self.retry_button.setEnabled(False)
-            self.status.setText("Stopping the previous sign-in attempt...")
-            self.progress.show()
+            self._show_progress(
+                AssetProgress("runtime", "Stopping the previous sign-in attempt...")
+            )
         else:
             self.start()
 
-    def _progress(self, message: str, percent: int | None) -> None:
+    def _show_progress(self, activity: AssetProgress | None) -> None:
+        self.activity = activity
+        self.progressChanged.emit()
+
+    def _progress(self, activity: AssetProgress) -> None:
         if (
             self.sender() is self._signals
             and self.runner.active
             and not self.cancel_event.is_set()
         ):
             self._clear_authorization()
-            self.status.setText(message)
-            if percent is None:
-                self.progress.setRange(0, 0)
-            else:
-                self.progress.setRange(0, 100)
-                self.progress.setValue(percent)
-            self.progress.show()
+            self._show_progress(activity)
 
     def _authorize(self, url: str, code: str, expires_in: int) -> None:
         if (
@@ -185,7 +181,7 @@ class PocketCloningPanel(QWidget):
         self._code_value = code
         self.code.setText(code)
         self.code.setVisible(bool(code))
-        self.progress.hide()
+        self._show_progress(None)
         self.status.setText(
             "Sign in to Hugging Face in your browser."
             if code
@@ -232,7 +228,6 @@ class PocketCloningPanel(QWidget):
         if not remaining:
             self._clear_authorization()
             self.status.setText("The sign-in code expired. Get a new code to continue.")
-            self.progress.hide()
             self.retry_button.setText("Get new code")
             self.retry_button.show()
             return
@@ -251,19 +246,21 @@ class PocketCloningPanel(QWidget):
     def _continue(self) -> None:
         self._clear_authorization()
         self.continue_event.set()
-        self.status.setText("Checking access and preparing the original model...")
-        self.progress.setRange(0, 0)
-        self.progress.show()
+        self._show_progress(
+            AssetProgress(
+                "runtime", "Checking access and preparing the original model..."
+            )
+        )
 
     def _finished(self, _result: object, error: Exception | None) -> None:
         if self._restart_pending:
             self.start()
             return
         if self.cancel_event.is_set():
-            self.progress.hide()
+            self._show_progress(None)
             self.settled.emit(False)
             return
-        self.progress.hide()
+        self._show_progress(None)
         self._clear_authorization()
         self.retry_button.setText("Retry")
         ready = error is None and pocket_model_ready()
@@ -283,6 +280,7 @@ class PocketCloningPanel(QWidget):
         self._restart_pending = False
         self.cancel_event.set()
         self._clear_authorization()
+        self._show_progress(None)
 
 
 class PocketSetupControl(QWidget):

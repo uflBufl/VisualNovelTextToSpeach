@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import httpx2
 from huggingface_hub.errors import GatedRepoError
 
+from vntts.huggingface_assets import AssetProgress
 from vntts.pocket_model import (
     PINNED_ASSET_SIZES,
     asset_path,
@@ -23,11 +24,12 @@ from vntts.pocket_model import (
     prepare_pocket_model,
     prepare_pocket_public_assets,
     public_model_assets,
+    verify_pocket_runtime_version,
 )
 from vntts.pocket_model_worker import (
     _authorize,
     _download_originals,
-    _DownloadProgress,
+    _progress_bar,
     main,
 )
 
@@ -48,7 +50,12 @@ class PocketModelTests(unittest.TestCase):
         return {
             "roots": [str(self.root / "managed"), str(self.root / "old")],
             "assets": [
-                ["kyutai/pocket-tts", "pinned", "languages/english/model.safetensors"]
+                [
+                    "kyutai/pocket-tts",
+                    "pinned",
+                    "languages/english/model.safetensors",
+                    8,
+                ]
             ],
             "model_url": "https://huggingface.co/kyutai/pocket-tts",
         }
@@ -66,6 +73,23 @@ class PocketModelTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)
             self.fixture_asset_sizes[asset] = len(payload)
+
+    def test_pocket_runtime_rejects_the_previous_sdk(self):
+        from vntts.services.tts_engine import TTSConfigurationError
+
+        with patch("vntts.pocket_model.version", return_value="3.0.2"):
+            with self.assertRaisesRegex(TTSConfigurationError, r"4\.0\.1 is required"):
+                verify_pocket_runtime_version()
+
+    def test_previous_checkpoint_does_not_make_new_pocket_ready(self):
+        repo, _revision, filename = model_assets()[0]
+        previous = (repo, "39592ff23c9ef80098bb74895d104c26275fe2c9", filename)
+        self.write_assets(self.root, (previous, *model_assets()[1:]))
+        with patch("vntts.pocket_model.cache_roots", return_value=(self.root,)):
+            self.assertFalse(pocket_model_ready())
+            self.write_assets(self.root, model_assets()[:1])
+            self.assertTrue(pocket_model_ready())
+        self.assertTrue(asset_path(self.root, previous).is_file())
 
     def test_cloning_readiness_rechecks_cached_original_assets_without_network(self):
         self.write_assets(self.root, model_assets(), b"admitted asset")
@@ -131,29 +155,29 @@ class PocketModelTests(unittest.TestCase):
                 self.assertFalse(pocket_public_assets_status().ready)
 
     def test_download_reports_progress_without_terminal_bars(self):
-        with patch("vntts.pocket_model_worker._event") as event:
-            with _DownloadProgress(total=100, disable=True) as progress:
-                progress.update(25)
-                progress.update(75)
-        self.assertIn("100%", event.call_args.kwargs["message"])
-        self.assertEqual(event.call_args.kwargs["percent"], 100)
-        self.assertEqual(event.call_args.args, ("progress",))
+        report = Mock()
+        with _progress_bar(report)(total=100, initial=40, disable=True) as progress:
+            progress.update(25)
+            progress.update(35)
+        self.assertEqual(
+            report.call_args_list, [unittest.mock.call(65), unittest.mock.call(100)]
+        )
 
     def test_sdk_xet_reporter_forwards_real_progress_with_terminal_bars_disabled(self):
         from huggingface_hub.utils._xet_progress_reporting import (
             XetDownloadProgressReporter,
         )
 
+        report = Mock()
         with (
             patch("huggingface_hub.utils.tqdm.HF_HUB_DISABLE_PROGRESS_BARS", True),
-            patch("vntts.pocket_model_worker._event") as event,
             XetDownloadProgressReporter(
                 reconstruction_desc="model: reconstructing file",
                 transfer_desc="model: downloading bytes",
                 total=100,
                 log_level=0,
                 name="huggingface_hub.xet_get",
-                tqdm_class=_DownloadProgress,
+                tqdm_class=_progress_bar(report),
             ) as progress,
         ):
             self.assertTrue(progress.reconstruction_bar.disable)
@@ -167,9 +191,7 @@ class PocketModelTests(unittest.TestCase):
                     total_bytes=100,
                 )
             )
-            event.assert_called_once_with(
-                "progress", message="model: reconstructing file: 20%", percent=20
-            )
+            report.assert_called_once_with(20)
             progress.update_progress(
                 SimpleNamespace(
                     total_bytes_completed=100,
@@ -180,19 +202,7 @@ class PocketModelTests(unittest.TestCase):
                 )
             )
             self.assertEqual(
-                event.call_args_list,
-                [
-                    unittest.mock.call(
-                        "progress",
-                        message="model: reconstructing file: 20%",
-                        percent=20,
-                    ),
-                    unittest.mock.call(
-                        "progress",
-                        message="model: reconstructing file: 100%",
-                        percent=100,
-                    ),
-                ],
+                report.call_args_list, [unittest.mock.call(20), unittest.mock.call(100)]
             )
 
     def test_sdk_http_download_forwards_real_bytes_with_terminal_bars_disabled(self):
@@ -208,6 +218,7 @@ class PocketModelTests(unittest.TestCase):
                     iter_bytes=lambda **_: iter([b"a" * 25, b"b" * 75]),
                 )
                 output = io.BytesIO()
+                report = Mock()
                 with (
                     patch(
                         "huggingface_hub.utils.tqdm.HF_HUB_DISABLE_PROGRESS_BARS", True
@@ -219,24 +230,19 @@ class PocketModelTests(unittest.TestCase):
                     ),
                     patch.object(file_download, "hf_raise_for_status"),
                     patch("vntts.pocket_model_worker.monotonic", side_effect=[1, 2]),
-                    patch("vntts.pocket_model_worker._event") as event,
                 ):
                     file_download.http_get(
                         "https://huggingface.co/model",
                         output,
                         expected_size=total,
                         displayed_filename="model",
-                        tqdm_class=_DownloadProgress,
+                        tqdm_class=_progress_bar(report),
                     )
                 self.assertEqual(output.getvalue(), b"a" * 25 + b"b" * 75)
                 self.assertEqual(
-                    [call.kwargs["percent"] for call in event.call_args_list],
-                    [25, 100] if total else [None, None],
+                    report.call_args_list,
+                    [unittest.mock.call(25), unittest.mock.call(100)],
                 )
-                if total is None:
-                    self.assertEqual(
-                        event.call_args.kwargs["message"], "model: 100 bytes"
-                    )
 
     def test_public_readiness_requires_all_presets_and_detects_removed_assets_offline(
         self,
@@ -434,7 +440,8 @@ class PocketModelTests(unittest.TestCase):
 
     def test_legacy_cached_asset_is_reused_without_authorization(self):
         config = self.config()
-        previous = asset_path(Path(config["roots"][1]), config["assets"][0])
+        asset = tuple(config["assets"][0][:3])
+        previous = asset_path(Path(config["roots"][1]), asset)
         previous.parent.mkdir(parents=True)
         previous.write_bytes(b"original")
         with (
@@ -446,22 +453,80 @@ class PocketModelTests(unittest.TestCase):
         ):
             _download_originals(config)
         self.assertEqual(
-            asset_path(Path(config["roots"][0]), config["assets"][0]).read_bytes(),
+            asset_path(Path(config["roots"][0]), asset).read_bytes(),
             b"original",
         )
 
+    def test_cloning_progress_counts_cached_and_resumed_bytes_across_files(self):
+        config = self.config()
+        target, legacy = map(Path, config["roots"])
+        first = tuple(config["assets"][0][:3])
+        tokenizer = ("kyutai/public", "public", "tokenizer.model")
+        preset = ("kyutai/public", "voices", "alba.safetensors")
+        extra = ("kyutai/public", "voices", "vera.safetensors")
+        config["assets"].extend([(*tokenizer, 4), (*preset, 6), (*extra, 5)])
+        for root, asset, data in (
+            (target, first, b"bad"),
+            (target, tokenizer, b"text"),
+            (legacy, tokenizer, b"text"),
+            (legacy, preset, b"preset"),
+        ):
+            path = asset_path(root, asset)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        def download(*, repo_id, revision, filename, tqdm_class, **_):
+            size = 8 if filename == first[2] else 5
+            with tqdm_class(total=size, initial=1, disable=True) as bar:
+                bar.update(2)
+            path = asset_path(target, (repo_id, revision, filename))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"a" * size)
+            return str(path)
+
+        with (
+            patch("huggingface_hub.hf_hub_download", side_effect=download) as fetch,
+            patch("vntts.pocket_model_worker._event") as event,
+        ):
+            _download_originals(config)
+
+        self.assertEqual(
+            [
+                (call.kwargs["downloaded"], call.kwargs["total"])
+                for call in event.call_args_list
+            ],
+            [(10, 23), (13, 23), (18, 23), (21, 23), (23, 23)],
+        )
+        self.assertTrue(fetch.call_args_list[0].kwargs["force_download"])
+        self.assertFalse(fetch.call_args_list[1].kwargs["force_download"])
+        self.assertEqual(asset_path(target, preset).read_bytes(), b"preset")
+
     def test_login_then_genuine_terms_then_original_download(self):
+        config = self.config()
+        destination = asset_path(
+            Path(config["roots"][0]), tuple(config["assets"][0][:3])
+        )
+        failures = iter((self.access_error(401), self.access_error(403)))
+
+        def download_original(**_):
+            failure = next(failures, None)
+            if failure is not None:
+                raise failure
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"original")
+            return str(destination)
+
         with (
             patch(
                 "huggingface_hub.hf_hub_download",
-                side_effect=[self.access_error(401), self.access_error(403), "ready"],
+                side_effect=download_original,
             ) as download,
             patch("huggingface_hub.get_token", return_value="credential"),
             patch("vntts.pocket_model_worker._authorize") as authorize,
             patch("vntts.pocket_model_worker._event") as event,
             patch("sys.stdin", io.StringIO("continue\n")),
         ):
-            _download_originals(self.config())
+            _download_originals(config)
         authorize.assert_called_once_with()
         self.assertIn(
             unittest.mock.call("terms", url=self.config()["model_url"]),
@@ -704,7 +769,7 @@ class PocketSetupProcessTests(unittest.TestCase):
                     "expires_in": 600,
                 },
                 {"kind": "terms"},
-                {"kind": "progress", "message": "weights", "percent": 45},
+                {"kind": "download", "downloaded": 45, "total": 100},
                 {"kind": "ready"},
             ]
         )
@@ -734,7 +799,11 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.assertEqual(
             observed[-1], ("https://huggingface.co/kyutai/pocket-tts", "", 0)
         )
-        progress.assert_called_once_with("weights", 45)
+        progress.assert_called_once_with(
+            AssetProgress(
+                "downloading", "Pocket TTS voice cloning", model_bytes=(45, 100)
+            )
+        )
         self.assertEqual(process.stdin.write.call_args.args, ("continue\n",))
         self.assertEqual(
             launched.call_args.kwargs["env"]["HF_ENDPOINT"], "https://huggingface.co"
@@ -800,7 +869,7 @@ class PocketSetupProcessTests(unittest.TestCase):
                     "code": "old",
                     "expires_in": 600,
                 },
-                {"kind": "progress", "message": "stale download", "percent": 25},
+                {"kind": "download", "downloaded": 25, "total": 100},
                 {"kind": "ready"},
             ]
         )

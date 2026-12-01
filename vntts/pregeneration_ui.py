@@ -136,6 +136,7 @@ from vntts.prepared_sequence_status import (
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
+from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
@@ -514,6 +515,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.activating_saved = False
         self._close_after_voice_cancel = False
         self._content: tuple[GameContent, ...] = ()
+        self._displayed_content: GameContent | None = None
         self._story_selection_drafts: dict[str, set[str]] = {}
         self._story_groups: dict[str, QTreeWidgetItem] = {}
         self._story_group_expansion: dict[tuple[str, str], bool] = {}
@@ -623,7 +625,7 @@ class OfflineAudioPreparationDialog(QDialog):
         return narrator_row
 
     def _build_source_controls(self) -> QHBoxLayout:
-        self.source = QComboBox()
+        self.source = SearchableComboBox("Type to filter game content")
         self.source.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -632,7 +634,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.source.setAccessibleDescription(
             "Detected local story content available for offline preparation"
         )
-        self.source.currentIndexChanged.connect(self._source_changed)
+        self.source.selection_changed.connect(self._source_changed)
         self.refresh_button = QPushButton("Refresh")
         set_action_icon(self.refresh_button, "refresh-cw")
         self.refresh_button.clicked.connect(self.refresh)
@@ -3122,27 +3124,23 @@ class OfflineAudioPreparationDialog(QDialog):
         for content in discovery.content:
             self._carry_story_selection(content)
         self._content = discovery.content
-        self.source.blockSignals(True)
-        self.source.clear()
-        for content in self._content:
-            self.source.addItem(
-                _content_label(content),
-                content.story_index_sha256,
-            )
-        if previous is not None:
-            index = next(
-                (
-                    index
-                    for index, content in enumerate(self._content)
-                    if content.story_index == previous.story_index
-                ),
-                -1,
-            )
-            if index < 0:
-                index = self.source.findData(previous.story_index_sha256)
-            if index >= 0:
-                self.source.setCurrentIndex(index)
-        self.source.blockSignals(False)
+        with QSignalBlocker(self.source):
+            self.source.clear()
+            for content in self._content:
+                self.source.addItem(_content_label(content), content.story_index_sha256)
+            index = -1
+            if previous is not None:
+                index = next(
+                    (
+                        index
+                        for index, content in enumerate(self._content)
+                        if content.story_index == previous.story_index
+                    ),
+                    -1,
+                )
+                if index < 0:
+                    index = self.source.findData(previous.story_index_sha256)
+            self.source.setCurrentIndex(max(0, index) if self._content else -1)
         if self._content:
             self.import_options_toggle.setChecked(False)
             self._update_import_options()
@@ -3150,7 +3148,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 f"Found {len(self._content)} local game source(s)."
             )
             self.source_status.hide()
-            self._source_changed(self.source.currentIndex())
+            self._source_changed(refresh=True)
         else:
             detail = f" {discovery.errors[0]}" if discovery.errors else ""
             self._show_source_status(
@@ -3231,7 +3229,7 @@ class OfflineAudioPreparationDialog(QDialog):
             for value in self._content:
                 self.source.addItem(_content_label(value), value.story_index_sha256)
             self.source.setCurrentIndex(len(self._content) - 1)
-        self._source_changed(self.source.currentIndex())
+        self._source_changed(refresh=True)
         if removed_selections:
             status += (
                 f" {len(removed_selections)} previously selected stories are no "
@@ -3999,10 +3997,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setEnabled(True)
         self._emit_task_progress()
 
-    def _source_changed(self, _index: int) -> None:
+    def _source_changed(self, *, refresh: bool = False) -> None:
+        content = self.current_content()
+        if not refresh and content is self._displayed_content:
+            return
         self._cancel_story_audio_check()
         self.step.setText("Step 1 of 4 - Choose stories")
-        content = self.current_content()
         restoring_selection = (
             content is not None
             and content.story_index_sha256 not in self._story_selection_drafts
@@ -4671,6 +4671,7 @@ class OfflineAudioPreparationDialog(QDialog):
         return group
 
     def _populate_stories(self, content: GameContent | None) -> None:
+        self._displayed_content = content
         self._story_audio_changed()
         self.stories.blockSignals(True)
         self.stories.clear()

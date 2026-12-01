@@ -1,4 +1,4 @@
-"""One-time original Pocket model setup; reading trusts the admitted local cache."""
+"""Pinned Pocket model setup; reading trusts the admitted local cache."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from subprocess import Popen as launch_process
 
@@ -24,10 +25,11 @@ from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.subprocess_utils import terminate_running_process
 
 MODEL_REPO = "kyutai/pocket-tts"
-MODEL_REVISION = "39592ff23c9ef80098bb74895d104c26275fe2c9"
+RUNTIME_VERSION = "4.0.1"
+MODEL_REVISION = "db04f0e653473e5c7333c69686ac92b7460b0c1d"
 PUBLIC_REPO = "kyutai/pocket-tts-without-voice-cloning"
-PUBLIC_REVISION = "d29db7978e464fb90cb3359ee0c69a273b9142cc"
-VOICE_REVISION = "e81d79e8194ad4c7ce879c87a4258ef20cbf2487"
+PUBLIC_REVISION = "a7056f505a4a8ca72d8b5fb1440071d6f1a35739"
+TOKENIZER_REVISION = "00eac05ed3d16bdc3f6b5d598874019c34a89214"
 MODEL_URL = "https://huggingface.co/kyutai/pocket-tts"
 
 
@@ -35,43 +37,58 @@ MODEL_URL = "https://huggingface.co/kyutai/pocket-tts"
 PINNED_ASSET_SIZES = {
     (MODEL_REPO, MODEL_REVISION, "languages/english/model.safetensors"): 219029196,
     (PUBLIC_REPO, PUBLIC_REVISION, "languages/english/model.safetensors"): 219029196,
-    (PUBLIC_REPO, PUBLIC_REVISION, "languages/english/tokenizer.model"): 59339,
+    (PUBLIC_REPO, TOKENIZER_REVISION, "languages/english/tokenizer.json"): 245020,
     **{
         (
             PUBLIC_REPO,
-            VOICE_REVISION,
+            PUBLIC_REVISION,
             f"languages/english/embeddings/{voice}.safetensors",
         ): size
         for voice, size in {
-            "alba": 6194424,
-            "anna": 7816440,
-            "azelma": 7963896,
-            "bill_boerst": 6735096,
-            "caro_davy": 5260536,
-            "charles": 6194424,
-            "cosette": 6194424,
-            "eponine": 6931704,
-            "estelle": 8258808,
-            "eve": 6538488,
-            "fantine": 6538488,
-            "george": 6243576,
-            "giovanni": 4621552,
-            "jane": 7374072,
-            "javert": 6194424,
-            "jean": 6194424,
-            "juergen": 6243576,
-            "lola": 5948664,
-            "marius": 6194424,
-            "mary": 6194424,
-            "michael": 7275768,
-            "paul": 6980856,
-            "peter_yearsley": 3736816,
-            "rafael": 6194424,
-            "stuart_bell": 5260536,
-            "vera": 6735096,
+            "alba": 6244152,
+            "anna": 7620408,
+            "azelma": 7178040,
+            "bill_boerst": 6539064,
+            "caro_davy": 5064504,
+            "charles": 6195000,
+            "cosette": 6244152,
+            "eponine": 6932280,
+            "estelle": 7571256,
+            "eve": 6145848,
+            "fantine": 6440760,
+            "george": 5900088,
+            "giovanni": 4130608,
+            "jane": 7325496,
+            "javert": 6145848,
+            "jean": 6096696,
+            "juergen": 6096696,
+            "lola": 5457720,
+            "marius": 6244152,
+            "mary": 5949240,
+            "michael": 7128888,
+            "paul": 6833976,
+            "peter_yearsley": 3639088,
+            "rafael": 6244152,
+            "stuart_bell": 5064504,
+            "vera": 6686520,
         }.items()
     },
 }
+
+
+def verify_pocket_runtime_version() -> str:
+    from vntts.services.tts_engine import TTSConfigurationError
+
+    try:
+        installed = version("pocket-tts")
+    except PackageNotFoundError:
+        installed = "unknown"
+    if installed != RUNTIME_VERSION:
+        raise TTSConfigurationError(
+            f"Pocket TTS {RUNTIME_VERSION} is required (found {installed}). "
+            "Repair Pocket TTS in Models or update the configured runtime."
+        )
+    return installed
 
 
 def public_model_assets() -> tuple[tuple[str, str, str], ...]:
@@ -331,11 +348,11 @@ def model_assets() -> tuple[tuple[str, str, str], ...]:
 
     return (
         (MODEL_REPO, MODEL_REVISION, "languages/english/model.safetensors"),
-        (PUBLIC_REPO, PUBLIC_REVISION, "languages/english/tokenizer.model"),
+        (PUBLIC_REPO, TOKENIZER_REVISION, "languages/english/tokenizer.json"),
         *(
             (
                 PUBLIC_REPO,
-                VOICE_REVISION,
+                PUBLIC_REVISION,
                 f"languages/english/embeddings/{voice}.safetensors",
             )
             for voice in pocket_tts_preset_voices
@@ -415,7 +432,7 @@ def _consume_setup_events(
     events: queue.Queue[str | None],
     cancel_event: threading.Event,
     continue_event: threading.Event,
-    progress: Callable[[str, int | None], None],
+    progress: Callable[[AssetProgress], None],
     authorize: Callable[[str, str, int], None],
 ) -> bool:
     from vntts.services.tts_engine import TTSConfigurationError
@@ -432,7 +449,22 @@ def _consume_setup_events(
         event = json.loads(line)
         kind = event["kind"]
         if kind == "progress":
-            progress(event["message"], event.get("percent"))
+            progress(AssetProgress("resolving", event["message"]))
+        elif kind == "download":
+            downloaded, total = event["downloaded"], event["total"]
+            if (
+                type(downloaded) is not int
+                or type(total) is not int
+                or not (0 <= downloaded <= total and total > 0)
+            ):
+                raise TTSConfigurationError("Invalid Pocket download progress")
+            progress(
+                AssetProgress(
+                    "downloading",
+                    "Pocket TTS voice cloning",
+                    model_bytes=(downloaded, total),
+                )
+            )
         elif kind == "authorize":
             authorize(event["url"], event["code"], event["expires_in"])
         elif kind == "terms":
@@ -477,7 +509,7 @@ def prepare_pocket_model(
     *,
     cancel_event: threading.Event,
     continue_event: threading.Event,
-    progress: Callable[[str, int | None], None],
+    progress: Callable[[AssetProgress], None],
     authorize: Callable[[str, str, int], None],
 ) -> None:
     """Run the pinned runtime's HF client without changing the application's environment."""
@@ -489,12 +521,12 @@ def prepare_pocket_model(
     check_runtime_cancelled(cancel_event)
     pocket_model_cache.cache_clear()
     if pocket_model_ready():
-        progress("Pocket TTS is ready", None)
+        progress(AssetProgress("ready", "Pocket TTS is ready"))
         return
     _root, interpreter, _site = ensure_speech_runtime(
         "pocket-tts",
         cancellation=cancel_event,
-        progress=lambda message: progress(message, None),
+        progress=lambda message: progress(AssetProgress("runtime", message)),
     )
     environment = _setup_environment()
     bundle = get_bundle_root()
@@ -531,7 +563,9 @@ def prepare_pocket_model(
             json.dumps(
                 {
                     "roots": [str(path) for path in cache_roots()],
-                    "assets": model_assets(),
+                    "assets": [
+                        (*asset, PINNED_ASSET_SIZES[asset]) for asset in model_assets()
+                    ],
                     "model_url": MODEL_URL,
                 }
             )

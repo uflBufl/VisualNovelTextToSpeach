@@ -1,12 +1,13 @@
 import json
 import os
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -287,12 +288,41 @@ class StoryReferenceQualificationTest(unittest.TestCase):
         self.assertEqual(previewer.generate.call_count, 3)
         self.assertEqual(selections[group.group_id], self.alternative.source_id)
 
+    def test_automatic_groups_share_one_isolated_checker_session(self):
+        second = replace(self.group, group_id="second-group")
+        plan = replace(self.initial, groups=(self.group, second))
+        self.advisor = PreviewContentAdvisor(self.previewer.root)
+        check = Mock(return_value=())
+        lifecycle = []
+
+        @contextmanager
+        def open_worker(root):
+            self.assertEqual(root, self.advisor.root)
+            lifecycle.append("opened")
+            try:
+                yield check
+            finally:
+                lifecycle.append("closed")
+
+        with patch(
+            "vntts.story_reference_qualification.open_preview_content_worker",
+            side_effect=open_worker,
+        ):
+            selections = self.qualify(plan)
+
+        self.assertEqual(lifecycle, ["opened", "closed"])
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(
+            selections,
+            {group.group_id: self.baseline.source_id for group in plan.groups},
+        )
+
     def _dialog_qualify(self, panel):
         from vntts.pregeneration_ui import OfflineAudioPreparationDialog
 
         context = SimpleNamespace(
             audition_service=panel.preview_service,
-            content_advisor=panel.content_advisor,
+            content_advisor=self.advisor,
             voice_cancel_event=self.cancellation,
             decoderProgress=SimpleNamespace(emit=self.progress.append),
         )
@@ -315,7 +345,6 @@ class StoryReferenceQualificationTest(unittest.TestCase):
         panel = VoiceAuditionPanel(
             Mock(),
             preview_service=inspector,
-            content_advisor=self.advisor,
             thread_pool=ManualThreadPool(),
         )
         self.addCleanup(panel.deleteLater)
@@ -334,9 +363,7 @@ class StoryReferenceQualificationTest(unittest.TestCase):
 
     def test_closed_standalone_renderer_is_recreated_for_planning(self):
         self.previewer.close()
-        panel = SimpleNamespace(
-            preview_service=self.previewer, content_advisor=self.advisor
-        )
+        panel = SimpleNamespace(preview_service=self.previewer)
         selections = self._dialog_qualify(panel)
         self.assertEqual(selections[self.group.group_id], self.alternative.source_id)
         self.assertEqual(len(self.backend.requests), 2)
@@ -344,7 +371,7 @@ class StoryReferenceQualificationTest(unittest.TestCase):
 
     def test_planning_does_not_close_a_simple_injected_renderer(self):
         renderer = SimpleNamespace(generate=self.previewer.generate, close=Mock())
-        panel = SimpleNamespace(preview_service=renderer, content_advisor=self.advisor)
+        panel = SimpleNamespace(preview_service=renderer)
         selections = self._dialog_qualify(panel)
         self.assertEqual(selections[self.group.group_id], self.alternative.source_id)
         renderer.close.assert_not_called()

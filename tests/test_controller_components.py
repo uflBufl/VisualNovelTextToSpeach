@@ -504,6 +504,22 @@ class ControllerComponentsTest(unittest.TestCase):
 
         controller.schedule_dialog_read.cancel.assert_called_once_with()
 
+    def test_auto_advance_toggle_does_not_report_routine_status(self):
+        controller = Mock(story_cursor_lock=RLock())
+        controller.settings = AppSettings(
+            capture_mode="window", live_sequence_mode="off"
+        )
+        controller.live_reader = Mock()
+        component = LiveSessionComponent(controller)
+
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.assertEqual(component.set_auto_advance_enabled(enabled), enabled)
+                self.assertEqual(controller.settings.auto_advance_enabled, enabled)
+
+        controller.status_handler.assert_not_called()
+        self.assertEqual(controller.live_reader.set_auto_advance.call_count, 2)
+
     def test_auto_advance_enable_fails_closed_without_capture_authority(self):
         for capture_mode, sequence_mode, expected_reason in (
             ("screen", "off", "selected game window"),

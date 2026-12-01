@@ -55,10 +55,8 @@ from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionCancelled,
-    VoiceAuditionPreview,
     VoiceAuditionPreviewService,
     VoiceAuditionReference,
-    preview_identity,
 )
 from vntts.pregeneration_voices import (
     UNLINKED_BANK_LABEL,
@@ -68,13 +66,7 @@ from vntts.pregeneration_voices import (
     VoicePlan,
     is_playable_main_voice_source,
 )
-from vntts.preview_content_advisor import (
-    PreviewContentAdvisor,
-    PreviewContentCheck,
-    PreviewContentCheckCancelled,
-)
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
-from vntts.reference_recommendation import cached_reference_checks
 from vntts.voices import default_voice_choice_id, voice_source_label
 
 
@@ -209,7 +201,6 @@ class VoiceAuditionPanel(QGroupBox):
         decisions: _VoiceDecisionRecorder,
         *,
         preview_service: _VoiceAuditionPreviewer | None = None,
-        content_advisor: PreviewContentAdvisor | None = None,
         thread_pool: QThreadPool | None = None,
         player: _PreviewPlayer | None = None,
         model_setup: ModelSetup | None = None,
@@ -265,7 +256,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._build_preview()
         self.a_box = self._build_original_reference()
         self.current_voice_box = self._build_current_voice()
-        self._initialize_advice(content_advisor, thread_pool)
         self.a_use = QPushButton("Save")
         set_action_icon(self.a_use, "check")
         self.a_use.setAccessibleName("Use selected character voice")
@@ -323,7 +313,6 @@ class VoiceAuditionPanel(QGroupBox):
         layout.addWidget(self.current_voice_box)
         layout.addWidget(self.messages)
         layout.addLayout(self.outcome_actions)
-        layout.addWidget(self.recommendation)
         self.setTitle("New voice")
         self.a_box.setContentsMargins(0, 0, 0, 0)
         for compact_layout in (layout, self.a_box.layout()):
@@ -354,7 +343,6 @@ class VoiceAuditionPanel(QGroupBox):
         for widget in (
             self.status,
             self.current_status,
-            self.recommendation,
             self.a_play,
             self.a_original,
             self.preview_text,
@@ -526,7 +514,7 @@ class VoiceAuditionPanel(QGroupBox):
             )
         self._refresh_saved_reference()
         if self._candidate_entries:
-            self._refresh_reference_advice()
+            self._refresh_reference_state()
         self._refresh_current_actions()
         self.refresh_save_action()
 
@@ -669,38 +657,6 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_search.textChanged.connect(self._filter_references)
         layout.addWidget(self.reference_table)
 
-    def _initialize_advice(
-        self,
-        content_advisor: PreviewContentAdvisor | None,
-        thread_pool: QThreadPool | None,
-    ) -> None:
-        preview_root = getattr(self.preview_service, "root", None)
-        if not isinstance(preview_root, (str, Path)):
-            owner = getattr(self.preview_service, "owner", None)
-            preview_root = getattr(getattr(owner, "service", None), "root", None)
-        self.content_advisor = content_advisor or PreviewContentAdvisor(
-            preview_root if isinstance(preview_root, (str, Path)) else None
-        )
-        self.advice_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.advice_runner.finished.connect(self._advice_finished)
-        self._advice_cancel = Event()
-        self._advice_attempted: set[tuple[str, str]] = set()
-        self._advice_context: tuple[VoicePlan, str, str | None] | None = None
-        self._advice_unavailable = False
-        self._advice_error: str | None = None
-        self._advice_sources: set[str] = set()
-        self._content_checks: dict[str, PreviewContentCheck] = {}
-        self.cache_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.cache_runner.finished.connect(self._cache_finished)
-        self._cache_cancel = Event()
-        self._create_advice_widgets()
-
-    def _create_advice_widgets(self) -> None:
-        self.recommendation = QLabel()
-        self.recommendation.setAccessibleName("Generated speech content check")
-        self.recommendation.setWordWrap(True)
-        self.recommendation.setTextFormat(Qt.TextFormat.PlainText)
-
     def _size_transient_controls(self) -> None:
         self.preview_text.setFixedHeight(
             self.preview_text.fontMetrics().lineSpacing() * 2 + 12
@@ -709,13 +665,6 @@ class VoiceAuditionPanel(QGroupBox):
             button.setMinimumWidth(button.sizeHint().width())
         for status in (self.current_status, self.status):
             status.setFixedHeight(status.fontMetrics().lineSpacing() * 2 + 12)
-        self.recommendation.setFixedHeight(
-            self.recommendation.fontMetrics().lineSpacing() * 2
-        )
-        self.recommendation.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.recommendation.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-        )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.FontChange:
@@ -736,6 +685,9 @@ class VoiceAuditionPanel(QGroupBox):
         self._preview_errors: dict[PreviewKey, str] = {}
         self._preview_request: _PreviewRequest | None = None
         self._queued_preview_request = None
+        self.cache_runner = LatestTaskRunner(self, thread_pool=thread_pool)
+        self.cache_runner.finished.connect(self._cache_finished)
+        self._cache_cancel = Event()
 
     def _refresh_runtime(self) -> None:
         if self._candidate_entries and not (
@@ -744,8 +696,7 @@ class VoiceAuditionPanel(QGroupBox):
             or self._cancel_requested
             or self._terminal_emitted
         ):
-            self._refresh_reference_advice()
-            self._check_ready_previews()
+            self._refresh_reference_state()
 
     def _preview_progress_changed(self, message: str) -> None:
         request = self._preview_request
@@ -801,7 +752,6 @@ class VoiceAuditionPanel(QGroupBox):
                     _PrefetchVoiceAuditionPreviewer, self.preview_service
                 ).new_session()
         self._cancel_preview_request()
-        self._cancel_advice()
         self.preview_runner.cancel()
         self._preview_request = None
         self._plan = plan
@@ -934,7 +884,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._text_refresh_timer.stop()
         self._cache_cancel.set()
         self.cache_runner.cancel()
-        self._cancel_advice()
         self._stop_player()
         self._cancel_preview_request()
         if getattr(self.preview_service, "supports_prefetch", False) is True:
@@ -950,7 +899,6 @@ class VoiceAuditionPanel(QGroupBox):
         self.refresh_save_action()
         self._cache_cancel.set()
         self.cache_runner.cancel()
-        self._cancel_advice()
         if getattr(self.preview_service, "supports_prefetch", False) is True:
             self.preview_service.cancel()
         self._text_refresh_timer.stop()
@@ -964,7 +912,6 @@ class VoiceAuditionPanel(QGroupBox):
         previous_source = (
             self._current_entry()[0].source_id if self._candidate_entries else None
         )
-        self._cancel_advice()
         self._candidate_offset = 0
         self._cancel_preview_request()
         self._previews = {}
@@ -1011,10 +958,6 @@ class VoiceAuditionPanel(QGroupBox):
         ):
             self._sample_text = None
         self.reference_browser.setVisible(bool(entries))
-        self._advice_attempted.clear()
-        self._content_checks.clear()
-        self._advice_unavailable = False
-        self._advice_error = None
         self._populate_reference_choices()
         self._show_preview_text(group)
         self._restore_cached_previews()
@@ -1225,17 +1168,11 @@ class VoiceAuditionPanel(QGroupBox):
             or self.original_runner.active
         ):
             self.stop_playback()
-        self._cancel_advice()
         self._cache_cancel.set()
         self.cache_runner.cancel()
         self._sample_text = text
-        self._advice_attempted.clear()
-        self._advice_unavailable = False
-        self._advice_error = None
-        self._content_checks.clear()
         if self._candidate_entries:
             self.a_play.setEnabled(bool(text))
-            self.recommendation.hide()
             self._set_status("")
             self.refresh_save_action()
             self._text_refresh_timer.start()
@@ -1254,7 +1191,6 @@ class VoiceAuditionPanel(QGroupBox):
         if (candidate.reference_transcript or "") == transcript:
             return
         self._cancel_preview_request()
-        self._cancel_advice()
         candidate = replace(candidate, reference_transcript=transcript)
 
         def updated(value: VoiceCandidate) -> VoiceCandidate:
@@ -1285,8 +1221,6 @@ class VoiceAuditionPanel(QGroupBox):
         )
         self._previews.clear()
         self._preview_errors.clear()
-        self._content_checks.clear()
-        self._advice_attempted.clear()
         self._restore_cached_previews()
         self._show_current_candidate()
 
@@ -1331,7 +1265,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.a_box.setVisible(True)
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self.game_phrase_button.setEnabled(bool(self._game_phrases))
-        self._refresh_reference_advice()
+        self._refresh_reference_state()
         self.refresh_save_action()
         preview_error = self._preview_errors.get(self._preview_key(candidate))
         self._set_status(
@@ -1413,7 +1347,7 @@ class VoiceAuditionPanel(QGroupBox):
                 else "Retry or choose another voice."
             )
         )
-        self._refresh_reference_advice()
+        self._refresh_reference_state()
 
     def _completed_preview_request(
         self, error: Exception | None
@@ -1519,24 +1453,8 @@ class VoiceAuditionPanel(QGroupBox):
             )
         return self._previews.get(self._preview_key(candidate))
 
-    def _ordered_candidates(self) -> tuple[VoiceCandidate, ...]:
-        if not self._candidate_entries:
-            return ()
-        # Check the selected preview first, independently of the table sort order.
-        indices = (self._candidate_offset, *range(len(self._candidate_entries)))
-        return tuple(
-            self._candidate_entries[index][0] for index in dict.fromkeys(indices)
-        )
-
     def _preview_key(self, candidate: VoiceCandidate) -> PreviewKey:
         return candidate.source_id, self._sample_text
-
-    def _advice_text(self, group: VoiceGroup) -> str:
-        if group == self.current_group() and self._sample_text is not None:
-            return self._sample_text
-        if self._require_plan().synthesis_language in {None, "en", "English"}:
-            return COMPARISON_PREVIEW_TEXT
-        return group.sample_text
 
     def _availability(self, candidate: VoiceCandidate) -> str:
         if self._ready_preview(candidate) is not None:
@@ -1553,51 +1471,12 @@ class VoiceAuditionPanel(QGroupBox):
             return "Preparation failed"
         return "Not prepared"
 
-    def _unchecked_content_state(self, candidate: VoiceCandidate) -> str:
-        if self._advice_unavailable:
-            return "Check unavailable"
-        if self.advice_runner.active and candidate.source_id in self._advice_sources:
-            return "Checking content"
-        return "Content not checked"
-
-    def _refresh_reference_advice(self) -> None:
-        candidates = tuple(entry[0] for entry in self._candidate_entries)
-        checks = {}
-        for candidate in candidates:
-            check = self._content_checks.get(candidate.source_id)
-            preview = self._ready_preview(candidate)
-            if (
-                check is not None
-                and isinstance(preview, VoiceAuditionPreview)
-                and check.preview_identity == preview.identity
-                and check.audio_sha256 == preview.audio_sha256
-                and check.text == preview.text
-                and check.seed == preview.seed
-            ):
-                checks[candidate.source_id] = check
-        messages = {
-            "no_asr_mismatch": "No text mismatch detected; listen for audio quality.",
-            "boundary_variation": "Word boundaries differ; check by ear.",
-            "uncertain_recognition": "Recognition uncertain; check by ear.",
-            "review_possible_content_mismatch": "Possible extra or missing words; check by ear.",
-        }
-        short_messages = {
-            "no_asr_mismatch": "No text mismatch",
-            "boundary_variation": "Boundary variation",
-            "uncertain_recognition": "Recognition uncertain",
-            "review_possible_content_mismatch": "Check words by ear",
-        }
+    def _refresh_reference_state(self) -> None:
         mixed_sources = len(self.reference_source_names) > 1
         with QSignalBlocker(self.reference_table.selectionModel()):
             for index, (candidate, _choice, _narrator) in enumerate(
                 self._candidate_entries
             ):
-                check = checks.get(candidate.source_id)
-                content = (
-                    short_messages[check.advice.status]
-                    if check
-                    else self._unchecked_content_state(candidate)
-                )
                 availability = self._availability(candidate)
                 label = self._reference_label(index, mixed_sources=mixed_sources)
                 is_current = self.matches_saved_voice(candidate)
@@ -1606,9 +1485,6 @@ class VoiceAuditionPanel(QGroupBox):
                     for part in (
                         label,
                         availability if availability != "Not prepared" else "",
-                        content
-                        if content not in {"Content not checked", "No text mismatch"}
-                        else "",
                     )
                     if part
                 )
@@ -1633,7 +1509,6 @@ class VoiceAuditionPanel(QGroupBox):
                         text or "No transcript",
                         self.reference_model.item(index, 2).text(),
                         availability,
-                        content,
                     )
                 )
                 reference_item = self.reference_model.item(index, 0)
@@ -1658,100 +1533,6 @@ class VoiceAuditionPanel(QGroupBox):
                     font.setBold(is_current)
                     item.setFont(font)
                     item.setData(candidate.source_id, Qt.ItemDataRole.UserRole)
-        current = checks.get(self._current_entry()[0].source_id)
-        message = (
-            messages[current.advice.status]
-            if current and current.advice.status != "no_asr_mismatch"
-            else ""
-        )
-        if self._require_plan().synthesis_language not in {None, "en", "English"}:
-            message = ""
-        elif (
-            current is None
-            and self.advice_runner.active
-            and self._current_entry()[0].source_id in self._advice_sources
-        ):
-            message = "Checking prepared speech content..."
-        elif current is None and self._advice_unavailable:
-            message = "Speech check unavailable; listen before choosing."
-        self.recommendation.setText(message)
-        self.recommendation.setVisible(bool(message))
-        self.recommendation.setToolTip(message)
-
-    def _check_ready_previews(self) -> None:
-        if (
-            self.advice_runner.active
-            or self.cache_runner.active
-            or self._advice_unavailable
-            or self._shutdown_requested
-            or self._cancel_requested
-            or self.decision_runner.active
-            or self._require_plan().synthesis_language not in {None, "en", "English"}
-        ):
-            return
-        previews = []
-        text = self._advice_text(self.current_group())
-        for candidate in self._ordered_candidates()[:3]:
-            preview = self._ready_preview(candidate)
-            if not isinstance(preview, VoiceAuditionPreview):
-                continue
-            expected = preview_identity(
-                candidate,
-                text,
-                backend=self._require_plan().synthesis_backend,
-                model=self._require_plan().synthesis_model,
-                language=self._require_plan().synthesis_language,
-                profile=self._require_plan().synthesis_profile,
-            )
-            key = (preview.identity, preview.audio_sha256)
-            if (
-                key not in self._advice_attempted
-                and preview.identity == expected
-                and preview.text == text
-                and preview.candidate_source_id == candidate.source_id
-            ):
-                previews.append(preview)
-                self._advice_attempted.add(key)
-            if len(previews) == 3:
-                break
-        if not previews:
-            return
-        self._advice_cancel = Event()
-        self._advice_sources = {preview.candidate_source_id for preview in previews}
-        self._advice_context = (
-            self._require_plan(),
-            self.current_group().group_id,
-            self._sample_text,
-        )
-        self.advice_runner.start(
-            self.content_advisor.check,
-            tuple(previews),
-            install_model=False,
-            cancel_event=self._advice_cancel,
-        )
-        self._refresh_reference_advice()
-
-    def _advice_finished(
-        self, checks: tuple[PreviewContentCheck, ...] | None, error: Exception | None
-    ) -> None:
-        if self._shutdown_requested or self._cancel_requested:
-            return
-        if self._pending_decisions or self._terminal_emitted:
-            return
-        context = self._advice_context
-        if context != (
-            self._require_plan(),
-            self.current_group().group_id,
-            self._sample_text,
-        ):
-            return
-        if error is not None and not isinstance(error, PreviewContentCheckCancelled):
-            self._advice_unavailable = True
-            self._advice_error = str(error)
-        else:
-            for check in checks or ():
-                self._content_checks[check.source_id] = check
-        self._refresh_reference_advice()
 
     def _restore_cached_previews(self) -> None:
         self._cache_cancel.set()
@@ -1768,13 +1549,9 @@ class VoiceAuditionPanel(QGroupBox):
             self._sample_text,
         )
         candidates = tuple(entry[0] for entry in self._candidate_entries)
-        service, advisor, cancellation = (
-            self.preview_service,
-            self.content_advisor,
-            self._cache_cancel,
-        )
+        service, cancellation = self.preview_service, self._cache_cancel
 
-        def read_cache() -> dict[str, PreviewContentCheck]:
+        def read_cache() -> None:
             restore = getattr(service, "restore_cached", None)
             if getattr(service, "supports_prefetch", False) is True and callable(
                 restore
@@ -1786,43 +1563,15 @@ class VoiceAuditionPanel(QGroupBox):
                     ),
                     cancel_event=cancellation,
                 )
-            checks = {}
-            for candidate in candidates:
-                if cancellation.is_set():
-                    return {}
-                checks.update(
-                    cached_reference_checks(
-                        (candidate,),
-                        text or group.sample_text,
-                        backend=plan.synthesis_backend,
-                        model=plan.synthesis_model,
-                        language=plan.synthesis_language,
-                        profile=plan.synthesis_profile,
-                        advisor=advisor,
-                    )
-                )
-            return checks
 
         self.cache_runner.start(read_cache)
 
-    def _cache_finished(
-        self, checks: dict[str, PreviewContentCheck] | None, error: Exception | None
-    ) -> None:
+    def _cache_finished(self, _result: object, _error: Exception | None) -> None:
         if self._shutdown_requested or self._cancel_requested or self._terminal_emitted:
             return
         if self._pending_decisions or not self._candidate_entries:
             return
-        if error is None:
-            self._content_checks.update(checks or {})
-            self._advice_attempted.update(
-                (check.preview_identity, check.audio_sha256)
-                for check in (checks or {}).values()
-            )
         self._refresh_runtime()
-
-    def _cancel_advice(self) -> None:
-        self._advice_cancel.set()
-        self.advice_runner.cancel()
 
     def _play_original(self, *, current_voice: bool = False) -> None:
         source = "current-original" if current_voice else "original"
@@ -1960,7 +1709,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._text_refresh_timer.stop()
         self._cache_cancel.set()
         self.cache_runner.cancel()
-        self._cancel_advice()
         if self.decision_runner.active or not self._pending_decisions:
             return
         if getattr(self.preview_service, "supports_prefetch", False) is True:
@@ -2000,7 +1748,6 @@ class VoiceAuditionPanel(QGroupBox):
         if not self._save_succeeded or self.active:
             return
         self._terminal_emitted = True
-        self._cancel_advice()
         self._text_refresh_timer.stop()
         self.setVisible(False)
         self.completed.emit()

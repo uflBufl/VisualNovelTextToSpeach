@@ -335,27 +335,72 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
             self.assertEqual(replacement.review_search.text(), "dialogue")
             replacement.close()
 
-    def test_clear_search_controls_restore_filters_without_changing_reference(self):
+    def test_voice_search_preserves_reference_until_choice(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             dialog = AuthoringWorkbenchDialog(
                 self.create_workspace(root), settings=self.settings(root)
             )
-            initial_count = dialog.voice_character.count()
-            initial_character = dialog.voice_character.currentText()
-            for field in (
-                dialog.voice_search,
-                dialog.review_search,
-                dialog.recent_choice.lineEdit(),
-            ):
+            manifest = root / "voices.json"
+            for name in ("ada", "zed"):
+                write_pcm16_wav(root / f"{name}.wav", np.zeros(1600), 16000)
+            write_voice_manifest(
+                manifest,
+                {
+                    "version": 2,
+                    "voices": [
+                        {
+                            "character": "Ada",
+                            "speaker": "ada",
+                            "references": ["ada.wav"],
+                        },
+                        {
+                            "character": "Zed",
+                            "speaker": "zed",
+                            "aliases": ["Narrator Zee"],
+                            "references": ["zed.wav"],
+                        },
+                    ],
+                },
+            )
+            dialog._load_voice_controller(VoiceReferenceController(manifest))
+            dialog.show()
+            self.application.processEvents()
+            combo = dialog.voice_character
+            initial_reference = dialog._current_reference_key
+            initial_recent = dialog._recent_reference_choices
+            self.assertEqual(combo.currentText(), "Ada")
+            for field in (dialog.review_search, dialog.recent_choice.lineEdit()):
                 self.assertTrue(field.isClearButtonEnabled())
-            dialog.voice_search.setText("no matching voice")
-            self.assertEqual(dialog.voice_character.count(), 0)
-            dialog.voice_search.clear()
-            self.assertEqual(dialog.voice_character.count(), initial_count)
-            self.assertEqual(dialog.voice_character.currentText(), initial_character)
+
+            for query in ("ed", "narrator"):
+                combo.showPopup()
+                QTest.keyClicks(combo.lineEdit(), query)
+                self.application.processEvents()
+                self.assertTrue(combo.view().isRowHidden(combo.findText("Ada")))
+                self.assertFalse(combo.view().isRowHidden(combo.findText("Zed")))
+                self.assertEqual(dialog._current_reference_key, initial_reference)
+                QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+                self.assertEqual(combo.currentText(), "Ada")
+                self.assertEqual(dialog._current_reference_key, initial_reference)
+                self.assertEqual(dialog._recent_reference_choices, initial_recent)
+
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "no matching voice")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.assertEqual(dialog._current_reference_key, initial_reference)
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            combo.showPopup()
+            QTest.keyClicks(combo.lineEdit(), "narrator")
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.application.processEvents()
+            self.assertEqual(combo.currentText(), "Zed")
+            self.assertEqual(dialog._current_reference_key[0], "Zed")
+            self.assertIn(("Zed", 0), dialog._recent_reference_choices)
+            selected_reference = dialog._current_reference_key
             dialog.recent_choice.lineEdit().clear()
-            self.assertEqual(dialog.voice_character.currentText(), initial_character)
+            self.assertEqual(dialog._current_reference_key, selected_reference)
+            dialog.close()
 
     def test_review_shortcut_tooltips_retain_guard_reasons_after_refresh(self):
         with TemporaryDirectory() as directory:
@@ -1202,7 +1247,32 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
             )
             self.assertIn("near clipping", dialog.review_table.item(0, 6).text())
             dialog.review_status.setCurrentText("Awaiting review")
-            dialog.review_character.setCurrentText("Rhiannon")
+            dialog.show()
+            self.application.processEvents()
+            voice_role = dialog.review_character
+            voice_role.setFocus()
+            QTest.keyClicks(voice_role.lineEdit(), "hIaN")
+            self.assertTrue(voice_role.view().isVisible())
+            self.assertTrue(voice_role.view().isRowHidden(0))
+            self.assertFalse(
+                voice_role.view().isRowHidden(voice_role.findText("Rhiannon"))
+            )
+            self.assertEqual(voice_role.currentData(), dialog.all_speakers_scope)
+            self.assertEqual(dialog.review_table.rowCount(), 2)
+            selected = dialog._selected_review_item().queue_id
+            QTest.keyClick(voice_role.view(), Qt.Key.Key_Escape)
+            self.assertEqual(voice_role.currentText(), "All voice roles")
+            self.assertEqual(dialog._selected_review_item().queue_id, selected)
+
+            QTest.keyClicks(voice_role.lineEdit(), "missing")
+            QTest.keyClick(voice_role.view(), Qt.Key.Key_Return)
+            self.assertEqual(voice_role.currentData(), dialog.all_speakers_scope)
+            self.assertEqual(dialog.review_table.rowCount(), 2)
+            QTest.keyClick(voice_role.view(), Qt.Key.Key_Escape)
+
+            QTest.keyClicks(voice_role.lineEdit(), "hIaN")
+            QTest.keyClick(voice_role.view(), Qt.Key.Key_Return)
+            self.assertEqual(voice_role.currentData(), "Rhiannon")
             self.assertEqual(dialog.review_table.rowCount(), 1)
             self.assertEqual(
                 dialog._selected_review_item().queue_id, "rhiannon-pending"
@@ -1215,7 +1285,28 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
             self.assertEqual(dialog.review_table.item(0, 2).text(), "Rhiannon")
             dialog.review_character.setCurrentText("Characters only")
             self.assertEqual(dialog.review_table.rowCount(), 1)
-            dialog.review_collection.setCurrentText("side")
+
+            collection = dialog.review_collection
+            collection.setFocus()
+            QTest.keyClicks(collection.lineEdit(), "missing")
+            QTest.keyClick(collection.view(), Qt.Key.Key_Return)
+            self.assertEqual(dialog.review_table.rowCount(), 1)
+            QTest.keyClick(collection.view(), Qt.Key.Key_Escape)
+            self.assertEqual(collection.currentText(), "All collections")
+
+            QTest.keyClicks(collection.lineEdit(), "iD")
+            self.assertTrue(collection.view().isRowHidden(collection.findText("main")))
+            self.assertFalse(collection.view().isRowHidden(collection.findText("side")))
+            dialog.review_search.setText("apple")
+            self.assertEqual(dialog.review_table.rowCount(), 1)
+            dialog.review_search.clear()
+            dialog._save_settings()
+            self.assertEqual(
+                dialog.settings.value(f"{dialog.settings_group}/review-collection"),
+                "All collections",
+            )
+            QTest.keyClick(collection.view(), Qt.Key.Key_Return)
+            self.assertEqual(collection.currentText(), "side")
             self.assertEqual(dialog.review_table.rowCount(), 0)
             dialog.review_search.setText("not present")
             self.assertEqual(dialog.review_table.rowCount(), 0)
@@ -1227,6 +1318,7 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
             self.assertEqual(dialog._selected_review_item().queue_id, "narrator-failed")
             self.assertIn("missed EOS", dialog.review_table.item(0, 6).text())
             self.assertEqual(dialog.review_table.item(0, 4).text(), "3")
+            dialog.close()
 
     def test_sequential_pending_navigation_and_592_item_projection(self):
         with TemporaryDirectory() as directory:
