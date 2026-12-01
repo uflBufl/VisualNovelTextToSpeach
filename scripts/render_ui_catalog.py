@@ -2490,8 +2490,6 @@ def _render_stories(
     )
     from PySide6.QtMultimedia import QMediaPlayer
     from PySide6.QtWidgets import QDialog, QMessageBox
-    from r1999extractor.story_voice_candidates import REPORT_SCHEMA, REPORT_VERSION
-    from r1999extractor.story_voice_review_ui import StoryVoiceReviewDialog
 
     from tests.authoring_fixtures import (
         _legacy_bad_fixture,
@@ -3649,86 +3647,6 @@ def _render_stories(
             QTimer.singleShot(0, dialog.reason_controls["other_or_unclear"].setFocus)
         return dialog
 
-    def character_story_review(state: str) -> StoryVoiceReviewDialog:
-        temporary = resources.enter_context(
-            temporary_directory(prefix="vntts-ui-catalog-")
-        )
-        root = Path(temporary)
-        references = root / "references"
-        references.mkdir()
-        portraits = root / "portraits"
-        portraits.mkdir()
-        Image.new("RGB", (100, 100), "#5a6285").save(portraits / "534704.png")
-        Image.new("RGB", (100, 100), "#806453").save(portraits / "314601.png")
-        candidates = []
-        groups = []
-        for index, (character, portrait, media_id) in enumerate(
-            (
-                ("Dobharchú", "534704.png", 10),
-                ("Aderyn", "314601.png", 20),
-            )
-        ):
-            reference = references / f"{media_id}.wav"
-            write_silent_wav(reference)
-            candidates.append(
-                {
-                    "character": character,
-                    "portrait": portrait,
-                    "source_bank": f"voice-{index}.bnk",
-                    "media_id": media_id,
-                    "candidate_origin": "story_line_route",
-                    "source_event_ids": [1000 + media_id],
-                    "reference": f"references/{media_id}.wav",
-                    "reference_sha256": sha256_file(reference),
-                    "technical_pass": False,
-                    "transcript_conflict": False,
-                    "metrics": {
-                        "duration_seconds": 0.1,
-                        "quality_score": 0,
-                        "technical_flags": ["synthetic-silence-not-voice"],
-                    },
-                    "source_lines": [
-                        {
-                            "line_id": f"reverse1999:test:{index}",
-                            "text": f"Evidence for {character}",
-                        }
-                    ],
-                }
-            )
-            groups.append(
-                {
-                    "character": character,
-                    "portrait": portrait,
-                    "source_bank": f"voice-{index}.bnk",
-                    "recommended_media_ids_for_audition": [],
-                }
-            )
-        report = root / "report.json"
-        report.write_text(
-            json.dumps(
-                {
-                    "schema": REPORT_SCHEMA,
-                    "schema_version": REPORT_VERSION,
-                    "groups": groups,
-                    "candidates": candidates,
-                }
-            ),
-            encoding="utf-8",
-        )
-        dialog = StoryVoiceReviewDialog(report, portrait_directory=portraits)
-
-        dialog.recommended_only.setChecked(False)
-        if state.startswith("compact"):
-            font = dialog.font()
-            font.setPointSize(max(font.pointSize() + 3, 16))
-            dialog.setFont(font)
-            dialog.resize(640, 480)
-        if state == "compact-actions":
-            QTimer.singleShot(
-                0, lambda: dialog.scroll_area.ensureWidgetVisible(dialog.clear_ab)
-            )
-        return dialog
-
     def missing_voice_review(state: str) -> MissingVoiceReuseReviewDialog:
         temporary = resources.enter_context(
             temporary_directory(prefix="vntts-ui-catalog-")
@@ -4502,11 +4420,6 @@ def _render_stories(
             "complete"
         ),
         "terminal-conflict-review.compact": lambda: terminal_conflict_review("compact"),
-        "character-story-review.pending": lambda: character_story_review("pending"),
-        "character-story-review.compact": lambda: character_story_review("compact"),
-        "character-story-review.compact-actions": lambda: character_story_review(
-            "compact-actions"
-        ),
         "authoring-workbench.review": lambda: authoring_workbench("review"),
         "authoring-workbench.review-play-focus": lambda: authoring_workbench(
             "review-play-focus"

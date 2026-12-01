@@ -760,21 +760,6 @@
       ]
     },
     {
-      "id": "character-story-review",
-      "title": "Character Story reference review",
-      "family": "Source extraction",
-      "audience": "Source curator",
-      "mission": "Compare valid same-character source references and retain protected notes and decisions.",
-      "canonical_owner": "character-story-review",
-      "related": ["source-reference-review"],
-      "contracts": ["review-authority", "playback-evidence"],
-      "stories": [
-        {"id": "character-story-review.pending", "title": "Pending flagged source references", "state": "Synthetic non-voice clips are explicitly flagged with the recommendation filter off; identity, portrait and transcript evidence precede review actions"},
-        {"id": "character-story-review.compact", "title": "Enlarged reference review", "state": "Candidate filters and selection remain readable at enlarged text"},
-        {"id": "character-story-review.compact-actions", "title": "Enlarged reference actions", "state": "Playback, decisions and A/B controls remain reachable after scrolling"}
-      ]
-    },
-    {
       "id": "background-notification",
       "title": "Background mode notification",
       "family": "Notifications",

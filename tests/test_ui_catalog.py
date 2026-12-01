@@ -1496,7 +1496,7 @@ class UiCatalogTest(unittest.TestCase):
                     "--output",
                     str(output),
                     "--surface",
-                    "character-story-review",
+                    "source-reference-review",
                 ],
                 cwd=root,
                 env=environment,
@@ -1507,21 +1507,8 @@ class UiCatalogTest(unittest.TestCase):
             self.assertEqual(second_result.returncode, 0, second_result.stderr)
             self.assertFalse(obsolete.exists())
             screenshots = {path.name for path in (output / "screenshots").glob("*.png")}
-            self.assertEqual(
-                {
-                    name
-                    for name in screenshots
-                    if name.startswith("character-story-review.")
-                },
-                {
-                    "character-story-review.pending.png",
-                    "character-story-review.compact.png",
-                    "character-story-review.compact-actions.png",
-                },
-            )
-            self.assertFalse(
-                any(name.startswith("source-voice-mapping.") for name in screenshots)
-            )
+            self.assertIn("source-reference-review.pending.png", screenshots)
+            self.assertNotIn("voice-editor.narrator.png", screenshots)
 
 
 if __name__ == "__main__":

@@ -169,11 +169,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       not a permanent reachability exemption. Preserve revision forwarding,
       CUDA/BF16 refusal, dtype/attention options and actual generated audio.
 
-## Active - Review remaining source-extraction UI
-
-- [ ] In `reverse1999-extractor`, reduce empty Character Story table/portrait space so review and A/B actions are easier to reach.
-- [ ] Re-render Character Story review, resolve Astra findings and risks, then run extractor UI tests and an independent code review. Integrate a released extractor revision into this project's pinned dependency only after the user authorizes the cross-repository workflow.
-
 ## P0 - Play while offline audio is still preparing
 
 - [ ] Decide separately whether a sequence plan completed after audio publication
