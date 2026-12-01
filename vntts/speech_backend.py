@@ -291,7 +291,7 @@ class PocketTTSPreparedSpeech:
 @dataclass(frozen=True)
 class _MossVoiceConditioning:
     voice_key: str
-    source: Path
+    source: Path | None
     cache_identity: str
     reference_transcript: str | None = None
 
@@ -1859,6 +1859,7 @@ class MossTTSVoiceRouterBackend:
         },
     }
     name = "moss-tts"
+    display_name = "MOSS-TTS"
     capabilities = SpeechBackendCapabilities(
         voice_cloning=True,
         streaming=True,
@@ -1990,7 +1991,7 @@ class MossTTSVoiceRouterBackend:
                 return model_factory(self.model_name, lazy=False)
             except Exception as error:
                 raise TTSConfigurationError(
-                    f"MOSS-TTS could not load {self.model_name!r}: {error}"
+                    f"{self.display_name} could not load {self.model_name!r}: {error}"
                 ) from error
 
         runtime_site_packages = activate_moss_tts_runtime(runtime_directory)
@@ -2050,13 +2051,15 @@ class MossTTSVoiceRouterBackend:
             first_audio_ms,
             None,
             payload.cache_source,
-            f"moss-tts:{payload.cache_source}",
+            f"{self.name}:{payload.cache_source}",
         )
 
     def render(self, request: SynthesisRequest) -> SynthesisChunkStream:
         """Render PCM without opening an audio device."""
         if not isinstance(request, SynthesisRequest):
-            raise TTSConfigurationError("MOSS-TTS received an invalid render request")
+            raise TTSConfigurationError(
+                f"{self.display_name} received an invalid render request"
+            )
         prepared = self._prepare_request(request)
         self.playback_stop.clear()
         return self._render_prepared(prepared, request)
@@ -2068,7 +2071,7 @@ class MossTTSVoiceRouterBackend:
             " ".join((request.text or "").split())
         )
         if not spoken_text:
-            raise TTSSynthesisError("MOSS-TTS received empty text")
+            raise TTSSynthesisError(f"{self.display_name} received empty text")
         profile, generation_options = get_moss_tts_generation_profile(
             request.generation_profile, profiles=self._generation_profiles
         )
@@ -2129,9 +2132,9 @@ class MossTTSVoiceRouterBackend:
                 )
             if resolved_voice_key != voice_key:
                 raise TTSConfigurationError(
-                    "MOSS-TTS resolved inconsistent voice conditioning"
+                    f"{self.display_name} resolved inconsistent voice conditioning"
                 )
-        self.last_audio_source = f"moss-tts:{cache_source}"
+        self.last_audio_source = f"{self.name}:{cache_source}"
         return MossTTSPreparedSpeech(
             voice_key,
             prompt_audio_codes,
@@ -2277,7 +2280,7 @@ class MossTTSVoiceRouterBackend:
             if cancelled() and completion is SynthesisCompletion.COMPLETE:
                 completion = SynthesisCompletion.CANCELLED
             if not chunks and completion is SynthesisCompletion.COMPLETE:
-                raise TTSSynthesisError("MOSS-TTS generated no audio")
+                raise TTSSynthesisError(f"{self.display_name} generated no audio")
             return finish(completion)
         except TTSConfigurationError, TTSSynthesisError:
             raise
@@ -2339,7 +2342,7 @@ class MossTTSVoiceRouterBackend:
             self.prepare_playback(character, text), playback_guard=playback_guard
         )
         if outcome.status is PlaybackStatus.FAILED:
-            _raise_playback_failure(outcome, "MOSS-TTS playback failed")
+            _raise_playback_failure(outcome, f"{self.display_name} playback failed")
         return bool(outcome.successful)
 
     def play(self, prepared: object, *, playback_guard: PlaybackGuard = None) -> bool:
@@ -2348,7 +2351,7 @@ class MossTTSVoiceRouterBackend:
             0.0 if getattr(prepared, "cached_audio", None) is not None else None,
             0.0 if getattr(prepared, "cached_audio", None) is not None else None,
             getattr(prepared, "cache_source", None),
-            f"moss-tts:{getattr(prepared, 'cache_source', 'unknown')}",
+            f"{self.name}:{getattr(prepared, 'cache_source', 'unknown')}",
         )
         outcome = self.play_prepared(typed, playback_guard=playback_guard)
         self.last_playback_ms = outcome.playback_ms
@@ -2358,7 +2361,7 @@ class MossTTSVoiceRouterBackend:
         self.last_first_audio_ms = outcome.first_audio_ms
         self.last_audio_source = outcome.audio_source
         if outcome.status is PlaybackStatus.FAILED:
-            _raise_playback_failure(outcome, "MOSS-TTS playback failed")
+            _raise_playback_failure(outcome, f"{self.display_name} playback failed")
         return bool(outcome.successful)
 
     def play_prepared(
@@ -2367,7 +2370,9 @@ class MossTTSVoiceRouterBackend:
         if not isinstance(prepared, PreparedPlayback) or not isinstance(
             prepared.payload, MossTTSPreparedSpeech
         ):
-            raise TTSConfigurationError("MOSS-TTS received invalid prepared speech")
+            raise TTSConfigurationError(
+                f"{self.display_name} received invalid prepared speech"
+            )
         if playback_guard is not None and not playback_guard():
             return outcome_for_prepared(prepared, PlaybackStatus.INTERRUPTED, None)
         payload = prepared.payload
@@ -2380,7 +2385,7 @@ class MossTTSVoiceRouterBackend:
                     prepared,
                     PlaybackStatus.FAILED,
                     None,
-                    error="A previous MOSS playback stream did not stop",
+                    error=f"A previous {self.display_name} playback stream did not stop",
                     error_type=AudioPlaybackError,
                 )
             if playback_guard is not None and not playback_guard():
@@ -2428,7 +2433,7 @@ class MossTTSVoiceRouterBackend:
                             first_audio_ms=first_write_ms,
                             cache_source=result.diagnostics.cache_source,
                             audio_source=(
-                                f"moss-tts:{result.diagnostics.cache_source}"
+                                f"{self.name}:{result.diagnostics.cache_source}"
                             ),
                         )
                         if result is not None
@@ -2466,7 +2471,7 @@ class MossTTSVoiceRouterBackend:
                     synthesis_ms=result.timing.first_chunk_ms,
                     first_audio_ms=first_write_ms,
                     cache_source=result.diagnostics.cache_source,
-                    audio_source=f"moss-tts:{result.diagnostics.cache_source}",
+                    audio_source=f"{self.name}:{result.diagnostics.cache_source}",
                 )
                 return outcome_for_prepared(
                     resolved,
@@ -2581,7 +2586,7 @@ class MossTTSVoiceRouterBackend:
                 consumer.join(timeout=self.playback_consumer_join_timeout)
                 if consumer.is_alive():
                     raise AudioPlaybackError(
-                        "MOSS playback stream ignored cancellation and remains active"
+                        f"{self.display_name} playback stream ignored cancellation and remains active"
                     )
         error = playback_result["error"]
         if error is not None:
@@ -2756,6 +2761,7 @@ class MossTTSVoiceRouterBackend:
         generation_profile: str | None = None,
         generation_options: Mapping[str, float] | None = None,
     ) -> str:
+        assert conditioning.source is not None
         return self._persistent_cache_key(
             conditioning.voice_key,
             text,
@@ -2861,20 +2867,20 @@ class MossTTSVoiceRouterBackend:
         for start in range(0, len(prepared), self.cached_stream_chunk_samples):
             yield prepared[start : start + self.cached_stream_chunk_samples]
 
-    @staticmethod
-    def _to_numpy_audio(audio: object) -> AudioArray:
+    @classmethod
+    def _to_numpy_audio(cls, audio: object) -> AudioArray:
         prepared = _to_float32_array(audio).squeeze()
         if prepared.ndim == 1:
             return prepared.reshape(-1, 1)
         if prepared.ndim != 2:
             raise TTSSynthesisError(
-                f"MOSS-TTS returned unsupported audio shape {prepared.shape}"
+                f"{cls.display_name} returned unsupported audio shape {prepared.shape}"
             )
         if prepared.shape[0] in {1, 2} and prepared.shape[1] > 2:
             prepared = prepared.T
         if prepared.shape[1] not in {1, 2}:
             raise TTSSynthesisError(
-                f"MOSS-TTS returned unsupported audio shape {prepared.shape}"
+                f"{cls.display_name} returned unsupported audio shape {prepared.shape}"
             )
         return prepared
 

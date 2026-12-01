@@ -161,6 +161,8 @@ from vntts.voices import (
     CharacterVoiceRegistry,
     VoiceChoice,
     application_voice_library,
+    compatible_voice_binding,
+    default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
     normalize_character_name,
@@ -2142,7 +2144,11 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _narrator_configuration_values(self) -> tuple[AppSettings, str | None]:
         settings = resolve_pregeneration_settings(self.settings)
-        narrator = voice_binding_label(self.voice_library.binding("Narrator"))
+        narrator = voice_binding_label(
+            compatible_voice_binding(
+                self.voice_library.binding("Narrator"), settings.speech_backend
+            )
+        )
         if narrator is not None:
             narrator = voice_source_label(narrator)
         if self._awaiting_voice_confirmation and self._voice_plan is not None:
@@ -2206,6 +2212,14 @@ class OfflineAudioPreparationDialog(QDialog):
             if isinstance(plan.synthesis_backend, str)
             else resolve_pregeneration_settings(self.settings).speech_backend
         )
+        if backend == "zonos3-mini":
+            choices.append(
+                VoiceChoice(
+                    default_voice_choice_id,
+                    "Automatic voice",
+                    "ZONOS3-Mini generates a voice without a reference recording",
+                )
+            )
         if backend == "pocket-tts":
             choices.extend(
                 VoiceChoice(
@@ -2743,6 +2757,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.edit_confirmed_narrator.setEnabled(not self.preparing_inputs)
         can_preview = isinstance(source_id, str) and (
             source_id.startswith("character:")
+            or source_id == default_voice_choice_id
+            and self._voice_plan is not None
+            and self._voice_plan.synthesis_backend == "zonos3-mini"
             or source_id.startswith("preset:")
             and self._voice_plan is not None
             and self._voice_plan.synthesis_backend == "pocket-tts"
@@ -5569,7 +5586,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._voice_plan = plan
         self.replanning_voice_decisions = False
         if (
-            plan.synthesis_backend != "pocket-tts"
+            plan.synthesis_backend not in {"pocket-tts", "zonos3-mini"}
             and any(group.route == "narrator" for group in plan.groups)
             and self.voice_library.binding("Narrator") is None
         ):

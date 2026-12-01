@@ -40,6 +40,7 @@ def configure_parsers(
                 "moss-tts",
                 "qwen-tts",
                 "coqui-xtts",
+                "zonos3-mini",
             ),
             help="Check voice availability for the planned speech backend",
         )

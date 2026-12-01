@@ -492,6 +492,14 @@ def _resume_run_config(
     repair_policy: FailureRepairPolicy,
     projection_ids: Sequence[str],
 ) -> JsonDocument:
+    if backend == "zonos3-mini":
+        from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+
+        if model not in (None, "zonos3-mini", ZONOS_MODEL, ZONOS_MODEL_IDENTITY):
+            raise AuthoringWorkbenchError(f"ZONOS3-Mini uses {ZONOS_MODEL}")
+        if generation_profile not in (None, "stable"):
+            raise AuthoringWorkbenchError("ZONOS3-Mini supports the stable profile")
+        model, generation_profile = ZONOS_MODEL_IDENTITY, "stable"
     config: JsonDocument = {
         "backend": _optional_text(backend),
         "model": _optional_text(model),

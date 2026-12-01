@@ -113,7 +113,14 @@ def _configure_generate_parser(
     generate.add_argument(
         "--backend",
         required=True,
-        choices=("pocket-tts", "chatterbox-nano", "moss-tts", "qwen-tts", "coqui-xtts"),
+        choices=(
+            "pocket-tts",
+            "chatterbox-nano",
+            "moss-tts",
+            "qwen-tts",
+            "zonos3-mini",
+            "coqui-xtts",
+        ),
     )
     generate.add_argument("--model")
     generate.add_argument("--language")
@@ -514,7 +521,9 @@ def _narrator_reference(
         narrator_voice, arguments.backend, reference_checksums.__contains__
     ):
         if not narrator_voice.references:
-            return narrator_voice.speaker
+            return (
+                None if arguments.backend == "zonos3-mini" else narrator_voice.speaker
+            )
         reference = narrator_voice.references[0]
         control_files[f"narrator_selection:{arguments.narrator_character}"] = (
             reference,
@@ -523,7 +532,9 @@ def _narrator_reference(
         return reference
     if arguments.backend == "pocket-tts" and narrator_voice is None:
         return "alba"
-    if arguments.backend in {"moss-tts", "qwen-tts"}:
+    if arguments.backend == "zonos3-mini" and narrator_voice is None:
+        return None
+    if arguments.backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
         raise BulkGenerationError(
             f"Narrator voice {arguments.narrator_character!r} has no reference"
         )
@@ -549,7 +560,7 @@ def _ready_spoken_item(
         synthesis_overrides.get(requested, requested),
     )
     if character == "Narrator":
-        return narrator_reference is not None
+        return narrator_reference is not None or backend == "zonos3-mini"
     return generation_voice_ready(
         registry.resolve(character), backend, reference_available
     )
@@ -561,7 +572,7 @@ def _generation_text_transform(
 ) -> tuple[Callable[[str], str] | None, str | None]:
     if projection_ids:
         return audio_event_spoken_projection, "audio-event-spoken-projection-v1"
-    if backend in {"moss-tts", "qwen-tts"}:
+    if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
         return normalize_short_trailing_ellipsis, "short-trailing-ellipsis-v1"
     return None, None
 

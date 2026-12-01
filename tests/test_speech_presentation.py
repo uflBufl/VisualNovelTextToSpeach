@@ -38,6 +38,14 @@ class SpeechPresentationTest(unittest.TestCase):
             )
             self.assertEqual(speech_model_label("moss-tts", "custom/model"), "model")
 
+    def test_zonos_uses_pinned_model_identity_and_native_automatic_voice(self):
+        self.assertEqual(speech_model_label("zonos3-mini"), "ZONOS3-Mini")
+        self.assertIn("Model: Zyphra/ZONOS3-Mini", engine_model_label("zonos3-mini"))
+        settings = SimpleNamespace(speech_backend="zonos3-mini", tts_speaker_wav=None)
+        self.assertEqual(narrator_voice_label(settings), "Automatic voice")
+        settings.tts_speaker_wav = "voices/speaker.wav"
+        self.assertEqual(narrator_voice_label(settings), "Reference: speaker.wav")
+
     def test_compact_compute_retains_device_and_cpu_fallback_warning(self):
         raw = (
             "Compute: GPU: RTX 2070 SUPER (37 GPU layers); audio model/codec: CPU; "

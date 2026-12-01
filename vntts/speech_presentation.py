@@ -9,7 +9,11 @@ from vntts.pocket_model import pocket_model_ready
 from vntts.release_backends import POCKET_18M_MODEL, SPEECH_BACKEND_LABELS
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
-from vntts.voices import pocket_tts_preset_voices, voice_binding_label
+from vntts.voices import (
+    compatible_voice_binding,
+    pocket_tts_preset_voices,
+    voice_binding_label,
+)
 
 
 def speech_runtime_label(backend: object | None) -> str:
@@ -61,6 +65,10 @@ def _engine_model_identity(
             from vntts.speech_backend import default_moss_tts_model
 
             model = default_moss_tts_model
+    elif backend == "zonos3-mini":
+        from vntts.zonos_model import MODEL_REPO
+
+        model = MODEL_REPO
     elif backend == "qwen-tts":
         from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
 
@@ -152,6 +160,8 @@ def readable_model_name(model: object | None) -> str:
     }
     if str(model).startswith("openmoss-cpp:"):
         return "OpenMOSS"
+    if str(model).startswith("Zyphra/ZONOS3-Mini@"):
+        return "ZONOS3-Mini"
     return aliases.get(name, name if len(name) <= 70 else "Custom model")
 
 
@@ -263,7 +273,13 @@ def playback_status_label(message: str) -> str:
 def narrator_voice_label(
     settings: AppSettings, voice_library: VoiceLibrary | None = None
 ) -> str:
-    binding = voice_library.binding("Narrator") if voice_library is not None else None
+    binding = (
+        compatible_voice_binding(
+            voice_library.binding("Narrator"), settings.speech_backend
+        )
+        if voice_library is not None
+        else None
+    )
     if binding is not None:
         return voice_binding_label(binding) or "Selected game voice"
     if settings.tts_speaker_wav:
@@ -278,6 +294,8 @@ def narrator_voice_label(
         )
     if settings.speech_backend == "coqui-xtts":
         return settings.narrator_speaker or settings.tts_speaker or "Not chosen yet"
+    if settings.speech_backend == "zonos3-mini":
+        return "Automatic voice"
     return "Not chosen yet"
 
 

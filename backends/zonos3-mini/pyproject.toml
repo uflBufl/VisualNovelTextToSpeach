@@ -1,0 +1,25 @@
+[project]
+name = "vntts-zonos3-mini-runtime"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "mlx==0.32.5",
+    "platformdirs>=4.3,<5",
+    "scipy>=1.11,<2",
+    "torch==2.14.0",
+    "vntts-artifacts[audio]",
+    "zonos3",
+    "zonos3-mlx",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+# The MLX English generation path uses its GGUF codec and speaker encoder.
+# The upstream model also declares its CUDA, forced-alignment and editing stacks.
+exclude-dependencies = ["descript-audio-codec", "fusealign-hub", "kernels", "pyicu-wheels", "torchaudio"]
+
+[tool.uv.sources]
+zonos3 = { url = "https://github.com/Zyphra/ZONOS3-Mini/archive/a50e14117d99181ba7f28047b451ba03ba1a09a9.tar.gz", subdirectory = "model" }
+zonos3-mlx = { url = "https://github.com/Zyphra/ZONOS3-Mini/archive/a50e14117d99181ba7f28047b451ba03ba1a09a9.tar.gz", subdirectory = "servers/mlx" }
+vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "dd0459df41d596d649a5a3e33fb03f93024d5af9" }

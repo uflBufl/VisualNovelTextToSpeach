@@ -92,6 +92,7 @@ from vntts.source_audio_semantics import (
 from vntts.support import record_background_operation
 from vntts.versioned_json import read_versioned_json, write_versioned_json
 from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
     pocket_tts_preset_voices,
@@ -980,7 +981,7 @@ def _load_story(job: PregenerationJob) -> StoryIndexDocument:
 
 def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
     if not plan.voice_manifest:
-        if plan.synthesis_backend == "pocket-tts":
+        if plan.synthesis_backend in {"pocket-tts", "zonos3-mini"}:
             return CharacterVoiceRegistry()
         raise PregenerationQueueError(
             "Choose a narrator voice before generating offline audio"
@@ -1067,6 +1068,8 @@ def _voice_choice(
     if not group.source_character:
         if group.route == "narrator" and plan.synthesis_backend == "pocket-tts":
             return (None, (), "alba")
+        if group.route == "narrator" and plan.synthesis_backend == "zonos3-mini":
+            return (None, (), ZONOS_AUTO_SPEAKER)
         if group.route == "narrator":
             raise PregenerationQueueError(
                 "Choose a narrator voice before generating offline audio"

@@ -616,9 +616,14 @@ class PocketModelTests(unittest.TestCase):
             load.assert_not_called()
             with patch.dict(os.environ, {"VNTTS_POCKET_TTS_LOCAL_ASSETS_ONLY": "0"}):
                 model, presets = load_prepared_pocket_model(load, explicit_runtime=True)
-            self.assertIs(model, load.return_value)
-            self.assertEqual(presets, {})
-            load.assert_called_once_with()
+                self.assertIs(model, load.return_value)
+                self.assertEqual(presets, {})
+                load.assert_called_once_with()
+                load.reset_mock()
+                load_prepared_pocket_model(
+                    load, explicit_runtime=True, model_name=POCKET_18M_MODEL
+                )
+                load.assert_called_once_with(language=POCKET_18M_MODEL)
 
     def test_legacy_cached_asset_is_reused_without_authorization(self):
         config = self.config()

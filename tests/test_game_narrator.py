@@ -90,6 +90,34 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.assertEqual(plan.synthesis_profile, "default")
 
+    def test_zonos_preview_uses_automatic_voice_until_a_recording_is_selected(self):
+        settings = self.settings.updated(
+            speech_backend="zonos3-mini", voice_manifest=None
+        )
+        dialog = self.editor(settings=settings, wait_for_initial_role=False)
+        dialog._catalog_registry = CharacterVoiceRegistry()
+        plan = dialog._narrator_plan(settings)
+        self.assertIsNone(plan.voice_manifest)
+        self.assertEqual(plan.groups[0].candidates[0].source_id, "default")
+        recording = self.manifest.parent / "references" / "rhiannon.wav"
+        plan = dialog._narrator_plan(settings.updated(tts_speaker_wav=str(recording)))
+        self.assertEqual(
+            plan.groups[0].candidates[0].reference_sha256s, (sha256_file(recording),)
+        )
+        with self.assertRaises((ValueError, OSError)):
+            dialog._narrator_plan(
+                settings.updated(tts_speaker_wav=str(self.root / "missing.wav"))
+            )
+
+        binding = self.library.select(
+            "Narrator", route="voice", source_id="preset:alba", method="manual"
+        )
+        saved, source = dialog._saved_role_voice("Narrator", True)
+        self.assertEqual((saved, source), (binding, "default"))
+        plan = dialog._narrator_plan(settings)
+        self.assertEqual(plan.groups[0].candidates[0].source_id, "default")
+        self.assertEqual(self.library.binding("Narrator"), binding)
+
     def test_pocket_assignment_policy_uses_default_profile(self):
         dialog = self.editor(
             settings=self.settings.updated(

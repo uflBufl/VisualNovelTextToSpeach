@@ -204,7 +204,12 @@ class OnboardingDiagnostics:
                 allow_download=allow_moss_download,
             )
 
-        if settings.speech_backend in {"pocket-tts", "moss-tts", "qwen-tts"} and not (
+        if settings.speech_backend in {
+            "pocket-tts",
+            "moss-tts",
+            "qwen-tts",
+            "zonos3-mini",
+        } and not (
             settings.speech_backend == "moss-tts"
             and moss_cpp_requested(settings.tts_model)
         ):
@@ -453,6 +458,7 @@ class OnboardingDiagnostics:
             "chatterbox-nano": "Chatterbox Nano runtime",
             "moss-tts": "MOSS-TTS runtime",
             "qwen-tts": "Qwen3-TTS runtime",
+            "zonos3-mini": "ZONOS3-Mini runtime",
         }.get(settings.speech_backend)
         if isolated_runtime is not None:
             name = isolated_runtime

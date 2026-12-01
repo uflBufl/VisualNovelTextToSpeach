@@ -46,6 +46,10 @@ def _eligible_snapshots(
                     *model_assets(model_name),
                 )
             }
+        elif backend == "zonos3-mini":
+            from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+
+            snapshots = {(MODEL_REPO, MODEL_REVISION)}
         elif backend == "qwen-tts":
             snapshots = {
                 (QWEN_MODEL, QWEN_REVISION),

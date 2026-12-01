@@ -192,7 +192,7 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
-from vntts.release_backends import speech_model_selection
+from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
     default_smoke_test_model,
@@ -2071,13 +2071,12 @@ class SettingsDialog(QDialog):
                 "audio_source_policy": self.audio_source_policy.currentData(),
                 "tts_model": model,
                 "offline_tts_model": offline_model,
-                "offline_tts_profile": (
-                    "default"
-                    if offline == "pocket-tts"
-                    else self.original_settings.offline_tts_profile
+                "offline_tts_profile": speech_model_profile(
+                    offline,
+                    self.original_settings.offline_tts_profile
                     if self._offline_choice
                     == self.original_settings.offline_speech_backend
-                    else "stable"
+                    else "stable",
                 ),
                 "tts_language": optional_text(self.tts_language),
                 "tts_speaker_wav": optional_text(self.narrator_reference),
@@ -2091,10 +2090,8 @@ class SettingsDialog(QDialog):
                     self.generated_audio_manifest
                 ),
                 "narrator_speaker": optional_text(self.narrator_speaker),
-                "tts_profile": (
-                    "default"
-                    if live == "pocket-tts"
-                    else self.tts_profile.currentText()
+                "tts_profile": speech_model_profile(
+                    live, self.tts_profile.currentText()
                 ),
                 "output_volume_percent": self.output_volume.value(),
                 "speech_rate_percent": self.speech_rate.value(),

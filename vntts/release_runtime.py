@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,24 @@ QWEN_PROBE_MODULES = (
     "vntts",
     "vntts_artifacts",
 )
+ZONOS_PROBE_MODULES = (
+    "gguf",
+    "mlx.core",
+    "numpy",
+    "soundfile",
+    "torch",
+    "vntts",
+    "vntts_artifacts",
+    "zonos3",
+    "zonos3_mlx",
+    "zyphra_textnorm",
+)
+
+RELEASE_PROBES = {
+    BACKEND: PROBE_MODULES,
+    "qwen-tts": QWEN_PROBE_MODULES,
+    "zonos3-mini": ZONOS_PROBE_MODULES,
+}
 
 
 def _runtime_interpreter(runtime_root: Path, platform_name: str) -> Path:
@@ -326,10 +345,14 @@ def stage_speech_runtime(
     backend: str = BACKEND,
     append: bool = False,
 ) -> Path:
-    if backend not in {BACKEND, "qwen-tts"}:
+    if backend not in RELEASE_PROBES:
         raise ValueError(f"Unsupported release runtime {backend}")
     if backend == "qwen-tts" and platform_name != "win32":
         raise ValueError("The Qwen release runtime currently supports Windows only")
+    if backend == "zonos3-mini" and (
+        platform_name != "darwin" or platform.machine().casefold() != "arm64"
+    ):
+        raise ValueError("The ZONOS3-Mini release runtime requires Apple Silicon")
     project_root = Path(project_root).resolve()
     backend_project = project_root / "backends" / backend
     lockfile = backend_project / "uv.lock"
@@ -454,7 +477,7 @@ def stage_speech_runtime(
         platform_name=platform_name,
         run=run,
         backend=backend,
-        probe_modules=(QWEN_PROBE_MODULES if backend == "qwen-tts" else PROBE_MODULES),
+        probe_modules=RELEASE_PROBES[backend],
     )
     manifest = {
         "backend": backend,
@@ -486,7 +509,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--project-root", default=Path(__file__).resolve().parents[1])
     parser.add_argument("--uv", default="uv")
     parser.add_argument("--python-version", default=PYTHON_VERSION)
-    parser.add_argument("--backend", choices=(BACKEND, "qwen-tts"), default=BACKEND)
+    parser.add_argument("--backend", choices=tuple(RELEASE_PROBES), default=BACKEND)
     parser.add_argument("--append", action="store_true")
     arguments = parser.parse_args(argv)
     manifest = stage_speech_runtime(

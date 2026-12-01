@@ -21,6 +21,7 @@ from vntts.speech_catalog import (
     remove_configured_speech,
     speech_catalog_entries,
     speech_model_details,
+    speech_model_throughput,
 )
 
 
@@ -114,6 +115,74 @@ class SpeechCatalogTest(unittest.TestCase):
                 self.assertTrue(details.hardware)
                 self.assertTrue(details.size.startswith("~"))
                 self.assertIsNone(details.custom_model)
+
+    def test_zonos_details_have_measured_memory(self):
+        details = speech_model_details("zonos3-mini", None)
+        self.assertEqual(details.languages, "English")
+        self.assertEqual(details.hardware, "Apple Silicon (Metal)")
+        self.assertEqual(details.built_in_voices, "None")
+        self.assertEqual(details.voice_cloning, "Included")
+        self.assertIn("automatically", details.voice_notes)
+        self.assertEqual(details.memory.loaded_gib, 1.49)
+        self.assertIn("4.25 GiB", details.memory.source)
+
+    def test_mac_clone_benchmark_applies_only_to_the_measured_models_and_platform(self):
+        variants = (
+            ("pocket-tts", None),
+            ("pocket-tts", POCKET_18M_MODEL),
+            ("zonos3-mini", None),
+            ("moss-tts", DEFAULT_MOSS),
+        )
+        for backend, model in variants:
+            with self.subTest(backend=backend, model=model):
+                with patch.object(sys, "platform", "darwin"):
+                    speed = speech_model_throughput(backend, model)
+                    self.assertGreater(speed.seconds_per_audio_minute, 0)
+                    self.assertEqual(speed.hardware, "Apple M3 Pro, 36 GB")
+                    self.assertIn("three cloned voices", speed.voice)
+                with patch.object(sys, "platform", "win32"):
+                    self.assertIsNone(speech_model_throughput(backend, model))
+        with patch.object(sys, "platform", "darwin"):
+            self.assertIsNone(speech_model_throughput("moss-tts", "custom/model"))
+
+    def test_zonos_ready_requires_runtime_and_verified_local_files(self):
+        from vntts.speech_catalog import _record_path
+        from vntts.zonos_model import MODEL_REPO
+
+        with (
+            patch("vntts.speech_worker.resolve_speech_runtime_paths") as runtime,
+            patch(
+                "vntts.zonos_model.zonos_files_match_record", return_value=True
+            ) as matches,
+        ):
+            self.assertFalse(configured_speech_ready("zonos3-mini"))
+            record = _record_path(MODEL_REPO)
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text('{"digest": [1, 2, 3]}', encoding="utf-8")
+            self.assertTrue(configured_speech_ready("zonos3-mini"))
+            runtime.assert_called_with("zonos3-mini")
+            matches.assert_called_once_with({"digest": [1, 2, 3]})
+            matches.return_value = False
+            self.assertFalse(configured_speech_ready("zonos3-mini"))
+            runtime.side_effect = TTSConfigurationError("missing runtime")
+            self.assertFalse(configured_speech_ready("zonos3-mini"))
+
+    def test_zonos_prepare_is_explicit_and_checks_final_readiness(self):
+        cancelled, progress = Event(), Mock()
+        with (
+            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch("vntts.zonos_model.zonos_model_files") as files,
+            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+        ):
+            prepare_configured_speech("zonos3-mini", None, cancelled, progress)
+            self.assertEqual(runtime.call_args.args, ("zonos3-mini",))
+            self.assertIs(runtime.call_args.kwargs["cancellation"], cancelled)
+            files.assert_called_once_with(
+                allow_download=True,
+                cancellation=cancelled,
+                progress=progress,
+                verified={},
+            )
 
     def test_custom_model_does_not_inherit_default_capabilities(self):
         for backend in ("coqui-xtts", "moss-tts"):

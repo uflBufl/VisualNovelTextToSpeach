@@ -418,7 +418,7 @@ def load_prepared_pocket_model[Model](
             return (
                 factory()
                 if model_name == POCKET_DEFAULT_MODEL
-                else factory(config=model_name)
+                else factory(language=model_name)
             ), {}
         raise TTSConfigurationError(
             "Download Pocket TTS in Settings > Models to use it for speech."

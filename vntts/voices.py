@@ -35,6 +35,7 @@ from vntts.voice_library import (
 )
 
 default_voice_choice_id = "default"
+ZONOS_AUTO_SPEAKER = "ZONOS3-Mini default voice"
 REFERENCE_SELECTION_EXTENSION = "vntts.authoring.reference_selection"
 REFERENCE_SELECTION_SCHEMA_VERSION = 1
 pocket_tts_preset_voices = (
@@ -68,8 +69,12 @@ pocket_tts_preset_voices = (
 
 
 def reference_admission_policy(speech_backend: str) -> str:
-    """MOSS generation conditions on audio without a reference transcript."""
-    return "audio-only" if speech_backend == "moss-tts" else "transcript-bound"
+    """Choose the evidence required to admit a recording for this engine."""
+    return (
+        "audio-only"
+        if speech_backend in {"moss-tts", "zonos3-mini"}
+        else "transcript-bound"
+    )
 
 
 def _unbound_selected_transcript_character(selection: object) -> str | None:
@@ -301,6 +306,18 @@ def voice_source_label(name: str) -> str:
     name = name.strip()
     generated = re.fullmatch(r"Player candidate (.+) [0-9a-f]{12}", name)
     return generated.group(1) if generated else name
+
+
+def compatible_voice_binding(
+    binding: VoiceBinding | None, backend: str
+) -> VoiceBinding | None:
+    if (
+        backend == "zonos3-mini"
+        and binding
+        and (binding.source_id or "").startswith("preset:")
+    ):
+        return None
+    return binding
 
 
 def voice_binding_label(binding: VoiceBinding | None) -> str | None:

@@ -61,7 +61,7 @@ def runtime_installation_available(backend: str) -> bool:
         backend == "pocket-tts"
         and pocket_host
         or (
-            backend == "moss-tts"
+            backend in {"moss-tts", "zonos3-mini"}
             and sys.platform == "darwin"
             and machine in {"arm64", "aarch64"}
         )
@@ -184,11 +184,13 @@ def _install_runtime_generation(
             device = {
                 "pocket-tts": "CPU",
                 "moss-tts": "Apple Silicon",
+                "zonos3-mini": "Apple Silicon",
                 "qwen-tts": "NVIDIA CUDA",
             }[backend]
             label = {
                 "pocket-tts": "Pocket TTS",
                 "moss-tts": "MOSS-TTS",
+                "zonos3-mini": "ZONOS3-Mini",
                 "qwen-tts": "Qwen3-TTS",
             }[backend]
             if backend == "qwen-tts" and hardware["nvidia_driver"] == "not-detected":

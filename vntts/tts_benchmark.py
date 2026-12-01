@@ -34,6 +34,7 @@ from vntts.speech_worker import (
     create_moss_worker_backend,
     create_pocket_worker_backend,
     create_qwen_worker_backend,
+    create_zonos_worker_backend,
 )
 from vntts.synthesis import (
     SynthesisCachePolicy,
@@ -353,6 +354,14 @@ def create_backend(
                 **common,
             ),
             name,
+        )
+    if name == "zonos3-mini":
+        from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+
+        if model_name not in {None, ZONOS_MODEL, ZONOS_MODEL_IDENTITY}:
+            raise ValueError(f"ZONOS3-Mini backend uses {ZONOS_MODEL}")
+        return _require_benchmark_backend(
+            create_zonos_worker_backend(registry, **common), name
         )
     if name == "moss-tts-delay":
         return _require_benchmark_backend(
@@ -1007,7 +1016,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend",
         required=True,
-        choices=("pocket-tts", "chatterbox-nano", "moss-tts", "qwen-tts", "coqui-xtts"),
+        choices=(
+            "pocket-tts",
+            "chatterbox-nano",
+            "moss-tts",
+            "qwen-tts",
+            "zonos3-mini",
+            "coqui-xtts",
+        ),
     )
     parser.add_argument("--character", action="append", dest="characters")
     parser.add_argument("--text", default=default_text)

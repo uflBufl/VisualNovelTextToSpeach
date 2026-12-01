@@ -11,6 +11,7 @@ from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.json_types import has_schema_version
 from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
     pocket_tts_preset_voices,
@@ -113,7 +114,10 @@ def generation_voice_configured(
     backend: str | None, speaker: str, references: Sequence[object]
 ) -> bool:
     return bool(references) or (
-        backend == "pocket-tts" and speaker in pocket_tts_preset_voices
+        backend == "pocket-tts"
+        and speaker in pocket_tts_preset_voices
+        or backend == "zonos3-mini"
+        and speaker == ZONOS_AUTO_SPEAKER
     )
 
 
@@ -137,7 +141,11 @@ def narrator_fallback_overrides(
     backend: str,
     reference_available: Callable[[Path], bool] = Path.is_file,
 ) -> dict[str, str]:
-    if not generation_voice_ready(narrator_voice, backend, reference_available):
+    if not (
+        backend == "zonos3-mini"
+        and narrator_voice is None
+        or generation_voice_ready(narrator_voice, backend, reference_available)
+    ):
         return {}
     requested_characters = dict.fromkeys(
         synthesis_character_for_line(item.speaker, item.voice_character)

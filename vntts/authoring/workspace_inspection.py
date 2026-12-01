@@ -1418,7 +1418,13 @@ def generation_command(
     manifest = summary.voice_manifest
     if manifest is None:
         raise AuthoringWorkbenchError("Select an existing voice manifest")
-    if backend not in {"pocket-tts", "chatterbox-nano", "moss-tts", "qwen-tts"}:
+    if backend not in {
+        "pocket-tts",
+        "chatterbox-nano",
+        "moss-tts",
+        "qwen-tts",
+        "zonos3-mini",
+    }:
         raise AuthoringWorkbenchError(f"Unsupported generation backend: {backend!r}")
     configured_narrator = _configured_narrator(workspace, narrator_character)
     command = _base_generation_command(
@@ -1917,7 +1923,11 @@ def _voice_readiness(
     )
     policy = _workspace_missing_voice_policy(workspace)
     narrator_voice = registry.resolve(narrator)
-    narrator_ready = generation_voice_ready(narrator_voice, backend)
+    narrator_ready = (
+        backend == "zonos3-mini"
+        and narrator_voice is None
+        or generation_voice_ready(narrator_voice, backend)
+    )
     missing = set()
     for item in spoken:
         if item.queue_id in completed_ids:
@@ -1929,7 +1939,7 @@ def _voice_readiness(
         character = override or requested_character
         if character == "Narrator":
             if not narrator_ready and not (
-                backend == "pocket-tts" and narrator_voice is None
+                backend in {"pocket-tts", "zonos3-mini"} and narrator_voice is None
             ):
                 missing.add(item.queue_id)
             continue

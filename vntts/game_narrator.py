@@ -18,8 +18,10 @@ from vntts.reference_quality import analyze_reference_bytes
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceBindingRollback, VoiceLibrary
 from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
     CharacterVoiceRegistry,
     application_voice_library,
+    default_voice_choice_id,
     normalize_character_name,
     pocket_tts_preset_voices,
     read_voice_reference_bytes,
@@ -78,6 +80,13 @@ def narrator_preview_plan(
     text: str,
     reference_transcript: str | None = None,
 ) -> VoicePlan:
+    if (
+        source_id == default_voice_choice_id
+        and settings.speech_backend == "zonos3-mini"
+    ):
+        candidate = VoiceCandidate(source_id, "Narrator", ZONOS_AUTO_SPEAKER, ())
+        identity = hashlib.sha256(ZONOS_AUTO_SPEAKER.encode()).hexdigest()
+        return _preview_plan(settings, None, identity, text, candidate)
     preset = isinstance(source_id, str) and source_id.startswith("preset:")
     if preset and (
         settings.speech_backend != "pocket-tts"
@@ -106,7 +115,9 @@ def narrator_preview_plan(
             else voice.reference_transcript
         ),
     )
-    return _preview_plan(settings, manifest, identity, text, candidate)
+    return _preview_plan(
+        settings, None if preset else manifest, identity, text, candidate
+    )
 
 
 def game_character_preview_plan(
@@ -213,11 +224,11 @@ def _preview_plan(
         job_id="game-narrator",
         created_at="",
         story_index_sha256=identity,
-        voice_manifest=None if preset else str(manifest),
-        voice_manifest_sha256=None if preset else identity,
+        voice_manifest=str(manifest) if manifest is not None else None,
+        voice_manifest_sha256=identity if manifest is not None else None,
         synthesis_backend=settings.speech_backend,
         synthesis_model=settings.effective_tts_model,
-        synthesis_language=settings.tts_language,
+        synthesis_language=settings.effective_tts_language,
         synthesis_profile=settings.effective_tts_profile,
         pocket_voice_cloning=settings.speech_backend == "pocket-tts"
         and pocket_model_ready(settings.effective_tts_model)

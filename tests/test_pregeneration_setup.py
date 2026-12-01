@@ -1518,7 +1518,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     dialog.engine_choice.itemData(i)
                     for i in range(dialog.engine_choice.count())
                 ],
-                ["pocket-tts", "coqui-xtts", "chatterbox-nano", "moss-tts", "qwen-tts"],
+                [
+                    "pocket-tts",
+                    "coqui-xtts",
+                    "chatterbox-nano",
+                    "moss-tts",
+                    "qwen-tts",
+                    "zonos3-mini",
+                ],
             )
             dialog.engine_choice.setCurrentIndex(
                 dialog.engine_choice.findData("moss-tts")

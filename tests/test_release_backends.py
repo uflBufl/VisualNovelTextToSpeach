@@ -16,7 +16,14 @@ class ReleaseBackendsTest(unittest.TestCase):
 
         self.assertEqual(
             [backend for _label, backend, _available in options],
-            ["pocket-tts", "coqui-xtts", "chatterbox-nano", "moss-tts", "qwen-tts"],
+            [
+                "pocket-tts",
+                "coqui-xtts",
+                "chatterbox-nano",
+                "moss-tts",
+                "qwen-tts",
+                "zonos3-mini",
+            ],
         )
 
     def test_qwen_source_supports_apple_silicon_and_windows_x64(self):
@@ -30,6 +37,34 @@ class ReleaseBackendsTest(unittest.TestCase):
             patch("vntts.release_backends.platform.machine", return_value="AMD64"),
         ):
             self.assertTrue(packaged_speech_backend_available("qwen-tts"))
+
+    def test_zonos_uses_apple_silicon_and_requires_runtime_in_bundle(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for system, arch, supported in (
+                ("darwin", "arm64", True),
+                ("darwin", "x86_64", False),
+                ("win32", "AMD64", False),
+                ("linux", "aarch64", False),
+            ):
+                with (
+                    self.subTest(system=system, arch=arch),
+                    patch("vntts.release_backends.sys.platform", system),
+                    patch("vntts.release_backends.platform.machine", return_value=arch),
+                ):
+                    self.assertEqual(
+                        packaged_speech_backend_available("zonos3-mini"), supported
+                    )
+                    self.assertFalse(
+                        packaged_speech_backend_available("zonos3-mini", root / "empty")
+                    )
+                    (root / "speech-runtimes/zonos3-mini").mkdir(
+                        parents=True, exist_ok=True
+                    )
+                    self.assertEqual(
+                        packaged_speech_backend_available("zonos3-mini", root),
+                        supported,
+                    )
 
     def test_frozen_windows_qwen_requires_its_bundled_runtime(self):
         with TemporaryDirectory() as directory:

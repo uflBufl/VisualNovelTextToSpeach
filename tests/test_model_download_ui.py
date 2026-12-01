@@ -1,6 +1,7 @@
 import os
 import unittest
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -716,6 +717,46 @@ class ModelDownloadUITest(unittest.TestCase):
             download.assert_called_once_with(COQUI_BACKEND, "story-xtts")
             panel.rows[COQUI_BACKEND][1].click()
             self.assertEqual(download.call_args.args, (COQUI_BACKEND, "live-xtts"))
+
+    def test_zonos_catalogue_filters_unverified_files_and_prepares_shared_setup(self):
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        setup.runner.thread_pool = ManualThreadPool()
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={"zonos3-mini": ("ZONOS3-Mini", None)},
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_ready", return_value=False
+            ) as ready,
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+            patch(
+                "vntts.model_download_ui.packaged_speech_backend_available",
+                return_value=True,
+            ),
+        ):
+            self.assertEqual(setup.ready_models(), {})
+            ready.return_value = True
+            self.assertEqual(setup.ready_models(), {"zonos3-mini": "ZONOS3-Mini"})
+            ready.return_value = False
+            owner = QDialog()
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertIn("zonos3-mini", panel.rows)
+            self.assertFalse(
+                any(
+                    "recording is required" in label.toolTip()
+                    for label in panel.findChildren(QLabel)
+                )
+            )
+            with patch.object(setup, "open_dialog"):
+                panel.rows["zonos3-mini"][1].click()
+            self.assertEqual(setup.backend, "zonos3-mini")
+            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+                setup._download(Event())
+            self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
     def test_models_navigation_uses_settings_receiver_without_a_standalone_dialog(self):
         setup = self.make_setup()

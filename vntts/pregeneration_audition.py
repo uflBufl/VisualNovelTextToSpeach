@@ -64,6 +64,7 @@ from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import supports_generation_seed
 from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
 from vntts.reference_quality import analyze_reference_bytes
+from vntts.release_backends import speech_model_language
 from vntts.settings import AppSettings
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.support import performance_operation_id, record_background_operation
@@ -74,7 +75,13 @@ from vntts.synthesis import (
     SynthesisResult,
 )
 from vntts.tts_benchmark import create_backend
-from vntts.voices import CharacterVoiceRegistry, read_voice_reference_bytes
+from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
+    CharacterVoice,
+    CharacterVoiceRegistry,
+    default_voice_choice_id,
+    read_voice_reference_bytes,
+)
 
 COMPARISON_PREVIEW_TEXT = "The storm has passed. We can continue our journey."
 
@@ -209,7 +216,7 @@ class BackendConfig(NamedTuple):
         return cls(
             backend,
             model,
-            language,
+            speech_model_language(backend, language),
             profile,
             # Pocket presets and clones share the currently installed model.
             pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(model),
@@ -306,7 +313,7 @@ class VoiceAuditionPreviewService:
         progress: ProgressReporter | None = None,
     ) -> None:
         """Load installed preview weights without downloads or synthesis."""
-        if settings.speech_backend not in {"moss-tts", "pocket-tts"}:
+        if settings.speech_backend not in {"moss-tts", "pocket-tts", "zonos3-mini"}:
             return
         with self._lock:
             if self._closed:
@@ -322,7 +329,7 @@ class VoiceAuditionPreviewService:
             config = BackendConfig.for_preview(
                 settings.speech_backend,
                 settings.effective_tts_model,
-                settings.tts_language,
+                settings.effective_tts_language,
                 settings.effective_tts_profile,
                 xtts_terms_accepted=settings.xtts_terms_accepted,
             )
@@ -432,7 +439,7 @@ class VoiceAuditionPreviewService:
         registry = self._reference_registries.get(key) if key is not None else None
         if registry is None:
             registry = _load_manifest_registry(plan, self._reference_registries)
-        voice = registry.resolve_source(candidate.source_id)
+        voice = _candidate_voice(plan, candidate, registry)
         if voice is None:
             raise VoiceAuditionError("Voice candidate is unavailable")
         paths = ([Path(plan.voice_manifest)] if plan.voice_manifest else []) + [
@@ -598,7 +605,7 @@ class VoiceAuditionPreviewService:
         telemetry.stage = "render"
         attempt = self._failed_preview_attempts.get(identity, 0)
         telemetry.seed = _preview_seed(plan, attempt)
-        voice = registry.resolve_source(candidate.source_id)
+        voice = _candidate_voice(plan, candidate, registry)
         assert voice is not None
         result = self._render_preview(
             plan,
@@ -1070,6 +1077,19 @@ def _load_manifest_registry(
     return registry
 
 
+def _candidate_voice(
+    plan: VoicePlan, candidate: VoiceCandidate, registry: CharacterVoiceRegistry
+) -> CharacterVoice | None:
+    if (
+        plan.synthesis_backend == "zonos3-mini"
+        and candidate.source_id == default_voice_choice_id
+        and candidate.source_speaker == ZONOS_AUTO_SPEAKER
+        and not candidate.reference_sha256s
+    ):
+        return CharacterVoice("Narrator", ZONOS_AUTO_SPEAKER)
+    return registry.resolve_source(candidate.source_id)
+
+
 def _load_candidate(
     plan: VoicePlan,
     candidate: VoiceCandidate,
@@ -1081,7 +1101,7 @@ def _load_candidate(
 ) -> tuple[CharacterVoiceRegistry, VoiceAuditionReference | None]:
     try:
         registry = _load_manifest_registry(plan, registry_cache)
-        voice = registry.resolve_source(candidate.source_id)
+        voice = _candidate_voice(plan, candidate, registry)
     except (AuthoringAuthorityError, OSError, VoiceManifestError, ValueError) as error:
         raise VoiceAuditionError(
             f"Unable to resolve the voice candidate: {error}"
@@ -1167,7 +1187,7 @@ def preview_identity(
         "text": text,
         "backend": backend,
         "model": model,
-        "language": language,
+        "language": speech_model_language(backend, language),
         "profile": profile,
         "seed": 0 if supports_generation_seed(backend) else None,
     }
@@ -1186,6 +1206,10 @@ def preview_identity(
     document["runtime_override"] = (
         os.environ.get(runtime_variable, "") if runtime_variable else None
     )
+    if backend == "zonos3-mini":
+        from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
+
+        document["model"] = ZONOS_MODEL_IDENTITY
     if backend == "qwen-tts":
         from vntts.qwen_backend import (
             QWEN_CUDA_MODEL,

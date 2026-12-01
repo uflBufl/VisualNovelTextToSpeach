@@ -10,7 +10,9 @@ from vntts.model_assets import ModelDownloadCancelled
 from vntts.model_download_worker import _download, download_model_snapshot
 
 
-def _transfer_fixture(sender, source, _revision, _cache_dir, _patterns, _asset):
+def _transfer_fixture(
+    sender, source, _revision, _cache_dir, _patterns, _asset, _force=False
+):
     with sender:
         progress = AssetProgress("downloading", "Model", completed_bytes=1)
         sender.send(progress)
@@ -100,3 +102,21 @@ class ModelDownloadWorkerTest(unittest.TestCase):
                 self.assertEqual(options["asset"], "Public model")
                 self.assertIsNone(receiver.recv())
                 options["progress"](AssetProgress("downloading", "Public model"))
+
+    def test_explicit_repair_forces_a_new_hub_transfer(self):
+        receiver, sender = Pipe(duplex=False)
+        with (
+            receiver,
+            patch("vntts.model_download_worker.download_snapshot") as transfer,
+        ):
+            _download(
+                sender,
+                "owner/model",
+                "a" * 40,
+                Path("."),
+                ["model.gguf"],
+                "Model",
+                True,
+            )
+            self.assertTrue(transfer.call_args.kwargs["force_download"])
+            self.assertIsNone(receiver.recv())

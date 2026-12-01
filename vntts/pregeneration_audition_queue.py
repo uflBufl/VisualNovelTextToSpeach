@@ -384,7 +384,8 @@ class VoiceAuditionSession:
                 or not self.owner.background_available()
                 or self.owner._running is not None
                 or self.owner._pending
-                or settings.speech_backend not in {"moss-tts", "pocket-tts"}
+                or settings.speech_backend
+                not in {"moss-tts", "pocket-tts", "zonos3-mini"}
             ):
                 return
             if (

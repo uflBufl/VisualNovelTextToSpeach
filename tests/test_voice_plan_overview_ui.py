@@ -96,6 +96,44 @@ class VoicePlanOverviewTest(unittest.TestCase):
             **changes,
         )
 
+    def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
+        from vntts.voices import default_voice_choice_id
+
+        self.library.clear("Narrator")
+        self.dialog.settings = AppSettings(speech_backend="zonos3-mini")
+        group = replace(
+            self.group,
+            route="narrator",
+            source_id=default_voice_choice_id,
+            source_character=None,
+            source_speaker=None,
+            reference_sha256s=(),
+            narrator_candidate=None,
+        )
+        plan = replace(
+            self.plan,
+            synthesis_backend="zonos3-mini",
+            synthesis_model=None,
+            synthesis_profile="stable",
+            groups=(group,),
+        )
+        self.dialog._show_voice_confirmation(plan)
+        self.assertEqual(
+            self.dialog.narrator_choice.currentData(), default_voice_choice_id
+        )
+        self.assertEqual(self.dialog.narrator_choice.currentText(), "Automatic voice")
+        self.assertTrue(self.dialog.continue_button.isEnabled())
+        self.assertIn("Automatic voice", self.dialog.confirmed_narrator.text())
+        self.assertFalse(self.dialog.play_narrator_reference.isEnabled())
+        with (
+            patch.object(
+                self.dialog, "_voice_plan_completion_error", return_value=None
+            ),
+            patch.object(self.dialog, "_start_generation_input") as start,
+        ):
+            self.dialog._voice_plan_finished(plan, None)
+        start.assert_called_once_with(plan)
+
     def test_voice_plan_appears_before_saved_audio_check_and_updates_in_place(self):
         job, prepared, _result, _items = fixture(self.root / "prepared")
         self.dialog._job = job

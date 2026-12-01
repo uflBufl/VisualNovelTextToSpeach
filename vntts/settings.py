@@ -16,6 +16,8 @@ from vntts.hotkeys import default_hotkey
 from vntts.numeric_values import optional_milliseconds_seconds
 from vntts.release_backends import (
     speech_model_choice,
+    speech_model_language,
+    speech_model_profile,
     speech_model_selection,
 )
 from vntts.versioned_json import load_versioned_json, write_versioned_json
@@ -133,7 +135,14 @@ audio_source_policies = {
 }
 default_audio_source_policy = "prefer-generated"
 speech_backends = frozenset(
-    {"coqui-xtts", "chatterbox-nano", "moss-tts", "qwen-tts", "pocket-tts"}
+    {
+        "coqui-xtts",
+        "chatterbox-nano",
+        "moss-tts",
+        "qwen-tts",
+        "pocket-tts",
+        "zonos3-mini",
+    }
 )
 speaker_announcement_modes = {
     "off",
@@ -549,7 +558,11 @@ class AppSettings:
 
     @property
     def effective_tts_profile(self) -> str:
-        return "default" if self.speech_backend == "pocket-tts" else self.tts_profile
+        return speech_model_profile(self.speech_backend, self.tts_profile)
+
+    @property
+    def effective_tts_language(self) -> str | None:
+        return speech_model_language(self.speech_backend, self.tts_language)
 
     @property
     def effective_speaker_announcement_mode(self) -> str:

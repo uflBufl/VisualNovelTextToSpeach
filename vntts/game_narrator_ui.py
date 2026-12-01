@@ -87,8 +87,11 @@ from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable
 from vntts.voice_library import VoiceBinding, VoiceBindingRollback, VoiceLibrary
 from vntts.voices import (
+    CharacterVoice,
     CharacterVoiceRegistry,
     application_voice_library,
+    compatible_voice_binding,
+    default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
     normalize_character_name,
@@ -668,6 +671,14 @@ class GameNarratorDialog(QDialog):
         saved_binding = self.voice_library.binding(
             role, variant_key=self.voice_library.linked_variant_key(role)
         )
+        if (
+            saved_binding is not None
+            and compatible_voice_binding(
+                saved_binding, self.settings_value.speech_backend
+            )
+            is None
+        ):
+            return saved_binding, default_voice_choice_id
         saved_evidence = (
             saved_binding.provenance.get("evidence")
             if saved_binding is not None
@@ -906,9 +917,14 @@ class GameNarratorDialog(QDialog):
                 if source.startswith("preset:")
                 else self._narrator_plan(settings)
             )
+            candidate = plan.groups[0].candidates[0]
             label = "Narrator: " + (
-                voice_binding_label(narrator_binding)
-                or voice_source_label(plan.groups[0].candidates[0].source_character)
+                "Automatic voice"
+                if candidate.source_id == default_voice_choice_id
+                else voice_binding_label(
+                    compatible_voice_binding(narrator_binding, settings.speech_backend)
+                )
+                or voice_source_label(candidate.source_character)
             )
         self._check_current_voice_authority(authorities)
         if plan is None:
@@ -1312,10 +1328,24 @@ class GameNarratorDialog(QDialog):
         binding = self.voice_library.binding(
             role, variant_key=self.voice_library.linked_variant_key(role)
         )
-        source_id = voice_binding_source_id(binding)
+        source_id = voice_binding_source_id(
+            compatible_voice_binding(binding, settings.speech_backend)
+        )
         voice = (
             registry.resolve_source(source_id) if source_id else registry.resolve(role)
         )
+        if (
+            settings.speech_backend == "zonos3-mini"
+            and is_narrator(role)
+            and (voice is None or not voice.references)
+            and source_id in {None, default_voice_choice_id}
+        ):
+            if not settings.tts_speaker_wav:
+                return narrator_preview_plan(
+                    settings, None, default_voice_choice_id, COMPARISON_PREVIEW_TEXT
+                )
+            path = Path(settings.tts_speaker_wav).expanduser()
+            voice = CharacterVoice("Narrator", path.stem, reference=path)
         if voice is None or not voice.references:
             raise ValueError(f"Choose an available {role} voice before previewing it")
         # Concurrent current/candidate loads must never rewrite audio being read.

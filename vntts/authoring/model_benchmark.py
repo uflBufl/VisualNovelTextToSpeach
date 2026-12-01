@@ -974,7 +974,12 @@ def _validate_benchmark_variant(
         raise ModelBenchmarkError(
             "XTTS v2 requires explicit CPML acceptance in the model-variant document"
         )
-    if variant.backend not in {"moss-tts", "moss-tts-delay", "coqui-xtts"}:
+    if variant.backend not in {
+        "moss-tts",
+        "moss-tts-delay",
+        "coqui-xtts",
+        "zonos3-mini",
+    }:
         return
     unresolved = sorted(
         (
@@ -1069,7 +1074,8 @@ def _benchmark_voice_controls(
     voice_variants = tuple(
         variant
         for variant in variants
-        if variant.backend in {"moss-tts", "moss-tts-delay", "coqui-xtts"}
+        if variant.backend
+        in {"moss-tts", "moss-tts-delay", "coqui-xtts", "zonos3-mini"}
     )
     if not voice_variants:
         return registry, []

@@ -42,6 +42,21 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         path.symlink_to(target)
         return snapshot, target
 
+    def test_zonos_removal_preserves_other_revisions_and_external_cache(self):
+        from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+
+        snapshot, _blob = self.snapshot(MODEL_REPO, MODEL_REVISION)
+        retained, _shared = self.snapshot(MODEL_REPO, "f" * 40, blob="retained")
+        external = self.local / "external-hub" / "model.gguf"
+        external.parent.mkdir()
+        external.write_bytes(b"user weights")
+        self.assertTrue(managed_model_removable("zonos3-mini", self.cache))
+        self.assertFalse(managed_model_removable("zonos3-mini", external.parent))
+        remove_managed_model("zonos3-mini", self.cache)
+        self.assertFalse(snapshot.exists())
+        self.assertTrue(retained.exists())
+        self.assertTrue(external.exists())
+
     def test_display_eligibility_never_scans_the_hub_cache(self):
         self.snapshot()
         with patch(

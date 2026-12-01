@@ -138,6 +138,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
     """Reuse the project's bounded renderer and playback with Qwen conditioning."""
 
     name = "qwen-tts"
+    display_name = "Qwen3-TTS"
     _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {"stable": {}}
     capabilities = SpeechBackendCapabilities(
         voice_cloning=True,

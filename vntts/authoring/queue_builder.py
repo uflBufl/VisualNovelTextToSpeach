@@ -265,7 +265,8 @@ def plan_generation_queue(
             elif (
                 voice_ready(entry)
                 if entry is not None
-                else backend == "pocket-tts" and requested_character == "Narrator"
+                else backend in {"pocket-tts", "zonos3-mini"}
+                and requested_character == "Narrator"
             ):
                 ready += 1
             else:

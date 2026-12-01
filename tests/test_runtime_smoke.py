@@ -110,23 +110,27 @@ class RuntimeSmokeTest(unittest.TestCase):
     ):
         from vntts.services.tts_engine import TTSConfigurationError
 
-        with (
-            patch("sys.prefix", str(ROOT / "backends/moss-tts/.venv")),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths", return_value=()),
-            patch("vntts.speech_worker.probe_speech_runtime") as probe,
-        ):
-            probe.side_effect = TTSConfigurationError(
-                "[metal::load_device] No Metal device available."
-            )
-            with self.assertRaises(TTSConfigurationError):
-                check_runtime("moss-tts")
-            self.assertIn(
-                "unavailable_metal",
-                check_runtime("moss-tts", allow_unavailable_metal=True),
-            )
-            probe.side_effect = TTSConfigurationError("bad transformer import")
-            with self.assertRaises(TTSConfigurationError):
-                check_runtime("moss-tts", allow_unavailable_metal=True)
+        for backend in ("moss-tts", "zonos3-mini"):
+            with (
+                self.subTest(backend=backend),
+                patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
+                patch(
+                    "vntts.speech_worker.resolve_speech_runtime_paths", return_value=()
+                ),
+                patch("vntts.speech_worker.probe_speech_runtime") as probe,
+            ):
+                probe.side_effect = TTSConfigurationError(
+                    "[metal::load_device] No Metal device available."
+                )
+                with self.assertRaises(TTSConfigurationError):
+                    check_runtime(backend)
+                self.assertIn(
+                    "unavailable_metal",
+                    check_runtime(backend, allow_unavailable_metal=True),
+                )
+                probe.side_effect = TTSConfigurationError("bad transformer import")
+                with self.assertRaises(TTSConfigurationError):
+                    check_runtime(backend, allow_unavailable_metal=True)
         with (
             TemporaryDirectory() as directory,
             patch.dict(os.environ),
@@ -160,6 +164,10 @@ class RuntimeSmokeTest(unittest.TestCase):
         self.assertEqual(
             {row["os"] for row in rows if row["backend"] == "pocket-tts"},
             {"macos-15", "windows-latest", "ubuntu-latest"},
+        )
+        self.assertEqual(
+            {row["os"] for row in rows if row["backend"] == "zonos3-mini"},
+            {"macos-15"},
         )
         setup_uv = next(
             step

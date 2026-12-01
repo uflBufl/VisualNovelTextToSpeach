@@ -1300,6 +1300,7 @@ generation_stall_providers = frozenset(
         "pocket-tts",
         "chatterbox-nano",
         "qwen-tts",
+        "zonos3-mini",
         "moss-tts-delay",
         "unknown",
     }

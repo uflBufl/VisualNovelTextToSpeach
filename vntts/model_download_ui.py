@@ -101,6 +101,7 @@ MODEL_NAMES = {
     MOSS_BACKEND: "OpenMOSS (configured model)",
     COQUI_BACKEND: "XTTS (configured model)",
     "chatterbox-nano": "Chatterbox Nano",
+    "zonos3-mini": "ZONOS3-Mini",
 }
 
 
@@ -314,7 +315,8 @@ class ModelSetup(QObject):
             or backend in POCKET_CLONING_MODELS
             and POCKET_BACKEND in self.models
             or (
-                backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"}
+                backend
+                in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano", "zonos3-mini"}
                 and backend == self._configured_backend
                 and packaged_speech_backend_available(backend)
             )
@@ -374,7 +376,7 @@ class ModelSetup(QObject):
         if backend in POCKET_MODELS and self._repair_reason:
             return self._repair_verified
         if (
-            backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"}
+            backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano", "zonos3-mini"}
             and backend == self._configured_backend
         ):
             # Configured setup is requested after a worker found missing or invalid
@@ -468,6 +470,7 @@ class ModelSetup(QObject):
             MOSS_BACKEND,
             COQUI_BACKEND,
             "chatterbox-nano",
+            "zonos3-mini",
         }:
             if self._operation == "download":
                 if on_cancel is not None:
@@ -594,7 +597,12 @@ class ModelSetup(QObject):
             return
         self._configured_backend = None
         self.select_backend(next(iter(self.models), POCKET_BACKEND), check=False)
-        if self.backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"}:
+        if self.backend in {
+            MOSS_BACKEND,
+            COQUI_BACKEND,
+            "chatterbox-nano",
+            "zonos3-mini",
+        }:
             self.runner.cancel()
             self._operation = None
             self.backend = POCKET_BACKEND
@@ -619,6 +627,10 @@ class ModelSetup(QObject):
             callback(backend)
 
     def _inspect(self, backend: str) -> SnapshotSize:
+        if backend == "zonos3-mini":
+            from vntts.zonos_model import zonos_assets_size
+
+            return zonos_assets_size()
         if backend == MOSS_BACKEND and not moss_cpp_requested(
             self._legacy_model_names.get(backend)
         ):
@@ -928,7 +940,7 @@ class ModelSetup(QObject):
                         status.reason or "Pocket model verification failed"
                     )
                 return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
-            if backend == "chatterbox-nano":
+            if backend in {"chatterbox-nano", "zonos3-mini"}:
                 from vntts.speech_catalog import prepare_configured_speech
 
                 prepare_configured_speech(
@@ -1009,7 +1021,12 @@ class ModelSetup(QObject):
                     self.check()
                     self.models_changed.emit()
                     return
-            if self.backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"}:
+            if self.backend in {
+                MOSS_BACKEND,
+                COQUI_BACKEND,
+                "chatterbox-nano",
+                "zonos3-mini",
+            }:
                 self._ready = operation == "download"
             else:
                 self._ready = self._model_ready(self.backend)
@@ -1570,6 +1587,7 @@ class ModelCatalogPanel(QWidget):
             if (
                 details.built_in_voices == "None"
                 and details.voice_cloning == "Included"
+                and backend != "zonos3-mini"
             ):
                 builtin.setToolTip("A voice recording is required.")
                 builtin_value.setAccessibleDescription(

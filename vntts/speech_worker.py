@@ -102,10 +102,12 @@ from vntts.synthesis import (
     SynthesisTiming,
 )
 from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
     normalize_character_name,
 )
+from vntts.zonos_backend import ZONOS_MODEL_IDENTITY, ZonosTTSVoiceRouterBackend
 
 if TYPE_CHECKING:
     from vntts.moss_cpp_backend import MossCppVoiceRouterBackend
@@ -152,6 +154,16 @@ _REQUIRED_MODULES = {
         if sys.platform == "win32"
         else ("mlx.core", "mlx_audio", "transformers", "tokenizers", "safetensors")
     ),
+    "zonos3-mini": _COMMON_REQUIRED_MODULES
+    + (
+        "mlx.core",
+        "torch",
+        "zonos3",
+        "zonos3_mlx",
+        "gguf",
+        "zyphra_textnorm",
+        "soundfile",
+    ),
     "moss-tts-delay": _COMMON_REQUIRED_MODULES
     + ("torch", "transformers", "tokenizers", "safetensors"),
 }
@@ -162,6 +174,7 @@ _BACKEND_CLASSES: dict[
     "chatterbox-nano": ChatterboxNanoVoiceRouterBackend,
     "moss-tts": MossTTSVoiceRouterBackend,
     "qwen-tts": QwenTTSVoiceRouterBackend,
+    "zonos3-mini": ZonosTTSVoiceRouterBackend,
     "moss-tts-delay": MossTTSDelayVoiceRouterBackend,
 }
 _CAPABILITIES = {
@@ -271,6 +284,8 @@ _ASSET_COUNTS = (
     "total_bytes",
     "completed_files",
     "total_files",
+    "reconstructed_bytes",
+    "percent",
 )
 
 
@@ -280,6 +295,9 @@ def _asset_progress_document(event: AssetProgress) -> FrameDocument:
         "phase": event.phase,
         "asset": event.asset,
         **{name: getattr(event, name) for name in _ASSET_COUNTS},
+        "model_bytes": list(event.model_bytes)
+        if event.model_bytes is not None
+        else None,
     }
 
 
@@ -290,8 +308,25 @@ def _asset_progress_value(document: Mapping[str, object]) -> AssetProgress:
         if value is not None and (type(value) is not int or value < 0):
             raise TTSConfigurationError(f"Speech worker {name} must be nonnegative")
         counts.append(value)
+    model_bytes = document.get("model_bytes")
+    if model_bytes is not None and (
+        not isinstance(model_bytes, list)
+        or len(model_bytes) != 2
+        or any(type(value) is not int or value < 0 for value in model_bytes)
+    ):
+        raise TTSConfigurationError("Speech worker model_bytes is malformed")
     return AssetProgress(
-        _required_text(document, "phase"), _required_text(document, "asset"), *counts
+        phase=_required_text(document, "phase"),
+        asset=_required_text(document, "asset"),
+        completed_bytes=counts[0],
+        total_bytes=counts[1],
+        completed_files=counts[2],
+        total_files=counts[3],
+        reconstructed_bytes=counts[4],
+        percent=counts[5],
+        model_bytes=(model_bytes[0], model_bytes[1])
+        if model_bytes is not None
+        else None,
     )
 
 
@@ -917,7 +952,7 @@ def worker_main(
                     )
                 options[key] = Path(value).expanduser().resolve()
         if (
-            backend_name in {"moss-tts", "qwen-tts"}
+            backend_name in {"moss-tts", "qwen-tts", "zonos3-mini"}
             and document.get("asset_progress") is True
         ):
 
@@ -928,7 +963,10 @@ def worker_main(
                     )
 
             options["asset_progress"] = report_asset
-        if backend_name == "qwen-tts" and document.get("model_progress") is True:
+        if (
+            backend_name in {"qwen-tts", "zonos3-mini"}
+            and document.get("model_progress") is True
+        ):
 
             def report_model(event: AssetProgress) -> None:
                 with asset_progress_lock:
@@ -1145,6 +1183,7 @@ class IsolatedSpeechBackend:
             "chatterbox-nano": "Chatterbox default",
             "moss-tts": "MOSS reference voice",
             "qwen-tts": "Qwen reference voice",
+            "zonos3-mini": ZONOS_AUTO_SPEAKER,
             "moss-tts-delay": "MOSS Delay reference voice",
         }[backend]
         self.capabilities = _CAPABILITIES[backend]
@@ -1152,12 +1191,16 @@ class IsolatedSpeechBackend:
             "expressive"
             if backend == "moss-tts-delay"
             else "stable"
-            if backend in {"moss-tts", "qwen-tts"}
+            if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}
             else "default"
         )
         if backend == "pocket-tts":
             self.generation_profile = "default"
+        elif backend == "zonos3-mini":
+            self.generation_profile = "stable"
         self.model_name = str(worker_options.get("model_name") or backend)
+        if backend == "zonos3-mini":
+            self.model_identity = ZONOS_MODEL_IDENTITY
         if backend == "pocket-tts":
             from vntts.pocket_model import (
                 POCKET_DEFAULT_MODEL,
@@ -1379,9 +1422,15 @@ class IsolatedSpeechBackend:
                 self._runtime_use = claim_runtime("moss-tts", self.runtime_root)
         activity = (
             begin_model_activity(
-                self.name, AssetProgress("resolving", "Qwen3-TTS model")
+                self.name,
+                AssetProgress(
+                    "resolving",
+                    "ZONOS3-Mini model"
+                    if self.name == "zonos3-mini"
+                    else "Qwen3-TTS model",
+                ),
             )
-            if self.name == "qwen-tts"
+            if self.name in {"qwen-tts", "zonos3-mini"}
             else None
         )
         try:
@@ -1484,9 +1533,9 @@ class IsolatedSpeechBackend:
                 "runtime_site": str(self.runtime_site),
                 "registry": _serialize_registry(self.registry),
                 "options": self._json_worker_options(),
-                "asset_progress": self.name in {"moss-tts", "qwen-tts"}
+                "asset_progress": self.name in {"moss-tts", "qwen-tts", "zonos3-mini"}
                 and self.startup_progress is not None,
-                "model_progress": self.name == "qwen-tts",
+                "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
             },
         )
         deadline = monotonic() + self.startup_timeout
@@ -1603,8 +1652,11 @@ class IsolatedSpeechBackend:
         values: WorkerOptions = {}
         for key, value in self.worker_options.items():
             values[key] = str(value) if isinstance(value, Path) else value
-        if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts"}:
+        if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini"}:
             values["generation_profile"] = self.generation_profile
+        if self.name == "zonos3-mini":
+            # Runtime setup does not authorize downloading model weights.
+            values["allow_download"] = False
         if self.name != "moss-tts-delay":
             values["runtime_directory"] = str(self.runtime_root)
         values["narrator_reference"] = (
@@ -2266,9 +2318,11 @@ class IsolatedSpeechBackend:
         self.speed = validate_speed(speed)
 
     def set_generation_profile(self, profile: object) -> bool:
+        if self.name == "zonos3-mini":
+            profile = "stable"
         profile = (
             str(profile).strip().casefold()
-            if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts"}
+            if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini"}
             else "default"
         )
         changed = profile != self.generation_profile
@@ -2616,6 +2670,12 @@ def create_qwen_worker_backend(
     return _isolated_backend_constructor("qwen-tts", registry, **options)
 
 
+def create_zonos_worker_backend(
+    registry: CharacterVoiceRegistry, **options: object
+) -> IsolatedSpeechBackend:
+    return _isolated_backend_constructor("zonos3-mini", registry, **options)
+
+
 def create_moss_delay_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
 ) -> IsolatedSpeechBackend:
@@ -2627,6 +2687,7 @@ for _factory in (
     create_chatterbox_worker_backend,
     create_moss_worker_backend,
     create_qwen_worker_backend,
+    create_zonos_worker_backend,
     create_moss_delay_worker_backend,
 ):
     setattr(_factory, "supports_startup_cancellation", True)
@@ -2636,6 +2697,7 @@ for _factory in (
     create_pocket_worker_backend,
     create_chatterbox_worker_backend,
     create_qwen_worker_backend,
+    create_zonos_worker_backend,
     create_moss_delay_worker_backend,
 ):
     setattr(_factory, "supports_deferred_startup", True)

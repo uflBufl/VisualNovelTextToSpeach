@@ -301,6 +301,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano": "Loading Chatterbox Nano...",
                 "moss-tts": "Loading MOSS-TTS...",
                 "qwen-tts": "Loading Qwen3-TTS...",
+                "zonos3-mini": "Loading ZONOS3-Mini...",
                 "pocket-tts": "Loading Pocket TTS...",
             }[controller.settings.speech_backend]
         )
@@ -349,6 +350,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano",
                 "moss-tts",
                 "qwen-tts",
+                "zonos3-mini",
                 "pocket-tts",
             }:
                 controller.model_assets.configure_huggingface_environment()
@@ -371,6 +373,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano": controller.chatterbox_backend_factory,
                 "moss-tts": controller.moss_backend_factory,
                 "qwen-tts": controller.qwen_backend_factory,
+                "zonos3-mini": controller.zonos_backend_factory,
                 "pocket-tts": controller.pocket_backend_factory,
             }[controller.settings.speech_backend]
             narrator_reference: str | Path | None = controller.settings.tts_speaker_wav
@@ -421,7 +424,7 @@ class RuntimeLifecycleComponent:
                 and controller.settings.effective_tts_model
             ):
                 backend_options["model_name"] = controller.settings.effective_tts_model
-            elif controller.settings.speech_backend == "qwen-tts":
+            elif controller.settings.speech_backend in {"qwen-tts", "zonos3-mini"}:
                 backend_options["generation_profile"] = "stable"
             backend = backend_factory(registry, **backend_options)
             if not _is_live_voice_router(backend):

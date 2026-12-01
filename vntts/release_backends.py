@@ -16,6 +16,7 @@ SPEECH_BACKEND_LABELS = {
     "chatterbox-nano": "Chatterbox Nano",
     "moss-tts": "MOSS-TTS Local v1.5",
     "qwen-tts": "Qwen3-TTS",
+    "zonos3-mini": "ZONOS3-Mini",
 }
 
 POCKET_DEFAULT_MODEL = "english_2026-10"
@@ -36,9 +37,19 @@ def speech_model_selection(
 ) -> tuple[str, str | None]:
     if choice == POCKET_18M_MODEL:
         return "pocket-tts", POCKET_18M_MODEL
-    if choice == "pocket-tts":
+    if choice in {"pocket-tts", "zonos3-mini"}:
         return choice, None
     return choice, custom_model
+
+
+def speech_model_profile(backend: str, profile: str) -> str:
+    if backend == "pocket-tts":
+        return "default"
+    return "stable" if backend == "zonos3-mini" else profile
+
+
+def speech_model_language(backend: str, language: str | None) -> str | None:
+    return "English" if backend == "zonos3-mini" else language
 
 
 def _frozen_moss_backend_available() -> bool:
@@ -51,6 +62,15 @@ def packaged_speech_backend_available(
     backend: str, bundle_root: PathInput | None = None
 ) -> bool:
     bundle_root = get_bundle_root() if bundle_root is None else bundle_root
+    if backend == "zonos3-mini":
+        return (
+            sys.platform == "darwin"
+            and platform.machine().casefold() == "arm64"
+            and (
+                bundle_root is None
+                or find_bundled_speech_runtime(backend, bundle_root) is not None
+            )
+        )
     if bundle_root is None:
         return backend in SPEECH_BACKEND_LABELS and (
             backend != "qwen-tts"

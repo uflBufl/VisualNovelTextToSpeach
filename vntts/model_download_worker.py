@@ -22,6 +22,7 @@ def _download(
     cache_dir: Path,
     allow_patterns: list[str] | None,
     asset: str,
+    force_download: bool = False,
 ) -> None:
     def report(event: AssetProgress) -> None:
         try:
@@ -41,6 +42,7 @@ def _download(
                 asset=asset,
                 allow_patterns=allow_patterns,
                 progress=report,
+                force_download=force_download,
             )
         except Exception as error:
             sender.send((type(error).__name__, str(error)))
@@ -67,6 +69,7 @@ def download_model_snapshot(
     progress: Callable[[AssetProgress], None],
     allow_patterns: list[str] | None = None,
     asset: str = "Qwen3-TTS model",
+    force_download: bool = False,
 ) -> None:
     if cancelled.is_set():
         raise ModelDownloadCancelled("Download stopped")
@@ -75,7 +78,15 @@ def download_model_snapshot(
     with receiver, sender:
         process = context.Process(
             target=_download,
-            args=(sender, source, revision, cache_dir, allow_patterns, asset),
+            args=(
+                sender,
+                source,
+                revision,
+                cache_dir,
+                allow_patterns,
+                asset,
+                force_download,
+            ),
             name="model-download",
             daemon=True,
         )

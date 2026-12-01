@@ -103,7 +103,7 @@ def check_runtime(
             report["worker_dependencies"] = probe_speech_runtime(backend, paths)
         except TTSConfigurationError as error:
             if not (
-                backend == "moss-tts"
+                backend in {"moss-tts", "zonos3-mini"}
                 and allow_unavailable_metal
                 and "[metal::load_device] No Metal device available." in str(error)
             ):
@@ -207,7 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     print(payload)
     if report["status"] == "hardware-unavailable" and os.environ.get("GITHUB_ACTIONS"):
         print(
-            "::warning title=MOSS import gate incomplete::Metal is unavailable. Validate MOSS imports and rendering on a real Metal host."
+            f"::warning title={arguments.backend} import gate incomplete::Metal is unavailable. "
+            f"Validate {arguments.backend} imports and rendering on a real Metal host."
         )
     return 1 if report["status"] == "failed" else 0
 

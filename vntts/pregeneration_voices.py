@@ -76,6 +76,7 @@ from vntts.voice_library import (
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
+    compatible_voice_binding,
     default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
@@ -131,6 +132,7 @@ class SynthesisControls(TypedDict):
     xtts_terms_accepted: bool | None
     narrator_speaker: str | None
     narrator_reference: JsonObject | None
+    model_identity: NotRequired[str]
 
 
 class CandidateIdentity(TypedDict):
@@ -248,8 +250,12 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
         return settings.updated(
             tts_model=settings.effective_tts_model, tts_profile="default"
         )
-    if backend == "qwen-tts":
-        return settings.updated(tts_model=None, tts_profile="stable")
+    if backend in {"qwen-tts", "zonos3-mini"}:
+        return settings.updated(
+            tts_model=None,
+            tts_profile="stable",
+            tts_language=settings.effective_tts_language,
+        )
     if backend == "moss-tts":
         from vntts.moss_cpp_backend import moss_cpp_requested
 
@@ -851,7 +857,7 @@ class VoicePlanStore:
             voice_manifest_sha256=manifest_sha256,
             synthesis_backend=settings.speech_backend,
             synthesis_model=settings.effective_tts_model,
-            synthesis_language=settings.tts_language,
+            synthesis_language=settings.effective_tts_language,
             synthesis_profile=controls["profile"],
             pocket_voice_cloning=bool(controls["pocket_voice_cloning"]),
             xtts_terms_accepted=bool(controls["xtts_terms_accepted"]),
@@ -1762,9 +1768,17 @@ def _candidate_for(
         return None
     if source_id:
         candidate = _candidate_from_source(source_id, registry)
+        if (
+            settings.speech_backend == "zonos3-mini"
+            and candidate is not None
+            and not candidate.references
+        ):
+            return None
         return (source_id, candidate) if candidate is not None else None
     voice = registry.resolve(character)
     if voice is None or not _usable_voice(voice):
+        return None
+    if settings.speech_backend == "zonos3-mini" and not voice.references:
         return None
     if (
         settings.speech_backend == "pocket-tts"
@@ -1821,7 +1835,11 @@ def _candidate_inventory(
         variant: Mapping[str, object] | None = None,
     ) -> None:
         voice = _candidate_from_source(source_id, registry)
-        if voice is None:
+        if (
+            voice is None
+            or settings.speech_backend == "zonos3-mini"
+            and not voice.references
+        ):
             return
         variant = variant or variants_by_source.get(source_id)
         if variant is None and len(voice.references) == 1:
@@ -1939,6 +1957,8 @@ def _narrator_candidate(
         voice = registry.resolve("Narrator")
         if voice is None or not _usable_voice(voice):
             return None
+        if settings.speech_backend == "zonos3-mini" and not voice.references:
+            return None
         return _ranked_candidate(
             f"character:{normalize_character_name(voice.character)}",
             voice,
@@ -1966,7 +1986,9 @@ def _effective_assignment_source(
     library: VoiceLibrary | None = None,
 ) -> str | None:
     if library is not None:
-        binding = library.binding(character)
+        binding = compatible_voice_binding(
+            library.binding(character), settings.speech_backend
+        )
         if (
             binding is not None
             and binding.route == "narrator"
@@ -2777,10 +2799,10 @@ def _sample_texts(
 
 
 def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
-    return {
+    controls: SynthesisControls = {
         "backend": settings.speech_backend,
         "model": settings.effective_tts_model,
-        "language": settings.tts_language,
+        "language": settings.effective_tts_language,
         "profile": (
             "default"
             if settings.speech_backend == "pocket-tts"
@@ -2799,6 +2821,11 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         "narrator_speaker": settings.narrator_speaker,
         "narrator_reference": _path_identity(settings.tts_speaker_wav),
     }
+    if settings.speech_backend == "zonos3-mini":
+        from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
+
+        controls["model_identity"] = ZONOS_MODEL_IDENTITY
+    return controls
 
 
 def _path_identity(value: str | Path | None) -> JsonObject | None:

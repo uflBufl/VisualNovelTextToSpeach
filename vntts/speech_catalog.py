@@ -105,9 +105,8 @@ PINNED_FILES = {
 
 
 _mac_comparison_hardware = "Apple M3 Pro, 36 GB"
-_pocket_comparison_input = (
-    "Two English lines, Alba and two cloned voices. "
-    "Median of three runs under varying system load."
+_cloned_voice_comparison = (
+    "Two English lines with three cloned voices. Median of three warm runs."
 )
 
 
@@ -141,12 +140,10 @@ class SpeechModelThroughput:
 # Uncached synthesis of the comparison dialogue. XTTS averages both voice modes.
 _model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
     ("darwin", "pocket-tts", POCKET_18M_MODEL): SpeechModelThroughput(
-        6.4,
-        _mac_comparison_hardware,
-        _pocket_comparison_input,
+        3.4, _mac_comparison_hardware, _cloned_voice_comparison
     ),
     ("darwin", "pocket-tts", None): SpeechModelThroughput(
-        10.8, _mac_comparison_hardware, _pocket_comparison_input
+        8.9, _mac_comparison_hardware, _cloned_voice_comparison
     ),
     ("darwin", "coqui-xtts", DEFAULT_XTTS): SpeechModelThroughput(
         52.8, _mac_comparison_hardware, "Ana Florence and a clone"
@@ -156,7 +153,10 @@ _model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
     ),
     ("darwin", "qwen-tts", None): SpeechModelThroughput(32.9, _mac_comparison_hardware),
     ("darwin", "moss-tts", DEFAULT_MOSS): SpeechModelThroughput(
-        58.5, _mac_comparison_hardware
+        57.5, _mac_comparison_hardware, _cloned_voice_comparison
+    ),
+    ("darwin", "zonos3-mini", None): SpeechModelThroughput(
+        11.2, _mac_comparison_hardware, _cloned_voice_comparison
     ),
 }
 
@@ -235,6 +235,23 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
                 )
                 if sys.platform == "win32"
                 else SpeechModelMemory(3.3, "unified memory")
+            ),
+        )
+    if backend == "zonos3-mini":
+        from vntts.zonos_model import MODEL_FILES
+
+        return SpeechModelDetails(
+            "English",
+            "Apple Silicon (Metal)",
+            f"~{sum(size for _name, _digest, size in MODEL_FILES) / 1e9:.2f} GB",
+            "None",
+            "Included",
+            voice_notes="Clones a voice recording or generates a voice automatically.",
+            memory=SpeechModelMemory(
+                1.49,
+                "unified memory",
+                f"Measured on {_mac_comparison_hardware}: 1.49 GiB after loading; "
+                "4.25 GiB with reference voices. Synthesis may use additional memory.",
             ),
         )
     if backend == "moss-tts":
@@ -427,6 +444,13 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
     if backend is None or not packaged_speech_backend_available(backend):
         return False
     try:
+        if backend == "zonos3-mini":
+            from vntts.speech_worker import resolve_speech_runtime_paths
+            from vntts.zonos_model import MODEL_REPO, zonos_files_match_record
+
+            resolve_speech_runtime_paths(backend)
+            record = json.loads(_record_path(MODEL_REPO).read_text(encoding="utf-8"))
+            return zonos_files_match_record(record)
         if backend == "coqui-xtts":
             return _coqui_ready(model_name or DEFAULT_XTTS)
         if backend == "moss-tts" and moss_cpp_requested(model_name):
@@ -540,7 +564,26 @@ def prepare_configured_speech(
     cancelled: Event,
     progress: Callable[[AssetProgress], None],
 ) -> None:
-    if backend == "coqui-xtts":
+    if backend == "zonos3-mini":
+        from vntts.runtime_installation import ensure_speech_runtime
+        from vntts.zonos_model import MODEL_REPO, zonos_model_files
+
+        ensure_speech_runtime(
+            backend,
+            cancellation=cancelled,
+            progress=lambda text: progress(AssetProgress("runtime", text)),
+        )
+        verified: dict[str, object] = {}
+        zonos_model_files(
+            allow_download=True,
+            cancellation=cancelled,
+            progress=progress,
+            verified=verified,
+        )
+        record = _record_path(MODEL_REPO)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(record, verified)
+    elif backend == "coqui-xtts":
         ModelAssetManager().download(
             model_name or DEFAULT_XTTS,
             cancel_event=cancelled,
@@ -652,6 +695,10 @@ def configured_speech_removable(backend: str, model_name: str | None = None) -> 
 
 
 def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, str]]:
+    if backend == "zonos3-mini":
+        from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+
+        return {(MODEL_REPO, MODEL_REVISION)}
     if backend == "chatterbox-nano":
         source = CHATTERBOX_REPO
     elif backend == "moss-tts" and not moss_cpp_requested(model_name):
