@@ -466,34 +466,51 @@ class MacOSWindowBackend:
         except ImportError, AttributeError, RuntimeError:
             return False
 
-    def _window_is_on_display(self, window: WindowInfo) -> bool:
+    def _window_is_on_display(
+        self, window: WindowInfo, *, geometry: WindowGeometry | None = None
+    ) -> bool:
         if window.minimized:
             return False
         quartz = self.quartz
         if not hasattr(quartz, "CGGetActiveDisplayList"):
-            return True
+            return False
         error, displays, _count = getattr(quartz, "CGGetActiveDisplayList")(
             32, None, None
         )
         if error:
-            return True
-        geometry = self.get_client_geometry(window.handle)
-        center_x = geometry.left + geometry.width / 2
-        center_y = geometry.top + geometry.height / 2
-        visible_area = 0.0
+            return False
+        geometry = geometry or self.get_client_geometry(window.handle)
+        uncovered = [
+            (
+                geometry.left,
+                geometry.top,
+                geometry.left + geometry.width,
+                geometry.top + geometry.height,
+            )
+        ]
         for display in displays:
             bounds = getattr(quartz, "CGDisplayBounds")(display)
             left, top = bounds.origin.x, bounds.origin.y
             right, bottom = left + bounds.size.width, top + bounds.size.height
-            if left <= center_x < right and top <= center_y < bottom:
-                return True
-            visible_area += max(
-                0, min(geometry.left + geometry.width, right) - max(geometry.left, left)
-            ) * max(
-                0, min(geometry.top + geometry.height, bottom) - max(geometry.top, top)
-            )
-        # A spanning window can have its center in a gap between displays.
-        return visible_area >= geometry.width * geometry.height / 2
+            remaining = []
+            for x1, y1, x2, y2 in uncovered:
+                ix1, iy1 = max(x1, left), max(y1, top)
+                ix2, iy2 = min(x2, right), min(y2, bottom)
+                if ix1 >= ix2 or iy1 >= iy2:
+                    remaining.append((x1, y1, x2, y2))
+                    continue
+                remaining.extend(
+                    rectangle
+                    for rectangle in (
+                        (x1, y1, x2, iy1),
+                        (x1, iy2, x2, y2),
+                        (x1, iy1, ix1, iy2),
+                        (ix2, iy1, x2, iy2),
+                    )
+                    if rectangle[0] < rectangle[2] and rectangle[1] < rectangle[3]
+                )
+            uncovered = remaining
+        return not uncovered
 
     def reveal_for_calibration(
         self,
@@ -539,7 +556,7 @@ class MacOSWindowBackend:
         while not self._window_is_on_display(current_window()):
             if not revealed or monotonic() >= deadline:
                 raise WindowCaptureError(
-                    "Restore the selected game window on a visible display and retry calibration"
+                    "Move the entire game window onto the screen and retry calibration."
                 )
             waiter.wait(0.05)
 
@@ -952,6 +969,18 @@ class WindowCaptureTarget(DisplayCaptureTarget):
                 f"Selected game window {window.title!r} is minimized"
             )
         return window
+
+    def calibration_geometry(self) -> WindowGeometry | None:
+        if not isinstance(self.backend, MacOSWindowBackend):
+            return None
+        window = self._visible_window()
+        self._check_process_identity(window)
+        geometry = self.backend.get_client_geometry(window.handle)
+        if not self.backend._window_is_on_display(window, geometry=geometry):
+            raise WindowCaptureError(
+                "Move the entire game window onto the screen and retry calibration."
+            )
+        return geometry
 
     def get_geometry(self) -> WindowGeometry:
         return self.backend.get_client_geometry(self._visible_window().handle)

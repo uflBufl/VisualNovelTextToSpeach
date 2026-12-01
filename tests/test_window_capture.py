@@ -12,6 +12,7 @@ from vntts.window_capture import (
     MacOSWindowBackend,
     WaylandWindowBackend,
     WindowAmbiguousError,
+    WindowCaptureError,
     WindowCaptureTarget,
     WindowCaptureUnavailableError,
     WindowGeometry,
@@ -818,6 +819,64 @@ class MacOSWindowBackendTest(unittest.TestCase):
         backend = MacOSWindowBackend(quartz)
 
         self.assertFalse(backend._window_is_on_display(backend.get_window(10)))
+
+    def test_calibration_requires_full_coverage_by_the_display_union(self):
+        cases = (
+            ((-50, 0, 100, 100), ((0, 0, 100, 100),), False),
+            ((0, 0, 200, 100), ((0, 0, 150, 100),), False),
+            ((0, 0, 200, 100), ((0, 0, 150, 100),) * 2, False),
+            ((0, 0, 200, 100), ((0, 0, 90, 100), (110, 0, 90, 100)), False),
+            (
+                (-100, -100, 200, 100),
+                ((-100, -100, 100, 100), (0, -100, 100, 100)),
+                True,
+            ),
+            ((0, 0, 200, 100), ((0, 0, 150, 100), (100, 0, 100, 100)), True),
+            ((0, 0, 100, 200), ((0, 0, 100, 100), (0, 100, 100, 100)), True),
+        )
+        for geometry, displays, expected in cases:
+            with self.subTest(geometry=geometry, displays=displays):
+                selected = self.window(10, "Game")
+                selected["bounds"] = dict(
+                    zip(("X", "Y", "Width", "Height"), geometry, strict=True)
+                )
+                quartz = FakeQuartz([selected])
+                quartz.CGGetActiveDisplayList = lambda *_: (
+                    0,
+                    tuple(range(len(displays))),
+                    len(displays),
+                )
+                quartz.CGDisplayBounds = lambda index: SimpleNamespace(
+                    origin=SimpleNamespace(x=displays[index][0], y=displays[index][1]),
+                    size=SimpleNamespace(
+                        width=displays[index][2], height=displays[index][3]
+                    ),
+                )
+                backend = MacOSWindowBackend(quartz)
+                self.assertEqual(
+                    backend._window_is_on_display(backend.get_window(10)), expected
+                )
+
+    def test_calibration_rejects_unavailable_display_enumeration(self):
+        for result in ((1, (), 0), (0, (), 0)):
+            with self.subTest(result=result):
+                quartz = FakeQuartz([self.window(10, "Game")])
+                quartz.CGGetActiveDisplayList = lambda *_: result
+                backend = MacOSWindowBackend(quartz)
+                self.assertFalse(backend._window_is_on_display(backend.get_window(10)))
+
+    def test_calibration_geometry_rejects_partial_window_without_changing_normal_capture(
+        self,
+    ):
+        selected = self.window(10, "Game")
+        selected["bounds"]["X"] = -100
+        backend = MacOSWindowBackend(FakeQuartz([selected]))
+        target = WindowCaptureTarget("Game", backend)
+        target.bind_window(backend.get_window(10))
+        with patch.object(target, "_check_process_identity"):
+            with self.assertRaisesRegex(WindowCaptureError, "entire game window"):
+                target.calibration_geometry()
+        self.assertEqual(target.get_geometry().left, -100)
 
     def test_calibration_cancellation_after_workspace_skips_focus(self):
         from vntts.native_capture import CaptureError

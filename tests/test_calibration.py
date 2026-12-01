@@ -45,6 +45,7 @@ from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
 from vntts.window_capture import (  # noqa: E402
     DisplayCaptureTarget,
+    MacOSWindowBackend,
     WindowCaptureError,
     WindowCaptureTarget,
     WindowGeometry,
@@ -135,6 +136,57 @@ class CalibrationCaptureTest(unittest.TestCase):
         self.capture.side_effect = None
         _geometry, image = capture_calibration_preview(self.target)
         self.assertEqual(image.size, (800, 600))
+
+    def test_macos_preview_rejects_window_motion_resize_and_stale_frame_then_retries(
+        self,
+    ):
+        for final, frame_bounds in (
+            (WindowGeometry(120, 100, 400, 300), (100, 100, 400, 300)),
+            (WindowGeometry(100, 100, 500, 300), (100, 100, 400, 300)),
+            (self.geometry, (120, 100, 400, 300)),
+            (WindowGeometry(120, 100, 400, 300), (120, 100, 400, 300)),
+        ):
+            with self.subTest(final=final, frame_bounds=frame_bounds):
+                backend = Mock(spec=MacOSWindowBackend)
+                backend.get_window.return_value = self.window
+                backend._window_is_on_display.return_value = True
+                backend.get_client_geometry.side_effect = [self.geometry, final]
+                target = WindowCaptureTarget(self.window.title, backend)
+                target.bind_window(self.window)
+                self.capture.return_value = native_frame(
+                    Image.new("RGB", (800, 600)), desktop_bounds=frame_bounds
+                )
+                with (
+                    patch.object(target, "prepare_calibration"),
+                    patch.object(target, "_check_process_identity"),
+                    patch.object(target, "close", wraps=target.close) as close,
+                ):
+                    with self.assertRaisesRegex(WindowCaptureError, "moved or resized"):
+                        capture_calibration_preview(target)
+                    close.assert_called_once_with()
+                    self.assertEqual(target.selected_window, self.window)
+                    backend.get_client_geometry.side_effect = None
+                    backend.get_client_geometry.return_value = self.geometry
+                    self.capture.return_value = self.frame
+                    geometry, image = capture_calibration_preview(target)
+                self.assertEqual(geometry, self.geometry)
+                self.assertEqual(image.size, (800, 600))
+
+    def test_macos_preview_rejects_window_that_becomes_partially_visible(self):
+        backend = Mock(spec=MacOSWindowBackend)
+        backend.get_window.return_value = self.window
+        backend._window_is_on_display.side_effect = [True, False]
+        backend.get_client_geometry.return_value = self.geometry
+        target = WindowCaptureTarget(self.window.title, backend)
+        target.bind_window(self.window)
+        with (
+            patch.object(target, "prepare_calibration"),
+            patch.object(target, "_check_process_identity"),
+            patch.object(target, "close") as close,
+            self.assertRaisesRegex(WindowCaptureError, "entire game window"),
+        ):
+            capture_calibration_preview(target)
+        close.assert_called_once_with()
 
 
 class _ReviewDecision(QDialog):

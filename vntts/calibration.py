@@ -151,9 +151,23 @@ def capture_calibration_preview(
         )
     target = capture_target or DisplayCaptureTarget()
     try:
+        before = None
         if isinstance(target, WindowCaptureTarget):
             target.prepare_calibration(cancel=cancel)
+            before = target.calibration_geometry()
         frame = target.capture_native(cancel=cancel)
+        if (
+            isinstance(target, WindowCaptureTarget)
+            and before is not None
+            and (
+                target.calibration_geometry() != before
+                or frame.desktop_bounds
+                != (before.left, before.top, before.width, before.height)
+            )
+        ):
+            raise WindowCaptureError(
+                "The selected game window moved or resized during capture; retry calibration"
+            )
         x, y, width, height = frame.content_rect
         background = frame.to_image().crop((x, y, x + width, y + height))
         geometry = None

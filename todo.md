@@ -66,16 +66,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       desktop or global-audio fallback. Investigate ScreenCaptureKit -3805 lifetime
       interference only if serialized ownership reproduces it.
 
-## Reading setup blockers found during persistent-OCR preflight
-
-- [ ] Validate calibration visibility with the actual game. Exercise tray
-      and wizard with a game parked outside the active screens, then show the
-      same game and retry without reselecting it. Gate: reject partial/off-screen
-      captures before preview, restore controls on failure and accept the fully
-      visible window. Include movement/resize during capture, workspace changes,
-      adjacent monitors, negative origins and display scaling; preserve the saved
-      normalized dialogue region and cancellation behavior.
-
 ## Remaining OCR model selection and cleanup
 
 - [ ] Choose multilingual model sets using labelled genuine game captures with
