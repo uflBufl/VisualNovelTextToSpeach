@@ -96,6 +96,8 @@ from vntts.voices import (
 )
 from vntts.window_capture import WindowCaptureTarget, WindowGeometry, WindowInfo
 
+READING_STOPPED_STATUS = "Reading and speech stopped"
+
 
 class _LiveToggle(Protocol):
     def toggle(self) -> bool: ...
@@ -1446,7 +1448,7 @@ class LiveSessionComponent:
         controller._close_capture_source()
         controller.allow_unscoped_live_reading = False
         controller._set_backend_live_mode(False)
-        controller.status_handler("Reading and speech stopped")
+        controller.status_handler(READING_STOPPED_STATUS)
         return bool(stopped or cancelled_read)
 
     def set_auto_advance_enabled(self, enabled: bool) -> bool:

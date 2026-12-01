@@ -192,6 +192,9 @@ from vntts.window_capture import (
     WindowInfo,
 )
 
+AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
+AUTO_ADVANCE_CONFIRMED_STATUS = "Auto advance confirmed by new dialogue"
+
 
 @dataclass(frozen=True)
 class _ChunkCancellation:
@@ -4939,7 +4942,7 @@ class AppController:
             "successor-unavailable": "The game image changed but the next dialogue is unavailable; read the current line or continue manually",
             "visual-wait": "Auto advance is waiting for the current line to finish rendering",
             "blocked": "Auto advance was blocked because the current cursor event no longer owns one safe automatic transition. Resynchronize manually.",
-            "confirmed": "Auto advance confirmed by new dialogue",
+            "confirmed": AUTO_ADVANCE_CONFIRMED_STATUS,
         }
         if state in messages:
             self.status_handler(messages[state])
@@ -4950,7 +4953,7 @@ class AppController:
                 "Auto advance key sent; a choice/manual boundary is next. Make the "
                 "in-game decision; reading resumes with the next dialogue."
                 if awaiting_manual_boundary
-                else "Auto advance key sent; waiting for dialogue change"
+                else AUTO_ADVANCE_DISPATCHED_STATUS
             )
         elif state == "waiting":
             self.status_handler(

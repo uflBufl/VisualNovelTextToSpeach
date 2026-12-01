@@ -61,7 +61,10 @@ from vntts.audio_output import PcmAdmissionRejected, pcm_admission_context  # no
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.cli import CLIReportResult  # noqa: E402
 from vntts.controller import AppController, LiveSequenceStatus  # noqa: E402
-from vntts.controller_components import LiveSessionComponent  # noqa: E402
+from vntts.controller_components import (  # noqa: E402
+    READING_STOPPED_STATUS,
+    LiveSessionComponent,
+)
 from vntts.dashboard_ui import RuntimeControlState
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import ScreenCaptureError  # noqa: E402
@@ -746,6 +749,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.refresh_reading_session()
             self.wait_until(dialog.reading_export.isEnabled)
             self.assertTrue(dialog.reading_export.isEnabled())
+            tray.set_status("Existing reading warning")
             dialog.reading_export.click()
             archive_path = session.directory / "support.zip"
             self.wait_until(
@@ -754,8 +758,14 @@ class TrayApplicationTest(unittest.TestCase):
                 ),
                 timeout_ms=3000,
             )
+            self.assertIn(str(archive_path), dialog.operation_status.toPlainText())
+            self.assertEqual(tray.dashboard.status.text(), "Existing reading warning")
             with zipfile.ZipFile(archive_path) as archive:
                 timeline = archive.read("reading-session/timeline.jsonl")
+                events = json.loads(archive.read("runtime-events.json"))["events"]
+            self.assertIn(
+                "Creating support bundle...", [event["message"] for event in events]
+            )
             tray.shutdown()
             restored = TrayApplication(self.application, pocket_runtime=Mock())
             self.assertIsInstance(
@@ -4616,7 +4626,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.toggle_live.assert_not_called()
         tray_application.shutdown()
 
-    def test_stop_submission_failure_keeps_completion_status_and_allows_retry(self):
+    def test_stop_submission_failure_stays_visible_until_successful_retry(self):
         controller = Mock(is_ready=True, is_live_running=True)
         controller.live_reader.runtime_control_snapshot.return_value = {}
         tray = TrayApplication(
@@ -4638,20 +4648,68 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray.live_stop_runner.active)
         self.assertIsNone(tray._live_stop_generation)
         self.assertIsNone(tray._live_stop_continuation)
-        self.assertIn(
-            "Unable to stop reading: pool unavailable",
-            tray.dashboard.status.text(),
-        )
+        failure = "Unable to stop reading: pool unavailable"
+        self.assertEqual(tray.dashboard.status.text(), failure)
         self.assertTrue(tray.dashboard.live_button.isEnabled())
 
+        controller.emergency_stop.side_effect = lambda: setattr(
+            controller, "is_live_running", False
+        )
         tray._request_stop_reading()
         self.assertTrue(tray.live_stop_runner.active)
-        self.assertEqual(tray.dashboard.status.text(), "Stopping reading and speech...")
+        self.assertEqual(tray.dashboard.reading_state.text(), "Stopping reading")
+        self.assertEqual(tray.dashboard.status.text(), failure)
         pool.run_next()
         self.application.processEvents()
         controller.emergency_stop.assert_called_once_with()
         self.assertFalse(tray.live_stop_runner.active)
-        self.assertEqual(tray.dashboard.status.text(), "Reading and speech stopped")
+        self.assertEqual(tray.dashboard.reading_state.text(), "Reading stopped")
+        self.assertEqual(tray.dashboard.status.text(), "")
+
+    def test_stop_button_and_hotkey_leave_unrelated_status_intact(self):
+        for action in ("button", "hotkey"):
+            with self.subTest(action=action):
+                controller = Mock(is_ready=True, is_live_running=True)
+                controller.live_reader.runtime_control_snapshot.return_value = {}
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                self.addCleanup(tray.shutdown)
+                tray.set_ready(True)
+                pool = ManualThreadPool()
+                tray.live_stop_runner.thread_pool = pool
+
+                def stop_reader():
+                    controller.is_live_running = False
+                    tray.signals.status_changed.emit(READING_STOPPED_STATUS)
+
+                controller.emergency_stop.side_effect = stop_reader
+                warning = "Diagnostic recording failed"
+                tray.set_status(warning)
+
+                if action == "button":
+                    tray.dashboard.live_button.click()
+                else:
+                    tray.signals.live_requested.emit()
+                self.application.processEvents()
+
+                self.assertTrue(tray.live_stop_runner.active)
+                self.assertEqual(
+                    tray.dashboard.reading_state.text(), "Stopping reading"
+                )
+                self.assertEqual(tray.dashboard.status.text(), warning)
+                controller.live_reader.request_emergency_stop.assert_called_once_with()
+                pool.run_next()
+                self.application.processEvents()
+
+                controller.emergency_stop.assert_called_once_with()
+                self.assertFalse(tray.live_stop_runner.active)
+                self.assertEqual(tray.dashboard.reading_state.text(), "Reading stopped")
+                self.assertEqual(tray.dashboard.status.text(), warning)
+                self.assertTrue(tray.dashboard.live_button.isEnabled())
+                tray.shutdown()
 
     def test_stop_disables_all_start_stop_controls_until_reader_quiesces(self):
         release = Event()
@@ -7988,6 +8046,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.support_export_runner.finished.connect(
             tray_application._support_export_finished
         )
+        tray_application.set_status("Existing reading warning")
 
         with (
             patch(
@@ -8001,6 +8060,9 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application.support_dialog.set_export_result.assert_not_called()
             self.assertTrue(tray_application.support_export_runner.active)
             builder.build.assert_not_called()
+            self.assertEqual(
+                tray_application.status_action.text(), "Existing reading warning"
+            )
             tray_application.signals.support_export_progress.emit(
                 "Archiving game.mp4: 50%"
             )
@@ -8027,7 +8089,15 @@ class TrayApplicationTest(unittest.TestCase):
             True,
             "support.zip",
         )
-        self.assertIn("Support bundle saved", tray_application.status_action.text())
+        self.assertEqual(
+            tray_application.status_action.text(), "Existing reading warning"
+        )
+        self.assertEqual(
+            [entry["message"] for entry in tray_application.support_log.snapshot()][
+                -2:
+            ],
+            ["Creating support bundle...", "Support bundle saved to support.zip"],
+        )
         tray_application.shutdown()
 
     def test_support_export_confirms_the_normalized_destination(self):
@@ -8114,7 +8184,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         self.assertFalse(tray_application.support_export_runner.active)
         self.assertEqual(
-            tray_application.support_dialog.method_calls,
+            tray_application.support_dialog.method_calls[:2],
             [
                 call.set_export_started(),
                 call.set_export_result(False, "cannot start worker"),
@@ -8128,9 +8198,12 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=Mock()),
         )
-        tray_application.support_dialog = Mock()
+        tray_application.support_dialog = Mock(
+            isVisible=Mock(return_value=True), isMinimized=Mock(return_value=False)
+        )
         builder = Mock()
         builder.build.side_effect = OSError("disk full")
+        tray_application.set_status("Existing reading warning")
 
         with (
             patch(
@@ -8138,6 +8211,7 @@ class TrayApplicationTest(unittest.TestCase):
                 return_value=("support.zip", "ZIP archives (*.zip)"),
             ),
             patch("vntts.app.SupportBundleBuilder", return_value=builder),
+            patch.object(tray_application.tray, "showMessage") as notification,
         ):
             tray_application.export_support_bundle()
             self.wait_until(lambda: not tray_application.support_export_runner.active)
@@ -8145,7 +8219,64 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.support_dialog.set_export_result.assert_called_once_with(
             False, "disk full"
         )
+        notification.assert_not_called()
+        self.assertEqual(
+            tray_application.dashboard.status.text(), "Existing reading warning"
+        )
+        logged = tray_application.support_log.snapshot()[-1]
+        self.assertEqual(logged["level"], "error")
+        self.assertEqual(logged["message"], "Support bundle export failed: disk full")
         tray_application.shutdown()
+
+    def test_support_export_failure_after_close_notifies_and_reopens_support(self):
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock()),
+        )
+        tray.open_support_center()
+        dialog = tray.support_dialog
+        tray.set_status("Existing reading warning")
+        pool = ManualThreadPool()
+        tray.support_export_runner.thread_pool = pool
+        error = "Unable to write /private/path: disk full"
+        with (
+            patch(
+                "vntts.app.QFileDialog.getSaveFileName",
+                return_value=("support.zip", ""),
+            ),
+            patch.object(tray, "_build_support_bundle", side_effect=OSError(error)),
+            patch.object(tray.tray, "isVisible", return_value=True),
+            patch("vntts.app.QSystemTrayIcon.supportsMessages", return_value=True),
+            patch.object(tray.tray, "showMessage") as notification,
+        ):
+            tray.export_support_bundle()
+            self.assertTrue(tray.support_export_runner.active)
+            self.assertTrue(dialog.close())
+            pool.run_next()
+            self.wait_until(lambda: not tray.support_export_runner.active)
+            notification.assert_called_once()
+            self.assertNotIn("/private/path", notification.call_args.args[1])
+            self.assertEqual(tray.dashboard.status.text(), "Existing reading warning")
+            tray.tray.messageClicked.emit()
+
+        self.assertTrue(dialog.isVisible())
+        self.assertIn(error, dialog.operation_status.toPlainText())
+
+    def test_support_export_failure_without_tray_uses_dashboard_status(self):
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock()),
+        )
+        with (
+            patch.object(tray.tray, "isVisible", return_value=False),
+            patch.object(tray.tray, "showMessage") as notification,
+        ):
+            tray.support_export_finished(False, "disk full")
+
+        notification.assert_not_called()
+        self.assertIn("disk full", tray.dashboard.status.text())
 
     def test_support_export_finishes_in_background_after_shutdown(self):
 
@@ -9164,13 +9295,30 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
         tray_application.set_status("Existing reading status")
-        with patch("vntts.app.TrayApplication._save_settings_candidate") as save:
-            tray_application.dashboard.auto_advance_check.setChecked(True)
+        tray_application.dashboard.auto_advance_check.setChecked(True)
 
         self.assertTrue(tray_application.auto_advance_action.isChecked())
         self.assertTrue(tray_application.settings.auto_advance_enabled)
         controller.set_auto_advance_enabled.assert_called_once_with(True)
-        save.assert_called_once_with(tray_application.settings)
+        tray_application.auto_advance_action.setChecked(False)
+        self.assertFalse(tray_application.dashboard.auto_advance_check.isChecked())
+        self.assertFalse(tray_application.settings.auto_advance_enabled)
+        self.assertFalse(
+            load_app_settings(
+                tray_application._settings_path, environment={}
+            ).auto_advance_enabled
+        )
+        tray_application._save_settings_candidate(tray_application.settings)
+        settings_events = [
+            event
+            for event in tray_application.support_log.snapshot()
+            if event["level"] == "settings"
+        ]
+        self.assertEqual(
+            [event["message"] for event in settings_events],
+            ["Auto advance enabled", "Auto advance disabled"],
+        )
+        self.assertTrue(all(event["recorded_at"] for event in settings_events))
         self.assertEqual(
             tray_application.status_action.text(), "Existing reading status"
         )
@@ -9224,6 +9372,12 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray_application.auto_advance_action.isChecked())
         self.assertFalse(tray_application.settings.auto_advance_enabled)
         controller.set_auto_advance_enabled.assert_not_called()
+        self.assertFalse(
+            any(
+                event["level"] == "settings"
+                for event in tray_application.support_log.snapshot()
+            )
+        )
         tray_application.shutdown()
 
     def test_failed_auto_advance_write_restores_action_without_runtime_change(self):
@@ -11729,7 +11883,8 @@ class TrayApplicationTest(unittest.TestCase):
                 selected_settings, cancellation=ANY
             )
             controller.start.assert_called_once_with()
-            self.assertIn("Reverse: 1999", tray_application.status_action.text())
+            self.assertEqual(tray_application.settings.active_profile_id, profile.id)
+            self.assertEqual(tray_application.dashboard.status.text(), "")
             self.assertFalse(tray_application.settings.onboarding_completed)
             self.assertFalse(tray_application._runtime_control_state().ready)
             tray_application.shutdown()
@@ -12333,6 +12488,40 @@ class TrayApplicationTest(unittest.TestCase):
         tray.compact_controller.reset_session()
         self.assertEqual(tray.compact_controller.dialogue.toPlainText(), "")
 
+    def test_routine_auto_advance_statuses_only_reach_support_log(self):
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=lambda settings, **options: AppController(
+                settings, tts_factory=Mock(), **options
+            ),
+        )
+        controller = tray.controller
+        tray.show_error("Support bundle export failed")
+        for state, message in (
+            ("dispatched", "Auto advance key sent; waiting for dialogue change"),
+            ("confirmed", "Auto advance confirmed by new dialogue"),
+        ):
+            with self.subTest(state=state):
+                controller._auto_advance_state_changed(state, 3, 1)
+                self.assertEqual(tray.support_log.snapshot()[-1]["message"], message)
+                self.assertEqual(
+                    tray.status_action.text(), "Support bundle export failed"
+                )
+                self.assertEqual(
+                    tray.dashboard.status.text(), "Support bundle export failed"
+                )
+
+        sequence_status = controller.get_live_sequence_status()
+        with (
+            patch.object(controller, "story_cursor", Mock()),
+            patch.object(
+                controller, "get_live_sequence_status", return_value=sequence_status
+            ),
+        ):
+            controller._auto_advance_state_changed("dispatched", 3, 1)
+            self.assertIn("in-game decision", tray.dashboard.status.text())
+
     def test_compact_actionable_notice_uses_typed_generation_bound_state(self):
         tray = TrayApplication(
             self.application,
@@ -12557,15 +12746,25 @@ class TrayApplicationTest(unittest.TestCase):
             store = GameProfileStore(Path(temporary_directory) / "profiles.json")
             profile = store.create("Reverse: 1999", AppSettings())
             selected_settings = profile.apply(AppSettings())
+            started = Event()
             release = Event()
             controller = Mock()
-            controller.start.side_effect = lambda: release.wait(2) or True
             tray_application = TrayApplication(
                 self.application,
                 AppSettings(),
                 controller_factory=Mock(return_value=controller),
                 profile_store=store,
             )
+            self.addCleanup(tray_application.shutdown)
+
+            def start_with_notice():
+                tray_application.signals.status_changed.emit("Warming speech model")
+                started.set()
+                return release.wait(2)
+
+            controller.start.side_effect = start_with_notice
+            previous_status = "Diagnostic recording failed"
+            tray_application.set_status(previous_status)
             dialog = Mock()
             dialog.exec.return_value = SettingsDialog.DialogCode.Accepted
             dialog.settings.return_value = selected_settings
@@ -12580,18 +12779,47 @@ class TrayApplicationTest(unittest.TestCase):
                 patch("vntts.app.save_dialog_region"),
             ):
                 tray_application.open_profiles()
+                self.assertTrue(started.wait(1))
                 QTimer.singleShot(0, lambda: heartbeat.append(True))
                 self.application.processEvents()
                 self.assertEqual(heartbeat, [True])
                 self.assertTrue(tray_application.profile_restart_runner.active)
                 self.assertFalse(tray_application.profiles_action.isEnabled())
+                self.assertFalse(tray_application.dashboard.loading_panel.isHidden())
+                self.assertEqual(
+                    tray_application.dashboard.status.text(), previous_status
+                )
                 release.set()
                 self.wait_until(
                     lambda: not tray_application.profile_restart_runner.active
                 )
 
             self.assertTrue(tray_application.profiles_action.isEnabled())
-            tray_application.shutdown()
+            self.assertTrue(tray_application.dashboard.loading_panel.isHidden())
+            self.assertEqual(tray_application.dashboard.status.text(), previous_status)
+
+    def test_profile_restart_failure_keeps_the_detailed_reason(self):
+        cases = (
+            (False, None, "Game window is unavailable"),
+            (None, OSError("Unable to start speech engine"), None),
+        )
+        for ready, error, reported_error in cases:
+            with self.subTest(error=error, reported_error=reported_error):
+                controller = Mock(is_ready=False, is_live_running=False)
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(),
+                    controller_factory=Mock(return_value=controller),
+                )
+                self.addCleanup(tray.shutdown)
+                tray._profile_restart_generation = tray._begin_controller_lifecycle()
+                tray.last_controller_error = reported_error
+                tray._profile_restart_finished(ready, error)
+
+                self.assertTrue(tray.dashboard.loading_panel.isHidden())
+                self.assertIn(
+                    reported_error or str(error), tray.dashboard.status.text()
+                )
 
     def test_settings_save_keeps_existing_and_newer_status_through_apply(self):
         for restart in (False, True):

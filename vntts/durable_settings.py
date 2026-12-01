@@ -41,6 +41,7 @@ from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
     from vntts.configuration_apply import _Controller, _Dashboard, _Signals
+    from vntts.support import RuntimeSupportLog
 
 
 type CaptureAreaEdits = dict[
@@ -294,6 +295,7 @@ class DurableSettingsMixin:
         _settings_revision: bytes | None
         _settings_commit_lock: Lock
         _last_saved_settings: AppSettings | None
+        support_log: RuntimeSupportLog
 
         def _update_auto_advance_action(self) -> None: ...
 
@@ -456,6 +458,9 @@ class DurableSettingsMixin:
                 self._rollback_setup_writes(rollback, settings_before)
                 raise
             self._last_saved_settings = saved_settings
+            if saved_settings.auto_advance_enabled != previous.auto_advance_enabled:
+                state = "enabled" if saved_settings.auto_advance_enabled else "disabled"
+                self.support_log.add("settings", f"Auto advance {state}")
             return self._settings_path
 
     def _switch_capture_areas(

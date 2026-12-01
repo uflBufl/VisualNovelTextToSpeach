@@ -95,7 +95,13 @@ from vntts.calibration import (
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import AreaSelection, ConfigurationApplyMixin
-from vntts.controller import AppController, LiveSequenceStatus
+from vntts.controller import (
+    AUTO_ADVANCE_CONFIRMED_STATUS,
+    AUTO_ADVANCE_DISPATCHED_STATUS,
+    AppController,
+    LiveSequenceStatus,
+)
+from vntts.controller_components import READING_STOPPED_STATUS
 from vntts.dashboard_ui import (
     CompactController,
     ControlDashboard,
@@ -2371,6 +2377,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._live_stop_continuation: Callable[[], object] | None = None
         self._live_stop_on_failure: Callable[[], None] | None = None
         self._live_stop_generation: int | None = None
+        self._live_stop_error_status: str | None = None
         self._modal_stop_pending = False
         self._live_stop_wait_for_speech = True
         self.calibration_capture_runner = LatestTaskRunner(self)
@@ -2423,7 +2430,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._pregeneration_activation_cancellation: Event | None = None
         self._pregeneration_activation_restore_runtime = Event()
         self._pregeneration_activation_status: str | None = None
-        self._pending_profile_name: str | None = None
         self._profile_restart_generation: int | None = None
 
     def _initialize_session_state(
@@ -4167,7 +4173,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._modal_stop_pending = True
         self.signals.live_changed.emit(False)
         self.signals.speech_paused_changed.emit(False)
-        self.set_status("Stopping reading and speech...")
         self.live_stop_runner.start(
             self.session_owner.run,
             self._lifecycle_generation,
@@ -5637,12 +5642,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         candidate = user_preferences(dialog.settings())
-        profile = self.profile_store.get(candidate.active_profile_id)
-        if profile is None:
+        if self.profile_store.get(candidate.active_profile_id) is None:
             self.show_error("The selected game profile is no longer available.")
             return
         try:
-            path = self._save_settings_candidate(candidate)
+            self._save_settings_candidate(candidate)
         except OSError as error:
             self.show_error(f"Unable to apply the selected profile: {error}")
             return
@@ -5659,15 +5663,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.sequence_resync_action.setVisible(sequence_controls_visible)
         self.sequence_expected_action.setVisible(sequence_controls_visible)
-        profile_id = self.settings.active_profile_id
-        profile = self.profile_store.get(profile_id) if profile_id else None
-        self._pending_profile_name = profile.name if profile is not None else None
         generation = self._begin_controller_lifecycle()
         self._profile_restart_generation = generation
-        self.set_status(
-            f"Applying profile {self._pending_profile_name!r} in background; "
-            f"settings saved to {path}"
-        )
         self.profile_restart_runner.start(
             self.session_owner.restart,
             generation,
@@ -5682,18 +5679,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not self._lifecycle_is_current(generation):
             return
         self._finish_controller_lifecycle()
-        profile_name = self._pending_profile_name
-        self._pending_profile_name = None
         if error is not None:
-            self.last_controller_error = f"Profile restart failed: {error}"
-            self.set_ready(False)
-            return
-        self.set_ready(bool(ready))
-        if not ready:
-            self.set_status("Unable to load the selected profile")
+            self.last_controller_error = f"Unable to load the selected profile. {error}"
+        elif not ready and self.last_controller_error is None:
+            self.last_controller_error = "Unable to load the selected profile"
+        self.set_ready(bool(ready) and error is None)
+        if not self._controller_ready:
             return
         self.signals.hotkeys_requested.emit()
-        self.set_status(f"Profile {profile_name!r} selected")
 
     def _needs_modal_stop(self, state: RuntimeControlState | None = None) -> bool:
         state = state or self._runtime_control_state()
@@ -5783,6 +5776,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if self._live_stop_wait_for_speech:
             self._modal_stop_pending = False
+            stop_error = self._live_stop_error_status
+            self._live_stop_error_status = None
+            if stop_error is not None and self.status_action.toolTip() == stop_error:
+                self.set_status("")
         self.signals.live_changed.emit(False)
         if self._narrator_playback_pending is not None:
             self._finish_narrator_playback_stop(True)
@@ -5795,10 +5792,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self,
                 lambda: self._run_live_stop_continuation(generation, continuation),
             )
-        else:
-            self.set_status("Reading and speech stopped")
-            if self._pocket_model_reload_pending:
-                QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
+        elif self._pocket_model_reload_pending:
+            QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
     def _run_live_stop_continuation(
         self, generation: int | None, continuation: Callable[[], object]
@@ -5828,6 +5823,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else type(error).__name__
             )
             message = f"Unable to stop reading: {detail}"
+            self._live_stop_error_status = message
             self.set_status(message)
             if continuation == self.calibrate and self.diagnostics_dialog is not None:
                 self.diagnostics_dialog.set_warning(message)
@@ -6603,21 +6599,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             get_local_data_directory() / "reading-diagnostics", session_id
         )
         if session is None:
-            if self.support_dialog is not None:
-                self.support_dialog.set_export_result(
-                    False, "Selected session is no longer available for export"
-                )
+            self.support_export_finished(
+                False, "Selected session is no longer available for export"
+            )
             self.refresh_diagnostic_history()
             return
-        path = session.directory / "support.zip"
-        if self.support_dialog is not None:
-            self.support_dialog.set_export_started()
-        self.support_export_runner.start(
-            self._build_support_bundle,
-            str(path),
-            self.controller.get_latest_diagnostic(),
-            session,
-        )
+        self._start_support_export(session.directory / "support.zip", session)
 
     def open_support_diagnostics(self) -> None:
         try:
@@ -6740,12 +6727,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     None, "Wait until session deletion finishes, then export again."
                 )
             return
-        self.set_status("Creating support bundle...")
+        self._start_support_export(destination)
+
+    def _start_support_export(
+        self, destination: Path, session: SavedDiagnosticSession | None = None
+    ) -> None:
+        self.support_log.add("status", "Creating support bundle...")
         diagnostic = self.controller.get_latest_diagnostic()
         if self.support_dialog is not None:
             self.support_dialog.set_export_started()
         self.support_export_runner.start(
-            self._build_support_bundle, str(destination), diagnostic
+            self._build_support_bundle, str(destination), diagnostic, session
         )
 
     def _build_support_bundle(
@@ -6791,13 +6783,27 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
 
     def support_export_finished(self, successful: bool, message: str) -> None:
-        if self.support_dialog is not None:
-            self.support_dialog.set_export_result(successful, message)
+        dialog = self.support_dialog
+        if dialog is not None:
+            dialog.set_export_result(successful, message)
         if successful:
-            self.set_status(f"Support bundle saved to {message}")
+            self.support_log.add("status", f"Support bundle saved to {message}")
             self.refresh_diagnostic_history()
+            return
+
+        failure = f"Support bundle export failed: {message}"
+        self.support_log.add("error", failure)
+        if dialog is not None and dialog.isVisible() and not dialog.isMinimized():
+            return
+        if self.tray.isVisible() and QSystemTrayIcon.supportsMessages():
+            self._show_tray_notification(
+                "Support report export failed",
+                "Open Support and logs for details.",
+                QSystemTrayIcon.MessageIcon.Critical,
+                recovery="support",
+            )
         else:
-            self.show_error(f"Support bundle export failed: {message}")
+            self.set_status(failure)
 
     def open_macos_permissions(self) -> None:
         MacOSPermissionsDialog().exec()
@@ -6812,8 +6818,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _set_controller_status(self, message: str) -> None:
         if (
-            self._configuration_generation is not None
-            and self._configuration_success_status is None
+            message
+            in (
+                READING_STOPPED_STATUS,
+                AUTO_ADVANCE_DISPATCHED_STATUS,
+                AUTO_ADVANCE_CONFIRMED_STATUS,
+            )
+            or self._lifecycle_is_current(self._profile_restart_generation)
+            or (
+                self._configuration_generation is not None
+                and self._configuration_success_status is None
+            )
         ):
             self.support_log.add("status", message)
             return

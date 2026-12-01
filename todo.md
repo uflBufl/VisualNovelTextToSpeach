@@ -15,10 +15,6 @@
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the Pocket and ZONOS checks. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.
 - [ ] Qualify a separate Apple Silicon runtime for [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/1.3.3/). Verify installation, the pinned Nano weights, built-in and custom voices (including short clips), continuity and cancellation followed by another request. Retain the current Resemble runtime on Windows until a streaming Nano implementation qualifies there.
 
-### Reading controls and copy
-
-- [ ] **Remove messages that repeat the controls.** Audit remaining copy. Keep empty-list recovery beside the picker, reading state beside its controls, generation progress in preparation and technical events in diagnostics. Keep unresolved global alerts visible through routine updates.
-
 ## Active - Support 31 Reading and recorder defects
 
 Evidence: `vntts-support (31).zip` and diagnostic session
@@ -196,8 +192,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## P0 - Play while offline audio is still preparing
 
-- [ ] Explain or correct the support bundle's `live_sequence_mode=off` while
-      `auto_advance_enabled=true` before attributing the missing plan to generation.
 - [ ] Decide separately whether a sequence plan completed after audio publication
       should support a later safe successor publication.
 - [ ] **Investigate from one fresh support archive:** `story-line-no-match` now
