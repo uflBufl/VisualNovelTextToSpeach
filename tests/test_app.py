@@ -776,17 +776,39 @@ class TrayApplicationTest(unittest.TestCase):
                 restored.reading_diagnostic_session.session_id, session.session_id
             )
             restored.open_support_center()
-            self.wait_until(restored.support_dialog.reading_export.isEnabled)
-            self.assertTrue(restored.support_dialog.reading_export.isEnabled())
-            restored.support_dialog.reading_export.click()
+            dialog = restored.support_dialog
+            self.wait_until(dialog.reading_export.isEnabled)
+            archive_path.unlink()
+            dialog.reading_start.click()
+            current = restored.reading_diagnostic_session
+            self.assertIsInstance(current, ReadingDiagnosticSession)
+            history = dialog.reading_history
+            self.wait_until(lambda: history.topLevelItemCount() == 2)
+            for row in range(history.topLevelItemCount()):
+                item = history.topLevelItem(row)
+                if item.data(0, Qt.ItemDataRole.UserRole) == session.session_id:
+                    history.setCurrentItem(item)
+                    break
+            self.assertEqual(
+                dialog.selected_diagnostic_session().session_id, session.session_id
+            )
+            self.wait_until(dialog.reading_export.isEnabled)
+            dialog.reading_export.click()
             self.wait_until(
-                lambda: not restored.support_export_runner.active, timeout_ms=3000
+                lambda: (
+                    archive_path.is_file() and not restored.support_export_runner.active
+                ),
+                timeout_ms=3000,
             )
             with zipfile.ZipFile(archive_path) as archive:
+                report = json.loads(archive.read("reading-session/session.json"))
+                self.assertEqual(report["session_id"], session.session_id)
                 self.assertEqual(
                     archive.read("reading-session/timeline.jsonl"), timeline
                 )
                 self.assertIn("reading-session/runtime.jsonl", archive.namelist())
+            self.assertIs(restored.reading_diagnostic_session, current)
+            self.assertEqual(current.status()["status"], "recording")
             restored.shutdown()
 
     def test_diagnostic_capture_failure_is_visible_once_outside_support(self):

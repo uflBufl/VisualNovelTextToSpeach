@@ -566,8 +566,7 @@ class DiagnosticHistoryDispatchTest(unittest.TestCase):
             _diagnostic_deletion_id=None,
             _diagnostic_history_pending=False,
             _shutting_down=False,
-            _build_support_bundle=Mock(),
-            controller=Mock(get_latest_diagnostic=Mock(return_value=None)),
+            _start_support_export=Mock(),
             refresh_diagnostic_history=Mock(),
         )
 
@@ -579,8 +578,8 @@ class DiagnosticHistoryDispatchTest(unittest.TestCase):
         ) as load:
             TrayApplication.export_reading_diagnostics(self.tray, selected.session_id)
         self.assertEqual(load.call_args.args[1], selected.session_id)
-        self.assertEqual(
-            self.tray.support_export_runner.start.call_args.args[-1], selected
+        self.tray._start_support_export.assert_called_once_with(
+            selected.directory / "support.zip", selected
         )
         self.assertIs(self.tray.reading_diagnostic_session, current)
 
@@ -596,7 +595,7 @@ class DiagnosticHistoryDispatchTest(unittest.TestCase):
             TrayApplication.export_support_bundle(self.tray)
         picker.assert_not_called()
         self.tray.support_history_runner.start.assert_not_called()
-        self.tray.support_export_runner.start.assert_not_called()
+        self.tray._start_support_export.assert_not_called()
 
     def test_active_or_finalizing_target_cannot_be_deleted(self):
         current = SimpleNamespace(
@@ -625,7 +624,7 @@ class DiagnosticHistoryDispatchTest(unittest.TestCase):
 
         with patch("vntts.app.QFileDialog.getSaveFileName", side_effect=choose_path):
             TrayApplication.export_support_bundle(self.tray)
-        self.tray.support_export_runner.start.assert_not_called()
+        self.tray._start_support_export.assert_not_called()
         self.tray.support_dialog.set_export_result.assert_called_once()
 
     def test_delete_refreshes_history_and_only_clears_deleted_owner(self):

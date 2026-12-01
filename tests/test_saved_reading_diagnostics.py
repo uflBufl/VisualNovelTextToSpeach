@@ -758,11 +758,10 @@ class SavedReadingDiagnosticsTest(unittest.TestCase):
             self.assertEqual((external / "keep").read_text(), "keep")
             self.assertTrue(session.directory.exists())
 
-    def test_saved_session_ui_shows_finished_and_explicit_export_dispatches(self):
+    def test_saved_session_ui_shows_finished_and_requests_selected_export(self):
         with TemporaryDirectory() as directory:
-            data_root = Path(directory)
-            root = data_root / "reading-diagnostics"
-            live = self.recorded_session(root)
+            root = Path(directory) / "reading-diagnostics"
+            self.recorded_session(root)
             saved = latest_finished_diagnostic_session(root)
             dialog = SupportCenterDialog(RuntimeSupportLog())
             self.addCleanup(dialog.close)
@@ -772,25 +771,10 @@ class SavedReadingDiagnosticsTest(unittest.TestCase):
             self.assertTrue(dialog.reading_export.isEnabled())
             self.assertTrue(dialog.reading_start.isEnabled())
             self.assertFalse(dialog.reading_stop.isEnabled())
-            tray = SimpleNamespace(
-                reading_diagnostic_session=saved,
-                support_dialog=dialog,
-                support_export_runner=Mock(active=False),
-                support_history_runner=Mock(active=False),
-                _diagnostic_deletion_id=None,
-                controller=SimpleNamespace(
-                    get_latest_diagnostic=Mock(return_value=None)
-                ),
-                _build_support_bundle=Mock(),
-            )
-            with patch("vntts.app.get_local_data_directory", return_value=data_root):
-                TrayApplication.export_reading_diagnostics(tray, saved.session_id)
-            tray.support_export_runner.start.assert_called_once_with(
-                tray._build_support_bundle,
-                str(live.directory / "support.zip"),
-                None,
-                saved,
-            )
+            requested = []
+            dialog.reading_export_requested.connect(requested.append)
+            dialog.reading_export.click()
+            self.assertEqual(requested, [saved.session_id])
 
     def test_start_failure_survives_refresh_and_successful_retry_clears_it(self):
         for failure_at, message in (
