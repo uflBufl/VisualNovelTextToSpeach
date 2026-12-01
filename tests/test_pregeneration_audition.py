@@ -317,12 +317,23 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 root / "previews", backend_factory=factory
             )
             self.addCleanup(service.close)
-            settings = AppSettings(speech_backend="moss-tts", tts_profile="stable")
-            service.warmup(settings, cancel_event=Event())
-            self.assertFalse(factory.call_args.kwargs["allow_download"])
-            self.assertEqual(backend.requests, [])
-            self.assertTrue(service.can_prefetch(plan))
-            service.generate(plan, group, group.candidates[0].source_id)
+            settings = AppSettings(
+                speech_backend="moss-tts",
+                tts_profile="stable",
+                xtts_terms_accepted=True,
+            )
+            with patch.object(audition_module, "pocket_model_ready") as pocket_ready:
+                service.warmup(settings, cancel_event=Event())
+                self.assertFalse(factory.call_args.kwargs["allow_download"])
+                self.assertEqual(backend.requests, [])
+                for cloning in (False, True):
+                    self.assertTrue(
+                        service.can_prefetch(
+                            replace(plan, pocket_voice_cloning=cloning)
+                        )
+                    )
+                service.generate(plan, group, group.candidates[0].source_id)
+                pocket_ready.assert_not_called()
             factory.assert_called_once()
             self.assertEqual(len(backend.requests), 1)
 
@@ -804,6 +815,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 service.close()
 
             self.assertEqual(factory.call_args.kwargs["language"], "ru")
+            self.assertTrue(factory.call_args.kwargs["terms_accepted"])
 
     def test_automatic_voice_route_can_be_previewed(self):
         with TemporaryDirectory() as temporary_directory:

@@ -196,6 +196,26 @@ class BackendConfig(NamedTuple):
     pocket_voice_cloning: bool
     xtts_terms_accepted: bool
 
+    @classmethod
+    def for_preview(
+        cls,
+        backend: str,
+        model: str | None,
+        language: str | None,
+        profile: str,
+        *,
+        xtts_terms_accepted: bool,
+    ) -> BackendConfig:
+        return cls(
+            backend,
+            model,
+            language,
+            profile,
+            # Pocket presets and clones share the currently installed model.
+            pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(),
+            xtts_terms_accepted=backend == "coqui-xtts" and xtts_terms_accepted,
+        )
+
 
 ProgressReporter: TypeAlias = Callable[[str], object]
 
@@ -299,15 +319,12 @@ class VoiceAuditionPreviewService:
                 and not pocket_public_assets_status().ready
             ):
                 return
-            config = BackendConfig(
+            config = BackendConfig.for_preview(
                 settings.speech_backend,
                 settings.tts_model,
                 settings.tts_language,
                 settings.effective_tts_profile,
-                pocket_model_ready(),
-                False
-                if settings.speech_backend == "pocket-tts"
-                else settings.xtts_terms_accepted,
+                xtts_terms_accepted=settings.xtts_terms_accepted,
             )
             from vntts.moss_cpp_backend import moss_cpp_requested
 
@@ -1247,16 +1264,12 @@ def _file_stamps(paths: list[Path]) -> tuple[tuple[object, ...], ...]:
 
 
 def _backend_config(plan: VoicePlan) -> BackendConfig:
-    # Preset requests still reuse an installed model that supports voice cloning.
-    return BackendConfig(
+    return BackendConfig.for_preview(
         plan.synthesis_backend,
         plan.synthesis_model,
         plan.synthesis_language,
         plan.synthesis_profile,
-        pocket_model_ready()
-        if plan.synthesis_backend == "pocket-tts"
-        else plan.pocket_voice_cloning,
-        False if plan.synthesis_backend == "pocket-tts" else plan.xtts_terms_accepted,
+        xtts_terms_accepted=plan.xtts_terms_accepted,
     )
 
 
