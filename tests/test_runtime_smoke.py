@@ -158,7 +158,7 @@ class RuntimeSmokeTest(unittest.TestCase):
         job = workflow["jobs"]["speech-runtime-smoke"]
         rows = job["strategy"]["matrix"]["include"]
         self.assertEqual(
-            {row["backend"] for row in rows},
+            {row.get("project", row["backend"]) for row in rows},
             {path.parent.name for path in (ROOT / "backends").glob("*/pyproject.toml")},
         )
         self.assertEqual(
@@ -174,7 +174,14 @@ class RuntimeSmokeTest(unittest.TestCase):
             for step in job["steps"]
             if step.get("uses", "").startswith("astral-sh/setup-uv")
         )
-        self.assertEqual(setup_uv["with"]["python-version"], "3.14")
+        self.assertEqual(
+            setup_uv["with"]["python-version"], "${{ matrix.python || '3.14' }}"
+        )
+        mlx = next(row for row in rows if row.get("project") == "chatterbox-nano-mlx")
+        self.assertEqual(
+            (mlx["backend"], mlx["python"], mlx["os"]),
+            ("chatterbox-nano", "3.12", "macos-15"),
+        )
         self.assertNotIn(
             "python", next(row for row in rows if row["backend"] == "qwen-tts")
         )
@@ -194,6 +201,23 @@ class RuntimeSmokeTest(unittest.TestCase):
         upload = job["steps"][-1]
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["path"], "runtime-smoke.json")
+
+    def test_apple_chatterbox_smoke_uses_the_python312_worker(self):
+        runtime = ROOT / "backends/chatterbox-nano-mlx/.venv"
+        with (
+            patch("sys.prefix", str(runtime)),
+            patch("vntts.runtime_platform.sys.platform", "darwin"),
+            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch(
+                "vntts.chatterbox_mlx_worker.runtime_health",
+                return_value={"device": "metal"},
+            ) as health,
+        ):
+            self.assertEqual(
+                check_runtime("chatterbox-nano")["worker_dependencies"],
+                {"device": "metal"},
+            )
+            health.assert_called_once_with(runtime / "lib/python3.12/site-packages")
 
     def test_dependency_audit_cannot_skip_quality_checks_or_hide_failures(self):
         workflow = yaml.safe_load(

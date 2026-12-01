@@ -87,6 +87,7 @@ speech_runtimes_path="$project_root/build/macos/speech-runtimes"
 uv run --frozen python -m vntts.release_runtime "$speech_runtimes_path"
 if [[ $target_arch == "arm64" ]]; then
     uv run --frozen python -m vntts.release_runtime "$speech_runtimes_path" --backend zonos3-mini --append
+    uv run --frozen python -m vntts.release_runtime "$speech_runtimes_path" --backend chatterbox-nano --append
 fi
 export VNTTS_SPEECH_RUNTIMES_DIR="$speech_runtimes_path"
 export VNTTS_VGMSTREAM_DIR="$project_root/build/macos/vgmstream"

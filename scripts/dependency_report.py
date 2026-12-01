@@ -20,6 +20,7 @@ BINARY_PACKAGES = (
 RUNTIME_PLATFORMS = {
     "moss-soundeffect-v2": "linux",
     "moss-tts": "darwin",
+    "chatterbox-nano-mlx": "darwin",
     "qwen-tts": "win32",
 }
 
@@ -61,7 +62,18 @@ def main() -> None:
                 ]
             )
             continue
-        run(["uv", "lock", "--project", str(project), "--check", "--python", "3.14"])
+        python_version = "3.12" if project.name == "chatterbox-nano-mlx" else "3.14"
+        run(
+            [
+                "uv",
+                "lock",
+                "--project",
+                str(project),
+                "--check",
+                "--python",
+                python_version,
+            ]
+        )
         if RUNTIME_PLATFORMS.get(project.name, sys.platform) != sys.platform:
             print(f"wheel check skipped: unsupported on {sys.platform}", flush=True)
             continue
@@ -72,7 +84,7 @@ def main() -> None:
             str(project),
             "--dry-run",
             "--python",
-            "3.14",
+            python_version,
         ]
         for package in BINARY_PACKAGES:
             command.extend(("--no-build-package", package))

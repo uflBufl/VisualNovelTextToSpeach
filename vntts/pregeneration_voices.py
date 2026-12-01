@@ -246,7 +246,7 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
         tts_profile=settings.offline_tts_profile,
     )
     backend = settings.speech_backend
-    if backend == "pocket-tts":
+    if backend in {"pocket-tts", "chatterbox-nano"}:
         return settings.updated(
             tts_model=settings.effective_tts_model, tts_profile="default"
         )
@@ -2805,7 +2805,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         "language": settings.effective_tts_language,
         "profile": (
             "default"
-            if settings.speech_backend == "pocket-tts"
+            if settings.speech_backend in {"pocket-tts", "chatterbox-nano"}
             else settings.tts_profile
         ),
         "pocket_voice_cloning": (
@@ -2825,6 +2825,13 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 
         controls["model_identity"] = ZONOS_MODEL_IDENTITY
+    if settings.speech_backend == "chatterbox-nano":
+        from vntts.runtime_platform import uses_chatterbox_mlx
+
+        if uses_chatterbox_mlx():
+            from vntts.chatterbox_mlx_host import MODEL_IDENTITY
+
+            controls["model_identity"] = MODEL_IDENTITY
     return controls
 
 

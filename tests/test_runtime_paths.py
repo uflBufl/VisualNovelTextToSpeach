@@ -31,6 +31,37 @@ from vntts.synthesis import SynthesisCompletion
 
 
 class RuntimePathsTest(unittest.TestCase):
+    def test_apple_chatterbox_uses_separate_recipe_and_preserves_legacy_venv(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.runtime_platform.sys.platform", "darwin"),
+            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.runtime_paths.get_bundle_root", return_value=None),
+        ):
+            root = Path(directory).resolve()
+            with patch.object(
+                runtime_paths, "__file__", str(root / "vntts/runtime_paths.py")
+            ):
+                legacy = root / "backends/chatterbox-nano/.venv"
+                legacy.mkdir(parents=True)
+                project = root / "backends/chatterbox-nano-mlx"
+                project.mkdir()
+                for name in ("pyproject.toml", "uv.lock"):
+                    (project / name).write_text("recipe")
+                self.assertEqual(
+                    runtime_paths.source_runtime_project("chatterbox-nano"), project
+                )
+                self.assertEqual(
+                    runtime_paths.default_source_speech_runtime("chatterbox-nano"),
+                    project / ".venv",
+                )
+                self.assertTrue(legacy.is_dir())
+                (project / ".venv").mkdir()
+                self.assertEqual(
+                    runtime_paths.default_source_speech_runtime("chatterbox-nano"),
+                    project / ".venv",
+                )
+
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )

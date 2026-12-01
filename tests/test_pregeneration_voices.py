@@ -60,6 +60,17 @@ class VoicePlanStoreTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
 
+    def test_apple_chatterbox_voice_plans_bind_the_mlx_model_identity(self):
+        from vntts.chatterbox_mlx_host import MODEL_IDENTITY
+        from vntts.pregeneration_voices import _synthesis_controls
+
+        settings = AppSettings(speech_backend="chatterbox-nano")
+        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
+            controls = _synthesis_controls(settings)
+            self.assertEqual(controls["model_identity"], MODEL_IDENTITY)
+        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=False):
+            self.assertNotIn("model_identity", _synthesis_controls(settings))
+
     def test_failed_and_cancelled_plan_trace_restores_its_operation_context(self):
         from vntts.support import performance_operation_id
 

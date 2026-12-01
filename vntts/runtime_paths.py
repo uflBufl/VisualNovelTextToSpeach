@@ -11,24 +11,24 @@ from vntts.runtime_layout import (
     runtime_storage_location,
     valid_generation_name,
 )
+from vntts.runtime_platform import (
+    RUNTIME_ENVIRONMENT_VARIABLES as RUNTIME_ENVIRONMENT_VARIABLES,
+)
+from vntts.runtime_platform import (
+    runtime_project_name,
+    runtime_python_version,
+)
 from vntts.services.tts_engine import TTSConfigurationError
 
 PathInput: TypeAlias = str | Path
-
-RUNTIME_ENVIRONMENT_VARIABLES = {
-    "pocket-tts": "VNTTS_POCKET_TTS_RUNTIME",
-    "chatterbox-nano": "VNTTS_CHATTERBOX_RUNTIME",
-    "moss-tts": "VNTTS_MOSS_RUNTIME",
-    "qwen-tts": "VNTTS_QWEN_RUNTIME",
-    "zonos3-mini": "VNTTS_ZONOS_RUNTIME",
-    "moss-tts-delay": "VNTTS_MOSS_DELAY_RUNTIME",
-}
 
 
 def source_runtime_project(backend: str) -> Path | None:
     if backend not in RUNTIME_ENVIRONMENT_VARIABLES or get_bundle_root() is not None:
         return None
-    project = Path(__file__).resolve().parents[1] / "backends" / backend
+    project = (
+        Path(__file__).resolve().parents[1] / "backends" / runtime_project_name(backend)
+    )
     return (
         project
         if all((project / name).is_file() for name in ("pyproject.toml", "uv.lock"))
@@ -47,7 +47,9 @@ def managed_runtime_location(backend: str) -> Path | None:
     for name in ("pyproject.toml", "uv.lock"):
         digest.update(name.encode() + b"\0")
         digest.update(read_regular_bytes(project / name))
-    digest.update(f"3.14:{sys.platform}:{platform.machine()}".encode())
+    digest.update(
+        f"{runtime_python_version(backend)}:{sys.platform}:{platform.machine()}".encode()
+    )
     return get_local_data_directory() / "speech-runtimes" / backend / digest.hexdigest()
 
 
@@ -101,7 +103,12 @@ def _verified_runtime(backend: str, location: Path, digest: str) -> Path | None:
 
 
 def default_source_speech_runtime(backend: str) -> Path:
-    source = Path(__file__).resolve().parents[1] / "backends" / backend / ".venv"
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "backends"
+        / runtime_project_name(backend)
+        / ".venv"
+    )
     if source.exists():
         return source
     return find_managed_speech_runtime(backend) or source

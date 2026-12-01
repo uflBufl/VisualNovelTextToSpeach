@@ -52,9 +52,12 @@ executable or `-NarratorReference` to benchmark generation.
 
 ## Other engines
 
-- **Chatterbox Nano** uses an isolated source runtime. Download its model
-  in **Settings > Models**. To prepare a repository-local environment explicitly, use
-  `uv sync --project backends/chatterbox-nano --locked`.
+- **Chatterbox Nano** uses Metal through Chatterbox MLX on Apple Silicon,
+  in a separate Python 3.12 runtime. **Settings > Models** prepares the runtime
+  and reuses complete pinned weights from existing Hugging Face caches.
+  Apple Silicon packages include this runtime. To prepare it in a source checkout,
+  use `uv sync --project backends/chatterbox-nano-mlx --locked --python 3.12`.
+  Other platforms keep the PyTorch runtime in `backends/chatterbox-nano`.
 - **Qwen3-TTS** reads English in VNTTS and requires a voice recording. It uses
   CUDA on supported NVIDIA GPUs on Windows, or MLX on Apple Silicon.
 - **Coqui XTTS v2** requires acceptance of the model terms. The `stable`,

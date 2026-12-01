@@ -899,6 +899,25 @@ class RuntimeInstallationTest(unittest.TestCase):
             ):
                 self.assertEqual(runtime_installation_available(backend), expected)
 
+    def test_apple_chatterbox_install_selects_python312_without_using_legacy_venv(self):
+        from vntts.runtime_platform import runtime_python_version
+
+        with (
+            patch("vntts.runtime_platform.sys.platform", "darwin"),
+            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch(
+                "vntts.runtime_installation.source_runtime_project",
+                return_value=self.project,
+            ),
+        ):
+            self.assertTrue(runtime_installation_available("chatterbox-nano"))
+            self.assertEqual(runtime_python_version("chatterbox-nano"), "3.12")
+            with patch(
+                "vntts.runtime_platform.platform.machine", return_value="x86_64"
+            ):
+                self.assertFalse(runtime_installation_available("chatterbox-nano"))
+                self.assertEqual(runtime_python_version("chatterbox-nano"), "3.14")
+
     def test_concurrent_installation_does_not_start_another_sync(self):
         location = runtime_storage_location(managed_runtime_location("pocket-tts"))
         with (

@@ -1655,10 +1655,18 @@ class SpeechWorkerTest(unittest.TestCase):
 
     def test_broken_interpreter_reports_import_error_before_worker_initialization(self):
         root = Path(__file__).resolve().parents[1]
-        from vntts.speech_worker import _BOOTSTRAP
+        from vntts.speech_worker import _worker_bootstrap
 
         result = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", _BOOTSTRAP, str(root)],
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                _worker_bootstrap("pocket-tts"),
+                str(root),
+            ],
             input=b"",
             capture_output=True,
             timeout=10,

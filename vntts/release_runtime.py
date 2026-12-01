@@ -16,6 +16,7 @@ from pathlib import Path
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import sha256_file
 from vntts.path_safety import copy_regular_file
+from vntts.runtime_platform import runtime_project_name, runtime_python_version
 
 BACKEND = "pocket-tts"
 PYTHON_VERSION = "3.14"
@@ -55,10 +56,22 @@ ZONOS_PROBE_MODULES = (
     "zyphra_textnorm",
 )
 
+CHATTERBOX_MLX_PROBE_MODULES = (
+    "chatterbox",
+    "en_core_web_sm",
+    "mlx.core",
+    "numpy",
+    "scipy",
+    "soundfile",
+    "vntts.chatterbox_mlx_worker",
+    "vntts.speech_worker_bootstrap",
+)
+
 RELEASE_PROBES = {
     BACKEND: PROBE_MODULES,
     "qwen-tts": QWEN_PROBE_MODULES,
     "zonos3-mini": ZONOS_PROBE_MODULES,
+    "chatterbox-nano": CHATTERBOX_MLX_PROBE_MODULES,
 }
 
 
@@ -189,11 +202,17 @@ def _prune_runtime_entrypoints(
     for candidate in managed_interpreter.parent.iterdir():
         if candidate != managed_interpreter:
             _remove_runtime_entrypoint(candidate)
+    interpreters = {
+        candidate.resolve()
+        for candidate in managed_root.glob("*/bin/python3.*")
+        if candidate.is_file()
+    }
     for root in (managed_root, runtime_root):
         for candidate in root.rglob("*"):
             if candidate.is_file() and not candidate.is_symlink():
                 candidate.chmod(candidate.stat().st_mode & ~0o111)
-    managed_interpreter.chmod(managed_interpreter.stat().st_mode | 0o755)
+    for interpreter in interpreters:
+        interpreter.chmod(interpreter.stat().st_mode | 0o755)
 
 
 def _run_checked(
@@ -306,8 +325,13 @@ def _probe_relocated_runtime(
 
 
 def _prepare_runtime_destination(
-    destination: Path, backend_project: Path, *, append: bool
+    destination: Path,
+    backend_project: Path,
+    *,
+    append: bool,
+    backend: str | None = None,
 ) -> Path:
+    backend = backend or backend_project.name
     if destination.is_symlink() or destination.is_junction():
         raise RuntimeError("Speech runtime staging destination must not be an alias")
     destination = destination.resolve()
@@ -319,7 +343,7 @@ def _prepare_runtime_destination(
             "Speech runtime staging destination contains the source project"
         )
     if append:
-        for name in ("_python", backend_project.name):
+        for name in ("_python", backend):
             path = destination / name
             if path.is_symlink() or path.is_junction():
                 raise RuntimeError(
@@ -328,7 +352,7 @@ def _prepare_runtime_destination(
     if destination.exists() and not append:
         shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    runtime_root = destination / backend_project.name
+    runtime_root = destination / backend
     if runtime_root.exists():
         shutil.rmtree(runtime_root)
     return destination
@@ -339,7 +363,7 @@ def stage_speech_runtime(
     destination: str | os.PathLike[str],
     *,
     uv_executable: str | os.PathLike[str] = "uv",
-    python_version: str = PYTHON_VERSION,
+    python_version: str | None = None,
     platform_name: str = sys.platform,
     run: Callable[..., object] = subprocess.run,
     backend: str = BACKEND,
@@ -349,15 +373,16 @@ def stage_speech_runtime(
         raise ValueError(f"Unsupported release runtime {backend}")
     if backend == "qwen-tts" and platform_name != "win32":
         raise ValueError("The Qwen release runtime currently supports Windows only")
-    if backend == "zonos3-mini" and (
+    if backend in {"zonos3-mini", "chatterbox-nano"} and (
         platform_name != "darwin" or platform.machine().casefold() != "arm64"
     ):
-        raise ValueError("The ZONOS3-Mini release runtime requires Apple Silicon")
+        raise ValueError(f"The {backend} release runtime requires Apple Silicon")
+    python_version = python_version or runtime_python_version(backend)
     project_root = Path(project_root).resolve()
-    backend_project = project_root / "backends" / backend
+    backend_project = project_root / "backends" / runtime_project_name(backend)
     lockfile = backend_project / "uv.lock"
     destination = _prepare_runtime_destination(
-        Path(destination), backend_project, append=append
+        Path(destination), backend_project, append=append, backend=backend
     )
     managed_root = destination / "_python"
     runtime_root = destination / backend
@@ -451,21 +476,32 @@ def stage_speech_runtime(
             environment=sync_environment,
         )
     _runtime_site(runtime_root, platform_name)
-    _run_checked(
-        run,
-        (
-            uv_executable,
-            "pip",
-            "install",
-            "--python",
-            runtime_interpreter,
-            *(("--break-system-packages",) if platform_name == "win32" else ()),
-            "--no-deps",
-            "--reinstall",
-            "--compile-bytecode",
-            project_root,
-        ),
-    )
+    if backend == "chatterbox-nano":
+        # The app requires Python 3.14; its MLX worker is a standalone 3.12 module.
+        package = _runtime_site(runtime_root, platform_name) / "vntts"
+        package.mkdir(exist_ok=True)
+        for name in (
+            "__init__.py",
+            "chatterbox_mlx_worker.py",
+            "speech_worker_bootstrap.py",
+        ):
+            copy_regular_file(project_root / "vntts" / name, package / name)
+    else:
+        _run_checked(
+            run,
+            (
+                uv_executable,
+                "pip",
+                "install",
+                "--python",
+                runtime_interpreter,
+                *(("--break-system-packages",) if platform_name == "win32" else ()),
+                "--no-deps",
+                "--reinstall",
+                "--compile-bytecode",
+                project_root,
+            ),
+        )
     _prune_runtime_entrypoints(
         managed_root,
         managed_interpreter,
@@ -508,7 +544,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("destination")
     parser.add_argument("--project-root", default=Path(__file__).resolve().parents[1])
     parser.add_argument("--uv", default="uv")
-    parser.add_argument("--python-version", default=PYTHON_VERSION)
+    parser.add_argument("--python-version")
     parser.add_argument("--backend", choices=tuple(RELEASE_PROBES), default=BACKEND)
     parser.add_argument("--append", action="store_true")
     arguments = parser.parse_args(argv)

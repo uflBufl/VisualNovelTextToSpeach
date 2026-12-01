@@ -11,7 +11,11 @@ from types import SimpleNamespace
 from typing import Literal, Never, TypedDict
 
 from vntts.cleanup import temporary_directory
-from vntts.runtime_paths import RUNTIME_ENVIRONMENT_VARIABLES
+from vntts.runtime_platform import (
+    RUNTIME_ENVIRONMENT_VARIABLES,
+    runtime_project_name,
+    uses_chatterbox_mlx,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CUDA_BACKENDS = {"moss-tts-delay", "moss-soundeffect-v2", "qwen-tts"}
@@ -81,7 +85,10 @@ def check_runtime(
     backend: str, *, allow_unavailable_metal: bool = False
 ) -> _RuntimeReport:
     runtime = (
-        ROOT / "backends" / backend / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv")
+        ROOT
+        / "backends"
+        / runtime_project_name(backend)
+        / os.environ.get("UV_PROJECT_ENVIRONMENT", ".venv")
     )
     if Path(sys.prefix).resolve() != runtime.resolve():
         raise RuntimeError(f"Run this check with the isolated {backend} environment")
@@ -91,6 +98,23 @@ def check_runtime(
     }
     if backend == "moss-soundeffect-v2":
         report["package_version"] = version("moss-soundeffect-v2")
+    elif backend == "chatterbox-nano" and uses_chatterbox_mlx():
+        from vntts.chatterbox_mlx_worker import runtime_health
+
+        try:
+            report["worker_dependencies"] = runtime_health(
+                runtime / "lib/python3.12/site-packages"
+            )
+        except (ImportError, RuntimeError) as error:
+            if not (
+                allow_unavailable_metal
+                and (
+                    "[metal::load_device] No Metal device available." in str(error)
+                    or str(error) == "Chatterbox Nano MLX requires Apple Metal GPU"
+                )
+            ):
+                raise
+            report["unavailable_metal"] = str(error)
     else:
         from vntts.services.tts_engine import TTSConfigurationError
         from vntts.speech_worker import (

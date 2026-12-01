@@ -22,16 +22,22 @@ from vntts.huggingface_assets import (
 )
 from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
+from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
     POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
     packaged_speech_backend_available,
 )
+from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.services.tts_engine import TTSConfigurationError
 
 DEFAULT_XTTS = "tts_models/multilingual/multi-dataset/xtts_v2"
 DEFAULT_MOSS = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
 CHATTERBOX_REPO = "ResembleAI/chatterbox-nano"
+# LFS digest at the pinned revision; validate before the SDK unpickles this file.
+CHATTERBOX_CONDITIONALS_SHA256 = (
+    "b1852099306fd6a7814eb9d0bd10186caba7249596cc23868f78a0eefbfa5033"
+)
 DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
 PINNED_REVISIONS = {
     CHATTERBOX_REPO: "71ccd1d0081b430592cea481f4307e764e07bc64",
@@ -151,6 +157,9 @@ _model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
     ("darwin", "chatterbox-nano", None): SpeechModelThroughput(
         31.7, _mac_comparison_hardware
     ),
+    ("darwin", "chatterbox-nano-mlx", None): SpeechModelThroughput(
+        15.6, _mac_comparison_hardware, _cloned_voice_comparison
+    ),
     ("darwin", "qwen-tts", None): SpeechModelThroughput(32.9, _mac_comparison_hardware),
     ("darwin", "moss-tts", DEFAULT_MOSS): SpeechModelThroughput(
         57.5, _mac_comparison_hardware, _cloned_voice_comparison
@@ -168,7 +177,9 @@ def speech_model_throughput(
         model_name = {"moss-tts": DEFAULT_MOSS, "coqui-xtts": DEFAULT_XTTS}.get(backend)
     if backend == "moss-tts" and moss_cpp_requested(model_name):
         return None
-    return _model_throughput.get((sys.platform, backend, model_name))
+    return _model_throughput.get(
+        (sys.platform, runtime_project_name(backend), model_name)
+    )
 
 
 def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDetails:
@@ -206,11 +217,19 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     if backend == "chatterbox-nano":
         return SpeechModelDetails(
             "English",
-            hardware,
-            "~3.0 GB",
+            "Apple Silicon (Metal)" if uses_chatterbox_mlx() else hardware,
+            f"~{sum(_chatterbox_files().values()) / 1e9:.1f} GB",
             "1 narrator",
             "Included",
-            memory=SpeechModelMemory(2.2, "RAM (CPU)"),
+            voice_notes="Voice cloning requires a recording longer than 5 seconds.",
+            memory=SpeechModelMemory(
+                2.0,
+                "unified memory",
+                f"Measured on {_mac_comparison_hardware}. The worker used about 3 GiB after warm-up and peaked at 4.8 GiB during synthesis.",
+                startup_peak_gib=2.5,
+            )
+            if uses_chatterbox_mlx()
+            else SpeechModelMemory(2.2, "RAM (CPU)"),
         )
     if backend == "qwen-tts":
         hardware, size = (
@@ -369,6 +388,42 @@ def cached_remote_model(source: str) -> Path | None:
     return None
 
 
+def _chatterbox_files() -> dict[str, int]:
+    # Nano uses the meanflow vocoder; the older plain s3gen file is unnecessary.
+    return {
+        name: size
+        for name, size in PINNED_FILES[CHATTERBOX_REPO].items()
+        if name != "s3gen.safetensors"
+    }
+
+
+def cached_chatterbox_model() -> Path | None:
+    """Find complete pinned Nano files without Hub requests or copying weights."""
+    from vntts.pocket_model import cache_roots
+
+    expected = _chatterbox_files()
+    for cache in dict.fromkeys((hub_cache(), *cache_roots())):
+        path = (
+            cache
+            / "models--ResembleAI--chatterbox-nano"
+            / "snapshots"
+            / PINNED_REVISIONS[CHATTERBOX_REPO]
+        )
+        try:
+            if (
+                all(
+                    (path / name).is_file() and (path / name).stat().st_size == size
+                    for name, size in expected.items()
+                )
+                and sha256(read_regular_bytes(path / "conds.pt")).hexdigest()
+                == CHATTERBOX_CONDITIONALS_SHA256
+            ):
+                return path
+        except OSError:
+            pass
+    return None
+
+
 def _model_directory(source: str) -> Path | None:
     path = Path(source).expanduser()
     return path if path.is_dir() else cached_remote_model(source)
@@ -476,19 +531,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
             return False
         resolve_speech_runtime_paths(backend)
         if backend == "chatterbox-nano":
-            path = cached_remote_model(CHATTERBOX_REPO)
-            return path is not None and all(
-                (path / filename).is_file() and (path / filename).stat().st_size > 0
-                for filename in (
-                    "ve.safetensors",
-                    "t3_nano_v1.safetensors",
-                    "s3gen_meanflow.safetensors",
-                    "conds.pt",
-                    "vocab.json",
-                    "merges.txt",
-                    "tokenizer_config.json",
-                )
-            )
+            return cached_chatterbox_model() is not None
         path = _model_directory(model_name or DEFAULT_MOSS)
         if (
             path is None
@@ -520,11 +563,14 @@ def _prepare_remote(
     revision = _revision(source) or HfApi(token=False).model_info(source).sha
     if not revision:
         raise TTSConfigurationError("The model revision could not be resolved.")
+    patterns = (
+        list(_chatterbox_files()) if source == CHATTERBOX_REPO else MODEL_PATTERNS
+    )
     snapshot = inspect_snapshot(
         source,
         revision=revision,
         cache_dir=hub_cache(),
-        allow_patterns=MODEL_PATTERNS,
+        allow_patterns=patterns,
         token=False,
     )
 
@@ -547,12 +593,16 @@ def _prepare_remote(
         cache_dir=hub_cache(),
         cancelled=cancelled,
         progress=report if whole_model else progress,
-        allow_patterns=MODEL_PATTERNS,
+        allow_patterns=patterns,
         asset=source,
     )
     _record_path(source).parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(_record_path(source), {"source": source, "revision": revision})
-    path = cached_remote_model(source)
+    path = (
+        cached_chatterbox_model()
+        if source == CHATTERBOX_REPO
+        else cached_remote_model(source)
+    )
     if path is None:
         raise TTSConfigurationError(f"Downloaded model files are incomplete: {source}")
     return path
@@ -606,8 +656,16 @@ def prepare_configured_speech(
         from vntts.speech_worker import resolve_speech_runtime_paths
 
         if backend == "chatterbox-nano":
-            resolve_speech_runtime_paths(backend)
-            _prepare_remote(CHATTERBOX_REPO, cancelled, progress, whole_model=True)
+            if uses_chatterbox_mlx():
+                ensure_speech_runtime(
+                    backend,
+                    cancellation=cancelled,
+                    progress=lambda text: progress(AssetProgress("runtime", text)),
+                )
+            else:
+                resolve_speech_runtime_paths(backend)
+            if cached_chatterbox_model() is None:
+                _prepare_remote(CHATTERBOX_REPO, cancelled, progress, whole_model=True)
         elif backend == "moss-tts":
             ensure_speech_runtime(
                 backend,

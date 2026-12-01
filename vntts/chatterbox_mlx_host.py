@@ -1,0 +1,100 @@
+"""Resolve app-owned voices and waveform caches for the isolated MLX worker."""
+
+from collections.abc import Mapping
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from vntts.application_directories import get_local_data_directory
+from vntts.audio_cache import BoundedCache, PersistentAudioCache
+from vntts.speech_backend import (
+    TTSConfigurationError,
+    TTSSynthesisError,
+    _read_cached_audio,
+    _store_cached_audio,
+)
+from vntts.speech_backend_runtime import SpeechCacheKeyFactory
+from vntts.speech_catalog import CHATTERBOX_REPO, PINNED_REVISIONS
+from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.voices import CharacterVoiceRegistry, is_narrator
+
+MODEL_IDENTITY = (
+    f"{CHATTERBOX_REPO}@{PINNED_REVISIONS[CHATTERBOX_REPO]}:chatterbox-mlx-1.3.3-fp16"
+)
+SAMPLE_RATE = 24000
+
+
+def voice_reference(
+    registry: CharacterVoiceRegistry, character: str, narrator: str | Path | None
+) -> str | None:
+    voice = registry.resolve(character)
+    if is_narrator(character) or voice is None:
+        source = narrator
+    elif voice.references:
+        source = voice.references[0]
+    else:
+        raise TTSConfigurationError(
+            f"Voice {voice.character!r} has no reference recording"
+        )
+    if not source:
+        return None
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise TTSConfigurationError(
+            f"Chatterbox voice reference does not exist: {path}"
+        )
+    return str(path.resolve())
+
+
+class ChatterboxAudioCache:
+    def __init__(self, options: Mapping[str, object]) -> None:
+        size = options.get("audio_cache_size", 32)
+        disk_limit = options.get("persistent_audio_cache_max_entries")
+        self.memory: BoundedCache[str, NDArray[np.float32]] = BoundedCache(
+            int(str(size))
+        )
+        self.disk = PersistentAudioCache(
+            str(
+                options.get("persistent_audio_cache_directory")
+                or get_local_data_directory() / "audio-cache" / "chatterbox-nano"
+            ),
+            sample_rate=SAMPLE_RATE,
+            max_entries=max(64, self.memory.max_entries * 8)
+            if disk_limit is None
+            else int(str(disk_limit)),
+        )
+        self.keys = SpeechCacheKeyFactory(
+            self.disk,
+            backend="chatterbox-nano",
+            model=self,
+            sample_rate=SAMPLE_RATE,
+            model_identity=MODEL_IDENTITY,
+        )
+
+    def key(self, request: SynthesisRequest, reference: str | None) -> str:
+        if not request.text.strip():
+            raise TTSSynthesisError("Chatterbox Nano received empty text")
+        if request.generation_profile != "default":
+            raise TTSConfigurationError(
+                "Chatterbox Nano supports only the 'default' generation profile"
+            )
+        if request.seed is not None and type(request.seed) is not int:
+            raise TTSConfigurationError(
+                "Chatterbox Nano seed must be an integer or null"
+            )
+        return self.keys.key(
+            voice_key="reference" if reference else "builtin",
+            source=reference or "default",
+            text=request.text,
+            speed=1.0,
+            seed=request.seed,
+        )
+
+    def read(
+        self, key: str, policy: SynthesisCachePolicy
+    ) -> tuple[NDArray[np.float32] | None, str]:
+        return _read_cached_audio(self.memory, self.disk, key, key, policy)
+
+    def store(self, key: str, pcm: NDArray[np.float32]) -> None:
+        _store_cached_audio(self.memory, self.disk, key, key, pcm)

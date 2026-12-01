@@ -59,6 +59,7 @@ from vntts.runtime_paths import (
     is_bundled_path,
     resolve_speech_runtime_root,
 )
+from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.speech_backend import (
@@ -72,6 +73,7 @@ from vntts.speech_backend import (
     validate_speed,
     validate_volume,
 )
+from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.speech_worker_bootstrap import (
     FRAME_LENGTH,
     WritableBinaryStream,
@@ -110,17 +112,27 @@ from vntts.voices import (
 from vntts.zonos_backend import ZONOS_MODEL_IDENTITY, ZonosTTSVoiceRouterBackend
 
 if TYPE_CHECKING:
+    from vntts import chatterbox_mlx_host
     from vntts.moss_cpp_backend import MossCppVoiceRouterBackend
     from vntts.runtime_ownership import RuntimeUse
     from vntts.speech_backend_contract import SpeechBackend
 
-_BOOTSTRAP = (
-    "import sys;"
-    "source=sys.argv.pop(1);"
-    "source and sys.path.insert(0,source);"
-    "from vntts.speech_worker_bootstrap import main;"
-    "raise SystemExit(main())"
-)
+
+def _worker_bootstrap(backend: str) -> str:
+    module = (
+        "vntts.chatterbox_mlx_worker"
+        if backend == "chatterbox-nano" and uses_chatterbox_mlx()
+        else "vntts.speech_worker_bootstrap"
+    )
+    return (
+        "import sys;"
+        "source=sys.argv.pop(1);"
+        "source and sys.path.insert(0,source);"
+        f"from {module} import main;"
+        "raise SystemExit(main())"
+    )
+
+
 _COMMON_REQUIRED_MODULES = (
     "numpy",
     "scipy",
@@ -563,7 +575,7 @@ def _runtime_paths(
     if backend not in _BACKEND_CLASSES:
         raise TTSConfigurationError(f"Unsupported isolated backend: {backend!r}")
     configured = RUNTIME_ENVIRONMENT_VARIABLES[backend]
-    folder = backend
+    folder = runtime_project_name(backend)
     configured_root = runtime_directory or os.environ.get(configured, "")
     root, bundle_root = resolve_speech_runtime_root(backend, configured_root)
     if sys.platform == "win32":
@@ -588,6 +600,10 @@ def _runtime_paths(
     if (
         not interpreter.is_file()
         or site_packages is None
+        or (
+            folder == "chatterbox-nano-mlx"
+            and site_packages.parent.name != "python3.12"
+        )
         or sum(candidate.is_dir() for candidate in site_packages_candidates) != 1
     ):
         if bundle_root is not None:
@@ -649,7 +665,7 @@ def probe_speech_runtime(
                 *bytecode_flags,
                 "-u",
                 "-c",
-                _BOOTSTRAP,
+                _worker_bootstrap(backend),
                 "" if bundle_root else str(Path(__file__).resolve().parents[1]),
             ],
             cancellation=cancellation,
@@ -1186,7 +1202,17 @@ class IsolatedSpeechBackend:
             "zonos3-mini": ZONOS_AUTO_SPEAKER,
             "moss-tts-delay": "MOSS Delay reference voice",
         }[backend]
+        self._mlx_cache: chatterbox_mlx_host.ChatterboxAudioCache | None = None
         self.capabilities = _CAPABILITIES[backend]
+        if backend == "chatterbox-nano" and uses_chatterbox_mlx():
+            from vntts import chatterbox_mlx_host
+
+            self._mlx_cache = chatterbox_mlx_host.ChatterboxAudioCache(worker_options)
+            self.capabilities = SpeechBackendCapabilities(
+                voice_cloning=True, streaming=True, concurrent_prepare_and_play=True
+            )
+            self.model_identity = chatterbox_mlx_host.MODEL_IDENTITY
+            self.sample_rate = chatterbox_mlx_host.SAMPLE_RATE
         self.generation_profile = generation_profile or (
             "expressive"
             if backend == "moss-tts-delay"
@@ -1251,6 +1277,7 @@ class IsolatedSpeechBackend:
         self._send_lock = threading.Lock()
         self._request_lock = threading.Lock()
         self._active_request: tuple[WorkerProcess, str] | None = None
+        self._mlx_render_request: tuple[WorkerProcess, str] | None = None
         self._completed_render_request: tuple[WorkerProcess, str] | None = None
         self._consumed_render_request: tuple[WorkerProcess, str] | None = None
         self._playback_lock = threading.Lock()
@@ -1493,7 +1520,7 @@ class IsolatedSpeechBackend:
             "-B",
             "-u",
             "-c",
-            _BOOTSTRAP,
+            _worker_bootstrap(self.name),
             "" if self.worker_source_root is None else str(self.worker_source_root),
         ]
         environment = ModelAssetManager().huggingface_environment()
@@ -1506,6 +1533,7 @@ class IsolatedSpeechBackend:
                 packaged=self.bundle_root is not None,
                 model_name=self.model_name,
             )
+        options = self._json_worker_options()
         self._report_loading_assets(environment)
         if self._runtime_use is not None:
             self._runtime_use.begin_launch()
@@ -1532,7 +1560,7 @@ class IsolatedSpeechBackend:
                 "backend": self.name,
                 "runtime_site": str(self.runtime_site),
                 "registry": _serialize_registry(self.registry),
-                "options": self._json_worker_options(),
+                "options": options,
                 "asset_progress": self.name in {"moss-tts", "qwen-tts", "zonos3-mini"}
                 and self.startup_progress is not None,
                 "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
@@ -1650,6 +1678,15 @@ class IsolatedSpeechBackend:
 
     def _json_worker_options(self) -> WorkerOptions:
         values: WorkerOptions = {}
+        if self._mlx_cache is not None:
+            from vntts.speech_catalog import cached_chatterbox_model
+
+            path = cached_chatterbox_model()
+            if path is None:
+                raise TTSConfigurationError(
+                    "Download Chatterbox Nano in Settings > Models."
+                )
+            return {"model_path": str(path.resolve())}
         for key, value in self.worker_options.items():
             values[key] = str(value) if isinstance(value, Path) else value
         if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini"}:
@@ -1702,7 +1739,9 @@ class IsolatedSpeechBackend:
             raise TTSSynthesisError(f"{self.name} isolated worker stdin is unavailable")
         with self._send_lock:
             request_id = document.get("request_id")
-            if isinstance(request_id, str):
+            if isinstance(request_id, str) and document.get("type") != "cancel":
+                if self._mlx_cache is not None and document.get("type") == "render":
+                    self._mlx_render_request = (process, request_id)
                 self._active_request = (process, request_id)
             _write_frame(process.stdin, document)
 
@@ -1775,11 +1814,17 @@ class IsolatedSpeechBackend:
     def render(self, request: SynthesisRequest) -> SynthesisChunkStream:
         if not isinstance(request, SynthesisRequest):
             raise TTSConfigurationError("Isolated backend received an invalid request")
+        if self._mlx_cache is not None and not self._request_lock.locked():
+            self._stop_requested.clear()
         return SynthesisChunkStream(self._render_chunks(request))
 
     def synthesis_key(self, request: SynthesisRequest) -> str | None:
         if not isinstance(request, SynthesisRequest):
             raise TTSConfigurationError("Isolated backend received an invalid request")
+        if self._mlx_cache is not None:
+            return self._mlx_cache.key(
+                request, self._chatterbox_reference(request.voice)
+            )
         value = self._request_value(
             "synthesis-key",
             voice=request.voice,
@@ -1794,6 +1839,11 @@ class IsolatedSpeechBackend:
         if value is not None and (not isinstance(value, str) or not value):
             raise TTSConfigurationError("Speech worker synthesis key is malformed")
         return value
+
+    def _chatterbox_reference(self, voice: str) -> str | None:
+        from vntts.chatterbox_mlx_host import voice_reference
+
+        return voice_reference(self.registry, voice, self.narrator_reference)
 
     def _render_chunks(
         self,
@@ -1820,125 +1870,179 @@ class IsolatedSpeechBackend:
                 and (self._startup is None or self._startup.future.done())
             ):
                 report_preparation("worker-ready")
-            process = self._ensure_worker(
-                cancellation=lambda: (
-                    self._stop_requested.is_set() or request.cancellation_requested()
-                )
-            )
-            self._synchronize_live_mode(
-                process,
-                cancellation=lambda: (
-                    self._stop_requested.is_set() or request.cancellation_requested()
+            if self._mlx_cache is not None:
+                return (yield from self._render_chatterbox(request, self._mlx_cache))
+            voice_options = {
+                "registry": _serialize_registry(self.registry),
+                "pocket_voice_source": (
+                    None
+                    if voice_source is None
+                    else {
+                        "voice_key": voice_source[0],
+                        "source": str(voice_source[1]),
+                    }
+                ),
+                "narrator_reference": (
+                    str(self.narrator_reference)
+                    if isinstance(self.narrator_reference, Path)
+                    else self.narrator_reference
+                ),
+            }
+            return (yield from self._render_frames(request, voice_options))
+
+    def _render_chatterbox(
+        self, request: SynthesisRequest, cache: chatterbox_mlx_host.ChatterboxAudioCache
+    ) -> Generator[SynthesisChunk, None, SynthesisResult]:
+        if self._stop_requested.is_set() or request.cancellation_requested():
+            return self._cancelled_result(request, [])
+        reference = self._chatterbox_reference(request.voice)
+        key = cache.key(request, reference)
+        policy = SynthesisCachePolicy(request.cache_policy)
+        started = self.clock()
+        audio, source = cache.read(key, policy)
+        if audio is not None:
+            pcm = audio.reshape(-1, 1)
+            elapsed_ms = (self.clock() - started) * 1000
+            yield SynthesisChunk(pcm, self.sample_rate, 0, elapsed_ms)
+            if self._stop_requested.is_set() or request.cancellation_requested():
+                return self._cancelled_result(request, [pcm])
+            result = SynthesisResult(
+                pcm,
+                self.sample_rate,
+                SynthesisCompletion.COMPLETE,
+                SynthesisLimits(None, None),
+                SynthesisTiming(0.0, elapsed_ms),
+                SynthesisDiagnostics(
+                    self.name,
+                    source,
+                    request.generation_profile,
+                    request.seed,
+                    1,
+                    len(pcm),
                 ),
             )
-            request_id = uuid.uuid4().hex
-            self._send(
-                process,
-                {
-                    "type": "render",
-                    "request_id": request_id,
-                    **(
-                        {"observe_preparation": True}
-                        if report_preparation is not None
-                        else {}
-                    ),
-                    "voice": request.voice,
-                    "text": request.text,
-                    "seed": request.seed,
-                    "generation_profile": request.generation_profile,
-                    "cache_policy": SynthesisCachePolicy(request.cache_policy).value,
-                    "registry": _serialize_registry(self.registry),
-                    "pocket_voice_source": (
-                        None
-                        if voice_source is None
-                        else {
-                            "voice_key": voice_source[0],
-                            "source": str(voice_source[1]),
-                        }
-                    ),
-                    "narrator_reference": (
-                        str(self.narrator_reference)
-                        if isinstance(self.narrator_reference, Path)
-                        else self.narrator_reference
-                    ),
-                },
+            self._apply_result_metrics(result)
+            return result
+        result = yield from self._render_frames(
+            request, {"chatterbox_reference": reference}
+        )
+        if (
+            policy is not SynthesisCachePolicy.BYPASS
+            and result.completion is SynthesisCompletion.COMPLETE
+            and result.pcm.size
+        ):
+            cache.store(key, result.pcm)
+        return result
+
+    def _render_frames(
+        self, request: SynthesisRequest, voice_options: Mapping[str, object]
+    ) -> Generator[SynthesisChunk, None, SynthesisResult]:
+        report_preparation = playback_preparation_context.get()
+        process = self._ensure_worker(
+            cancellation=lambda: (
+                self._stop_requested.is_set() or request.cancellation_requested()
             )
-            chunks: list[NDArray[np.float32]] = []
-            deadline = monotonic() + self.request_timeout
-            while True:
-                if self._stop_requested.is_set() or request.cancellation_requested():
-                    break
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    self._terminate_process(process)
-                    raise TTSSynthesisError(
-                        f"{self.name} isolated worker did not answer 'render' "
-                        f"within {self.request_timeout:g} seconds"
-                    )
-                try:
-                    document, payload = self._next_frame(
-                        process, timeout=min(0.05, remaining)
-                    )
-                    if (
-                        document.get("type") == "result"
-                        and document.get("request_id") == request_id
-                    ):
-                        self._consumed_render_request = (process, request_id)
-                except queue.Empty:
-                    continue
-                except TTSSynthesisError:
-                    if not (
-                        self._stop_requested.is_set()
-                        or request.cancellation_requested()
-                    ):
-                        raise
-                    break
-                if self._stop_requested.is_set() or request.cancellation_requested():
-                    break
-                if document.get("request_id") not in {None, request_id}:
-                    continue
-                message_type = document.get("type")
-                if message_type == "preparation-phase":
-                    phase = document.get("phase")
-                    if (
-                        report_preparation is not None
-                        and not chunks
-                        and document.get("request_id") == request_id
-                        and isinstance(phase, str)
-                        and phase in {"preparing-voice", "generating-first-chunk"}
-                    ):
-                        report_preparation(phase)
-                elif message_type == "chunk":
-                    pcm: NDArray[np.float32] = (
-                        np.frombuffer(payload, dtype=np.float32)
-                        .copy()
-                        .reshape(_chunk_shape(document))
-                    )
-                    if (
-                        not chunks
-                        and report_preparation is not None
-                        and self.name == "pocket-tts"
-                    ):
-                        report_preparation("first-chunk-ready")
-                    chunks.append(pcm)
-                    yield SynthesisChunk(
-                        pcm=pcm,
-                        sample_rate=_required_integer(document, "sample_rate"),
-                        index=_required_integer(document, "index"),
-                        elapsed_ms=_required_float(document, "elapsed_ms"),
-                    )
-                    # Consumer backpressure, including Pause, is not worker silence.
-                    deadline = monotonic() + self.request_timeout
-                elif message_type == "result":
-                    result = _result_from_document(
-                        _result_document_value(document["result"]), chunks
-                    )
-                    self._apply_result_metrics(result)
-                    return result
-                elif message_type in {"error", "fatal", "reader-error", "eof"}:
-                    self._raise_worker_error(process, document, "render")
-            self._terminate_unfinished_request(process)
-            return self._cancelled_result(request, chunks)
+        )
+        self._synchronize_live_mode(
+            process,
+            cancellation=lambda: (
+                self._stop_requested.is_set() or request.cancellation_requested()
+            ),
+        )
+        request_id = uuid.uuid4().hex
+        self._send(
+            process,
+            {
+                "type": "render",
+                "request_id": request_id,
+                **voice_options,
+                **(
+                    {"observe_preparation": True}
+                    if report_preparation is not None
+                    else {}
+                ),
+                "voice": request.voice,
+                "text": request.text,
+                "seed": request.seed,
+                "generation_profile": request.generation_profile,
+                "cache_policy": SynthesisCachePolicy(request.cache_policy).value,
+            },
+        )
+        chunks: list[NDArray[np.float32]] = []
+        deadline = monotonic() + self.request_timeout
+        while True:
+            if self._stop_requested.is_set() or request.cancellation_requested():
+                break
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                self._terminate_process(process)
+                raise TTSSynthesisError(
+                    f"{self.name} isolated worker did not answer 'render' "
+                    f"within {self.request_timeout:g} seconds"
+                )
+            try:
+                document, payload = self._next_frame(
+                    process, timeout=min(0.05, remaining)
+                )
+                if (
+                    document.get("type") in {"result", "error"}
+                    and document.get("request_id") == request_id
+                ):
+                    self._consumed_render_request = (process, request_id)
+            except queue.Empty:
+                continue
+            except TTSSynthesisError:
+                if not (
+                    self._stop_requested.is_set() or request.cancellation_requested()
+                ):
+                    raise
+                break
+            if self._stop_requested.is_set() or request.cancellation_requested():
+                break
+            if document.get("request_id") not in {None, request_id}:
+                continue
+            message_type = document.get("type")
+            if message_type == "preparation-phase":
+                phase = document.get("phase")
+                if (
+                    report_preparation is not None
+                    and not chunks
+                    and document.get("request_id") == request_id
+                    and isinstance(phase, str)
+                    and phase in {"preparing-voice", "generating-first-chunk"}
+                ):
+                    report_preparation(phase)
+            elif message_type == "chunk":
+                pcm: NDArray[np.float32] = (
+                    np.frombuffer(payload, dtype=np.float32)
+                    .copy()
+                    .reshape(_chunk_shape(document))
+                )
+                if (
+                    not chunks
+                    and report_preparation is not None
+                    and (self.name == "pocket-tts" or self._mlx_cache is not None)
+                ):
+                    report_preparation("first-chunk-ready")
+                chunks.append(pcm)
+                yield SynthesisChunk(
+                    pcm=pcm,
+                    sample_rate=_required_integer(document, "sample_rate"),
+                    index=_required_integer(document, "index"),
+                    elapsed_ms=_required_float(document, "elapsed_ms"),
+                )
+                # Consumer backpressure, including Pause, is not worker silence.
+                deadline = monotonic() + self.request_timeout
+            elif message_type == "result":
+                result = _result_from_document(
+                    _result_document_value(document["result"]), chunks
+                )
+                self._apply_result_metrics(result)
+                return result
+            elif message_type in {"error", "fatal", "reader-error", "eof"}:
+                self._raise_worker_error(process, document, "render")
+        self._terminate_unfinished_request(process)
+        return self._cancelled_result(request, chunks)
 
     def _cancelled_result(
         self, request: SynthesisRequest, chunks: Sequence[NDArray[np.float32]]
@@ -2012,7 +2116,10 @@ class IsolatedSpeechBackend:
         return payload
 
     def synthesize(self, character: str, text: str) -> NDArray[np.float32]:
-        return np.asarray(self.render(SynthesisRequest(character, text)).collect().pcm)
+        request = SynthesisRequest(
+            character, text, generation_profile=self.generation_profile
+        )
+        return np.asarray(self.render(request).collect().pcm)
 
     def speak(
         self, character: str, text: str, *, playback_guard: PlaybackGuard = None
@@ -2047,7 +2154,7 @@ class IsolatedSpeechBackend:
             )
             rendered = (
                 self.render(request)
-                if prepared.payload.voice_source is None
+                if prepared.payload.voice_source is None and self._mlx_cache is None
                 else SynthesisChunkStream(
                     self._render_chunks(
                         request, voice_source=prepared.payload.voice_source
@@ -2163,7 +2270,16 @@ class IsolatedSpeechBackend:
         self, character: str, *, cancellation: Callable[[], bool] | None = None
     ) -> bool:
         return bool(
-            self._request_value("prime", voice=character, cancellation=cancellation)
+            self._request_value(
+                "prime",
+                voice=character,
+                cancellation=cancellation,
+                **(
+                    {"chatterbox_reference": self._chatterbox_reference(character)}
+                    if self._mlx_cache is not None
+                    else {}
+                ),
+            )
         )
 
     def warm_up(
@@ -2174,6 +2290,20 @@ class IsolatedSpeechBackend:
         cancellation: Callable[[], bool] | None = None,
     ) -> int:
         del text
+        if self._mlx_cache is not None:
+            if cancellation is not None and cancellation():
+                return 0
+            if progress is not None:
+                progress(1, 1, "Narrator")
+            return int(
+                bool(
+                    self._request_value(
+                        "warm-up",
+                        chatterbox_reference=self._chatterbox_reference("Narrator"),
+                        cancellation=cancellation,
+                    )
+                )
+            )
         progress = progress or (lambda _current, _total, _character: None)
         voices = sorted(
             self.registry.unique_voices(), key=lambda value: value.character.casefold()
@@ -2368,6 +2498,8 @@ class IsolatedSpeechBackend:
         )
 
     def clear_runtime_cache(self) -> None:
+        if self._mlx_cache is not None:
+            self._mlx_cache.memory.clear()
         self._terminate_process(self.process)
 
     def stop(self) -> bool:
@@ -2386,6 +2518,19 @@ class IsolatedSpeechBackend:
         return was_active
 
     def _terminate_unfinished_request(self, process: WorkerProcess | None) -> None:
+        if self._mlx_cache is not None:
+            request = self._mlx_render_request
+            if (
+                request is not None
+                and request[0] is process
+                and process is self.process
+                and request != self._consumed_render_request
+            ):
+                try:
+                    self._send(request[0], {"type": "cancel", "request_id": request[1]})
+                except OSError, TTSSynthesisError:
+                    self._terminate_process(process)
+            return
         # Buffered PCM can still be playing after the worker finished synthesis.
         if (
             self._active_request is not None
@@ -2396,6 +2541,15 @@ class IsolatedSpeechBackend:
         self._terminate_process(process)
 
     def _discard_finished_render_frames(self) -> None:
+        if self._mlx_cache is not None:
+            request, self._mlx_render_request = self._mlx_render_request, None
+            if (
+                request is not None
+                and request[0] is self.process
+                and request != self._consumed_render_request
+            ):
+                self._drain_cancelled_render(*request)
+            return
         request = self._active_request
         if (
             request is None
@@ -2419,6 +2573,27 @@ class IsolatedSpeechBackend:
             if document.get("type") == "result":
                 self._consumed_render_request = request
                 return
+
+    def _drain_cancelled_render(self, process: WorkerProcess, request_id: str) -> None:
+        # Only the render owner reads replies. Wait for the SDK iterator to close
+        # on its inference thread before allowing the next command to use the model.
+        try:
+            self._send(process, {"type": "cancel", "request_id": request_id})
+            deadline = monotonic() + min(self.request_timeout, 3.0)
+            while (remaining := deadline - monotonic()) > 0:
+                document, _ = self._next_frame(process, timeout=remaining)
+                kind = document.get("type")
+                if document.get("request_id") == request_id and kind in {
+                    "result",
+                    "error",
+                }:
+                    self._consumed_render_request = (process, request_id)
+                    return
+                if kind in {"fatal", "eof", "reader-error"}:
+                    break
+        except OSError, queue.Empty, TTSSynthesisError:
+            pass
+        self._terminate_process(process)
 
     def shutdown(self) -> None:
         self._closed = True

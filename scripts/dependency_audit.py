@@ -24,6 +24,13 @@ COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
 # Legacy exceptions concern paths absent from VNTTS runtime execution. The pinned
 # model stacks cannot yet take fixes without breaking their qualified runtimes.
 IGNORES = {
+    # Perth needs pkg_resources (removed in setuptools 82); this Apple-only
+    # runtime never builds sdists or uses setuptools' legacy wheel installer.
+    # Remove when Perth migrates to importlib.resources.
+    "backends/chatterbox-nano-mlx": (
+        "GHSA-h35f-9h28-mq5c",  # MANIFEST.in exclusions while building sdists
+        "GHSA-xmj3-9gf7-h52w",  # Windows legacy Wheel.install_as_egg
+    ),
     "backends/chatterbox-nano": (
         "GHSA-7wx4-6vff-v64p",  # custom DiffusionPipeline loading
         "GHSA-98h9-4798-4q5v",  # custom DiffusionPipeline loading

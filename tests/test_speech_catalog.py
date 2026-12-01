@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_catalog import (
     CHATTERBOX_REPO,
     DEFAULT_MOSS,
+    cached_chatterbox_model,
     configured_speech_ready,
     configured_speech_removable,
     prepare_configured_speech,
@@ -265,6 +267,7 @@ class SpeechCatalogTest(unittest.TestCase):
 
     def test_chatterbox_install_requires_existing_runtime_before_downloading(self):
         with (
+            patch("vntts.speech_catalog.uses_chatterbox_mlx", return_value=False),
             patch(
                 "vntts.speech_worker.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("Install the locked runtime"),
@@ -275,29 +278,110 @@ class SpeechCatalogTest(unittest.TestCase):
                 prepare_configured_speech("chatterbox-nano", None, Event(), Mock())
             download.assert_not_called()
 
-    def test_chatterbox_readiness_checks_default_conditionals(self):
-        model = self.model("model")
-        required = (
-            "ve.safetensors",
-            "t3_nano_v1.safetensors",
-            "s3gen_meanflow.safetensors",
-            "conds.pt",
-            "vocab.json",
-            "merges.txt",
-            "tokenizer_config.json",
+    def test_chatterbox_cached_files_are_complete_pinned_and_found_in_existing_cache(
+        self,
+    ):
+        from vntts.speech_catalog import PINNED_FILES, PINNED_REVISIONS
+
+        expected = {
+            name: 7
+            for name in PINNED_FILES[CHATTERBOX_REPO]
+            if name != "s3gen.safetensors"
+        }
+        cache = self.local / "existing-cache"
+        model = (
+            cache
+            / "models--ResembleAI--chatterbox-nano/snapshots"
+            / PINNED_REVISIONS[CHATTERBOX_REPO]
         )
-        for name in required:
+        model.mkdir(parents=True)
+        for name in expected:
             (model / name).write_bytes(b"present")
         with (
+            patch("vntts.pocket_model.cache_roots", return_value=(cache,)),
+            patch.dict(
+                "vntts.speech_catalog.PINNED_FILES", {CHATTERBOX_REPO: expected}
+            ),
+            patch(
+                "vntts.speech_catalog.CHATTERBOX_CONDITIONALS_SHA256",
+                hashlib.sha256(b"present").hexdigest(),
+            ),
             patch("vntts.speech_worker.resolve_speech_runtime_paths"),
             patch(
-                "vntts.speech_catalog.cached_remote_model", return_value=model
-            ) as cached,
+                "vntts.speech_catalog.inspect_snapshot",
+                side_effect=AssertionError("No metadata requests"),
+            ),
         ):
+            self.assertEqual(cached_chatterbox_model(), model)
             self.assertTrue(configured_speech_ready("chatterbox-nano"))
-            cached.assert_called_with(CHATTERBOX_REPO)
-            (model / "conds.pt").unlink()
+            (model / "conds.pt").write_bytes(b"changed")
+            self.assertIsNone(cached_chatterbox_model())
             self.assertFalse(configured_speech_ready("chatterbox-nano"))
+
+    def test_chatterbox_apple_setup_prepares_runtime_and_reuses_cached_weights(self):
+        cancel, progress = Event(), Mock()
+        with (
+            patch("vntts.speech_catalog.uses_chatterbox_mlx", return_value=True),
+            patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+            patch(
+                "vntts.speech_catalog.cached_chatterbox_model", return_value=self.local
+            ),
+            patch("vntts.speech_catalog._prepare_remote") as download,
+            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+        ):
+            prepare_configured_speech("chatterbox-nano", None, cancel, progress)
+            self.assertEqual(prepare.call_args.args, ("chatterbox-nano",))
+            self.assertIs(prepare.call_args.kwargs["cancellation"], cancel)
+            download.assert_not_called()
+
+    def test_chatterbox_download_size_and_progress_exclude_unused_vocoder(self):
+        from vntts.speech_catalog import _prepare_remote
+
+        with (
+            patch("vntts.speech_catalog.inspect_snapshot") as inspect,
+            patch("vntts.model_download_worker.download_model_snapshot") as download,
+            patch(
+                "vntts.speech_catalog.cached_chatterbox_model", return_value=self.local
+            ),
+        ):
+            self.assertEqual(
+                _prepare_remote(CHATTERBOX_REPO, Event(), Mock(), whole_model=True),
+                self.local,
+            )
+        files = download.call_args.kwargs["allow_patterns"]
+        self.assertEqual(inspect.call_args.kwargs["allow_patterns"], files)
+        self.assertIn("s3gen_meanflow.safetensors", files)
+        self.assertNotIn("s3gen.safetensors", files)
+        self.assertEqual(speech_model_details("chatterbox-nano", None).size, "~1.9 GB")
+
+    def test_chatterbox_apple_details_do_not_reuse_cpu_measurements(self):
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch("platform.machine", return_value="arm64"),
+        ):
+            details = speech_model_details("chatterbox-nano", None)
+            self.assertEqual(details.hardware, "Apple Silicon (Metal)")
+            self.assertEqual(details.memory.pool, "unified memory")
+            self.assertIn("Apple M3 Pro", details.memory.source)
+            speed = speech_model_throughput("chatterbox-nano", None)
+            self.assertEqual(speed.seconds_per_audio_minute, 15.6)
+            self.assertEqual(speed.hardware, "Apple M3 Pro, 36 GB")
+            self.assertIn("three cloned voices", speed.voice)
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch("platform.machine", return_value="x86_64"),
+        ):
+            self.assertEqual(
+                speech_model_details("chatterbox-nano", None).memory.pool, "RAM (CPU)"
+            )
+            self.assertEqual(
+                speech_model_throughput(
+                    "chatterbox-nano", None
+                ).seconds_per_audio_minute,
+                31.7,
+            )
+        with patch.object(sys, "platform", "win32"):
+            self.assertIsNone(speech_model_throughput("chatterbox-nano", None))
 
     def test_native_managed_truncated_weights_are_unavailable(self):
         from vntts.moss_cpp_installation import MODEL_REVISION, MODELS

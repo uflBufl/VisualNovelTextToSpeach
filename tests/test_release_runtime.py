@@ -591,6 +591,72 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 )
             )
 
+    def test_chatterbox_apple_stage_copies_standalone_worker_and_keeps_other_python(
+        self,
+    ):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.runtime_platform.sys.platform", "darwin"),
+            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.release_runtime._probe_relocated_runtime", return_value={}),
+        ):
+            root = Path(directory).resolve()
+            project = root / "project"
+            recipe = project / "backends/chatterbox-nano-mlx"
+            recipe.mkdir(parents=True)
+            (recipe / "uv.lock").write_text("locked")
+            (project / "pyproject.toml").write_text("[project]")
+            (project / "vntts").mkdir()
+            names = (
+                "__init__.py",
+                "chatterbox_mlx_worker.py",
+                "speech_worker_bootstrap.py",
+            )
+            for name in names:
+                (project / "vntts" / name).write_text("# standalone")
+            destination = root / "speech-runtimes"
+            existing = destination / "_python/cpython-3.14-test/bin/python3.14"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"old interpreter")
+            existing.chmod(0o755)
+            previous = destination / "pocket-tts"
+            previous.mkdir()
+            (previous / "model-cache").write_bytes(b"keep")
+            commands = []
+
+            def run(command, **_options):
+                commands.append(command)
+                if command[1:3] == ["python", "install"]:
+                    self.assertEqual(command[-1], "3.12")
+                    managed = destination / "_python/cpython-3.12-test/bin/python3.12"
+                    managed.parent.mkdir(parents=True)
+                    managed.write_bytes(b"new interpreter")
+                elif command[1] == "venv":
+                    runtime = Path(command[-1])
+                    (runtime / "bin").mkdir(parents=True)
+                    (runtime / "bin/python").write_bytes(b"venv")
+                    (runtime / "lib/python3.12/site-packages").mkdir(parents=True)
+                return SimpleNamespace(stdout="")
+
+            manifest = stage_speech_runtime(
+                project,
+                destination,
+                backend="chatterbox-nano",
+                append=True,
+                platform_name="darwin",
+                run=run,
+            )
+            self.assertEqual(json.loads(manifest.read_text())["python_request"], "3.12")
+            self.assertTrue(existing.stat().st_mode & 0o111)
+            self.assertEqual((previous / "model-cache").read_bytes(), b"keep")
+            package = destination / "chatterbox-nano/lib/python3.12/site-packages/vntts"
+            self.assertEqual({path.name for path in package.iterdir()}, set(names))
+            sync = next(command for command in commands if command[1] == "sync")
+            self.assertEqual(Path(sync[sync.index("--project") + 1]), recipe)
+            self.assertFalse(
+                any(command[1:3] == ["pip", "install"] for command in commands)
+            )
+
     def test_runtime_paths_are_platform_specific(self):
         root = Path("runtime")
 

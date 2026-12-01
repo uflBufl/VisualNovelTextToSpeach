@@ -33,6 +33,7 @@ from vntts.runtime_paths import (
     managed_runtime_location,
     source_runtime_project,
 )
+from vntts.runtime_platform import runtime_python_version, uses_chatterbox_mlx
 from vntts.runtime_preparation import (
     Cancellation,
     ProgressCallback,
@@ -58,7 +59,9 @@ def runtime_installation_available(backend: str) -> bool:
         and machine in {"amd64", "x86_64"}
     )
     qualified = (
-        backend == "pocket-tts"
+        backend == "chatterbox-nano"
+        and uses_chatterbox_mlx()
+        or backend == "pocket-tts"
         and pocket_host
         or (
             backend in {"moss-tts", "zonos3-mini"}
@@ -185,12 +188,14 @@ def _install_runtime_generation(
                 "pocket-tts": "CPU",
                 "moss-tts": "Apple Silicon",
                 "zonos3-mini": "Apple Silicon",
+                "chatterbox-nano": "Apple Silicon",
                 "qwen-tts": "NVIDIA CUDA",
             }[backend]
             label = {
                 "pocket-tts": "Pocket TTS",
                 "moss-tts": "MOSS-TTS",
                 "zonos3-mini": "ZONOS3-Mini",
+                "chatterbox-nano": "Chatterbox Nano",
                 "qwen-tts": "Qwen3-TTS",
             }[backend]
             if backend == "qwen-tts" and hardware["nvidia_driver"] == "not-detected":
@@ -233,7 +238,7 @@ def _install_runtime_generation(
                         str(project),
                         "--locked",
                         "--python",
-                        "3.14",
+                        runtime_python_version(backend),
                         "--no-dev",
                         "--no-install-project",
                     ],

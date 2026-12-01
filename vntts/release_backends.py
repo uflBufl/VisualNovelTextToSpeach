@@ -9,6 +9,7 @@ from vntts.runtime_paths import (
     find_bundled_speech_runtime,
     get_bundle_root,
 )
+from vntts.runtime_platform import uses_chatterbox_mlx
 
 SPEECH_BACKEND_LABELS = {
     "pocket-tts": "Pocket TTS",
@@ -78,6 +79,11 @@ def packaged_speech_backend_available(
             and platform.machine().casefold() == "arm64"
             or sys.platform == "win32"
             and platform.machine().casefold() in {"amd64", "x86_64"}
+        )
+    if backend == "chatterbox-nano":
+        return (
+            uses_chatterbox_mlx()
+            and find_bundled_speech_runtime(backend, bundle_root) is not None
         )
     if backend == "coqui-xtts":
         return True

@@ -599,9 +599,9 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                     f"{runtime_site_packages}. Reinstall it with "
                     "`uv sync --project backends/chatterbox-nano`."
                 ) from error
-            from vntts.speech_catalog import CHATTERBOX_REPO, cached_remote_model
+            from vntts.speech_catalog import cached_chatterbox_model
 
-            prepared = cached_remote_model(CHATTERBOX_REPO)
+            prepared = cached_chatterbox_model()
             model_factory = (
                 (
                     lambda *, device, nano: ChatterboxTurboTTS.from_local(

@@ -1206,6 +1206,13 @@ def preview_identity(
     document["runtime_override"] = (
         os.environ.get(runtime_variable, "") if runtime_variable else None
     )
+    if backend == "chatterbox-nano":
+        from vntts.runtime_platform import uses_chatterbox_mlx
+
+        if uses_chatterbox_mlx():
+            from vntts.chatterbox_mlx_host import MODEL_IDENTITY
+
+            document["model"] = MODEL_IDENTITY
     if backend == "zonos3-mini":
         from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 
