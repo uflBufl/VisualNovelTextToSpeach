@@ -44,7 +44,6 @@ from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
 from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-from vntts.path_safety import contained_path
 from vntts.playback import (
     PlaybackOutcome,
     PlaybackStatus,
@@ -57,6 +56,7 @@ from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL, QwenTTSVoiceRouterBa
 from vntts.runtime_paths import (
     RUNTIME_ENVIRONMENT_VARIABLES,
     get_bundle_root,
+    is_bundled_path,
     resolve_speech_runtime_root,
 )
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
@@ -564,14 +564,12 @@ def _runtime_paths(
         raise TTSConfigurationError(
             f"{backend} isolated runtime is unavailable at {root}. {remediation}"
         )
-    if bundle_root is not None:
-        for path in (interpreter, site_packages):
-            contained_path(
-                bundle_root,
-                path,
-                f"{backend} bundled runtime path",
-                error_type=TTSConfigurationError,
-            )
+    if bundle_root is not None and not all(
+        is_bundled_path(path, bundle_root) for path in (interpreter, site_packages)
+    ):
+        raise TTSConfigurationError(
+            f"{backend} bundled runtime path leaves its owning directory"
+        )
     return root, interpreter, site_packages.resolve()
 
 

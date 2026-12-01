@@ -2662,6 +2662,42 @@ print("worker-import-ready")
                         ):
                             resolve_speech_runtime_paths("pocket-tts")
 
+    def test_macos_runtime_uses_relocated_venv_in_the_same_app(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            contents = base / "Reader.app/Contents"
+            frameworks = contents / "Frameworks"
+            frameworks.mkdir(parents=True)
+            runtimes = contents / "Resources/speech-runtimes"
+            runtime = runtimes / "pocket-tts"
+            site = runtime / "lib/python3.14/site-packages"
+            site.mkdir(parents=True)
+            interpreter = runtime / "bin/python"
+            interpreter.parent.mkdir()
+            managed_python = runtimes / "_python/bin/python3.14"
+            managed_python.parent.mkdir(parents=True)
+            managed_python.touch()
+            symlink_or_skip(
+                frameworks / "speech-runtimes", runtimes, target_is_directory=True
+            )
+            symlink_or_skip(interpreter, "../../_python/bin/python3.14")
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("vntts.runtime_paths.sys.platform", "darwin"),
+                patch("vntts.runtime_paths.get_bundle_root", return_value=frameworks),
+            ):
+                self.assertEqual(
+                    resolve_speech_runtime_paths("pocket-tts"),
+                    (runtime, interpreter, site),
+                )
+                external = base / "Other.app/Contents/Resources/python3.14"
+                external.parent.mkdir(parents=True)
+                external.touch()
+                interpreter.unlink()
+                symlink_or_skip(interpreter, external)
+                with self.assertRaisesRegex(TTSConfigurationError, "owning directory"):
+                    resolve_speech_runtime_paths("pocket-tts")
+
     def test_explicit_runtime_keeps_external_interpreter_symlink(self):
         with TemporaryDirectory() as directory:
             base = Path(directory).resolve()
