@@ -207,7 +207,7 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       output stream; the support archive records matching stream owner and lifecycle
       events.
 
-- [ ] Investigate the two current authoring underflows from archive (20), at 21:23:54.642 (`VoiceAuditionPanel`) and 21:24:27.176 (`StoryVoicePreview`), using the player/attempt IDs and terminal outcomes in authoring telemetry. Both attempts reported failed playback rather than natural completion, and subsequent playback also completed; the archive does not establish whether physical output starvation, cancellation or another host condition caused them. Retain output-buffer/owner timing in a bounded reproduction before changing PCM buffering or completion rules.
+- [ ] On the next Windows preview underflow in Voices or Stories, compare the failed attempt’s native callback and output timing with a successful attempt on the same device using a fresh support archive.
 
 ## P1 - Qualify remaining Python and speech runtimes
 

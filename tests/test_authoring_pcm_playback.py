@@ -11,6 +11,7 @@ import soundfile as sf
 
 from tests.native_clip_fixtures import FakeClipController
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from vntts.audio_lifecycle import audio_lifecycle_context
 from vntts.authoring.pcm_playback import PcmClip, PcmPlaybackError, PersistentPcmPlayer
 from vntts.rust_clip_player import RustClipController
 
@@ -202,11 +203,25 @@ class PersistentPcmPlayerTest(unittest.TestCase):
     def test_device_change_replays_onset_with_same_token_and_attempt_failure(self):
         audio, player = self.create_player()
         clip = PcmClip(np.arange(960, dtype=np.float32).reshape(480, 2) / 1000, 48_000)
-        token = player.play(clip)
+        attempt = {"player_id": "voices", "attempt_id": "preview"}
+        with audio_lifecycle_context.set(attempt):
+            token = player.play(clip)
         audio.pump(48, underflow=True)
         player.snapshot()
         audio.device_changed = True
-        snapshot = player.snapshot()
+        original_load = audio.load
+
+        def verify_reload(*args):
+            self.assertEqual(audio_lifecycle_context.get(), attempt)
+            original_load(*args)
+
+        with (
+            audio_lifecycle_context.set({"attempt_id": "unrelated"}),
+            patch.object(audio, "load", side_effect=verify_reload) as reload_clip,
+        ):
+            snapshot = player.snapshot()
+            self.assertEqual(audio_lifecycle_context.get(), {"attempt_id": "unrelated"})
+        reload_clip.assert_called_once()
         self.assertEqual(audio.reset_count, 1)
         self.assertEqual(snapshot.token, token)
         self.assertEqual(snapshot.position_frames, 0)

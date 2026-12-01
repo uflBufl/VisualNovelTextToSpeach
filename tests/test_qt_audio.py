@@ -1,3 +1,4 @@
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -5,8 +6,58 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QUrl
 from PySide6.QtWidgets import QApplication, QWidget
 
-from vntts.authoring.pcm_playback import PcmClip, PcmPlaybackError, PlaybackSnapshot
+from tests.pregeneration_fixtures import clean_wav_bytes
+from vntts import support
+from vntts.authoring.pcm_playback import (
+    PcmClip,
+    PcmPlaybackError,
+    PersistentPcmPlayer,
+    PlaybackSnapshot,
+)
 from vntts.qt_audio import QtPcmPlayer
+from vntts.rust_audio import RustAudioWorker
+from vntts.rust_clip_player import RustClipController
+
+CLIP_TIMING_PEER = r"""
+import json, sys
+def emit(**event):
+    print(json.dumps(event), flush=True)
+emit(event='ready', protocol=2)
+clip = None
+terminal = None
+for line in sys.stdin.buffer:
+    command = json.loads(line)
+    op = command['op']
+    if op == 'query_device':
+        emit(event='device', name='Silent test output',
+             default_samplerate=48000, max_output_channels=2)
+    elif op == 'load':
+        clip = command
+        sys.stdin.buffer.read(clip['frames'] * clip['channels'] * 4)
+        emit(event='loaded', id=clip['id'])
+    elif op == 'start':
+        emit(event='started', id=clip['id'])
+        underflow = int(clip['id'] == 1)
+        timing = dict(observation_count=2, unavailable_count=0,
+                      discontinuity_count=underflow,
+                      max_gap_seconds=.03 if underflow else 0.,
+                      max_offset_seconds=.02 if underflow else 0.,
+                      max_offset_position_frames=clip['frames'],
+                      max_offset_output_frame=clip['frames'])
+        terminal = dict(id=clip['id'], outcome='complete',
+                        position_frames=clip['frames'], frames_played=clip['frames'],
+                        audible_position_frames=clip['frames'], total_frames=clip['frames'],
+                        sample_rate=clip['sample_rate'], channels=clip['channels'],
+                        started=True, playing=False, paused=False, finished=True,
+                        underflow_count=underflow, producer_starvation_count=0,
+                        callback_count=2, elapsed_ms=10., actual_sample_rate=48000.,
+                        output_latency_seconds=.1, error=None,
+                        timing_sample_rate=48000., timing_output_frames=clip['frames'],
+                        callback_timing=timing, dac_timing=timing)
+        emit(event='finished', **terminal)
+    elif op == 'status':
+        emit(event='status', **terminal)
+"""
 
 
 class _PcmPlayer:
@@ -191,6 +242,61 @@ class QtAudioTest(unittest.TestCase):
         self.assertEqual(failures, ["Audio output underflowed; replay the sample"])
         player.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_native_clock_evidence_joins_failed_preview_and_clean_replay(self):
+        worker = RustAudioWorker([sys.executable, "-u", "-c", CLIP_TIMING_PEER])
+        controller = RustClipController(lambda: worker)
+        self.addCleanup(controller.close)
+        pcm = PersistentPcmPlayer(controller)
+        owner = QObject()
+        player = QtPcmPlayer(owner, player_factory=lambda: pcm)
+        failures, finished = [], []
+        player.errorOccurred.connect(lambda _code, message: failures.append(message))
+        player.mediaStatusChanged.connect(finished.append)
+        log = support.AudioLifecycleLog()
+        payload = clean_wav_bytes(amplitude=0, seconds=0.01, sample_rate=48_000)
+
+        with patch.object(support, "audio_lifecycle_log", log):
+            try:
+                for _ in range(2):
+                    self.assertIsNotNone(player.play_bytes(payload, "preview.wav"))
+                    player._poll()
+            finally:
+                player.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        events = [support.sanitize_event(event) for event in log.report()["events"]]
+        native = [
+            event for event in events if event["operation"] == "rust-worker-finished"
+        ]
+        terminals = [
+            event
+            for event in events
+            if event["operation"] == "authoring-playback"
+            and event["outcome"] in {"failed", "finished"}
+        ]
+        self.assertEqual(
+            [event["outcome"] for event in terminals], ["failed", "finished"]
+        )
+        self.assertEqual(len(native), len(terminals))
+        identity = ("owner", "player_id", "attempt_id")
+        by_attempt = {
+            tuple(event[key] for key in identity): event for event in terminals
+        }
+        comparisons = [
+            (
+                by_attempt[tuple(event[key] for key in identity)]["outcome"],
+                event["callback_timing"]["max_gap_seconds"],
+                event["dac_timing"]["max_offset_seconds"],
+            )
+            for event in native
+        ]
+        self.assertEqual(comparisons, [("failed", 0.03, 0.02), ("finished", 0.0, 0.0)])
+        self.assertEqual({event["owner"] for event in native}, {"QObject"})
+        self.assertEqual(len({event["player_id"] for event in native}), 1)
+        self.assertNotEqual(native[0]["attempt_id"], native[1]["attempt_id"])
+        self.assertEqual(failures, ["Audio output underflowed; replay the sample"])
+        self.assertEqual(finished, [QtPcmPlayer.MediaStatus.EndOfMedia])
 
     def test_pcm_adapter_times_out_without_start_and_can_replay(self):
         pcm = _PcmPlayer()

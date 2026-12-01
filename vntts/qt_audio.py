@@ -11,6 +11,7 @@ from uuid import uuid4
 from PySide6.QtCore import QEvent, QMetaObject, QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QMediaPlayer as _QtMediaPlayer
 
+from vntts.audio_lifecycle import audio_lifecycle_context
 from vntts.authoring.pcm_playback import (
     PcmClip,
     PcmPlaybackError,
@@ -206,7 +207,10 @@ class QtPcmPlayer(QObject):
         self._error = ""
         self._started = False
         self._started_at = self._clock()
-        self._token = player.play(clip)
+        with audio_lifecycle_context.set(
+            {**(audio_lifecycle_context.get() or {}), **self._lifecycle}
+        ):
+            self._token = player.play(clip)
         self._record_playback("queued", clip=clip)
         self._timer.start()
 

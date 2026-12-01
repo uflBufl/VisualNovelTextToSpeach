@@ -13,6 +13,7 @@ import soundfile as sf
 from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
+from vntts.audio_lifecycle import audio_lifecycle_context
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.path_safety import open_regular_binary
 from vntts.rust_clip_player import ClipStatus, RustClipController
@@ -109,6 +110,7 @@ class PersistentPcmPlayer:
             raise
         self._token = 0
         self._clip: PcmClip | None = None
+        self._clip_context: dict[str, object] | None = None
         self._samples: NDArray[np.float32] = np.empty(
             (0, self.channels), dtype=np.float32
         )
@@ -184,9 +186,11 @@ class PersistentPcmPlayer:
         )
 
     def _load_native(self) -> None:
-        self.controller.load(
-            self._samples, self.sample_rate, self.channels, self._latency
-        )
+        # A device change can reload the same clip from a later Qt timer tick.
+        with audio_lifecycle_context.set(self._clip_context):
+            self.controller.load(
+                self._samples, self.sample_rate, self.channels, self._latency
+            )
         self._loaded = True
         self._native_started = False
         self._submitted_position = self._onset_position = self._position
@@ -268,6 +272,7 @@ class PersistentPcmPlayer:
         self._ensure_output(restart_playback=False)
         samples = self._prepare(clip.samples, clip.sample_rate, "PCM clip").samples
         self._clip = clip
+        self._clip_context = (audio_lifecycle_context.get() or {}).copy()
         self._samples = samples
         self._position = self._native_position(
             max(0, min(clip.frames, int(position_frames)))
@@ -337,6 +342,7 @@ class PersistentPcmPlayer:
             self.controller.stop()
         finally:
             self._clip = None
+            self._clip_context = None
             self._samples = np.empty((0, self.channels), dtype=np.float32)
             self._position = 0
             self._playing = self._paused = self._started = self._completed = False
