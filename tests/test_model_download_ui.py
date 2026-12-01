@@ -1150,8 +1150,9 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech_worker.probe_speech_runtime",
                 side_effect=TTSConfigurationError("Managed runtime import failed"),
             ),
-            patch("vntts.runtime_ownership.owned_generation", return_value=object()),
+            # Import the installer before mocking the function it imports.
             patch("vntts.runtime_installation.owned_generation", return_value=object()),
+            patch("vntts.runtime_ownership.owned_generation", return_value=object()),
             patch(
                 "vntts.runtime_installation.runtime_installation_available",
                 return_value=True,
