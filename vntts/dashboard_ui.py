@@ -1895,13 +1895,14 @@ class CompactController(QWidget):
         if self._warning == expected:
             self.set_warning("")
 
-    def reset_session(self) -> None:
+    def reset_session(self, *, preserve_sequence: bool = False) -> None:
         self._last_speaker = ""
         self._last_text = ""
         self._warning = ""
-        self._sequence_notice = ""
-        self._sequence_expected_candidate_count = 0
-        self.sequence_expected_button.hide()
+        if not preserve_sequence:
+            self._sequence_notice = ""
+            self._sequence_expected_candidate_count = 0
+            self.sequence_expected_button.hide()
         self.speaker.clear()
         self.dialogue.clear()
         self.speaker.hide()

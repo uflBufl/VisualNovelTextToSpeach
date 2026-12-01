@@ -144,9 +144,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 - [ ] **Audio query recovery (AUDIO-29-01):** if a native query fails again,
       retain its query/worker IDs and last parent/native phase to diagnose
       the failure before changing worker ownership or retry behavior.
-- [ ] **OCR warning presentation:** low-confidence startup/live observations must
-      preserve the last real speaker and dialogue in dashboard and Compact.
-      Confidence/reason belongs to status; raw OCR must not enter status logs.
 
 ## Active - Faster voice auditions and qualified reference selection
 

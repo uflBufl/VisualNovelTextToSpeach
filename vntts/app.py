@@ -3841,12 +3841,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _toggle_controller_live(self) -> bool:
         self.voice_auditions.suspend()
         running = self.controller.toggle_live()
+        if running:
+            self.compact_controller.reset_session(preserve_sequence=True)
         self.signals.live_changed.emit(running)
         return running
 
-    def _start_live_from_ocr(self) -> bool:
+    def _start_live_from_ocr(self, *, new_session: bool = False) -> bool:
         self.voice_auditions.suspend()
         running = bool(self.controller.start_live_from_ocr())
+        if running and new_session:
+            self.compact_controller.reset_session(preserve_sequence=True)
         self.signals.live_changed.emit(running)
         self.set_status(
             "Reading visible dialogue. Prepared recordings remain available "
@@ -3859,8 +3863,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _start_live_with_available_scope(
         self, *, allow_scope_bootstrap: bool = True
     ) -> bool:
-        if allow_scope_bootstrap:
-            self.compact_controller.reset_session()
         unresolved = getattr(self.controller, "unresolved_live_speakers", None)
         result = unresolved() if callable(unresolved) else ()
         if result is None:
@@ -4122,7 +4124,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if clicked is continue_button:
             if not can_read_visible_dialogue:
                 return self._identify_live_scope_then_start()
-            return self._start_live_from_ocr()
+            return self._start_live_from_ocr(new_session=True)
         if clicked is stories_button:
             self.dashboard.show_stories()
             self.set_status(

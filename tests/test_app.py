@@ -64,10 +64,11 @@ from vntts.controller import AppController, LiveSequenceStatus  # noqa: E402
 from vntts.controller_components import (  # noqa: E402
     READING_STOPPED_STATUS,
     LiveSessionComponent,
+    RuntimeLifecycleComponent,
 )
 from vntts.dashboard_ui import RuntimeControlState
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
-from vntts.dialog_capture import ScreenCaptureError  # noqa: E402
+from vntts.dialog_capture import CapturedDialogFrame, ScreenCaptureError  # noqa: E402
 from vntts.game_pack import apply_game_pack, import_game_pack  # noqa: E402
 from vntts.generated_audio import (  # noqa: E402
     AudioRouteTrace,
@@ -3676,6 +3677,96 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.compact_controller.speaker.toPlainText(), "")
         tray.shutdown()
 
+    def test_uncertain_ocr_preserves_the_last_spoken_line_at_start_and_during_reading(
+        self,
+    ):
+        uncertain = OCRResult("Untrusted name", "Private OCR fragment", 42, "test", 3)
+        image = Image.new("RGB", (300, 100))
+        speaker, dialogue = "Marcus", "Previously spoken dialogue."
+        for starting in (True, False):
+            with self.subTest(starting=starting):
+                tray = TrayApplication(
+                    self.application,
+                    AppSettings(capture_mode="window", onboarding_completed=True),
+                    controller_factory=lambda settings, **options: AppController(
+                        settings, tts_factory=Mock(), **options
+                    ),
+                )
+                controller = tray.controller
+                controller.capture_target = Mock(is_focused=Mock(return_value=True))
+                controller.voice_router = Mock()
+                controller.thread_pool_executor_factory = lambda **_options: Mock()
+                with patch.object(RuntimeLifecycleComponent, "_configure_sparse_ocr"):
+                    controller.runtime_lifecycle._construct_live_runtime()
+                reader = controller.live_reader
+                tray.set_ready(True)
+                reader.active_generation = 1
+                reader.last_completed_chunk = SpeechChunk(1, speaker, dialogue)
+                controller.dialog_handler(speaker, dialogue)
+                self.assertEqual(
+                    tray.compact_controller.dialogue.toPlainText(), dialogue
+                )
+
+                if starting:
+                    reader.clear_queue()
+                    pool = ManualThreadPool()
+                    tray.live_scope_runner.thread_pool = pool
+                    with (
+                        patch.object(
+                            controller, "unresolved_live_speakers", return_value=None
+                        ),
+                        patch(
+                            "vntts.live_snapshot.analyze_dialog_snapshot",
+                            return_value=(image, None, uncertain),
+                        ),
+                    ):
+                        self.assertFalse(tray.toggle_live(window_checked=True))
+                        self.assertEqual(
+                            tray.compact_controller.dialogue.toPlainText(), dialogue
+                        )
+                        pool.run_next()
+                        self.wait_until(lambda: not tray.live_scope_runner.active)
+                    self.assertFalse(controller.is_live_running)
+                    self.assertIn(
+                        "not recognized confidently", tray.dashboard.status.text()
+                    )
+                    self.assertIn(
+                        "hard to read",
+                        tray.compact_controller.action_reason.toPlainText(),
+                    )
+                else:
+                    reader.capture_future = Future()
+                    self.addCleanup(reader.capture_future.cancel)
+                    frame = CapturedDialogFrame(image, 0, recognized_result=uncertain)
+                    reader.latest_frame = frame
+                    reader.latest_frame_visible = True
+                    self.assertIsNone(
+                        reader._recognize_current_frame(
+                            frame,
+                            "legacy",
+                            "pixels",
+                            True,
+                            False,
+                            Mock(observe=Mock(return_value=0.1)),
+                            1,
+                            None,
+                        )
+                    )
+                    self.assertIn("OCR uncertain: 42%", tray.dashboard.status.text())
+
+                self.assertEqual(tray.dashboard.speaker.text(), speaker)
+                self.assertEqual(tray.dashboard.dialogue.toPlainText(), dialogue)
+                self.assertEqual(tray.compact_controller.speaker.toPlainText(), speaker)
+                self.assertEqual(
+                    tray.compact_controller.dialogue.toPlainText(), dialogue
+                )
+                log = repr(tray.support_log.snapshot())
+                self.assertIn("OCR uncertain: 42%", log)
+                diagnostics = repr(tray.generation_timelines.report())
+                for private in (uncertain.character, uncertain.text):
+                    self.assertNotIn(private, log)
+                    self.assertNotIn(private, diagnostics)
+
     def test_routine_playback_status_is_summarized_only_for_display(self):
         tray = TrayApplication(
             self.application,
@@ -4144,6 +4235,7 @@ class TrayApplicationTest(unittest.TestCase):
             ),
             controller_factory=Mock(return_value=controller),
         )
+        tray_application.compact_controller.set_warning("Previous start failed")
         with patch("vntts.app.QMessageBox") as message_box:
             continue_button, stories_button, cancel_button = (
                 QPushButton(tray_application.dashboard),
@@ -4161,6 +4253,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(tray_application._offer_story_match_recovery("No match"))
 
         controller.start_live_from_ocr.assert_called_once_with()
+        self.assertNotIn(
+            "Previous start failed",
+            tray_application.compact_controller.action_reason.toPlainText(),
+        )
         self.assertEqual(tray_application.dashboard.sections.currentIndex(), 2)
         self.assertEqual(tray_application.settings.story_index, "story.jsonl")
         self.assertEqual(
@@ -12619,10 +12715,23 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertIn(
                 instruction, tray.compact_controller.action_reason.toPlainText()
             )
-        with patch.object(tray, "_toggle_controller_live", return_value=True):
-            tray._start_live_with_available_scope()
+
+        def start_live():
+            tray.signals.sequence_status_changed.emit(
+                LiveSequenceStatus(
+                    mode="audio-manual",
+                    state="manual",
+                    recovery_required=True,
+                    expected_candidate_count=1,
+                )
+            )
+            return True
+
+        controller.toggle_live.side_effect = start_live
+        self.assertTrue(tray._start_live_with_available_scope())
         self.assertEqual(tray.compact_controller._warning, "")
         self.assertEqual(tray.compact_controller.dialogue.toPlainText(), "")
+        self.assertFalse(tray.compact_controller.sequence_expected_button.isHidden())
 
     def test_compact_open_reading_preserves_active_playback(self):
         controller = Mock(is_ready=True, is_live_running=True)
