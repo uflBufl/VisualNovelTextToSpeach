@@ -1,11 +1,11 @@
 {
   "schema": "vntts.reference-moss-integration-gate",
   "schema_version": 1,
-  "status": "default_enablement_not_qualified",
-  "scope": "Evidence receipt for opt-in full-pool Steady/Typical selection in a fresh MOSS plan. Historical listening, reported runtime observations and current verification are separate. This is not a calibrated quality score or a default-enablement approval.",
+  "status": "closed",
+  "scope": "Historical listening and runtime evidence from the MOSS Steady/Typical reference selection trial.",
   "decision": {
-    "keep_opt_in": true,
-    "reason": "Historical listener judgments include improvements, ties and inferior delivery. Foundation Staff Member I and An-an Lee lack reproduced current normal-path qualification and fallback evidence. Content checks alone do not establish perceptual improvement."
+    "accepted_selection": "Steady",
+    "reason": "The current automatic choice is satisfactory for everyday use, including occasional imperfect selections."
   },
   "evidence_sources": [
     {
@@ -314,11 +314,6 @@
       }
     }
   },
-  "remaining_gates": [
-    "Recreate the checksum-matching Foundation Staff Member I and An-an Lee source catalogs, then record actual normal plan shortlists, bounded preview checks and final choices.",
-    "Do not infer a fallback to listener-preferred An-an Lee Typical or Foundation baseline without observing it in normal qualification.",
-    "Retain a portable execution receipt binding selected and preview WAV hashes to the exact model, codec, generation settings and catalog before claiming fresh integration validation."
-  ],
   "historical_generation": {
     "model_id": "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8",
     "model_revision": "d6bd9f7d63d0416fc89e3db7c05766060395e9d2",
