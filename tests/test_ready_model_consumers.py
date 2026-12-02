@@ -9,14 +9,22 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, Signal  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QPushButton,
+    QStyle,
+    QStyleOptionComboBox,
+)
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.story_fixtures import write_story_index  # noqa: E402
+from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
+    inspect_story_index,
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
@@ -46,6 +54,38 @@ class ReadyModelConsumersTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_picker_keeps_the_whole_model_name_and_wraps_the_action(self):
+        picker, button = InstalledModelPicker(), QPushButton()
+        row = ModelPickerRow(picker, button)
+        self.addCleanup(row.close)
+        self.addCleanup(row.deleteLater)
+        font = row.font()
+        font.setPointSize(21)
+        row.setFont(font)
+        picker.set_models(
+            {"custom": "MOSS-TTS Local v1.5", "other": "Pocket TTS"}, None
+        )
+        row.resize(picker.sizeHint().width() + button.sizeHint().width() + 40, 120)
+        row.show()
+        self.application.processEvents()
+        self.assertGreater(button.geometry().left(), picker.geometry().right())
+        option = QStyleOptionComboBox()
+        picker.initStyleOption(option)
+        field = picker.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox,
+            option,
+            QStyle.SubControl.SC_ComboBoxEditField,
+            picker,
+        )
+        for text in (picker.placeholderText(), picker.itemText(0)):
+            self.assertGreaterEqual(
+                field.width(), picker.fontMetrics().horizontalAdvance(text)
+            )
+        row.resize(picker.sizeHint().width() + 10, 120)
+        self.application.processEvents()
+        self.assertGreater(button.geometry().top(), picker.geometry().bottom())
+        self.assertLess(button.geometry().right(), row.width())
+
     def test_opening_picker_rechecks_files_without_replacing_the_saved_model(self):
         setup = InstalledModels({"pocket-tts": "Pocket TTS", "qwen-tts": "Qwen3-TTS"})
         settings = AppSettings(speech_backend="qwen-tts", live_model_selected=True)
@@ -67,6 +107,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
     ):
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
             setup = InstalledModels({"pocket-tts": "Pocket TTS"})
             settings = AppSettings(
                 speech_backend="pocket-tts",
@@ -75,7 +116,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             )
             dialog = OfflineAudioPreparationDialog(
                 settings,
-                discovery=lambda: ContentDiscovery(()),
+                discovery=lambda: ContentDiscovery((content,)),
                 job_store=PregenerationJobStore(root / "jobs"),
                 voice_library=VoiceLibrary(root / "voices"),
                 thread_pool=ManualThreadPool(),
@@ -88,16 +129,23 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.assertEqual(dialog.engine_choice.currentIndex(), -1)
             self.assertFalse(dialog._generation_engine_available())
             self.assertEqual(dialog.settings, settings)
-            self.assertIn("Settings > Models", plain_label_text(dialog.summary))
+            dialog.select_all_button.click()
+            self.assertIn(
+                "A speech model is required", plain_label_text(dialog.summary)
+            )
+            self.assertEqual(dialog.models_button.text(), "Manage models…")
             dialog.models_button.click()
             setup.open_catalog.assert_called_once_with()
             setup.request_ready.assert_not_called()
             setup.models["qwen-tts"] = "Qwen3-TTS"
             setup.models_changed.emit()
             self.assertEqual(dialog.engine_choice.currentData(), "qwen-tts")
+            self.assertFalse(dialog.narrator_status.isHidden())
             setup.models.pop("qwen-tts")
-            setup.models_changed.emit()
+            dialog.engine_choice.showPopup()
+            dialog.engine_choice.hidePopup()
             self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+            self.assertTrue(dialog.narrator_status.isHidden())
             self.assertEqual(dialog.settings, settings)
             changed.assert_not_called()
             dialog._generation_input = Mock()
@@ -170,7 +218,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
         setup.request_ready.assert_not_called()
         wizard.reject()
 
-    def test_reading_can_explicitly_select_the_ready_default_without_a_model_change(
+    def test_reading_selects_the_only_ready_model_for_an_unconfigured_profile(
         self,
     ):
         setup = InstalledModels({"pocket-tts": "Pocket TTS"})
@@ -181,12 +229,98 @@ class ReadyModelConsumersTest(unittest.TestCase):
         )
         self.addCleanup(wizard.deleteLater)
         page = wizard.configuration_page
-        self.assertFalse(page._base_settings().live_model_selected)
+        self.assertTrue(page._base_settings().live_model_selected)
+        self.assertEqual(page.speech_backend.currentData(), "pocket-tts")
+        self.assertTrue(wizard.draft_settings.live_model_selected)
         page.speech_backend.activated.emit(page.speech_backend.currentIndex())
         self.assertTrue(page._base_settings().live_model_selected)
         self.assertTrue(wizard.draft_settings.live_model_selected)
         setup.request_ready.assert_not_called()
         wizard.reject()
+
+    def test_onboarding_empty_models_has_one_action_and_hides_stale_speech_details(
+        self,
+    ):
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                setup = InstalledModels({})
+                settings = AppSettings(
+                    capture_mode="screen",
+                    speech_backend="moss-tts",
+                    tts_speaker_wav="missing-narrator.wav",
+                    live_model_selected=False,
+                )
+                wizard = OnboardingWizard(
+                    settings, reading_setup=reading_setup, model_setup=setup
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.configuration_page
+                self.assertEqual(page.speech_backend.currentIndex(), -1)
+                self.assertTrue(page.speech_backend.isHidden())
+                self.assertEqual(page.choose_model_button.text(), "Add model…")
+                self.assertIs(
+                    page.choose_model_button.parentWidget(), page.model_picker_row
+                )
+                self.assertTrue(page.speech_summary.isHidden())
+                self.assertEqual(page.speech_summary.text(), "")
+                self.assertTrue(page.choose_narrator_button.isHidden())
+                self.assertEqual(page.validation_summary.text(), "")
+                self.assertFalse(wizard.speech_model_ready())
+                self.assertEqual(wizard.draft_settings, settings)
+                page.choose_model_button.click()
+                setup.open_catalog.assert_called_once_with()
+                setup.request_ready.assert_not_called()
+                wizard.reject()
+
+    def test_onboarding_multiple_models_wait_for_an_explicit_choice(self):
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                setup = InstalledModels(
+                    {"pocket-tts": "Pocket TTS", "qwen-tts": "Qwen3-TTS"}
+                )
+                settings = AppSettings(capture_mode="screen", live_model_selected=False)
+                wizard = OnboardingWizard(
+                    settings, reading_setup=reading_setup, model_setup=setup
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.configuration_page
+                self.assertEqual(page.speech_backend.currentIndex(), -1)
+                self.assertEqual(page.choose_model_button.text(), "Manage models…")
+                self.assertFalse(wizard.speech_model_ready())
+                self.assertTrue(page.speech_summary.isHidden())
+                page.speech_backend.setCurrentIndex(
+                    page.speech_backend.findData("pocket-tts")
+                )
+                page.speech_backend.activated.emit(page.speech_backend.currentIndex())
+                self.assertTrue(wizard.speech_model_ready())
+                self.assertTrue(page._base_settings().live_model_selected)
+                self.assertIn("Alba", page.speech_summary.text())
+                self.assertNotIn("Model", page.speech_summary.text())
+                setup.request_ready.assert_not_called()
+                wizard.reject()
+
+    def test_onboarding_refreshes_after_returning_from_model_management(self):
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                setup = InstalledModels({})
+                wizard = OnboardingWizard(
+                    AppSettings(capture_mode="screen", live_model_selected=False),
+                    reading_setup=reading_setup,
+                    model_setup=setup,
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.configuration_page
+                setup.open_catalog.side_effect = lambda: setup.models.update(
+                    {"pocket-tts": "Pocket TTS"}
+                )
+                page.choose_model_button.click()
+                self.assertEqual(page.speech_backend.currentData(), "pocket-tts")
+                self.assertEqual(page.choose_model_button.text(), "Manage models…")
+                self.assertTrue(wizard.draft_settings.live_model_selected)
+                self.assertTrue(wizard.speech_model_ready())
+                self.assertIn("Alba", page.speech_summary.text())
+                setup.request_ready.assert_not_called()
+                wizard.reject()
 
     def test_missing_reading_choice_is_unselected_even_when_another_model_is_ready(
         self,
@@ -198,7 +332,9 @@ class ReadyModelConsumersTest(unittest.TestCase):
         page = wizard.configuration_page
         self.assertEqual(page.speech_backend.currentIndex(), -1)
         self.assertEqual(page._base_settings().speech_backend, "qwen-tts")
-        self.assertIn("Settings > Models", page.speech_summary.text())
+        self.assertTrue(page.speech_summary.isHidden())
+        self.assertEqual(page.speech_summary.text(), "")
+        self.assertEqual(page.choose_model_button.text(), "Manage models…")
         wizard.select_live_model("qwen-tts")
         setup.open_catalog.assert_called_once_with()
         setup.request_ready.assert_not_called()

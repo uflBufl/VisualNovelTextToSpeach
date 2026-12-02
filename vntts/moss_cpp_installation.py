@@ -1,6 +1,7 @@
 """Pinned, resumable Windows MOSS downloads for ordinary app startup."""
 
 import hashlib
+import logging
 import os
 import platform
 import shutil
@@ -15,6 +16,7 @@ from zipfile import ZipFile
 
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
+from vntts.huggingface_assets import AssetProgress
 from vntts.path_safety import open_regular_binary
 from vntts.runtime_preparation import (
     Cancellation,
@@ -166,12 +168,38 @@ def _download(
     cancellation: Cancellation,
     *,
     allow_download: bool = False,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> None:
+    runtime = output.suffix == ".zip"
+
+    def report(phase: str, done: int | None = None) -> None:
+        logging.getLogger(__name__).info(
+            "%s %s: %s / %s bytes", phase, output.name, done, size
+        )
+        title = "speech runtime" if runtime else "model files"
+        if asset_progress is not None:
+            asset_progress(
+                AssetProgress(
+                    "runtime" if runtime and phase == "downloading" else phase,
+                    f"Downloading {title}..."
+                    if phase == "downloading"
+                    else "Verifying downloaded files...",
+                    completed_bytes=done,
+                    total_bytes=size if done is not None else None,
+                )
+            )
+        else:
+            progress(
+                f"Downloading {title}..."
+                if phase == "downloading"
+                else "Verifying downloaded files..."
+            )
+
     check_runtime_cancelled(cancellation)
     if output.is_symlink():
         raise TTSConfigurationError(f"Unsafe MOSS download path: {output}")
     if output.is_file() and output.stat().st_size == size:
-        progress(f"Verifying {output.name}...")
+        report("verifying")
         if _hash(output, cancellation) == expected:
             return
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -199,9 +227,7 @@ def _download(
     headers = {"User-Agent": "VNTTS"}
     if received:
         headers["Range"] = f"bytes={received}-"
-    progress(
-        f"Downloading {output.name}: {received / 1e9:.2f} / {size / 1e9:.2f} GB..."
-    )
+    report("downloading", received)
     with urlopen(Request(url, headers=headers), timeout=15) as response:
         resume = received > 0 and response.status == 206
         if (
@@ -214,6 +240,7 @@ def _download(
             )
         if not resume:
             received = 0
+        report("downloading", received)
         last_progress = monotonic()
         with partial.open("ab" if resume else "wb") as target:
             while True:
@@ -228,16 +255,15 @@ def _download(
                     )
                 target.write(chunk)
                 if monotonic() - last_progress >= 1:
-                    progress(
-                        f"Downloading {output.name}: {received / 1e9:.2f} / {size / 1e9:.2f} GB..."
-                    )
+                    report("downloading", received)
                     last_progress = monotonic()
     check_runtime_cancelled(cancellation)
     if received != size:
         raise TTSConfigurationError(
             "MOSS download was interrupted; restart setup to resume it."
         )
-    progress(f"Verifying {output.name}...")
+    report("downloading", received)
+    report("verifying")
     if _hash(partial, cancellation) != expected:
         partial.unlink()
         raise TTSConfigurationError("MOSS download checksum failed; retry setup.")
@@ -289,8 +315,16 @@ def _install_runtime_archive(
     cancellation: Cancellation,
     *,
     allow_download: bool,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> None:
-    _download(*ARCHIVE, archive, report, cancellation, allow_download=allow_download)
+    _download(
+        *ARCHIVE,
+        archive,
+        report,
+        cancellation,
+        allow_download=allow_download,
+        asset_progress=asset_progress,
+    )
     _extract_runtime(archive, destination, cancellation)
 
 
@@ -302,6 +336,7 @@ def _download_runtime_if_needed(
     *,
     explicit_server: bool,
     allow_download: bool,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> None:
     if not explicit_server and (
         (root / "runtime.zip").exists()
@@ -315,6 +350,7 @@ def _download_runtime_if_needed(
             report,
             cancellation,
             allow_download=allow_download,
+            asset_progress=asset_progress,
         )
 
 
@@ -327,6 +363,7 @@ def _repair_runtime_probe(
     *,
     explicit_server: bool,
     allow_download: bool,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> TTSConfigurationError | None:
     archive = root / "runtime.zip"
     if explicit_server or archive.is_file():
@@ -337,7 +374,12 @@ def _repair_runtime_probe(
     if not allow_download:
         raise MossCppInstallRequired(remaining, required, free) from error
     _install_runtime_archive(
-        archive, paths[0].parent, report, cancellation, allow_download=True
+        archive,
+        paths[0].parent,
+        report,
+        cancellation,
+        allow_download=True,
+        asset_progress=asset_progress,
     )
     try:
         run_runtime_command(
@@ -356,6 +398,7 @@ def _check_runtime(
     *,
     explicit_server: bool,
     allow_download: bool,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> None:
     report("Checking MOSS native runtime...")
     try:
@@ -371,6 +414,7 @@ def _check_runtime(
             error,
             explicit_server=explicit_server,
             allow_download=allow_download,
+            asset_progress=asset_progress,
         )
         if repair_error is not None:
             raise TTSConfigurationError(
@@ -386,6 +430,7 @@ def ensure_moss_cpp(
     progress: ProgressCallback | None = None,
     root: PathInput | None = None,
     allow_download: bool = False,
+    asset_progress: Callable[[AssetProgress], None] | None = None,
 ) -> tuple[Path, Path, Path]:
     report = progress or (lambda _message: None)
     root = Path(root or installation_root())
@@ -422,6 +467,7 @@ def ensure_moss_cpp(
                 cancellation,
                 explicit_server=explicit_server,
                 allow_download=allow_download,
+                asset_progress=asset_progress,
             )
             _check_runtime(
                 root,
@@ -430,6 +476,7 @@ def ensure_moss_cpp(
                 cancellation,
                 explicit_server=explicit_server,
                 allow_download=allow_download,
+                asset_progress=asset_progress,
             )
             if not explicit_model:
                 for name, digest, size in MODELS:
@@ -441,6 +488,7 @@ def ensure_moss_cpp(
                         report,
                         cancellation,
                         allow_download=allow_download,
+                        asset_progress=asset_progress,
                     )
             report("MOSS C++ runtime and model files are ready.")
             return paths

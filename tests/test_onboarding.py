@@ -1080,7 +1080,9 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(page._base_settings().speech_backend, "pocket-tts")
         self.assertIsNone(page._base_settings().tts_model)
         self.assertEqual(page._base_settings().tts_profile, "default")
-        self.assertIn("Pocket", page.speech_summary.text())
+        self.assertEqual(page.speech_backend.currentData(), "pocket-tts")
+        self.assertIn("Alba", page.speech_summary.text())
+        self.assertNotIn("Model", page.speech_summary.text())
         self.assertFalse(
             any(
                 widget is page.choose_narrator_button
@@ -1129,7 +1131,7 @@ class OnboardingWizardTest(unittest.TestCase):
             )
             wizard.deleteLater()
 
-    def test_new_setup_defaults_to_window_capture_and_pocket_tts(self):
+    def test_new_setup_defaults_to_window_capture_and_prompts_among_ready_models(self):
         with TemporaryDirectory() as directory:
             settings = load_app_settings(
                 Path(directory) / "settings.json",
@@ -1139,9 +1141,8 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard = OnboardingWizard(settings)
 
         self.assertEqual(wizard.configuration_page.capture_mode.currentData(), "window")
-        self.assertEqual(
-            wizard.configuration_page.speech_backend.currentData(), "pocket-tts"
-        )
+        self.assertGreater(wizard.configuration_page.speech_backend.count(), 1)
+        self.assertIsNone(wizard.configuration_page.speech_backend.currentData())
         self.assertIn("xtts", wizard.configuration_page.tts_model.text())
         self.assertEqual(wizard.configuration_page.tts_language.text(), "en")
         self.assertEqual(

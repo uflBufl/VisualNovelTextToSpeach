@@ -65,7 +65,8 @@ from vntts.game_window_picker import GameWindowPicker
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.hotkeys import macos_hotkey_limitation
 from vntts.macos_ui import MacOSPermissionsDialog
-from vntts.model_download_ui import InstalledModelPicker, ModelSetup
+from vntts.model_download_ui import ModelSetup
+from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.native_capture import CaptureError
 from vntts.ocr import DialogRegion
 from vntts.onboarding import (
@@ -240,7 +241,7 @@ class ConfigurationPage(QWizardPage):
         self.tts_model.setReadOnly(True)
         self.speech_backend = InstalledModelPicker(self)
         self.speech_backend.opening.connect(self._refresh_speech_models)
-        self.speech_backend.setPlaceholderText("Choose a downloaded model")
+        self.speech_backend.setAccessibleName("Speech model")
         self._refresh_speech_models()
         self.tts_language = QLineEdit(settings.tts_language or "en")
         self.narrator_reference = QLineEdit(settings.tts_speaker_wav or "")
@@ -319,6 +320,7 @@ class ConfigurationPage(QWizardPage):
 
     def _build_recommended_form(self) -> QFormLayout:
         recommended_form = QFormLayout()
+        recommended_form.setContentsMargins(0, 0, 0, 0)
         self.recommended_form = recommended_form
         recommended_form.setFieldGrowthPolicy(
             QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
@@ -331,13 +333,22 @@ class ConfigurationPage(QWizardPage):
         recommended_form.addRow(self.auto_advance)
         recommended_form.addRow(self.auto_advance_reason)
         self.speech_form = QFormLayout() if self.reading_setup else recommended_form
-        self.speech_form.addRow("Speech engine", self.speech_backend)
-        self.choose_model_button = QPushButton("Settings > Models")
-        self.choose_model_button.clicked.connect(self.model_setup.open_catalog)
-        self.speech_form.addRow(self.choose_model_button)
+        self.speech_form.setContentsMargins(0, 0, 0, 0)
+        self.choose_model_button = QPushButton()
+        self.choose_model_button.clicked.connect(self.manage_assets)
+        self.model_picker_row = ModelPickerRow(
+            self.speech_backend, self.choose_model_button, parent=self
+        )
+        if self.reading_setup:
+            speech_label = QLabel("Speech model")
+            speech_label.setBuddy(self.model_picker_row)
+            self.speech_form.addRow(speech_label)
+            self.speech_form.addRow(self.model_picker_row)
+        else:
+            self.speech_form.addRow("Speech model", self.model_picker_row)
         self.speech_summary = QLabel()
         self.speech_summary.setWordWrap(True)
-        self.speech_summary.setAccessibleName("Setup narrator and speech engine")
+        self.speech_summary.setAccessibleName("Selected narrator")
         self.speech_form.addRow(self.speech_summary)
         self.choose_narrator_button = QPushButton("Choose game voice...")
         set_action_icon(self.choose_narrator_button, "audio-lines")
@@ -356,6 +367,7 @@ class ConfigurationPage(QWizardPage):
         self, reading_setup: bool, recommended_form: QFormLayout
     ) -> QFormLayout:
         advanced_form = QFormLayout()
+        advanced_form.setContentsMargins(0, 0, 0, 0)
         self.advanced_form = advanced_form
         advanced_form.addRow("Speech model override", self.tts_model)
         advanced_form.setFieldGrowthPolicy(
@@ -630,6 +642,7 @@ class ConfigurationPage(QWizardPage):
 
     def manage_assets(self) -> None:
         self.model_setup.open_catalog()
+        self._refresh_speech_models()
 
     def open_macos_permissions(self) -> None:
         MacOSPermissionsDialog(self).exec()
@@ -690,10 +703,7 @@ class ConfigurationPage(QWizardPage):
         self.recommended_form.setRowVisible(self.auto_advance_reason, bool(guidance))
 
     def update_terms_control(self) -> None:
-        backend = (
-            self.speech_backend.currentData()
-            or self.reading_speech_settings().speech_backend
-        )
+        backend = self.speech_backend.currentData()
         uses_xtts = backend == "coqui-xtts"
         self.terms.setEnabled(uses_xtts)
         self.terms.setVisible(uses_xtts)
@@ -736,9 +746,23 @@ class ConfigurationPage(QWizardPage):
             else self.reading_speech_settings()
         )
         self.speech_backend.set_models(
-            self.model_setup.ready_models(settings), settings.live_model_choice
+            self.model_setup.ready_models(settings),
+            settings.live_model_choice if settings.live_model_selected else None,
+            select_only=not settings.live_model_selected,
         )
+        if not settings.live_model_selected:
+            self.live_model_choice = self.speech_backend.currentData()
         if hasattr(self, "speech_summary"):
+            self.update_backend_controls()
+            if (
+                not settings.live_model_selected
+                and self.live_model_choice is not None
+                and hasattr(self, "flow")
+            ):
+                self.flow.draft_settings = self.flow.draft_settings.with_live_model(
+                    self.live_model_choice
+                )
+                self.flow.test_page.successful = False
             self.update_validation_summary()
 
     def _speech_backend_selected(self) -> None:
@@ -804,11 +828,11 @@ class ConfigurationPage(QWizardPage):
                 self.game_window,
                 "Game window: start the game, refresh the list, and select its window.",
             )
-        backend = self.speech_backend.currentData() or self._speech_backend_value
+        backend = self.speech_backend.currentData()
         if backend not in self.model_setup.ready_models(self._base_settings()):
             add(
                 self.speech_backend,
-                "Speech model: choose a downloaded model. Open Settings > Models to prepare it.",
+                "Choose a speech model to continue.",
             )
         if backend in {"coqui-xtts", "moss-tts"} and not self.tts_model.text().strip():
             add(self.tts_model, "Speech model: choose a model.")
@@ -833,7 +857,8 @@ class ConfigurationPage(QWizardPage):
                 "Narrator voice: choose a game voice or reference recording for Qwen3-TTS.",
             )
         if (
-            narrator_reference
+            backend is not None
+            and narrator_reference
             and narrator_binding is None
             and not Path(narrator_reference).expanduser().is_file()
         ):
@@ -876,45 +901,46 @@ class ConfigurationPage(QWizardPage):
         return tuple(errors)
 
     def update_validation_summary(self, *_args: object) -> tuple[ValidationError, ...]:
-        set_labeled_text(
-            self.speech_summary,
-            speech_configuration_rows(
-                self.reading_speech_settings()
-                if self.reading_setup
-                else self._base_settings().updated(
-                    narrator_speaker=self.narrator_speaker.text().strip() or None,
-                    tts_speaker_wav=self.narrator_reference.text().strip() or None,
-                ),
-            ),
-        )
+        selected = self.speech_backend.currentData() is not None
+        if selected:
+            set_labeled_text(
+                self.speech_summary,
+                speech_configuration_rows(
+                    self.reading_speech_settings()
+                    if self.reading_setup
+                    else self._base_settings().updated(
+                        narrator_speaker=self.narrator_speaker.text().strip() or None,
+                        tts_speaker_wav=self.narrator_reference.text().strip() or None,
+                    ),
+                )[:1],
+            )
+        else:
+            self.speech_summary.clear()
+        self.speech_summary.setVisible(selected)
+        self.choose_narrator_button.setVisible(selected)
         self.speech_summary.setToolTip(
             ""
             if self.reading_setup
             else "Choose game voice opens the narrator picker. "
             "Manual reference files are optional in Advanced options."
         )
-        if self.reading_setup:
-            self.speech_summary.setVisible(
-                self.reading_speech_settings().live_model_selected
-                or self.speech_backend.currentIndex() < 0
-            )
-        if self.speech_backend.currentIndex() < 0:
-            self.speech_summary.setText(
-                self.speech_summary.text()
-                + "\nThe configured model is unavailable. Open Settings > Models to prepare it."
-            )
         errors = self.validation_errors()
+        visible_errors = [
+            (widget, message)
+            for widget, message in errors
+            if widget is not self.speech_backend
+        ]
         font = QFont()
-        font.setBold(bool(errors))
+        font.setBold(bool(visible_errors))
         self.validation_summary.setFont(font)
-        if errors:
+        if visible_errors:
             self.validation_summary.setText(
-                f"Fix {len(errors)} setting(s) before continuing:\n"
-                + "\n".join(f"- {message}" for _widget, message in errors)
+                f"Fix {len(visible_errors)} setting(s) before continuing:\n"
+                + "\n".join(f"- {message}" for _widget, message in visible_errors)
             )
         else:
             self.validation_summary.clear()
-        self.validation_summary.setVisible(bool(errors))
+        self.validation_summary.setVisible(bool(visible_errors))
         self.completeChanged.emit()
         return errors
 
@@ -1845,9 +1871,8 @@ class EndToEndTestPage(QWizardPage):
         if self.flow.reading_setup:
             config = self.flow.configuration_page
             if not self.flow.speech_model_ready():
-                self.status.setText(
-                    "Choose a downloaded speech model. Open Settings > Models to prepare it."
-                )
+                config._refresh_speech_models()
+                config.model_picker_row.setFocus()
                 return
             if not self.flow.speech_terms_accepted():
                 config.terms.setFocus()
@@ -2070,14 +2095,15 @@ class OnboardingWizard(QDialog):
         self.test_page.test_requested.connect(self.test_requested.emit)
         self.test_page.cancel_requested.connect(self.cancel_requested.emit)
         if reading_setup:
-            self.configuration_page.choose_model_button.setVisible(
-                self.model_setup is not None
-            )
             self.test_page.setTitle("Try one dialogue line")
             self.test_page.button.setText("Read this line")
 
         self.stack = QStackedWidget()
         self.configuration_page.flow = self
+        if self.configuration_page.live_model_choice is not None:
+            self.draft_settings = self.draft_settings.with_live_model(
+                self.configuration_page.live_model_choice
+            )
         if self.diagnostics_page is not None:
             self.diagnostics_page.flow = self
         self.calibration_page.flow = self
@@ -2458,7 +2484,7 @@ class OnboardingWizard(QDialog):
         self.activateWindow()
 
     def choose_live_model(self) -> None:
-        self.model_setup.open_catalog()
+        self.configuration_page.manage_assets()
 
     def select_live_model(self, backend: str) -> None:
         page = self.configuration_page
@@ -2485,9 +2511,10 @@ class OnboardingWizard(QDialog):
 
     def speech_model_ready(self) -> bool:
         settings = self.configuration_page.reading_speech_settings()
-        return (
-            not self.needs_live_speech
-            or settings.live_model_choice in self.model_setup.ready_models(settings)
+        return not self.needs_live_speech or (
+            self.configuration_page.speech_backend.currentData()
+            == settings.live_model_choice
+            and settings.live_model_choice in self.model_setup.ready_models(settings)
         )
 
     def request_voices(self) -> None:

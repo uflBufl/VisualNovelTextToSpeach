@@ -897,6 +897,171 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertIsNone(tray.pregeneration_dialog)
             tray.shutdown()
 
+    def test_empty_stories_offer_direct_import_without_empty_controls(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.model_download_ui.ModelSetup.ready_models", return_value={}),
+        ):
+            importer = Mock()
+            importer.availability.return_value = Mock(available=True, message="Ready")
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery(()),
+                importer=importer,
+                job_store=PregenerationJobStore(Path(directory) / "jobs"),
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.resize(900, 690)
+            dialog.show()
+            self.application.processEvents()
+            self.assertTrue(dialog.selection_settings_toggle.isHidden())
+            self.assertTrue(dialog.continue_button.isHidden())
+            self.assertTrue(dialog.story_browser.isHidden())
+            self.assertTrue(dialog.source_controls.isHidden())
+            self.assertTrue(dialog.selection_details_toggle.isHidden())
+            self.assertTrue(dialog.import_button.isVisibleTo(dialog))
+            self.assertTrue(dialog.game_folder_button.isVisibleTo(dialog))
+            self.assertTrue(dialog.game_folder_button.isEnabled())
+            self.assertEqual(
+                dialog.selection_options_scroll.verticalScrollBar().value(), 0
+            )
+            with patch(
+                "vntts.pregeneration_ui.QFileDialog.getOpenFileName",
+                return_value=("", ""),
+            ) as choose_index:
+                dialog.browse_button.click()
+                choose_index.assert_called_once()
+            imports_height = dialog.import_options.height()
+            self.assertLess(imports_height, dialog.fontMetrics().height() * 10)
+            row = dialog.engine_controls.layout()
+            caption = row.itemAt(0).widget()
+            picker = row.itemAt(1).widget()
+            self.assertLessEqual(
+                abs(caption.geometry().center().y() - picker.geometry().center().y()), 1
+            )
+            self.assertLess(
+                dialog.engine_controls.height(), dialog.fontMetrics().height() * 4
+            )
+            dialog.selection_settings_toggle.setChecked(False)
+            self.assertTrue(dialog.selection_settings.isVisibleTo(dialog))
+            dialog.close()
+
+    def test_import_over_existing_content_keeps_progress_and_cancel_visible(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            importer = Mock()
+            importer.availability.return_value = Mock(available=True, message="Ready")
+            importer.import_installed.return_value = content
+            pool = ManualThreadPool()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                importer=importer,
+                thread_pool=pool,
+                job_store=PregenerationJobStore(root / "jobs"),
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.show()
+            dialog.import_installed_game()
+            self.application.processEvents()
+            self.assertTrue(dialog.importing)
+            self.assertTrue(dialog.discovery_panel.isVisibleTo(dialog))
+            self.assertTrue(dialog.selection_panel.isHidden())
+            self.assertTrue(dialog.cancel_button.isVisibleTo(dialog))
+            self.assertTrue(dialog.cancel_button.isEnabled())
+            self.assertEqual(dialog.cancel_button.text(), "Cancel import")
+            pool.tasks.pop(0).run()
+            self.application.processEvents()
+            self.assertFalse(dialog.importing)
+            self.assertTrue(dialog.selection_panel.isVisibleTo(dialog))
+            dialog.close()
+
+    def test_story_settings_grow_with_window_and_sources_are_meaningful(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.selection_settings_toggle.setChecked(True)
+            dialog.resize(900, 600)
+            dialog.show()
+            self.application.processEvents()
+            self.assertTrue(dialog.source.isHidden())
+            self.assertFalse(dialog.source_controls.isHidden())
+            self.assertIn(content.display_name, dialog.source_label.text())
+            self.assertEqual(
+                dialog.selection_settings_toggle.arrowType(), Qt.ArrowType.DownArrow
+            )
+            initial_height = dialog.selection_options_scroll.height()
+            dialog.resize(900, 950)
+            self.application.processEvents()
+            self.assertGreater(dialog.selection_options_scroll.height(), initial_height)
+            self.assertTrue(dialog.stories.isVisibleTo(dialog))
+            other = replace(content, story_index_sha256="f" * 64, game="Other game")
+            dialog._apply_discovery(ContentDiscovery((content, other)))
+            self.assertFalse(dialog.source.isHidden())
+            self.assertEqual(dialog.source.count(), 2)
+            dialog.close()
+
+    def test_story_refresh_preserves_expanded_import_scroll_and_focus(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = inspect_story_index(write_story_index(root / "content"))
+            content = replace(
+                original,
+                selections=tuple(
+                    replace(
+                        original.selections[0],
+                        selection_id=f"story-{index}",
+                        title=f"Story {index}",
+                        parent_story_id=None,
+                    )
+                    for index in range(60)
+                ),
+            )
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.selection_settings_toggle.setChecked(True)
+            dialog.import_options_toggle.setChecked(True)
+            dialog.resize(850, 600)
+            dialog.show()
+            dialog.stories.expandAll()
+            self.application.processEvents()
+            dialog.stories.setCurrentRow(40)
+            dialog.stories.scrollToItem(dialog.stories.item(40))
+            dialog.stories.setFocus()
+            self.application.processEvents()
+            tree_position = dialog.stories.verticalScrollBar().value()
+            dialog.selection_options_scroll.verticalScrollBar().setValue(
+                dialog.selection_options_scroll.verticalScrollBar().maximum()
+            )
+            options_position = (
+                dialog.selection_options_scroll.verticalScrollBar().value()
+            )
+            dialog.refresh()
+            self.application.processEvents()
+            self.assertEqual(
+                dialog.stories.current_story_item().data(0, Qt.ItemDataRole.UserRole),
+                "story-40",
+            )
+            self.assertEqual(dialog.stories.verticalScrollBar().value(), tree_position)
+            self.assertEqual(
+                dialog.selection_options_scroll.verticalScrollBar().value(),
+                options_position,
+            )
+            self.assertTrue(dialog.import_options_toggle.isChecked())
+            self.assertTrue(dialog.stories.hasFocus())
+            dialog.close()
+
     def test_pregeneration_shows_and_applies_narrator_choice(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1170,6 +1335,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 discovery=lambda: ContentDiscovery((content,)),
                 job_store=PregenerationJobStore(root / "jobs"),
             )
+            dialog.select_all_button.click()
             dialog._set_discovery_loading(False)
             self.assertFalse(dialog.continue_button.isEnabled())
             dialog._save_selection()

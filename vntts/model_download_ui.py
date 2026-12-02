@@ -12,13 +12,13 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QObject,
-    QSignalBlocker,
     Qt,
     QTimer,
     Signal,
 )
 from PySide6.QtGui import QFont, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -76,6 +78,7 @@ from vntts.release_backends import (
     speech_model_choice,
     speech_model_selection,
 )
+from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.services.tts_engine import TTSConfigurationError
 
 QWEN_BACKEND = "qwen-tts"
@@ -123,7 +126,6 @@ class ModelDownloadState:
     size: SnapshotSize | None = None
     progress_caption: str = ""
     progress_amount: str = ""
-    model_progress: bool = False
     ready: bool = False
 
 
@@ -213,6 +215,7 @@ class ModelSetup(QObject):
         self._catalog_dialog: QDialog | None = None
         self._download_requested = False
         self._catalog_download = False
+        self._preserve_transfer_on_close = False
         self._timer = QTimer(self, interval=250)
         self._timer.timeout.connect(self._refresh_activity)
         self._timer.start()
@@ -537,7 +540,7 @@ class ModelSetup(QObject):
     def _abandon_owner_request(self) -> None:
         self._take_pending()
         if self._dialog is not None:
-            self._dialog.close()
+            self._close_request_dialog()
         else:
             self._reset_configured_model()
 
@@ -583,13 +586,21 @@ class ModelSetup(QObject):
             return False
         self._cancel_pending()
         if self._dialog is not None:
-            self._dialog.close()
+            self._close_request_dialog()
         else:
             self._reset_configured_model()
         return True
 
+    def _close_request_dialog(self) -> None:
+        # A consumer can retire its continuation without stopping shared work.
+        self._preserve_transfer_on_close = True
+        try:
+            self._dialog.close()
+        finally:
+            self._preserve_transfer_on_close = False
+
     def _reset_configured_model(self) -> None:
-        if self._operation == "download":
+        if self._operation in {"download", "remove"}:
             return
         self._repair_reason = ""
         self._repair_verified = False
@@ -698,11 +709,14 @@ class ModelSetup(QObject):
         self._dialog.raise_()
 
     def _dialog_closed(self) -> None:
+        self._download_requested = False
         if self._cloning_panel is not None and self._cloning_panel.active:
             # Keep the task and its signals alive until the subprocess exits.
             self._cloning_panel.cancel()
             self._cancel_pending()
             return
+        if self._operation == "download" and not self._preserve_transfer_on_close:
+            self._cancel.set()
         self._cloning_panel = None
         if self._temporary_dialog:
             self._dismissed_owners[self.backend] = self._activity_owner
@@ -869,6 +883,7 @@ class ModelSetup(QObject):
             self.pocket_cloning_installed.emit(choice)
 
     def _download(self, cancelled: Event) -> SnapshotSize:
+        check_runtime_cancelled(cancelled)
         backend = self.backend
         owner = begin_model_activity(
             backend,
@@ -898,6 +913,7 @@ class ModelSetup(QObject):
                         AssetProgress("runtime", message)
                     ),
                     allow_download=True,
+                    asset_progress=owner.report,
                 )
                 moss_cpp_paths(self._legacy_model_names.get(backend))
                 return self._inspect(backend)
@@ -1004,7 +1020,8 @@ class ModelSetup(QObject):
             self.models_changed.emit()
             self._reset_configured_model()
             return
-        if isinstance(result, SnapshotSize):
+        cancelled = operation == "download" and self._cancel.is_set()
+        if isinstance(result, SnapshotSize) and not cancelled:
             self._snapshot = result
             if (
                 self.backend in POCKET_MODELS
@@ -1040,10 +1057,11 @@ class ModelSetup(QObject):
             if self._repair_reason:
                 self._checked = True
                 self._snapshot = None
-            elif not isinstance(result, SnapshotSize):
+            elif cancelled or not isinstance(result, SnapshotSize):
                 self._checked = False
                 self._snapshot = None
-                self.check()
+                if self._dialog is not None:
+                    self.check()
             if self._cancel.is_set():
                 self._issue = (
                     "Runtime repair stopped. Retry when ready."
@@ -1106,6 +1124,8 @@ class ModelSetup(QObject):
         return state
 
     def _state(self) -> ModelDownloadState:
+        if self._operation == "remove":
+            return ModelDownloadState("Removing model files", busy=True)
         if self.backend in POCKET_CLONING_MODELS:
             return ModelDownloadState(
                 "Voice cloning is ready"
@@ -1132,7 +1152,9 @@ class ModelSetup(QObject):
                     title="Downloading model files"
                     if activity.phase == "resolving"
                     else state.title,
-                    action="Stop repair" if self._repair_reason else "Stop download",
+                    action="Cancel repair"
+                    if self._repair_reason
+                    else "Cancel download",
                 )
             return state
         if self._operation == "download":
@@ -1141,7 +1163,7 @@ class ModelSetup(QObject):
                 if self._repair_reason
                 else "Preparing download",
                 busy=True,
-                action="Stop repair" if self._repair_reason else "Stop download",
+                action="Cancel repair" if self._repair_reason else "Cancel download",
             )
         if self._operation == "check":
             return ModelDownloadState("Checking model files", busy=True)
@@ -1205,37 +1227,36 @@ class ModelSetup(QObject):
 
     @staticmethod
     def _activity_state(activity: AssetProgress) -> ModelDownloadState:
-        if activity.phase == "runtime":
-            return ModelDownloadState(
-                "Preparing speech runtime",
-                activity.asset,
-                busy=True,
-            )
         if activity.phase == "loading":
             return ModelDownloadState("Loading model into memory", busy=True)
         if activity.phase == "verifying":
             return ModelDownloadState("Verifying downloaded files", busy=True)
-        if activity.phase != "downloading":
+        if activity.phase not in {"downloading", "runtime"}:
             return ModelDownloadState("Checking model files", busy=True)
+        title = (
+            "Preparing speech runtime"
+            if activity.phase == "runtime"
+            else "Downloading model files"
+        )
+        detail = activity.asset if activity.phase == "runtime" else ""
         if activity.model_bytes is not None:
             done, total = activity.model_bytes
             return ModelDownloadState(
-                "Downloading model files",
+                title,
+                detail,
                 percent=round(done * 100 / total),
                 busy=True,
                 progress_amount=f"{_format_bytes(done)} / {_format_bytes(total)}",
                 progress_caption=f"{_format_bytes(total - done)} left",
-                model_progress=True,
             )
         if activity.percent is not None:
-            return ModelDownloadState(
-                "Downloading model files", activity.asset, activity.percent, True
-            )
+            return ModelDownloadState(title, detail, activity.percent, True)
         if activity.completed_bytes is not None and activity.total_bytes:
             done, total = activity.completed_bytes, activity.total_bytes
             remaining = max(0, total - done)
             return ModelDownloadState(
-                "Downloading model files",
+                title,
+                detail,
                 percent=min(100, round(done * 100 / total)),
                 busy=True,
                 progress_amount=f"File: {_format_bytes(done)} / {_format_bytes(total)}",
@@ -1245,7 +1266,8 @@ class ModelSetup(QObject):
         if activity.completed_files is not None and activity.total_files:
             files = f"{activity.completed_files} / {activity.total_files} files"
         return ModelDownloadState(
-            "Downloading model files",
+            title,
+            detail,
             busy=True,
             progress_amount=(
                 f"{_format_bytes(activity.completed_bytes)} transferred"
@@ -1271,6 +1293,10 @@ class ModelDownloadPanel(QWidget):
         )
         self.detail = QLabel(wordWrap=True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setMinimumWidth(0)
+        self.detail.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum
+        )
         self.progress = QProgressBar()
         self.progress.setAccessibleName("Model download progress")
         self.progress_caption = QLabel(wordWrap=True)
@@ -1308,7 +1334,9 @@ class ModelDownloadPanel(QWidget):
         self.close_button.setAutoDefault(False)
         self.button = buttons.addButton("", QDialogButtonBox.ButtonRole.ActionRole)
         self.button.setAutoDefault(False)
-        self.button.clicked.connect(setup.action)
+        self.button.clicked.connect(
+            lambda: parent.close() if setup._operation == "download" else setup.action()
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -1349,6 +1377,9 @@ class ModelDownloadPanel(QWidget):
         if state == self._previous:
             return
         self._previous = state
+        self.close_button.setVisible(
+            self.setup._operation != "download" or not state.action
+        )
         self.phase_label.setText(state.title)
         self.detail.setText(state.detail)
         self.detail.setVisible(bool(state.detail))
@@ -1357,6 +1388,14 @@ class ModelDownloadPanel(QWidget):
         self.button.setText(state.action)
         self.button.setVisible(bool(state.action))
         self.button.setDefault(bool(state.action) and not state.busy)
+        self.updateGeometry()
+        # Word-wrapped status changes can increase the dialog's required height.
+        window = self.window()
+        if window.isVisible():
+            window.layout().activate()
+            required = window.layout().totalHeightForWidth(window.width())
+            if required > window.height():
+                window.resize(window.width(), required)
 
     def _refresh_progress(self, state: ModelDownloadState) -> None:
         self.progress_caption.setText(state.progress_caption)
@@ -1380,52 +1419,30 @@ class ModelDownloadPanel(QWidget):
         self.progress.setVisible(state.busy)
 
     def _refresh_transfer_fields(self, state: ModelDownloadState) -> None:
+        if state.busy:
+            self.transfer_fields.hide()
+            return
         size = state.size
         total = size.total_bytes if size is not None else None
         cached = size.cached_bytes if size is not None else None
         if state.ready:
             cached = cached if cached is not None else total
             total = None
-        elif state.model_progress:
-            total = None
         elif total == cached or (
-            not state.busy
-            and size is not None
-            and size.remaining_bytes == total
-            and not cached
+            size is not None and size.remaining_bytes == total and not cached
         ):
             total = None
         fields = (
             (self.total_size, _format_bytes(total) if total is not None else ""),
             (
                 self.cached_size,
-                _format_bytes(cached) if cached and not state.busy else "",
+                _format_bytes(cached) if cached else "",
             ),
         )
         for label, value in fields:
             label.setText(value)
             self.transfer_form.setRowVisible(label, bool(value))
         self.transfer_fields.setVisible(any(value for _, value in fields))
-
-
-class InstalledModelPicker(QComboBox):
-    """Recheck the disk-backed list when a user opens it after a cache change."""
-
-    opening = Signal()
-
-    def showPopup(self) -> None:
-        self.opening.emit()
-        super().showPopup()
-
-    def set_models(self, ready: dict[str, str], selected: str | None) -> None:
-        with QSignalBlocker(self):
-            self.clear()
-            for backend, label in ready.items():
-                self.addItem(label, backend)
-            self.setPlaceholderText(
-                "Choose an installed model" if ready else "No models installed"
-            )
-            self.setCurrentIndex(self.findData(selected))
 
 
 class ModelCatalogPanel(QWidget):
@@ -1435,6 +1452,7 @@ class ModelCatalogPanel(QWidget):
 
     def __init__(self, setup: ModelSetup, parent: QWidget, *, settings=None) -> None:
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         from vntts.speech_catalog import (
             speech_catalog_entries,
             speech_model_details,
@@ -1467,6 +1485,7 @@ class ModelCatalogPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 0)
+        layout.setSpacing(6)
         try:
             system_ram_gib = psutil.virtual_memory().total / 1024**3
         except OSError, psutil.Error:
@@ -1479,50 +1498,97 @@ class ModelCatalogPanel(QWidget):
             {result.hardware for result in measurements.values() if result is not None}
         )
         if len(hardware) == 1:
-            provenance = self._caption(f"Speed measured on {hardware[0]}")
-            provenance.setContentsMargins(6, 0, 0, 3)
+            provenance = self._caption(f"Generation time measured on {hardware[0]}")
             provenance.setToolTip(
-                "Time to synthesize one minute of audio with the model and voices already loaded. Hover over a speed for the benchmark input."
+                "Time to synthesize one minute of audio with the model and voices already loaded. Hover over a time for the benchmark input."
             )
             layout.addWidget(provenance)
+
+        self.sort_bar = QWidget()
+        sort_layout = QVBoxLayout(self.sort_bar)
+        sort_layout.setContentsMargins(0, 0, 0, 0)
+        sort_layout.setSpacing(2)
+        self.sort_choice = QComboBox()
+        self.sort_choice.setAccessibleName("Sort speech models")
+        self.sort_choice.addItem("Generation time, fastest first", ("time", False))
+        self.sort_choice.addItem("Generation time, slowest first", ("time", True))
+        self.sort_choice.addItem("Loaded memory, lowest first", ("memory", False))
+        self.sort_choice.addItem("Loaded memory, highest first", ("memory", True))
+        sort_label = self._caption("Sort by")
+        sort_label.setBuddy(self.sort_choice)
+        sort_layout.addWidget(sort_label)
+        sort_layout.addWidget(self.sort_choice)
+        layout.addWidget(self.sort_bar)
+        self._sort_key = "time"
+        self._sort_descending = False
+        self.sort_choice.currentIndexChanged.connect(self._sort_selected)
+
         self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(14)
         self.grid.setVerticalSpacing(0)
         layout.addLayout(self.grid)
-
-        self._headers = []
-        header_band = QWidget()
-        header_band.setAutoFillBackground(True)
-        header_band.setBackgroundRole(QPalette.ColorRole.AlternateBase)
-        self.grid.addWidget(header_band, 0, 0, 1, 4)
-        self._headers.append(header_band)
+        self._headers: list[QWidget] = []
+        self.sort_buttons: dict[str, QToolButton] = {}
         for column, name in enumerate(
-            ("Model", "Built-in voices", "Voice cloning", "Model files")
+            ("Model", "Time for 1 min of audio", "Loaded memory", "Model files")
         ):
-            heading = self._caption(name)
-            heading.setContentsMargins(6, 5, 0, 5)
+            if column in (1, 2):
+                key = "time" if column == 1 else "memory"
+                heading = QToolButton()
+                heading.setText(name)
+                heading.setAutoRaise(True)
+                heading.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                if key == "time":
+                    heading.setArrowType(Qt.ArrowType.UpArrow)
+                heading.clicked.connect(
+                    lambda _checked=False, key=key: self._sort_column(key)
+                )
+                self.sort_buttons[key] = heading
+            else:
+                heading = self._caption(name)
+                heading.setWordWrap(False)
             font = heading.font()
             font.setWeight(QFont.Weight.DemiBold)
             heading.setFont(font)
-            self.grid.addWidget(heading, 0, column)
+            self.grid.addWidget(heading, 0, column, Qt.AlignmentFlag.AlignLeft)
             self._headers.append(heading)
-        self._cells: list[tuple[QWidget, QWidget, QWidget, QWidget, QWidget]] = []
-        self._pocket_options: dict[str, tuple[QCheckBox, QPushButton, QLabel]] = {}
+        sort_height = max(
+            button.sizeHint().height() for button in self.sort_buttons.values()
+        )
+        for button in self.sort_buttons.values():
+            button.setMinimumHeight(sort_height)
+        self._group_headings = {}
+        for name in ("Installed", "Available to download"):
+            heading = QLabel(name)
+            heading.setContentsMargins(0, 16, 0, 8)
+            font = heading.font()
+            font.setWeight(QFont.Weight.DemiBold)
+            heading.setFont(font)
+            self._group_headings[name] = heading
+        self._group_divider = QWidget()
+        self._group_divider.setFixedHeight(1)
+        self._group_divider.setAutoFillBackground(True)
+        self._group_divider.setBackgroundRole(QPalette.ColorRole.Mid)
+        self._cells = {}
+        self._dividers = {}
+        self._sort_values = {}
+        self._installed = set()
+        self._ordered_keys = []
+        self._pocket_options: dict[str, tuple[QCheckBox, QPushButton]] = {}
         self._compact: bool | None = None
+        self._layout_state = None
         self._local_headers: list[QLabel] = []
         for row_key, (backend, label, model_name) in self._row_models.items():
-            row = 1 + len(self._cells) * 5
             divider = QWidget()
             divider.setFixedHeight(1)
             divider.setAutoFillBackground(True)
-            divider.setBackgroundRole(QPalette.ColorRole.AlternateBase)
-            self.grid.addWidget(divider, row, 0, 1, 4)
-
+            divider.setBackgroundRole(QPalette.ColorRole.Mid)
+            self._dividers[row_key] = divider
             details = speech_model_details(backend, model_name)
             identity = QWidget()
             info = QVBoxLayout(identity)
-            info.setContentsMargins(6, 8, 0, 6)
-            info.setSpacing(2)
+            info.setContentsMargins(0, 12, 0, 12)
+            info.setSpacing(5)
             title = QLabel(label, wordWrap=True)
             title.setTextFormat(Qt.TextFormat.PlainText)
             font = title.font()
@@ -1531,19 +1597,57 @@ class ModelCatalogPanel(QWidget):
                 font.setPointSizeF(font.pointSizeF() + 1)
             title.setFont(font)
             info.addWidget(title)
-            specifications = QWidget()
-            specs = QGridLayout(specifications)
-            specs.setContentsMargins(0, 0, 0, 0)
-            specs.setHorizontalSpacing(8)
-            specs.setVerticalSpacing(1)
-            specs.setColumnStretch(1, 1)
-            fields = [
-                ("Languages", details.languages, ""),
-                ("Hardware", details.hardware, ""),
-            ]
+            if details.voice_notes:
+                info.addWidget(self._caption(details.voice_notes))
+            voices = details.built_in_voices
+            if voices == "None":
+                voices = "No built-in voices"
+            elif voices.endswith(" voices"):
+                voices = voices.removesuffix(" voices") + " built-in voices"
+            elif voices == "1 narrator":
+                voices = "1 built-in narrator"
+            else:
+                voices = f"Built-in voices: {voices}"
+            metadata = QWidget()
+            metadata_layout = QHBoxLayout(metadata)
+            metadata_layout.setContentsMargins(0, 0, 0, 0)
+            metadata_layout.setSpacing(12)
+            for field, text in (
+                ("Languages", details.languages),
+                ("Hardware", details.hardware),
+                ("Built-in voices", voices),
+            ):
+                value = self._caption(text)
+                value.setAccessibleDescription(f"{label}, {field}")
+                metadata_layout.addWidget(
+                    value, max(1, value.sizeHint().width()), Qt.AlignmentFlag.AlignTop
+                )
+                if (
+                    field == "Built-in voices"
+                    and details.built_in_voices == "None"
+                    and details.voice_cloning == "Included"
+                    and backend != "zonos3-mini"
+                ):
+                    value.setToolTip("A voice recording is required.")
+            info.addWidget(metadata)
+            if details.custom_model:
+                info.addWidget(self._caption(details.custom_model))
+            status = self._caption("")
+            info.addWidget(status)
+
+            result = measurements[row_key]
+            speed = f"{result.seconds_per_audio_minute:g} s" if result else "Unmeasured"
+            time_cell, time_value = self._metric(
+                label, "Time for 1 min of audio", speed
+            )
+            if result:
+                time_value.setToolTip(
+                    f"Measured on {result.hardware}. Benchmark input: {result.voice}"
+                )
             memory_value = "No estimate"
             memory_tooltip = "Loaded memory is unmeasured for this model and runtime."
-            if (memory := details.memory) is not None:
+            memory = details.memory
+            if memory is not None:
                 memory_value = f"~{memory.loaded_gib:g} GiB {memory.pool}"
                 memory_tooltip = memory.source
                 if memory.startup_peak_gib is not None:
@@ -1556,48 +1660,15 @@ class ModelCatalogPanel(QWidget):
                     and system_ram_gib - memory.loaded_gib < 2
                 ):
                     memory_value += "\nMay leave little memory for other apps"
-            fields.append(("Memory", memory_value, memory_tooltip))
-            if (result := measurements[row_key]) is not None:
-                speed = f"{result.seconds_per_audio_minute:g} s per minute of audio"
-                if len(hardware) > 1:
-                    speed = f"{speed} on {result.hardware}"
-                fields.append(("Speed", speed, f"Benchmark input: {result.voice}"))
-            if details.voice_notes:
-                fields.append(("Speech", details.voice_notes, ""))
-            for field_row, (field, content, tooltip) in enumerate(fields):
-                heading = self._caption(field)
-                heading.setWordWrap(False)
-                value = self._caption(content)
-                value.setForegroundRole(QPalette.ColorRole.WindowText)
-                value.setAccessibleDescription(f"{label}, {field}")
-                if tooltip:
-                    value.setToolTip(tooltip)
-                specs.addWidget(heading, field_row, 0, Qt.AlignmentFlag.AlignTop)
-                specs.addWidget(value, field_row, 1)
-            if details.custom_model:
-                info.addWidget(self._caption(details.custom_model))
-            status = self._caption("")
-            info.addWidget(status)
-            builtin, builtin_value = self._capability(
-                label, "Built-in voices", details.built_in_voices
+            memory_cell, memory_label = self._metric(
+                label, "Loaded memory", memory_value
             )
-            cloning, cloning_value = self._capability(
-                label, "Voice cloning", details.voice_cloning
-            )
-            if (
-                details.built_in_voices == "None"
-                and details.voice_cloning == "Included"
-                and backend != "zonos3-mini"
-            ):
-                builtin.setToolTip("A voice recording is required.")
-                builtin_value.setAccessibleDescription(
-                    f"{label}, built-in voices. A voice recording is required."
-                )
+            memory_label.setToolTip(memory_tooltip)
+            self._sort_values[row_key] = {
+                "time": result.seconds_per_audio_minute if result else None,
+                "memory": memory.loaded_gib if memory else None,
+            }
 
-            options = QWidget()
-            option_layout = QVBoxLayout(options)
-            option_layout.setContentsMargins(6, 0, 0, 7)
-            option_layout.setSpacing(0)
             if backend == COQUI_BACKEND and not hasattr(self, "xtts_terms"):
                 self.xtts_terms = QCheckBox("Accept non-commercial CPML terms")
                 self.xtts_terms.setChecked(
@@ -1605,14 +1676,14 @@ class ModelCatalogPanel(QWidget):
                 )
                 self.xtts_terms.toggled.connect(self.xtts_terms_changed)
                 self.xtts_terms.toggled.connect(lambda _checked: self.refresh())
-                option_layout.addWidget(self.xtts_terms)
+                info.addWidget(self.xtts_terms)
             download = QPushButton("Download")
             set_action_icon(download, "download")
             download.setAccessibleName(f"Download {label}")
             if backend == POCKET_BACKEND:
                 choice = speech_model_choice(backend, model_name)
                 include = QCheckBox("Include cloning (Hugging Face sign-in)")
-                option_layout.addWidget(include)
+                info.addWidget(include)
                 download.clicked.connect(
                     lambda _checked=False, key=choice: self._download_pocket(key)
                 )
@@ -1626,8 +1697,8 @@ class ModelCatalogPanel(QWidget):
                         self, self.refresh, model
                     )
                 )
-                option_layout.addWidget(clone, 0, Qt.AlignmentFlag.AlignLeft)
-                self._pocket_options[choice] = include, clone, cloning_value
+                info.addWidget(clone, 0, Qt.AlignmentFlag.AlignLeft)
+                self._pocket_options[choice] = include, clone
             else:
                 download.clicked.connect(
                     lambda _checked=False, key=backend, model=model_name: (
@@ -1644,21 +1715,19 @@ class ModelCatalogPanel(QWidget):
             )
             files = QWidget()
             actions = QVBoxLayout(files)
-            actions.setContentsMargins(0, 7, 0, 6)
-            actions.setSpacing(2)
+            actions.setContentsMargins(0, 12, 0, 12)
+            actions.setSpacing(4)
             actions.addWidget(download)
             actions.addWidget(remove)
             size = self._caption(
                 details.size if details.size != "Unknown" else "Size unknown"
             )
+            size.setWordWrap(False)
             size.setAlignment(Qt.AlignmentFlag.AlignCenter)
             size.setAccessibleName(f"{label}, model files: {size.text()}")
             actions.addWidget(size)
-            options.setVisible(bool(option_layout.count()))
-            self.grid.addWidget(options, row + 4, 0, 1, 4)
-            self._cells.append((identity, builtin, cloning, files, specifications))
-            self.rows[row_key] = (status, download, remove)
-        self._arrange_columns(self.width())
+            self._cells[row_key] = identity, time_cell, memory_cell, files
+            self.rows[row_key] = status, download, remove
         self.message = QLabel(wordWrap=True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
@@ -1673,17 +1742,17 @@ class ModelCatalogPanel(QWidget):
     def _caption(text: str) -> QLabel:
         label = QLabel(text, wordWrap=True)
         label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        label.setForegroundRole(QPalette.ColorRole.WindowText)
         font = label.font()
         if font.pointSizeF() > 0:
             font.setPointSizeF(max(9, font.pointSizeF() - 1))
         label.setFont(font)
         return label
 
-    def _capability(self, model: str, field: str, value: str) -> tuple[QWidget, QLabel]:
+    def _metric(self, model: str, field: str, value: str) -> tuple[QWidget, QLabel]:
         cell = QWidget()
         layout = QVBoxLayout(cell)
-        layout.setContentsMargins(6, 7, 0, 6)
+        layout.setContentsMargins(0, 12, 0, 12)
         layout.setSpacing(2)
         heading = self._caption(field)
         self._local_headers.append(heading)
@@ -1695,40 +1764,140 @@ class ModelCatalogPanel(QWidget):
         layout.addStretch()
         return cell, label
 
+    def _sort_selected(self) -> None:
+        self._sort_key, self._sort_descending = self.sort_choice.currentData()
+        self._arrange_columns(self.width())
+
+    def _sort_column(self, key: str) -> None:
+        descending = key == self._sort_key and not self._sort_descending
+        self.sort_choice.setCurrentIndex((0 if key == "time" else 2) + int(descending))
+
     def _arrange_columns(self, width: int) -> None:
-        compact = width < self.fontMetrics().horizontalAdvance("m" * 43)
-        if compact == self._compact:
+        wide_width = 3 * self.grid.horizontalSpacing()
+        for column, header in enumerate(self._headers):
+            widths = [header.sizeHint().width()]
+            for cells in self._cells.values():
+                if column == 3:
+                    actions = cells[3].layout()
+                    widths.extend(
+                        actions.itemAt(i).widget().minimumSizeHint().width()
+                        for i in range(actions.count())
+                    )
+                else:
+                    widths.append(cells[column].minimumSizeHint().width())
+            wide_width += max(widths)
+        margins = self.layout().contentsMargins()
+        compact = width < wide_width + margins.left() + margins.right()
+        state = (
+            compact,
+            self._sort_key,
+            self._sort_descending,
+            frozenset(self._installed),
+        )
+        if state == self._layout_state:
             return
+        self._layout_state = state
         self._compact = compact
+        self.sort_bar.setVisible(compact)
         for header in self._headers:
             header.setVisible(not compact)
         for header in self._local_headers:
             header.setVisible(compact)
-        for col, stretch in enumerate((1, 0, 0, 1) if compact else (4, 2, 3, 0)):
-            self.grid.setColumnStretch(col, stretch)
-        for i, (identity, builtin, cloning, files, specifications) in enumerate(
-            self._cells
-        ):
-            row = 2 + i * 5
-            self.grid.addWidget(identity, row, 0, 1, 3 if compact else 1)
-            self.grid.addWidget(
-                files, row, 3, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight
+        for key, button in self.sort_buttons.items():
+            field = "Time for 1 min of audio" if key == "time" else "Loaded memory"
+            active = self._sort_key == key
+            direction = (
+                ("slowest first" if self._sort_descending else "fastest first")
+                if key == "time"
+                else ("highest first" if self._sort_descending else "lowest first")
             )
-            info = identity.layout()
-            specs = specifications.layout()
-            assert isinstance(info, QVBoxLayout) and isinstance(specs, QGridLayout)
-            if compact:
-                info.removeWidget(specifications)
-                specs.setContentsMargins(6, 0, 0, 0)
-                self.grid.addWidget(specifications, row + 1, 0, 1, 4)
-                self.grid.addWidget(builtin, row + 2, 0, 1, 2)
-                self.grid.addWidget(cloning, row + 2, 2, 1, 2)
-            else:
-                self.grid.removeWidget(specifications)
-                specs.setContentsMargins(0, 0, 0, 0)
-                info.insertWidget(1, specifications)
-                self.grid.addWidget(builtin, row, 1)
-                self.grid.addWidget(cloning, row, 2)
+            button.setArrowType(
+                (
+                    Qt.ArrowType.DownArrow
+                    if self._sort_descending
+                    else Qt.ArrowType.UpArrow
+                )
+                if active
+                else Qt.ArrowType.NoArrow
+            )
+            button.setAccessibleName(f"Sort by {field}")
+            button.setAccessibleDescription(
+                f"Currently sorted {direction}"
+                if active
+                else "Activate to sort ascending"
+            )
+            button.setToolTip(
+                f"{field}, {direction}. Activate to reverse order."
+                if active
+                else f"Sort by {field}, ascending."
+            )
+        for col, stretch in enumerate((1, 1, 1, 1) if compact else (5, 2, 2, 0)):
+            self.grid.setColumnStretch(col, stretch)
+        # Reuse the widgets so sorting and installation changes preserve focus/options.
+        for widget in (
+            *self._group_headings.values(),
+            self._group_divider,
+            *self._dividers.values(),
+            *(cell for cells in self._cells.values() for cell in cells),
+        ):
+            self.grid.removeWidget(widget)
+        self._ordered_keys = []
+        self._group_divider.hide()
+        row = 1
+        for name, installed in (("Installed", True), ("Available to download", False)):
+            keys = [key for key in self.rows if (key in self._installed) == installed]
+            heading = self._group_headings[name]
+            heading.setVisible(bool(keys))
+            if not keys:
+                continue
+
+            def sort_value(key):
+                value = self._sort_values[key][self._sort_key]
+                return (
+                    value is None,
+                    (-value if self._sort_descending else value)
+                    if value is not None
+                    else 0,
+                    self._row_models[key][1].casefold(),
+                )
+
+            keys.sort(key=sort_value)
+            if self._ordered_keys:
+                self._group_divider.show()
+                self.grid.addWidget(self._group_divider, row, 0, 1, 4)
+                row += 1
+            self._ordered_keys.extend(keys)
+            self.grid.addWidget(heading, row, 0, 1, 4)
+            row += 1
+            for index, key in enumerate(keys):
+                divider = self._dividers[key]
+                divider.setVisible(index > 0)
+                self.grid.addWidget(divider, row, 0, 1, 4)
+                identity, time, memory, files = self._cells[key]
+                identity.layout().setContentsMargins(0, 12, 0, 4 if compact else 12)
+                for cell in (time, memory):
+                    cell.layout().setContentsMargins(
+                        0, 2 if compact else 12, 0, 4 if compact else 12
+                    )
+                files.layout().setContentsMargins(0, 2 if compact else 12, 0, 12)
+                files.layout().setDirection(
+                    QBoxLayout.Direction.LeftToRight
+                    if compact
+                    else QBoxLayout.Direction.TopToBottom
+                )
+                if compact:
+                    self.grid.addWidget(identity, row + 1, 0, 1, 4)
+                    self.grid.addWidget(time, row + 2, 0, 1, 2)
+                    self.grid.addWidget(memory, row + 2, 2, 1, 2)
+                    self.grid.addWidget(
+                        files, row + 3, 0, 1, 4, Qt.AlignmentFlag.AlignLeft
+                    )
+                else:
+                    for column, cell in enumerate((identity, time, memory, files)):
+                        self.grid.addWidget(
+                            cell, row + 1, column, Qt.AlignmentFlag.AlignTop
+                        )
+                row += 4
         self.updateGeometry()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -1736,7 +1905,7 @@ class ModelCatalogPanel(QWidget):
         self._arrange_columns(event.size().width())
 
     def _download_pocket(self, key: str) -> None:
-        include, _, _ = self._pocket_options[key]
+        include, _ = self._pocket_options[key]
         model = self._row_models[key][2]
         if include.isChecked() and not include.isHidden():
             self.setup.open_pocket_cloning(self, self.refresh, model)
@@ -1781,9 +1950,12 @@ class ModelCatalogPanel(QWidget):
             or bool(model_activities())
         )
         self._busy = busy
+        self._installed.clear()
         for row_key, (status, download, remove) in self.rows.items():
             backend, _label, model_name = self._row_models[row_key]
             ready = self.setup.is_ready_for_use(backend, model_name=model_name)
+            if ready:
+                self._installed.add(row_key)
             removable = (
                 managed_model_removable(
                     backend, self.setup.cache_dir, model_name=model_name
@@ -1791,24 +1963,23 @@ class ModelCatalogPanel(QWidget):
                 if backend in {*POCKET_MODELS, QWEN_BACKEND}
                 else configured_speech_removable(backend, model_name)
             )
-            text = "Installed" if ready else ""
+            notes = []
             if backend == POCKET_BACKEND:
                 choice = speech_model_choice(backend, model_name)
-                include, clone, value = self._pocket_options[choice]
+                include, clone = self._pocket_options[choice]
                 cloning_ready = self.setup.is_ready_for_use(
                     POCKET_CLONING_CHOICES[choice]
                 )
-                value.setText(
-                    "Enabled" if ready and cloning_ready else "Optional download"
-                )
+                if ready and cloning_ready:
+                    notes.append("Voice cloning enabled")
                 include.setVisible(not ready and not cloning_ready)
                 include.setEnabled(not busy)
                 clone.setVisible(ready and not cloning_ready)
                 clone.setEnabled(not busy)
             if ready and not removable:
-                text = "Installed externally"
-            status.setText(text)
-            status.setVisible(bool(text))
+                notes.append("External installation; remove files outside this app")
+            status.setText(". ".join(notes))
+            status.setVisible(bool(notes))
             download.setVisible(not ready)
             accepted = backend != COQUI_BACKEND or self.xtts_terms.isChecked()
             download.setEnabled(not busy and accepted)
@@ -1817,5 +1988,6 @@ class ModelCatalogPanel(QWidget):
             )
             remove.setVisible(removable)
             remove.setEnabled(not busy)
+        self._arrange_columns(self.width())
         self.message.setText(self.setup._issue)
         self.message.setVisible(bool(self.setup._issue))

@@ -649,6 +649,7 @@ def prepare_configured_speech(
             cancellation=cancelled,
             progress=lambda text: progress(AssetProgress("runtime", text)),
             allow_download=True,
+            asset_progress=progress,
         )
         moss_cpp_paths(model_name)
     else:

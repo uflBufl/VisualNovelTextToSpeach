@@ -109,10 +109,10 @@ class RuntimeInstallationTest(unittest.TestCase):
         self.assertTrue(old[0].is_dir())
         child.poll.return_value = 0
         use.close()
-        messages = []
-        cleanup_managed_runtimes("pocket-tts", new[0], progress=messages.append)
+        with self.assertLogs("vntts.runtime_ownership", level="INFO") as logged:
+            cleanup_managed_runtimes("pocket-tts", new[0])
         self.assertFalse(old[0].exists())
-        self.assertIn("Removed 1", messages[-1])
+        self.assertIn("Removed 1", logged.output[-1])
         self.assertTrue((old[0].parents[2] / "installation.lock").is_file())
 
     def test_orphan_child_and_uncertain_launch_block_cleanup(self):
@@ -557,11 +557,15 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_ownership.shutil.rmtree",
                 side_effect=PermissionError("in use"),
             ),
+            self.assertLogs("vntts.runtime_ownership", level="INFO") as logged,
         ):
             new = ensure_speech_runtime("pocket-tts", progress=messages.append)
         self.assertTrue(new[0].exists())
         self.assertTrue(old[0].exists())
-        self.assertTrue(any("cleanup was deferred" in message for message in messages))
+        self.assertTrue(
+            any("cleanup deferred: in use" in message for message in logged.output)
+        )
+        self.assertFalse(any("cleanup" in message for message in messages))
 
     def test_cleanup_skips_unknown_ownership_and_junctions(self):
         old = self.prepared_runtime()

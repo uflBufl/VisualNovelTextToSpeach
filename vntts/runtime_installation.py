@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import shutil
@@ -120,12 +121,9 @@ def ensure_speech_runtime(
     except AdvisoryLockBusyError as error:
         raise TTSConfigurationError(str(error)) from error
     try:
-        cleanup_managed_runtimes(backend, paths[0], progress=progress)
+        cleanup_managed_runtimes(backend, paths[0])
     except (OSError, AdvisoryLockBusyError) as error:
-        if progress is not None:
-            progress(
-                f"Speech runtime is ready; unused-copy cleanup was deferred: {error}"
-            )
+        logging.getLogger(__name__).info("Unused runtime cleanup deferred: %s", error)
     return paths
 
 
@@ -144,7 +142,7 @@ def _ensure_speech_runtime(
     try:
         paths = resolve_speech_runtime_paths(backend, runtime_directory)
         if owned_generation(backend, paths[0]) is not None:
-            report(f"Checking installed {backend} runtime dependencies...")
+            report("Checking installed speech runtime...")
             probe_speech_runtime(backend, paths, cancellation=cancellation)
         return paths
     except TTSConfigurationError, OSError, EOFError:
@@ -205,7 +203,7 @@ def _install_runtime_generation(
             action = (
                 "Repairing" if (location / "verified.json").exists() else "Preparing"
             )
-            report(
+            logging.getLogger(__name__).info(
                 f"{action} {label} runtime for {device} in a separate copy. Downloading locked dependencies; this may take several minutes..."
                 + (
                     " NVIDIA detected; Pocket TTS currently uses the CPU runtime."
@@ -213,6 +211,7 @@ def _install_runtime_generation(
                     else ""
                 )
             )
+            report("Downloading speech runtime. This may take a few minutes.")
             environment = dict(os.environ)
             environment.pop("VIRTUAL_ENV", None)
             generation = create_generation(location)
@@ -246,7 +245,7 @@ def _install_runtime_generation(
                     environment=environment,
                     runtime_use=use,
                 )
-                report(f"Checking {label} dependencies in the isolated worker...")
+                report(f"Checking {label} runtime...")
                 paths = resolve_speech_runtime_paths(backend, runtime)
                 health = probe_speech_runtime(
                     backend, paths, cancellation=cancellation, runtime_use=use
@@ -274,7 +273,9 @@ def _install_runtime_generation(
                     try:
                         remove_inactive_generation(backend, generation)
                     except OSError as error:
-                        report(f"Incomplete runtime cleanup was deferred: {error}")
+                        logging.getLogger(__name__).warning(
+                            "Incomplete runtime cleanup deferred: %s", error
+                        )
             report(f"{label} runtime dependencies are verified.")
             return paths
     except AdvisoryLockBusyError as error:

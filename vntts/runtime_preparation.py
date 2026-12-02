@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from subprocess import Popen as launch_process
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol, TypeAlias, runtime_checkable
 
+import psutil
+
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.subprocess_utils import terminate_running_process
+from vntts.windows_recording_process import RecorderJob
 
 if TYPE_CHECKING:
     from vntts.runtime_ownership import RuntimeUse
@@ -29,6 +35,25 @@ class CancellationToken(Protocol):
 
 
 Cancellation: TypeAlias = CancellationToken | Callable[[], bool] | None
+
+
+def _stop_command(process: subprocess.Popen[bytes], job: RecorderJob | None) -> None:
+    # uv can launch installers: cancellation must stop those writers as well.
+    if job is not None:
+        with cleanup_on_exit(
+            lambda: terminate_running_process(process),
+            description="Speech runtime process cleanup",
+        ):
+            job.close()
+    elif type(process.pid) is int:
+        with cleanup_on_exit(
+            lambda: terminate_running_process(process),
+            description="Speech runtime process drain",
+        ):
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+    else:
+        terminate_running_process(process)
 
 
 def check_runtime_cancelled(cancellation: Cancellation) -> None:
@@ -58,7 +83,10 @@ def run_runtime_command(
     check_runtime_cancelled(cancellation)
     if runtime_use is not None:
         runtime_use.begin_launch()
+    job = None
     try:
+        if sys.platform == "win32":
+            job = RecorderJob()
         process = launch_process(
             command,
             stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
@@ -66,12 +94,19 @@ def run_runtime_command(
             stderr=subprocess.PIPE,
             env=environment,
             creationflags=(
-                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x4
                 if sys.platform == "win32"
                 else 0
             ),
+            start_new_session=sys.platform != "win32",
         )
     except Exception as launch_error:
+        if job is not None:
+            attempt_cleanup(
+                job.close,
+                description="Speech runtime process ownership",
+                primary_error=launch_error,
+            )
         if runtime_use is not None:
             attempt_cleanup(
                 lambda: runtime_use.launched(None),
@@ -80,11 +115,14 @@ def run_runtime_command(
             )
         raise
     with cleanup_on_exit(
-        lambda: terminate_running_process(process),
+        lambda: _stop_command(process, job),
         description="Speech runtime process cleanup",
     ):
         if runtime_use is not None:
             runtime_use.launched(process)
+        if job is not None:
+            job.assign(process)
+            psutil.Process(process.pid).resume()
         deadline = monotonic() + timeout
         while True:
             check_runtime_cancelled(cancellation)

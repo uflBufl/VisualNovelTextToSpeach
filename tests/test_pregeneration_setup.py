@@ -1550,15 +1550,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.settings.offline_speech_backend, "moss-tts")
                 self.assertTrue(dialog.summary.isVisibleTo(dialog))
                 self.assertIn(
-                    "Open Settings > Models",
+                    "A speech model is required to generate story audio.",
                     plain_label_text(dialog.summary),
                 )
                 self.assertFalse(dialog.continue_button.isEnabled())
                 self.assertTrue(dialog.selection_settings_toggle.isChecked())
                 self.assertTrue(dialog.selection_details_toggle.isChecked())
-                self.assertTrue(dialog.game_narrator_button.isVisibleTo(dialog))
-                dialog.game_narrator_button.click()
-                chooser.assert_called_once_with(dialog.settings, dialog)
+                self.assertFalse(dialog.game_narrator_button.isVisibleTo(dialog))
+                self.assertTrue(dialog.models_button.isVisibleTo(dialog))
+                self.assertEqual(dialog.models_button.text(), "Add model…")
+                chooser.assert_not_called()
 
     def test_default_discovery_runs_after_the_window_opens(self):
         with TemporaryDirectory() as temporary_directory:
@@ -1600,8 +1601,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertIsNone(dialog._prepared_voice_manifest)
                 self.assertIsNone(dialog._prepared_voice_job)
                 self.assertEqual(len(pool.tasks), 1)
-                self.assertTrue(dialog.discovery_panel.isVisible())
-                self.assertFalse(dialog.selection_panel.isVisible())
+                self.assertFalse(dialog.discovery_panel.isVisible())
+                self.assertTrue(dialog.selection_panel.isVisible())
+                self.assertFalse(dialog.refresh_button.isEnabled())
                 self.assertFalse(dialog.continue_button.isEnabled())
                 self.assertTrue(dialog.cancel_button.isEnabled())
 
@@ -2723,6 +2725,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         dialog._clear_resume_error()
                     dashboard.resize(480, 340)
                     self.application.processEvents()
+                    self.application.processEvents()
                     row_height = dialog.stories.visualItemRect(
                         dialog.stories.topLevelItem(0)
                     ).height()
@@ -2920,6 +2923,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     self.assertGreater(
                         dialog.selection_options_scroll.verticalScrollBar().maximum(), 0
                     )
+                    dialog.stories.setCurrentRow(0)
+                    self.application.processEvents()
                     dialog.selection_options_scroll.ensureWidgetVisible(
                         dialog.check_story_audio
                     )
@@ -5477,9 +5482,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             job_store=PregenerationJobStore(Path("unused")),
         )
 
-        self.assertIn("Find installed Reverse: 1999", dialog.source_status.text())
-        self.assertIn("game is closed", dialog.source_status.text())
-        self.assertTrue(dialog.browse_button.isHidden())
+        self.assertTrue(dialog.browse_button.isVisibleTo(dialog))
+        self.assertTrue(dialog.game_folder_button.isVisibleTo(dialog))
+        self.assertTrue(dialog.source_controls.isHidden())
         self.assertTrue(dialog.selection_settings_toggle.isChecked())
         self.assertTrue(dialog.selection_settings.isVisibleTo(dialog))
         self.assertTrue(dialog.import_button.isVisibleTo(dialog))

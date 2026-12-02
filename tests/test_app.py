@@ -2299,6 +2299,12 @@ class TrayApplicationTest(unittest.TestCase):
     def test_stories_voice_preparation_uses_offline_engine_without_replacing_live_choice(
         self,
     ):
+        self.enterContext(
+            patch(
+                "vntts.game_content_importer.Reverse1999GameImporter.narrator_characters",
+                return_value=(),
+            )
+        )
         settings = AppSettings(
             speech_backend="pocket-tts",
             offline_speech_backend="coqui-xtts",
@@ -6594,7 +6600,9 @@ class TrayApplicationTest(unittest.TestCase):
                 dialog.resize(620, 500)
                 self.application.processEvents()
                 viewport = dialog.settings_scroll.viewport()
-                caption = dialog.speech_form.labelForField(dialog.speech_backend)
+                caption = dialog.speech_form.labelForField(
+                    dialog.speech_backend.parentWidget()
+                )
                 self.assertGreater(caption.width(), 0)
                 self.assertGreater(caption.height(), 0)
                 self.assertTrue(

@@ -8,7 +8,15 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel  # noqa: E402
+from PySide6.QtGui import QPalette  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QComboBox,
+    QDialog,
+    QLabel,
+    QScrollArea,
+)
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
@@ -30,7 +38,12 @@ from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
 from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
-from vntts.speech_catalog import SpeechModelThroughput  # noqa: E402
+from vntts.speech_catalog import (  # noqa: E402
+    SpeechModelDetails,
+    SpeechModelMemory,
+    SpeechModelThroughput,
+)
+from vntts.ui_text import make_text_copyable  # noqa: E402
 
 
 class ModelDownloadUITest(unittest.TestCase):
@@ -276,7 +289,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.assertEqual(panel.progress.maximum(), 0)
         self.assertEqual(panel.progress_caption.text(), "6 / 9 files")
         self.assertEqual(panel.progress_amount.text(), "512 B transferred")
-        self.assertTrue(panel.cached_size.isHidden())
+        self.assertTrue(panel.transfer_fields.isHidden())
         activity.report(
             AssetProgress(
                 "downloading", "Model", completed_bytes=1024, total_bytes=4096
@@ -433,7 +446,8 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertFalse(setup.runner.thread_pool.tasks)
             setup.action()
             self.assertIsNone(panel.findChild(QComboBox))
-            self.assertEqual(panel.button.text(), "Stop download")
+            self.assertEqual(panel.button.text(), "Cancel download")
+            self.assertTrue(panel.close_button.isHidden())
             status = PocketPublicAssetsStatus(True, "Ready")
             self.finish_task(setup)
             prepare.assert_called_once()
@@ -792,56 +806,248 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
-            include, _, _ = panel._pocket_options[POCKET_BACKEND]
-            owner.resize(860, 640)
+            scroll = QScrollArea(owner)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(panel)
+            make_text_copyable(owner)
+            include, _ = panel._pocket_options[POCKET_BACKEND]
+            owner.resize(860, 1250)
             owner.show()
             include.setChecked(True)
             for width, compact in ((820, False), (335, True), (820, False)):
                 with self.subTest(width=width):
-                    panel.resize(width, 480)
+                    scroll.resize(width + 2, 1200)
                     self.app.processEvents()
+                    self.assertLessEqual(panel.width(), width)
                     self.assertTrue(include.isChecked())
+                    for cells in panel._cells.values():
+                        for value in cells[0].findChildren(QLabel):
+                            if value.accessibleDescription().endswith(
+                                (", Languages", ", Hardware", ", Built-in voices")
+                            ):
+                                self.assertGreater(value.width(), 0)
+                                self.assertLess(
+                                    value.geometry().right(),
+                                    value.parentWidget().width(),
+                                )
+                                self.assertLessEqual(
+                                    value.parentWidget().height(),
+                                    2 * value.fontMetrics().lineSpacing(),
+                                )
+                        for value in cells[3].findChildren(QLabel):
+                            self.assertGreater(value.width(), 0)
+                    heights = {
+                        button.height() for button in panel.sort_buttons.values()
+                    }
+                    self.assertEqual(len(heights), 1)
+                    self.assertTrue(
+                        all(
+                            button.autoRaise() for button in panel.sort_buttons.values()
+                        )
+                    )
+                    with patch.object(
+                        panel.grid, "removeWidget", wraps=panel.grid.removeWidget
+                    ) as move:
+                        panel._arrange_columns(panel.width() + 1)
+                        move.assert_not_called()
                     self.assertEqual(panel._headers[1].isVisible(), not compact)
                     self.assertEqual(panel._local_headers[0].isVisible(), compact)
-                    identity, builtin, cloning, files, specifications = panel._cells[0]
-                    self.assertEqual(builtin.x(), panel._cells[1][1].x())
-                    self.assertLess(builtin.geometry().right(), cloning.x())
+                    self.assertEqual(panel.sort_bar.isVisible(), compact)
+                    identity, time, memory, files = panel._cells[POCKET_BACKEND]
                     self.assertLess(files.geometry().right(), panel.width())
-                    self.assertEqual(builtin.y() > identity.y(), compact)
-                    fields = {
-                        label.text(): label
-                        for label in specifications.findChildren(QLabel)
-                    }
-                    self.assertLess(fields["Languages"].y(), fields["Hardware"].y())
-                    self.assertEqual(fields["Languages"].y(), fields["English"].y())
-                    self.assertEqual(fields["Hardware"].y(), fields["CPU"].y())
-                    self.assertEqual(fields["Memory"].y(), fields["~0.7 GiB RAM"].y())
-                    self.assertIn("after loading", fields["~0.7 GiB RAM"].toolTip())
-                    self.assertIn("8.5 s per minute of audio", fields)
-                    self.assertEqual(
-                        fields["Speed"].y(),
-                        fields["8.5 s per minute of audio"].y(),
-                    )
-                    self.assertIn(
-                        "Speed measured on Test computer",
-                        {label.text() for label in panel.findChildren(QLabel)},
-                    )
-                    self.assertEqual(fields["English"].x(), fields["CPU"].x())
-                    self.assertEqual(
-                        fields["CPU"].accessibleDescription(), "Pocket TTS, Hardware"
-                    )
-                    self.assertLess(
-                        fields["CPU"].geometry().right(), specifications.width()
-                    )
+                    self.assertEqual(time.y() > identity.y(), compact)
+                    self.assertLess(time.geometry().right(), memory.x())
                     if compact:
-                        self.assertGreater(
-                            specifications.y(), identity.geometry().bottom()
-                        )
-                        self.assertGreater(
-                            builtin.y(), specifications.geometry().bottom()
-                        )
+                        self.assertGreater(files.y(), time.geometry().bottom())
                     else:
-                        self.assertIs(specifications.parentWidget(), identity)
+                        self.assertLess(identity.geometry().right(), time.x())
+                        self.assertEqual(time.x(), panel._cells[QWEN_BACKEND][1].x())
+                    labels = {
+                        label.text(): label for label in panel.findChildren(QLabel)
+                    }
+                    self.assertIn("26 built-in voices", labels)
+                    self.assertIn("No built-in voices", labels)
+                    self.assertIn("8.5 s", labels)
+                    self.assertIn("Benchmark input", labels["8.5 s"].toolTip())
+                    self.assertIn("after loading", labels["~0.7 GiB RAM"].toolTip())
+                    self.assertIn("Generation time measured on Test computer", labels)
+                    self.assertNotIn("Speech", labels)
+                    self.assertNotIn("Voice cloning", labels)
+                    notes = "A transcript can help preserve the recording's intonation and rhythm."
+                    qwen_info = panel._cells[QWEN_BACKEND][0].layout()
+                    self.assertEqual(qwen_info.itemAt(1).widget().text(), notes)
+                    self.assertEqual(
+                        qwen_info.itemAt(1).widget().foregroundRole(),
+                        QPalette.ColorRole.WindowText,
+                    )
+                    self.assertEqual(
+                        panel._dividers[QWEN_BACKEND].backgroundRole(),
+                        QPalette.ColorRole.Mid,
+                    )
+
+    def test_catalogue_sorts_numeric_metrics_inside_ready_groups_with_unknown_last(
+        self,
+    ):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        entries = {
+            QWEN_BACKEND: ("Qwen", None),
+            POCKET_BACKEND: ("Pocket", None),
+            MOSS_BACKEND: ("MOSS", None),
+            COQUI_BACKEND: ("XTTS", None),
+            "chatterbox-nano": ("Chatterbox", None),
+            "zonos3-mini": ("Zonos", None),
+        }
+        installed = {QWEN_BACKEND, POCKET_BACKEND, MOSS_BACKEND}
+        times = {
+            QWEN_BACKEND: 10,
+            POCKET_BACKEND: 2,
+            COQUI_BACKEND: 12,
+            "chatterbox-nano": 3,
+        }
+        memory = {
+            QWEN_BACKEND: 2,
+            POCKET_BACKEND: 10,
+            COQUI_BACKEND: 10,
+            "chatterbox-nano": 2,
+        }
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch.object(
+                setup, "is_ready_for_use", side_effect=lambda key, **_: key in installed
+            ),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+            patch(
+                "vntts.speech_catalog.speech_model_throughput",
+                side_effect=lambda key, _: (
+                    SpeechModelThroughput(times[key], "Test computer")
+                    if key in times
+                    else None
+                ),
+            ),
+            patch(
+                "vntts.speech_catalog.speech_model_details",
+                side_effect=lambda key, _: SpeechModelDetails(
+                    "English",
+                    "CPU",
+                    "Unknown",
+                    "None",
+                    "Included",
+                    memory=SpeechModelMemory(memory[key]) if key in memory else None,
+                ),
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertEqual(
+                panel._ordered_keys,
+                [
+                    POCKET_BACKEND,
+                    QWEN_BACKEND,
+                    MOSS_BACKEND,
+                    "chatterbox-nano",
+                    COQUI_BACKEND,
+                    "zonos3-mini",
+                ],
+            )
+            panel.sort_buttons["time"].click()
+            self.assertEqual(panel.sort_choice.currentData(), ("time", True))
+            self.assertEqual(
+                panel.sort_buttons["time"].arrowType(), Qt.ArrowType.DownArrow
+            )
+            self.assertEqual(
+                panel._ordered_keys,
+                [
+                    QWEN_BACKEND,
+                    POCKET_BACKEND,
+                    MOSS_BACKEND,
+                    COQUI_BACKEND,
+                    "chatterbox-nano",
+                    "zonos3-mini",
+                ],
+            )
+            panel.sort_buttons["memory"].click()
+            self.assertEqual(panel.sort_choice.currentData(), ("memory", False))
+            self.assertEqual(
+                panel._ordered_keys,
+                [
+                    QWEN_BACKEND,
+                    POCKET_BACKEND,
+                    MOSS_BACKEND,
+                    "chatterbox-nano",
+                    COQUI_BACKEND,
+                    "zonos3-mini",
+                ],
+            )
+            panel.sort_choice.setCurrentIndex(3)
+            self.assertEqual(
+                panel._ordered_keys,
+                [
+                    POCKET_BACKEND,
+                    QWEN_BACKEND,
+                    MOSS_BACKEND,
+                    COQUI_BACKEND,
+                    "chatterbox-nano",
+                    "zonos3-mini",
+                ],
+            )
+            self.assertIn(
+                "highest first", panel.sort_buttons["memory"].accessibleDescription()
+            )
+            installed.add("chatterbox-nano")
+            setup.models_changed.emit()
+            self.assertEqual(
+                panel._ordered_keys,
+                [
+                    POCKET_BACKEND,
+                    "chatterbox-nano",
+                    QWEN_BACKEND,
+                    MOSS_BACKEND,
+                    COQUI_BACKEND,
+                    "zonos3-mini",
+                ],
+            )
+            positions = [
+                panel.grid.getItemPosition(panel.grid.indexOf(panel._cells[key][0]))[0]
+                for key in panel._ordered_keys
+            ]
+            self.assertEqual(positions, sorted(positions))
+            installed.clear()
+            setup.models_changed.emit()
+            self.assertTrue(panel._group_headings["Installed"].isHidden())
+            self.assertFalse(panel._group_headings["Available to download"].isHidden())
+            installed.update(entries)
+            setup.models_changed.emit()
+            self.assertFalse(panel._group_headings["Installed"].isHidden())
+            self.assertTrue(panel._group_headings["Available to download"].isHidden())
+
+    def test_catalogue_keeps_incomplete_removable_models_available_for_repair(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={QWEN_BACKEND: ("Qwen", None)},
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch("vntts.model_download_ui.managed_model_removable", return_value=True),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertTrue(panel._group_headings["Installed"].isHidden())
+            self.assertFalse(panel._group_headings["Available to download"].isHidden())
+            _, download, remove = panel.rows[QWEN_BACKEND]
+            self.assertFalse(download.isHidden())
+            self.assertFalse(remove.isHidden())
+            setup._operation = "download"
+            setup.changed.emit()
+            self.assertFalse(download.isEnabled())
+            self.assertFalse(remove.isEnabled())
 
     def test_catalogue_warns_when_model_leaves_little_system_memory(self):
         setup = self.make_setup()
@@ -909,7 +1115,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertTrue(download.isEnabled())
             ready.return_value = removable.return_value = True
             setup.models_changed.emit()
-            self.assertIn("Installed", status.text())
+            self.assertTrue(status.isHidden())
             self.assertTrue(download.isHidden())
             self.assertFalse(remove.isHidden())
 
@@ -939,9 +1145,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 offline_speech_backend=POCKET_BACKEND, offline_tts_model="old-xtts"
             )
             panel = ModelCatalogPanel(setup, owner, settings=settings)
-            include, cloning_button, cloning_value = panel._pocket_options[
-                POCKET_BACKEND
-            ]
+            include, cloning_button = panel._pocket_options[POCKET_BACKEND]
             self.assertEqual(list(panel.rows), [POCKET_BACKEND])
             status, action, _remove = panel.rows[POCKET_BACKEND]
             self.assertFalse(include.isHidden())
@@ -963,12 +1167,12 @@ class ModelDownloadUITest(unittest.TestCase):
             clone.assert_called_once_with(panel, panel.refresh, None)
             # Cancelling sign-in leaves the installed presets usable.
             panel.refresh()
-            self.assertIn("Installed", status.text())
-            self.assertEqual(cloning_value.text(), "Optional download")
+            self.assertIn("External installation", status.text())
             installed.add(POCKET_CLONING)
             setup.pocket_cloning_installed.emit("pocket-tts")
-            self.assertEqual(cloning_value.text(), "Enabled")
             self.assertTrue(cloning_button.isHidden())
+            self.assertIn("Voice cloning enabled", status.text())
+            self.assertIn("External installation", status.text())
 
     def test_18m_row_prepares_only_its_own_presets_or_cloning(self):
         setup = self.make_setup()
@@ -1006,7 +1210,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(prepare.call_args.kwargs["model_name"], POCKET_18M_MODEL)
             self.assertIn(POCKET_18M_MODEL, setup.ready_models())
             setup._dialog.close()
-            include, add_cloning, _ = panel._pocket_options[POCKET_18M_MODEL]
+            include, add_cloning = panel._pocket_options[POCKET_18M_MODEL]
             self.assertTrue(include.isHidden())
             self.assertFalse(add_cloning.isHidden())
             with patch("vntts.pocket_setup_ui.PocketCloningPanel.start") as start:
@@ -1102,9 +1306,11 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(setup.backend, COQUI_BACKEND)
             self.assertIsNotNone(setup._dialog)
             self.finish_task(setup)
-            assets.return_value.download.assert_called_once()
+            assets.return_value.download.assert_not_called()
             configured_ready.assert_not_called()
             fresh_ready.assert_not_called()
+            self.finish_task(setup)
+            setup._dialog.close()
             self.assertIsNone(setup._configured_backend)
             self.assertIn(setup.backend, setup.models)
 
@@ -1307,7 +1513,7 @@ class ModelDownloadUITest(unittest.TestCase):
             setup.request_ready(POCKET_BACKEND, later_ready, on_cancel=later_cancel)
             later_cancel.assert_called_once_with()
             later_ready.assert_not_called()
-            self.assertEqual(setup.state().action, "Stop repair")
+            self.assertEqual(setup.state().title, "Stopping runtime repair")
             self.finish_task(setup)
             ready.assert_not_called()
             later_ready.assert_not_called()
@@ -1340,7 +1546,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertFalse(setup.runner.thread_pool.tasks)
             self.assertEqual(setup.state().detail, "Pocket runtime import failed")
             setup.action()
-            self.assertEqual(setup.state().action, "Stop repair")
+            self.assertEqual(setup.state().action, "Cancel repair")
             self.finish_task(setup)
             self.assertFalse(setup.runner.thread_pool.tasks)
             self.assertEqual(setup.state().action, "Retry repair")
@@ -1394,7 +1600,7 @@ class ModelDownloadUITest(unittest.TestCase):
         cancel.assert_not_called()
         self.assertIsNone(setup._dialog)
 
-    def test_closing_manager_during_download_keeps_transfer_and_discards_continuation(
+    def test_closing_manager_cancels_queued_download_and_discards_continuation(
         self,
     ):
         setup = self.make_setup()
@@ -1409,18 +1615,192 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
             ),
-            patch("vntts.model_download_ui.prepare_pocket_public_assets"),
+            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
         ):
             setup.request_ready(None, ready, on_cancel=cancel)
             self.finish_task(setup)
             setup.action()
             setup._dialog.close()
             self.assertTrue(setup.runner.active)
-            self.assertFalse(setup._cancel.is_set())
+            self.assertTrue(setup._cancel.is_set())
             cancel.assert_called_once_with()
             status = PocketPublicAssetsStatus(True, "Ready")
             self.finish_task(setup)
             ready.assert_not_called()
+            prepare.assert_not_called()
+            self.assertFalse(setup.runner.active)
+            self.assertFalse(setup.runner.thread_pool.tasks)
+
+    def test_closing_catalogue_size_check_cannot_start_a_late_download(self):
+        setup = self.make_setup()
+        with (
+            patch.object(
+                setup, "_inspect", return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0)
+            ),
+            patch.object(setup, "_download") as download,
+        ):
+            setup.download_backend(QWEN_BACKEND)
+            self.assertEqual(setup._operation, "check")
+            setup._dialog.close()
+            self.finish_task(setup)
+            download.assert_not_called()
+            self.assertFalse(setup.runner.active)
+            self.assertFalse(setup.runner.thread_pool.tasks)
+
+    def test_closing_download_routes_signal_active_zonos_worker_before_unlocking(self):
+        for route in ("native", "button", "escape"):
+            for phase in ("runtime", "downloading"):
+                with self.subTest(route=route, phase=phase):
+                    setup = self.make_setup()
+                    with (
+                        patch.object(
+                            setup,
+                            "_inspect",
+                            return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+                        ),
+                        patch(
+                            "vntts.speech_catalog.configured_speech_ready",
+                            return_value=False,
+                        ),
+                        patch(
+                            "vntts.model_download_ui.packaged_speech_backend_available",
+                            return_value=True,
+                        ),
+                        patch(
+                            "vntts.speech_catalog.prepare_configured_speech"
+                        ) as prepare,
+                    ):
+                        setup.download_backend("zonos3-mini")
+                        self.finish_task(setup)
+                        dialog = setup._dialog
+                        self.assertTrue(setup.runner.active)
+
+                        def running(_backend, _model, cancelled, report):
+                            report(AssetProgress(phase, "Preparing model"))
+                            setup._refresh_activity()
+                            if route == "native":
+                                dialog.close()
+                            elif route == "button":
+                                panel = dialog.findChild(ModelDownloadPanel)
+                                self.assertTrue(panel.close_button.isHidden())
+                                self.assertEqual(panel.button.text(), "Cancel download")
+                                panel.button.click()
+                            else:
+                                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+                            self.assertTrue(cancelled.is_set())
+                            self.assertTrue(setup.runner.active)
+                            self.assertEqual(setup._operation, "download")
+                            setup.remove_backend("zonos3-mini")
+                            self.assertEqual(setup._operation, "download")
+                            from vntts.runtime_preparation import (
+                                check_runtime_cancelled,
+                            )
+
+                            check_runtime_cancelled(cancelled)
+
+                        prepare.side_effect = running
+                        self.finish_task(setup)
+                        self.assertIsNone(setup._dialog)
+                        self.assertIsNone(setup._operation)
+                        self.assertFalse(setup.runner.active)
+                        self.assertFalse(setup.runner.thread_pool.tasks)
+                        setup.download_backend("zonos3-mini")
+                        self.assertIsNotNone(setup._dialog)
+                        self.assertEqual(setup._operation, "check")
+                        setup.shutdown()
+
+    def test_consumer_cancel_preserves_shared_transfer(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        with (
+            patch.object(setup, "_model_ready", return_value=False),
+            patch.object(
+                setup, "_inspect", return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0)
+            ),
+        ):
+            setup.request_ready(QWEN_BACKEND, Mock(), owner=owner)
+            self.finish_task(setup)
+            setup.action()
+            self.assertTrue(setup.cancel_request(owner))
+            self.assertFalse(setup._cancel.is_set())
+            self.assertTrue(setup.runner.active)
+
+    def test_closing_progress_during_removal_keeps_removal_owned_until_completion(self):
+        setup = self.make_setup()
+        with (
+            patch(
+                "vntts.model_download_ui.packaged_speech_backend_available",
+                return_value=True,
+            ),
+            patch("vntts.speech_catalog.remove_configured_speech") as remove,
+        ):
+            setup.remove_backend("zonos3-mini")
+            setup.open_dialog()
+            self.assertEqual(setup.state().title, "Removing model files")
+            self.assertFalse(setup.state().action)
+            setup._dialog.close()
+            self.assertTrue(setup.runner.active)
+            self.assertEqual(setup._operation, "remove")
+            self.assertFalse(setup._cancel.is_set())
+            self.finish_task(setup)
+            remove.assert_called_once_with("zonos3-mini", None)
+            self.assertFalse(setup.runner.active)
+            self.assertIsNone(setup._operation)
+
+    def test_runtime_stage_wraps_and_shows_known_transfer_bytes(self):
+        setup = self.make_setup()
+        setup._checked = True
+        setup._snapshot = SnapshotSize("pin", 4096, 0, 4096, 1, 0)
+        setup.open_dialog()
+        dialog = setup._dialog
+        dialog.resize(640, 320)
+        panel = dialog.findChild(ModelDownloadPanel)
+        activity = begin_model_activity(
+            setup.backend,
+            AssetProgress(
+                "runtime",
+                "Downloading speech runtime. This may take a few minutes.",
+                completed_bytes=1024,
+                total_bytes=4096,
+            ),
+        )
+        self.addCleanup(activity.close)
+        setup._refresh_activity()
+        self.app.processEvents()
+        self.assertEqual(panel.phase_label.text(), "Preparing speech runtime")
+        self.assertEqual(panel.progress.value(), 25)
+        self.assertEqual(panel.progress_amount.text(), "File: 1 KiB / 4 KiB")
+        self.assertEqual(panel.progress_caption.text(), "3 KiB left")
+        self.assertTrue(panel.transfer_fields.isHidden())
+        self.assertEqual(dialog.width(), 640)
+        self.assertGreaterEqual(dialog.height(), 320)
+        self.assertGreaterEqual(
+            panel.detail.height(), panel.detail.heightForWidth(panel.detail.width())
+        )
+        activity.report(AssetProgress("runtime", "Checking speech runtime..."))
+        setup._refresh_activity()
+        self.assertEqual(dialog.width(), 640)
+        self.assertGreaterEqual(dialog.height(), 320)
+
+    def test_long_detail_grows_the_dialog_without_shrinking_on_next_update(self):
+        setup = self.make_setup()
+        setup._checked = True
+        setup.open_dialog()
+        dialog = setup._dialog
+        width, height = dialog.width(), dialog.height()
+        setup._issue = "\n".join(
+            ["Check the connection and retry downloading the model."] * 12
+        )
+        setup.changed.emit()
+        self.app.processEvents()
+        self.assertEqual(dialog.width(), width)
+        self.assertGreater(dialog.height(), height)
+        height = dialog.height()
+        setup._issue = ""
+        setup.changed.emit()
+        self.app.processEvents()
+        self.assertEqual(dialog.width(), width)
+        self.assertEqual(dialog.height(), height)
 
     def test_stop_does_not_resume_and_failed_pocket_verification_can_retry(self):
         setup = self.make_setup()
@@ -1451,7 +1831,7 @@ class ModelDownloadUITest(unittest.TestCase):
             status = PocketPublicAssetsStatus(True, "Ready")
             self.finish_task(setup)
             self.assertTrue(setup.is_ready_for_use(POCKET_BACKEND))
-            self.assertEqual(prepare.call_count, 2)
+            prepare.assert_called_once()
             ready.assert_not_called()
 
     def test_qwen_worker_activity_is_shown_after_selecting_pocket(self):

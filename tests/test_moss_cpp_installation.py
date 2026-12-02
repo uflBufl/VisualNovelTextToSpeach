@@ -136,7 +136,26 @@ class MossCppInstallationTest(unittest.TestCase):
             patch.object(setup, "run_runtime_command") as probe,
         ):
             root = Path(directory)
-            paths = setup.ensure_moss_cpp(root=root, allow_download=True)
+            updates = []
+            paths = setup.ensure_moss_cpp(
+                root=root, allow_download=True, asset_progress=updates.append
+            )
+            self.assertTrue(
+                any(
+                    event.phase == "runtime"
+                    and event.completed_bytes == len(runtime)
+                    and event.total_bytes == len(runtime)
+                    for event in updates
+                )
+            )
+            self.assertTrue(
+                any(
+                    event.phase == "downloading"
+                    and event.completed_bytes == len(model)
+                    and event.total_bytes == len(model)
+                    for event in updates
+                )
+            )
             self.assertEqual([p.read_bytes() for p in paths], [b"exe", model, sidecar])
             self.assertEqual((paths[0].parent / "ggml-cpu.dll").read_bytes(), b"dll")
             self.assertEqual(len(requests), 3)

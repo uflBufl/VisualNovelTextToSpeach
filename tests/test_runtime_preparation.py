@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,64 @@ from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 
 
 class RuntimePreparationTest(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
+    def test_cancellation_stops_installer_descendants_and_reaps_worker(self):
+        native_popen = subprocess.Popen
+        children = []
+        with TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "heartbeat"
+            descendant = (
+                "import pathlib,time; p=pathlib.Path(__import__('sys').argv[1]); "
+                "\nwhile True:\n with p.open('a') as f: f.write('tick\\n')\n time.sleep(.01)"
+            )
+            worker = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable, '-c', {descendant!r}, sys.argv[1]]); "
+                "time.sleep(30)"
+            )
+
+            def spawn(*args, **kwargs):
+                process = native_popen(*args, **kwargs)
+                children.append(process)
+                return process
+
+            with (
+                patch("vntts.runtime_preparation.launch_process", side_effect=spawn),
+                self.assertRaises(RuntimePreparationCancelled),
+            ):
+                run_runtime_command(
+                    [sys.executable, "-c", worker, str(heartbeat)],
+                    cancellation=heartbeat.exists,
+                    timeout=5,
+                )
+            self.assertIsNotNone(children[0].poll())
+            ticks = heartbeat.read_bytes()
+            time.sleep(0.05)
+            self.assertEqual(heartbeat.read_bytes(), ticks)
+
+    def test_windows_job_owns_installers_before_the_worker_is_resumed(self):
+        process = Mock(returncode=0, pid=123)
+        process.poll.return_value = 0
+        process.communicate.return_value = (b"", b"")
+        actions = Mock()
+        with (
+            patch("vntts.runtime_preparation.sys.platform", "win32"),
+            patch("vntts.runtime_preparation.RecorderJob") as job,
+            patch("vntts.runtime_preparation.psutil.Process") as identity,
+            patch(
+                "vntts.runtime_preparation.launch_process", return_value=process
+            ) as launch,
+        ):
+            actions.attach_mock(job.return_value.assign, "assign")
+            actions.attach_mock(identity.return_value.resume, "resume")
+            run_runtime_command(["uv"], cancellation=None)
+            self.assertEqual(
+                [call[0] for call in actions.mock_calls], ["assign", "resume"]
+            )
+            self.assertTrue(launch.call_args.kwargs["creationflags"] & 0x4)
+            self.assertFalse(launch.call_args.kwargs["start_new_session"])
+            job.return_value.close.assert_called_once()
+
     def test_subprocess_cancellation_drains_and_terminates_child(self):
         cancellation = Event()
         process = Mock(returncode=None)

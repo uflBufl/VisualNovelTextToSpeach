@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypedDict, TypeGuard
 from uuid import uuid4
@@ -30,7 +30,6 @@ from vntts.services.tts_engine import TTSConfigurationError
 OWNER_SCHEMA = "vntts.managed-runtime-generation-v1"
 _RUNTIME_RECORD_READ_LIMIT = 64 * 1024
 PathInput: TypeAlias = str | os.PathLike[str]
-ProgressCallback: TypeAlias = Callable[[str], None]
 
 
 class _OwnerDocument(TypedDict):
@@ -220,15 +219,13 @@ def remove_inactive_generation(backend: str, generation: Path) -> bool:
 def cleanup_managed_runtimes(
     backend: str,
     keep: PathInput,
-    *,
-    progress: ProgressCallback | None = None,
 ) -> None:
     """Remove only recognised inactive copies after a good replacement exists."""
     use = claim_runtime(backend, keep)
     if use is None:
         return
     try:
-        _cleanup_managed_runtimes(backend, keep, progress=progress)
+        _cleanup_managed_runtimes(backend, keep)
     finally:
         use.close()
 
@@ -236,10 +233,7 @@ def cleanup_managed_runtimes(
 def _cleanup_managed_runtimes(
     backend: str,
     keep: PathInput,
-    *,
-    progress: ProgressCallback | None = None,
 ) -> None:
-    progress = progress or (lambda _message: None)
     keep_generation = owned_generation(backend, keep)
     if keep_generation is None:
         return
@@ -275,10 +269,10 @@ def _cleanup_managed_runtimes(
         except AdvisoryLockBusyError:
             continue
         except OSError as error:
-            progress(
-                f"Speech runtime is ready; unused-copy cleanup was deferred: {error}"
+            logging.getLogger(__name__).info(
+                "Unused %s runtime cleanup deferred: %s", backend, error
             )
     if removed:
-        progress(
-            f"Removed {removed} unused speech runtime copies. Dependencies can be downloaded again if needed."
+        logging.getLogger(__name__).info(
+            "Removed %s unused %s runtime copies", removed, backend
         )

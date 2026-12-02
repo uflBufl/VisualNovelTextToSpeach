@@ -139,10 +139,10 @@ from vntts.macos import (
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import (
     POCKET_BACKEND,
-    InstalledModelPicker,
     ModelCatalogPanel,
     ModelSetup,
 )
+from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.moss_runtime import RetainedMossRuntime
 from vntts.ocr import (
@@ -636,17 +636,25 @@ class SettingsDialog(QDialog):
                 if combo is self.offline_speech_backend or self._live_model_selected
                 else None
             )
-            combo.set_models(ready, selected)
+            fresh_live_choice = (
+                combo is self.speech_backend and not self._live_model_selected
+            )
+            combo.set_models(ready, selected, select_only=fresh_live_choice)
+            if fresh_live_choice and (choice := combo.currentData()):
+                self._remember_live_choice(choice)
         if hasattr(self, "speech_form"):
             self.update_speech_backend_controls()
             self.update_validation_summary()
 
+    def _remember_live_choice(self, choice: str) -> None:
+        if self._live_choice != choice:
+            self.tts_model.setText(speech_model_selection(choice)[1] or "")
+        self._live_choice = choice
+        self._live_model_selected = True
+
     def _live_choice_changed(self) -> None:
-        if backend := self.speech_backend.currentData():
-            if self._live_choice != backend:
-                self.tts_model.setText(speech_model_selection(backend)[1] or "")
-            self._live_choice = backend
-            self._live_model_selected = True
+        if choice := self.speech_backend.currentData():
+            self._remember_live_choice(choice)
         self.update_speech_backend_controls()
 
     def show_models(self) -> None:
@@ -1015,7 +1023,14 @@ class SettingsDialog(QDialog):
     ) -> QFormLayout:
         speech_form = QFormLayout()
         self.speech_form = speech_form
-        speech_form.addRow("Live reading engine", self.speech_backend)
+
+        def add_model_row(label: str, picker: InstalledModelPicker) -> None:
+            button = QPushButton()
+            button.clicked.connect(self.show_models)
+            picker.setAccessibleName(label)
+            speech_form.addRow(label, ModelPickerRow(picker, button))
+
+        add_model_row("Live reading engine", self.speech_backend)
         if self.moss_runtime_action is not None:
             self.moss_runtime_button = QToolButton()
             self.moss_runtime_button.setToolButtonStyle(
@@ -1026,11 +1041,8 @@ class SettingsDialog(QDialog):
             speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
             self._update_moss_runtime_controls()
-        speech_form.addRow("Offline preparation engine", self.offline_speech_backend)
+        add_model_row("Offline preparation engine", self.offline_speech_backend)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
-        manage_models = QPushButton("Manage models…")
-        manage_models.clicked.connect(self.show_models)
-        speech_form.addRow(manage_models)
         self.narrator_voice = QLabel()
         self.narrator_voice.setWordWrap(True)
         self.narrator_voice.setAccessibleName("Selected narrator voice")
@@ -1416,10 +1428,11 @@ class SettingsDialog(QDialog):
                 if isinstance(widget, QLabel):
                     widget.setWordWrap(True)
         for choice in region.findChildren(QComboBox):
-            choice.setSizeAdjustPolicy(
-                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-            )
-            choice.setMinimumContentsLength(16)
+            if not isinstance(choice, InstalledModelPicker):
+                choice.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                choice.setMinimumContentsLength(16)
             choice.setToolTip(choice.currentText())
             choice.currentTextChanged.connect(choice.setToolTip)
         return region
@@ -1965,6 +1978,12 @@ class SettingsDialog(QDialog):
 
     def update_speech_backend_controls(self) -> None:
         backend = self.speech_backend.currentData()
+        narrator_available = (
+            backend is not None
+            or self.offline_speech_backend.currentData() == "qwen-tts"
+        )
+        self.speech_form.setRowVisible(self.narrator_voice, narrator_available)
+        self.speech_form.setRowVisible(self.choose_narrator_button, narrator_available)
         uses_xtts = backend == "coqui-xtts"
         uses_moss = backend == "moss-tts"
         if uses_moss and self.tts_model.text().strip() in {

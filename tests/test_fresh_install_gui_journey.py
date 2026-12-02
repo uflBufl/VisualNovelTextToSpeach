@@ -54,7 +54,7 @@ from vntts.pregeneration_voices import (  # noqa: E402
 )
 from vntts.prepared_playback import PreparedPlaybackStore  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
-from vntts.voices import CharacterVoiceRegistry  # noqa: E402
+from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
 
 PHASE_ENV = "VNTTS_FRESH_INSTALL_JOURNEY_PHASE"
 ROOT_ENV = "VNTTS_FRESH_INSTALL_JOURNEY_ROOT"
@@ -175,7 +175,9 @@ def _wait_until(application, predicate, message, timeout_ms=10_000):
 
 
 def _complete_fresh_onboarding(application, settings):
-    onboarding_controller = Mock(is_ready=False, is_live_running=False)
+    onboarding_controller = Mock(
+        is_ready=False, is_live_running=False, voice_library=application_voice_library()
+    )
     onboarding_controller._story_region.return_value = None
     onboarding_controller.apply_settings.return_value = True
     onboarding_controller.start.return_value = True
@@ -190,6 +192,15 @@ def _complete_fresh_onboarding(application, settings):
         model_pool = ManualThreadPool()
         onboarding.model_setup.runner.thread_pool = model_pool
         downloaded = SnapshotSize("public", 4096, 4096, 0, 2, 2)
+
+        def install_public_model(*, model_name=None, **_options):
+            def public_status(requested_model=None):
+                if requested_model == model_name:
+                    return PocketPublicAssetsStatus(True, "Ready", downloaded)
+                return PocketPublicAssetsStatus(False, "Missing files")
+
+            public_assets.side_effect = public_status
+
         with (
             public_pocket_model_readiness(False) as public_assets,
             patch(
@@ -198,11 +209,7 @@ def _complete_fresh_onboarding(application, settings):
             ),
             patch(
                 "vntts.model_download_ui.prepare_pocket_public_assets",
-                side_effect=lambda **_options: setattr(
-                    public_assets,
-                    "return_value",
-                    PocketPublicAssetsStatus(True, "Ready", downloaded),
-                ),
+                side_effect=install_public_model,
             ) as prepare_model,
             patch(
                 "vntts.app.OnboardingWizard",
@@ -275,19 +282,15 @@ def _complete_fresh_onboarding(application, settings):
             application.processEvents()
             if errors:
                 raise errors[0]
-            if wizard.draft_settings.live_model_selected:
-                raise AssertionError("Downloading selected a live model implicitly")
             speech = wizard.configuration_page.speech_backend
             _wait_until(
                 application,
-                lambda: speech.findData("pocket-tts") >= 0,
-                "Downloaded Pocket did not become selectable",
+                lambda: (
+                    speech.currentData() == "pocket-tts"
+                    and wizard.draft_settings.live_model_selected
+                ),
+                "The only installed model did not become ready for the first line",
             )
-            index = speech.findData("pocket-tts")
-            if index < 0:
-                raise AssertionError("Downloaded Pocket did not become selectable")
-            speech.setCurrentIndex(index)
-            speech.activated.emit(index)
             wizard.test_page.button.click()
             _wait_until(
                 application,
