@@ -10,6 +10,14 @@ from vntts.story_text_matching import (
 
 
 class StoryTextMatchingTest(unittest.TestCase):
+    def test_ascii_controls_punctuation_and_compatibility_letters(self):
+        controls = "".join(chr(code) for code in range(32))
+        for separator in (controls, "_?!", "\x7f"):
+            self.assertEqual(
+                prepare_text(f"Ａa{separator}9Z"), MatchingText("aa 9z", 4)
+            )
+        self.assertEqual(prepare_text(controls), MatchingText("", 0))
+
     def compare(self, canonical, observed, limit=4):
         return compare_text(prepare_text(observed), prepare_text(canonical), limit)
 

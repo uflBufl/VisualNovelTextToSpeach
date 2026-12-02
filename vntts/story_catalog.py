@@ -116,15 +116,16 @@ def _gram_token(gram: str, bucket: int) -> str:
 
 
 def _gram_tokens(key: str) -> str:
-    return " ".join(
-        sorted(
-            {
-                _gram_token(key[index : index + width], index // _GRAM_BUCKET)
-                for width in (1, 2, 3)
-                for index in range(len(key) - width + 1)
-            }
-        )
-    )
+    tokens: set[str] = set()
+    for width in (1, 2, 3):
+        end = len(key) - width + 1
+        for start in range(0, end, _GRAM_BUCKET):
+            prefix = f"p{start // _GRAM_BUCKET}q{width}g"
+            tokens.update(
+                prefix + key[index : index + width].encode().hex()
+                for index in range(start, min(start + _GRAM_BUCKET, end))
+            )
+    return " ".join(sorted(tokens))
 
 
 def _prefix_predicate(projection: str) -> tuple[str, tuple[object, ...]]:

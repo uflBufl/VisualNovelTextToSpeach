@@ -34,6 +34,28 @@ from vntts.story_catalog import LazyLineIds, StoryCatalog, StoryCatalogError
 from vntts.versioned_json import write_versioned_json
 
 
+class StoryCatalogGramTest(unittest.TestCase):
+    def test_index_tokens_preserve_query_grammar_and_order(self):
+        for key in (
+            "",
+            "a",
+            "!!",
+            "ab" * 50,
+            "αβ東京ßé\u0301\U00010437\U0001d11e\U0010ffff" * 3,
+        ):
+            with self.subTest(key=key):
+                expected = {
+                    story_catalog._gram_token(
+                        key[index : index + width], index // story_catalog._GRAM_BUCKET
+                    )
+                    for width in (1, 2, 3)
+                    for index in range(len(key) - width + 1)
+                }
+                self.assertEqual(
+                    story_catalog._gram_tokens(key), " ".join(sorted(expected))
+                )
+
+
 class StoryCatalogTest(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory()

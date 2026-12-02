@@ -1,9 +1,12 @@
 """OCR similarity and source coverage; neither grants story-position authority."""
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
 from rapidfuzz.distance import Levenshtein
+
+_ASCII_WORDS = re.compile(r"[a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,11 @@ def fold_latin_diacritics(value: str) -> str:
 
 
 def prepare_text(value: object) -> MatchingText:
-    folded = fold_latin_diacritics(unicodedata.normalize("NFKC", str(value)).casefold())
+    normalized = unicodedata.normalize("NFKC", str(value)).casefold()
+    if normalized.isascii():
+        key = " ".join(_ASCII_WORDS.findall(normalized))
+        return MatchingText(key, len(key) - key.count(" "))
+    folded = fold_latin_diacritics(normalized)
     key = " ".join(
         "".join(
             character
