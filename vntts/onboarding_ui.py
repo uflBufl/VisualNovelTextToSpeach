@@ -8,7 +8,15 @@ from threading import Event
 from typing import Protocol
 
 from PIL import Image
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QSignalBlocker,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -24,6 +32,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,6 +42,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
     QVBoxLayout,
     QWidget,
     QWizardPage,
@@ -48,7 +58,6 @@ from vntts.auto_advance_policy import (
     guard_auto_advance_settings,
 )
 from vntts.calibration import (
-    DIALOG_REGION_GUIDANCE,
     CaptureWindowVisibility,
     DialogRegionOverlay,
     StoryAreaRecognizer,
@@ -64,6 +73,7 @@ from vntts.game_pack import (
 from vntts.game_window_picker import GameWindowPicker
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.hotkeys import macos_hotkey_limitation
+from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
@@ -198,8 +208,7 @@ class ConfigurationPage(QWizardPage):
         self.window_layout.setContentsMargins(0, 0, 0, 0)
         self.window_layout.addWidget(self.game_window, 1)
         self.window_layout.addWidget(self.refresh_button)
-        self.window_help = QLabel()
-        self.window_help.setWordWrap(True)
+        self._window_discovery_issue = ""
         self.game_pack = QLineEdit(settings.game_pack or "")
         self.game_pack.setAccessibleName("Game pack")
         self.game_pack.setAccessibleDescription(
@@ -309,8 +318,8 @@ class ConfigurationPage(QWizardPage):
         set_action_icon(self.macos_permissions_button, "key-round")
         self.macos_permissions_button.setVisible(sys.platform == "darwin")
         self.macos_permissions_button.clicked.connect(self.open_macos_permissions)
-        self.validation_summary = QLabel()
-        self.validation_summary.setWordWrap(True)
+        self.validation_notice = InlineNotice()
+        self.validation_summary = self.validation_notice.label
         self.validation_summary.setAccessibleName(
             "Onboarding configuration validation summary"
         )
@@ -329,7 +338,6 @@ class ConfigurationPage(QWizardPage):
         self.game_window_row = _add_composite_form_row(
             recommended_form, "Game window", self.game_window, self.window_layout
         )
-        recommended_form.addRow("", self.window_help)
         recommended_form.addRow(self.auto_advance)
         recommended_form.addRow(self.auto_advance_reason)
         self.speech_form = QFormLayout() if self.reading_setup else recommended_form
@@ -429,7 +437,7 @@ class ConfigurationPage(QWizardPage):
         form_content = QWidget()
         form_layout = QVBoxLayout(form_content)
         form_layout.setContentsMargins(10, 10, 10, 10)
-        form_layout.addWidget(self.validation_summary)
+        form_layout.addWidget(self.validation_notice)
         form_layout.addLayout(recommended_form)
         form_layout.addWidget(self.advanced_toggle)
         form_layout.addWidget(self.advanced_content)
@@ -545,16 +553,15 @@ class ConfigurationPage(QWizardPage):
         self.refresh_windows()
 
     def refresh_windows(self) -> None:
-        message = self.game_window.refresh_windows(self.window_loader)
-        self.window_help.setText(message)
-        self.recommended_form.setRowVisible(self.window_help, bool(message))
+        self._window_discovery_issue = self.game_window.refresh_windows(
+            self.window_loader
+        )
         self._capture_content_changed()
         self.update_validation_summary()
 
     def _game_window_changed(self) -> None:
-        if self.game_window.selected_window() is not None and self.window_help.text():
-            self.window_help.clear()
-            self.recommended_form.setRowVisible(self.window_help, False)
+        if self.game_window.selected_text().strip():
+            self._window_discovery_issue = ""
         self.update_auto_advance_controls()
         self.update_validation_summary()
 
@@ -669,9 +676,6 @@ class ConfigurationPage(QWizardPage):
                 self.flow.page_subtitle.setVisible(bool(subtitle))
         self.game_window.setEnabled(window_capture)
         self.recommended_form.setRowVisible(self.game_window_row, window_capture)
-        self.recommended_form.setRowVisible(
-            self.window_help, window_capture and bool(self.window_help.text())
-        )
         self.refresh_button.setEnabled(window_capture)
         self.update_auto_advance_controls()
         if self.reading_setup and sys.platform == "darwin":
@@ -805,29 +809,22 @@ class ConfigurationPage(QWizardPage):
             if message:
                 errors.append((widget, message))
 
-        if self.reading_setup:
-            if (
-                self.capture_mode.currentData() == "window"
-                and not self.game_window.selected_text().strip()
+        if not self.reading_setup:
+            for recorder, message in hotkey_recording_errors(
+                {"Read once": self.read_hotkey, "Live reading": self.live_hotkey}
             ):
-                add(
-                    self.game_window,
-                    "Start the game, refresh the list, and select its window.",
-                )
-            return tuple(errors)
-
-        for recorder, message in hotkey_recording_errors(
-            {"Read once": self.read_hotkey, "Live reading": self.live_hotkey}
-        ):
-            add(recorder, message)
+                add(recorder, message)
         if (
             self.capture_mode.currentData() == "window"
             and not self.game_window.selected_text().strip()
         ):
             add(
                 self.game_window,
-                "Game window: start the game, refresh the list, and select its window.",
+                self._window_discovery_issue or "Select the game window to continue.",
             )
+        if self.reading_setup:
+            return tuple(errors)
+
         backend = self.speech_backend.currentData()
         if backend not in self.model_setup.ready_models(self._base_settings()):
             add(
@@ -930,17 +927,9 @@ class ConfigurationPage(QWizardPage):
             for widget, message in errors
             if widget is not self.speech_backend
         ]
-        font = QFont()
-        font.setBold(bool(visible_errors))
-        self.validation_summary.setFont(font)
-        if visible_errors:
-            self.validation_summary.setText(
-                f"Fix {len(visible_errors)} setting(s) before continuing:\n"
-                + "\n".join(f"- {message}" for _widget, message in visible_errors)
-            )
-        else:
-            self.validation_summary.clear()
-        self.validation_summary.setVisible(bool(visible_errors))
+        self.validation_notice.show_message(
+            "\n".join(message for _widget, message in visible_errors)
+        )
         self.completeChanged.emit()
         return errors
 
@@ -1481,57 +1470,58 @@ class CalibrationPage(QWizardPage):
         self.capture_timer.setSingleShot(True)
         self.capture_timer.timeout.connect(self.open_overlay)
         self.setTitle("Reading areas")
-        self.instructions = QLabel(
-            "Select the whole dialogue area on a fully displayed line, "
-            "including the speaker name and continue indicator. "
-            + DIALOG_REGION_GUIDANCE
-            + " Keyboard: press Enter for a "
-            "suggested region, use arrows to move it, Shift plus arrows to "
-            "resize it, and Enter again to review. Press Escape to cancel."
-        )
+        self.status_notice = InlineNotice()
+        self.status = self.status_notice.label
+        self.status.setAccessibleName("Reading area status")
+        self.instructions = QLabel("Where the speaker name and dialogue appear.")
         self.instructions.setWordWrap(True)
         self.button = QPushButton("Set dialogue area...")
         set_action_icon(self.button, "scan")
-        self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.button.clicked.connect(self.calibrate)
         self.story_instructions = QLabel(
-            "Reading looks here for story captions when the dialogue box is empty. "
-            "On any game frame, include the centre of the scene and the whole dialogue box. "
-            "Leave menus and buttons outside. You can select it before a caption appears."
+            "Where story captions can appear outside the dialogue box. "
+            "You can set this before a caption appears."
         )
         self.story_instructions.setWordWrap(True)
         self.story_button = QPushButton("Set story area...")
         set_action_icon(self.story_button, "scan")
         self.story_button.clicked.connect(lambda: self.calibrate(story_area=True))
-        self.story_status = QLabel()
-        self.story_status.setWordWrap(True)
-        self.status = QLabel("Dialogue area has not been confirmed.")
-        self.status.setWordWrap(True)
+        areas = QGridLayout()
+        areas.setHorizontalSpacing(12)
+        areas.setVerticalSpacing(10)
+        areas.setColumnStretch(1, 1)
+        for row, (button, description) in enumerate(
+            (
+                (self.button, self.instructions),
+                (self.story_button, self.story_instructions),
+            )
+        ):
+            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            areas.addWidget(button, row, 0)
+            areas.addWidget(description, row, 1)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.instructions)
-        layout.addWidget(self.button)
-        layout.addWidget(self.status)
-        layout.addWidget(self.story_instructions)
-        layout.addWidget(self.story_button)
-        layout.addWidget(self.story_status)
+        layout.addWidget(self.status_notice)
+        layout.addLayout(areas)
         layout.addStretch()
+        self._refresh_areas()
 
     def initializePage(self) -> None:
-        self._refresh_story_area()
-        self.button.setText("Set dialogue area...")
-        self.story_button.setText("Set story area...")
-        if self.calibrated:
-            return
-        self.calibrated = False
-        self.status.setText("Dialogue area has not been confirmed.")
-        self.completeChanged.emit()
+        self._refresh_areas()
 
-    def _refresh_story_area(self) -> None:
+    def _refresh_areas(self) -> None:
+        self.button.setText(
+            "Adjust dialogue area..." if self.calibrated else "Set dialogue area..."
+        )
+        self.story_button.setText(
+            "Adjust story area..." if self.story_calibrated else "Set story area..."
+        )
         self.story_button.setEnabled(self.calibrated)
-        self.story_status.setText(
-            "Story area confirmed. It will be saved with Reading setup."
-            if self.story_calibrated
-            else "Story area has not been confirmed. Set it after Dialogue area to finish setup."
+        self.status_notice.show_message(
+            "Set the dialogue area first."
+            if not self.calibrated
+            else "Set the story area to continue."
+            if not self.story_calibrated
+            else ""
         )
 
     def calibrate(self, *, story_area: bool = False) -> None:
@@ -1543,18 +1533,17 @@ class CalibrationPage(QWizardPage):
             return
         settings = self.flow.draft_settings
         if story_area and not self.calibrated:
-            self.status.setText("Select the dialogue area before the story area.")
+            self._refresh_areas()
             return
         self._capture_story_area = story_area
         self._capture_binding = self.flow.capture_binding()
-        status = self.story_status if story_area else self.status
-        status.setText(
+        self._refresh_areas()
+        self.status_notice.show_message(
             "Capturing the game..."
             if settings.capture_mode == "window"
-            else "Capturing the screen..."
+            else "Capturing the screen...",
+            QStyle.StandardPixmap.SP_MessageBoxInformation,
         )
-        self.button.setText("Set dialogue area...")
-        self.story_button.setText("Set story area...")
         capture_target = None
         if settings.capture_mode == "window":
             try:
@@ -1637,8 +1626,8 @@ class CalibrationPage(QWizardPage):
         binding = self._capture_binding
         if binding != self.flow.capture_binding():
             self.restore_wizard()
-            self.status.setText(
-                "The selected game changed. Capture the reading areas again."
+            self.status_notice.show_message(
+                "The selected game changed. Capture the reading areas again.",
             )
             return
 
@@ -1678,8 +1667,12 @@ class CalibrationPage(QWizardPage):
         overlay.closed.connect(
             lambda closed_overlay=overlay: self._overlay_closed(closed_overlay)
         )
-        status = self.story_status if self._capture_story_area else self.status
-        overlay.save_failed.connect(status.setText)
+        overlay.save_failed.connect(self._show_area_error)
+
+    def _show_area_error(self, message: str) -> None:
+        self.status_notice.show_message(
+            message, QStyle.StandardPixmap.SP_MessageBoxCritical
+        )
 
     def _capture_failed(self, error: Exception | None) -> None:
         self.restore_wizard()
@@ -1699,9 +1692,8 @@ class CalibrationPage(QWizardPage):
             message = "The game window is unavailable. Restore it and retry, or go back to choose another window."
         else:
             message = f"Capture failed: {error or 'no image returned'}"
-        status = self.story_status if self._capture_story_area else self.status
         button = self.story_button if self._capture_story_area else self.button
-        status.setText(message)
+        self._show_area_error(message)
         button.setText("Retry capture")
         button.setFocus()
 
@@ -1712,14 +1704,7 @@ class CalibrationPage(QWizardPage):
         overlay.deleteLater()
         if is_current and not self._calibration_cancelled:
             self.restore_wizard()
-            if self._capture_story_area:
-                self._refresh_story_area()
-            else:
-                self.status.setText(
-                    "Dialogue area confirmed."
-                    if self.calibrated
-                    else "Select the dialogue area to continue."
-                )
+            self._refresh_areas()
 
     def cleanupPage(self) -> None:
         self.cancel_calibration()
@@ -1741,10 +1726,7 @@ class CalibrationPage(QWizardPage):
         if self.story_region is not None and not self.story_region.contains(region):
             self.story_region = None
             self.story_calibrated = False
-        self.status.setText(
-            "Dialogue area confirmed. It will be saved with Reading setup."
-        )
-        self._refresh_story_area()
+        self._refresh_areas()
         self.completeChanged.emit()
 
     def finish_story_area(self, region: DialogRegion) -> None:
@@ -1752,15 +1734,15 @@ class CalibrationPage(QWizardPage):
             self._capture_binding is not None
             and self._capture_binding != self.flow.capture_binding()
         ):
-            self.story_status.setText(
+            self._show_area_error(
                 "The selected game changed. Select the story area again."
             )
             return
         if not self.calibrated or self.capture_region is None:
-            self.story_status.setText("Set Dialogue area before Story area.")
+            self._refresh_areas()
             return
         if not region.contains(self.capture_region):
-            self.story_status.setText(
+            self._show_area_error(
                 "The story area must include the entire dialogue area."
             )
             return
@@ -1768,7 +1750,7 @@ class CalibrationPage(QWizardPage):
             self.flow.test_page.successful = False
         self.story_region = region
         self.story_calibrated = True
-        self._refresh_story_area()
+        self._refresh_areas()
         self.completeChanged.emit()
 
     def restore_wizard(self) -> None:
@@ -2000,9 +1982,7 @@ class OnboardingWizard(QDialog):
             make_text_copyable(page)
         for label in (
             self.configuration_page.validation_summary,
-            self.configuration_page.window_help,
             self.calibration_page.status,
-            self.calibration_page.story_status,
             self.test_page.status,
         ):
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -2295,12 +2275,7 @@ class OnboardingWizard(QDialog):
             and page.story_region is not None
             and page.story_region.contains(page.capture_region)
         )
-        page.status.setText(
-            "Dialogue area confirmed. It will be saved with Reading setup."
-            if page.calibrated
-            else "Dialogue area has not been confirmed."
-        )
-        page._refresh_story_area()
+        page._refresh_areas()
         page.completeChanged.emit()
 
     def update_navigation(self) -> None:

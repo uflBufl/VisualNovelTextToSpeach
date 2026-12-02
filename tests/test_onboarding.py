@@ -1175,7 +1175,7 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertFalse(wizard.calibration_page.isComplete())
         self.assertIsNone(wizard.calibration_page.story_region)
-        self.assertIn("not been confirmed", wizard.calibration_page.story_status.text())
+        self.assertIn("story", wizard.calibration_page.status.text().lower())
         self.assertIn(
             "before a caption appears",
             wizard.calibration_page.story_instructions.text(),
@@ -1248,6 +1248,76 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertTrue(wizard.calibration_page.isComplete())
         self.assertEqual(wizard.capture_regions(), (dialogue, story))
+
+    def test_area_notice_and_buttons_follow_calibration_in_both_flows(self):
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        story = DialogRegion(0.05, 0.1, 0.9, 0.85)
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                wizard = OnboardingWizard(AppSettings(), reading_setup=reading_setup)
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.calibration_page
+                wizard.show_page(wizard.pages.index(page))
+                wizard.show()
+                self.application.processEvents()
+
+                self.assertTrue(page.status.isVisibleTo(wizard))
+                self.assertIn("dialogue", page.status.text().lower())
+                self.assertEqual(page.button.text(), "Set dialogue area...")
+                self.assertEqual(page.story_button.text(), "Set story area...")
+                self.assertEqual(page.button.width(), page.story_button.width())
+                self.assertEqual(
+                    page.button.mapTo(page, page.button.rect().topLeft()).x(),
+                    page.story_button.mapTo(
+                        page, page.story_button.rect().topLeft()
+                    ).x(),
+                )
+                self.assertLess(
+                    page.status.mapTo(page, page.status.rect().topLeft()).y(),
+                    page.button.mapTo(page, page.button.rect().topLeft()).y(),
+                )
+
+                page.finish_calibration(dialogue)
+                self.assertTrue(page.status.isVisibleTo(wizard))
+                self.assertIn("story", page.status.text().lower())
+                self.assertEqual(page.button.text(), "Adjust dialogue area...")
+                page.finish_story_area(DialogRegion(0, 0, 0.2, 0.2))
+                self.assertIn("include", page.status.text().lower())
+                self.assertFalse(page.isComplete())
+                page.finish_story_area(story)
+                self.assertTrue(page.isComplete())
+                self.assertFalse(page.status.isVisibleTo(wizard))
+                self.assertEqual(page.story_button.text(), "Adjust story area...")
+                wizard.close()
+
+    def test_area_notice_returns_after_cancel_and_source_change(self):
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        story = DialogRegion(0.05, 0.1, 0.9, 0.85)
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                wizard = OnboardingWizard(
+                    AppSettings(),
+                    reading_setup=reading_setup,
+                    remembered_capture_areas=lambda *_: (dialogue, story),
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.calibration_page
+                wizard.show_page(wizard.pages.index(page))
+                wizard.show()
+                overlay = Mock()
+                page.overlay = overlay
+                page._capture_story_area = False
+                page._overlay_closed(overlay)
+                self.assertIn("dialogue", page.status.text().lower())
+                self.assertTrue(page.status.isVisibleTo(wizard))
+                wizard._restore_capture_areas()
+                self.assertTrue(page.isComplete())
+                self.assertFalse(page.status.isVisibleTo(wizard))
+                wizard._restore_capture_areas(use_remembered=False)
+                self.assertFalse(page.isComplete())
+                self.assertIn("dialogue", page.status.text().lower())
+                self.assertTrue(page.status.isVisibleTo(wizard))
+                wizard.close()
 
     def test_finish_requires_successful_end_to_end_test(self):
         wizard = OnboardingWizard(AppSettings(discover_text_layouts=False))
@@ -1674,7 +1744,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(page.validatePage())
         self.application.processEvents()
 
-        self.assertIn("Game window", page.validation_summary.text())
+        self.assertIn("Select the game window", page.validation_summary.text())
         self.assertIn("Speech model", page.validation_summary.text())
         self.assertIn("OCR language", page.validation_summary.text())
         self.assertIn("TTS language", page.validation_summary.text())
@@ -1916,8 +1986,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(loaded, [True])
         self.assertEqual(page.game_window.currentText(), "My manual game title")
         self.assertEqual(page.game_window.count(), 2)
-        self.assertFalse(page.window_help.text())
-        self.assertTrue(page.window_help.isHidden())
+        self.assertNotIn("game window", page.validation_summary.text().lower())
         wizard.deleteLater()
 
     def test_refresh_does_not_substitute_a_window_with_the_same_title(self):
@@ -1948,14 +2017,48 @@ class OnboardingWizardTest(unittest.TestCase):
         page.refresh_windows()
         self.assertEqual(picker.selected_text(), "")
         self.assertIsNone(page.settings().story_index)
-        self.assertIn("unavailable", page.window_help.text())
+        self.assertIn("unavailable", page.validation_summary.text())
         self.assertFalse(wizard.next_button.isEnabled())
         windows.side_effect = OSError("Permission denied")
         page.refresh_windows()
-        self.assertIn("exact window title", page.window_help.text())
+        self.assertIn("exact window title", page.validation_summary.text())
         QTest.keyClicks(picker.lineEdit(), "My exact title")
         self.assertEqual(page.settings().game_window_title, "My exact title")
         self.assertTrue(wizard.next_button.isEnabled())
+
+    def test_window_warning_tracks_discovery_and_selection_in_both_flows(self):
+        for reading_setup in (False, True):
+            with self.subTest(reading_setup=reading_setup):
+                windows = Mock(side_effect=OSError("Permission denied"))
+                wizard = OnboardingWizard(
+                    AppSettings(capture_mode="window"),
+                    reading_setup=reading_setup,
+                    window_loader=windows,
+                )
+                self.addCleanup(wizard.deleteLater)
+                page = wizard.configuration_page
+                wizard.show_page(wizard.pages.index(page))
+                wizard.show()
+                page.refresh_windows()
+                self.assertFalse(page.validation_notice.isHidden())
+                message = page.validation_summary.text().lower()
+                self.assertIn("window", message)
+                self.assertIn("exact window title", message)
+                self.assertEqual(message.count("exact window title"), 1)
+
+                windows.side_effect = None
+                windows.return_value = [WindowInfo(1, "Game", 42)]
+                page.refresh_windows()
+                self.assertIn("window", page.validation_summary.text().lower())
+                page.game_window.setCurrentIndex(
+                    page.game_window.find_window(windows.return_value[0])
+                )
+                self.assertNotIn("game window", page.validation_summary.text().lower())
+                page.game_window.setCurrentText("")
+                self.assertIn("window", page.validation_summary.text().lower())
+                page.capture_mode.setCurrentIndex(page.capture_mode.findData("screen"))
+                self.assertNotIn("game window", page.validation_summary.text().lower())
+                wizard.close()
 
     def test_switching_between_same_title_windows_requires_fresh_calibration(self):
         first, second = (WindowInfo(handle, "Game", 100) for handle in (10, 20))
@@ -2698,7 +2801,7 @@ class OnboardingWizardTest(unittest.TestCase):
             page.open_overlay()
             pool.run_next()
             self.application.processEvents()
-        self.assertIn("Screen Recording", page.story_status.text())
+        self.assertIn("Screen Recording", page.status.text())
         self.assertEqual(page.story_button.text(), "Retry capture")
         self.assertEqual(wizard.capture_regions(), (region, None))
         self.assertNotEqual(page.button.text(), "Retry capture")

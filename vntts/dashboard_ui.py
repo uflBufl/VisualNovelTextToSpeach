@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -51,6 +52,7 @@ from vntts.auto_advance_policy import (
     auto_advance_next_step,
 )
 from vntts.game_window_picker import GameWindowPicker
+from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
@@ -380,8 +382,8 @@ class ControlDashboard(QMainWindow):
         self.loading_progress.setAccessibleName("Speech engine loading progress")
         loading_layout.addWidget(self.loading_message)
         loading_layout.addWidget(self.loading_progress)
-        self.action_reason = QLabel()
-        self.action_reason.setWordWrap(True)
+        self.action_notice = InlineNotice()
+        self.action_reason = self.action_notice.label
         self.action_reason.setAccessibleName("Reading control availability")
         self.action_reason.setAccessibleDescription(
             "Explains why reading controls are available or unavailable"
@@ -703,7 +705,7 @@ class ControlDashboard(QMainWindow):
         self.reading_notice.setAccessibleName("Reading continuation notice")
         self.reading_notice.hide()
         controls_layout.addWidget(self.reading_notice)
-        controls_layout.addWidget(self.action_reason)
+        controls_layout.addWidget(self.action_notice)
         reading_actions.addWidget(self.compact_button)
         reading_actions.addStretch()
         controls_layout.addLayout(reading_actions)
@@ -1602,13 +1604,17 @@ class ControlDashboard(QMainWindow):
         )
 
     def _set_action_reason(self, message: str) -> None:
-        self.action_reason.setText(message)
-        self.action_reason.setVisible(
-            bool(message)
-            and not self._ready
-            and not self._window_hint
-            and not self._can_initialize
-            and self.loading_panel.isHidden()
+        self.action_notice.show_message(
+            message,
+            QStyle.StandardPixmap.SP_MessageBoxCritical
+            if self._needs_readiness_check
+            else QStyle.StandardPixmap.SP_MessageBoxWarning,
+            visible=(
+                not self._ready
+                and not self._window_hint
+                and not self._can_initialize
+                and self.loading_panel.isHidden()
+            ),
         )
         if self._ready:
             return

@@ -4,7 +4,6 @@
 
 ### Interface polish
 
-- [ ] In first-run setup, show missing capture and reading areas as actionable warnings and align the dialogue and story area buttons.
 - [ ] Improve the dialogue and story area selector together: separate guidance from keyboard controls, remove duplicate instructions, use a faster default arrow step and preserve fine adjustment. Reproduce the left-edge drag on macOS and keep the overlay aligned with the captured window.
 - [ ] Make both OCR review previews use the available width with a legible image at their initial size and when resizing. Show an actionable recovery message when required OCR files are missing.
 - [ ] Move the model cache path and screenshot directory from reading status messages to diagnostics. Check `IsolatedSpeechBackend._report_loading_assets` and `RuntimeLifecycleComponent.start` on first-run line playback.
