@@ -1816,11 +1816,6 @@ class EndToEndTestPage(QWizardPage):
         set_playback_button_state(self.button, "idle", label="OCR-to-speech test")
         self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.button.clicked.connect(self.run_test)
-        self.cancel_button = QPushButton("Cancel test")
-        set_action_icon(self.cancel_button, "x")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.hide()
-        self.cancel_button.clicked.connect(self.request_cancel)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -1837,7 +1832,6 @@ class EndToEndTestPage(QWizardPage):
         layout.addWidget(instructions)
         actions = QHBoxLayout()
         actions.addWidget(self.button)
-        actions.addWidget(self.cancel_button)
         actions.addStretch()
         layout.addLayout(actions)
         layout.addWidget(self.progress)
@@ -1855,9 +1849,6 @@ class EndToEndTestPage(QWizardPage):
         self.button.setText(
             "Read this line" if self.flow.reading_setup else "Run OCR-to-speech test"
         )
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.hide()
-        self.cancel_button.setText("Cancel test")
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.hide()
@@ -1885,8 +1876,10 @@ class EndToEndTestPage(QWizardPage):
         self.cancelling = False
         self.button.setEnabled(True)
         set_playback_button_state(self.button, "preparing", label="OCR-to-speech test")
-        self.cancel_button.setEnabled(True)
-        self.cancel_button.show()
+        self.button.setText("Cancel test")
+        set_action_icon(self.button, "x")
+        self.button.setAccessibleName("Cancel test")
+        self.button.setToolTip("Cancel test")
         self.progress.setRange(0, 0)
         self.progress.show()
         self.status.setText(
@@ -1901,9 +1894,9 @@ class EndToEndTestPage(QWizardPage):
         self.cancelling = True
         self.button.setEnabled(False)
         set_playback_button_state(self.button, "preparing", label="OCR-to-speech test")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.hide()
-        self.cancel_button.setText("Cancelling...")
+        self.button.setText("Cancelling...")
+        self.button.setAccessibleName("Cancelling test")
+        self.button.setToolTip("Cancelling test")
         self.status.setText("Cancelling the OCR-to-speech test...")
         self.completeChanged.emit()
         self.cancel_requested.emit()
@@ -1913,11 +1906,7 @@ class EndToEndTestPage(QWizardPage):
             return
         if playing:
             self.status.setText("Playing the captured line...")
-        set_playback_button_state(
-            self.button,
-            "playing" if playing else "preparing",
-            label="OCR-to-speech test",
-        )
+        self.button.setProperty("playbackState", "playing" if playing else "preparing")
 
     def set_result(self, successful: bool, message: str) -> None:
         if self.cancelling:
@@ -1928,9 +1917,9 @@ class EndToEndTestPage(QWizardPage):
         self.cancelling = False
         self.button.setEnabled(True)
         set_playback_button_state(self.button, "idle", label="OCR-to-speech test")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.setText("Cancel test")
-        self.cancel_button.hide()
+        self.button.setText(
+            "Read this line" if self.flow.reading_setup else "Run OCR-to-speech test"
+        )
         self.progress.setRange(0, 100)
         self.progress.setValue(100 if successful else 0)
         self.progress.hide()

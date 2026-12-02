@@ -11,19 +11,25 @@ struct Ring {
     samples: Box<[UnsafeCell<f32>]>,
     channels: usize,
     capacity: u64,
+    refill_target: u64,
+    max_refill_wait: u64,
+    refill_wait_left: AtomicU64,
     read: AtomicU64,
     write: AtomicU64,
 }
 unsafe impl Sync for Ring {}
 
 impl Ring {
-    fn new(capacity: u64, channels: usize) -> Self {
+    fn new(capacity: u64, channels: usize, sample_rate: u32) -> Self {
         Self {
             samples: (0..capacity as usize * channels)
                 .map(|_| UnsafeCell::new(0.0))
                 .collect(),
             channels,
             capacity,
+            refill_target: capacity.min(u64::from(sample_rate) / 4),
+            max_refill_wait: u64::from(sample_rate) * 60 / 1000,
+            refill_wait_left: AtomicU64::new(0),
             read: AtomicU64::new(0),
             write: AtomicU64::new(0),
         }
@@ -52,10 +58,35 @@ impl Ring {
         count
     }
 
-    fn pop(&self, output: &mut [f32]) -> usize {
+    fn pop(&self, output: &mut [f32], ended: bool, starvations: &AtomicU64) -> usize {
         let read = self.read.load(Ordering::Relaxed);
         let write = self.write.load(Ordering::Acquire);
-        let frames = (output.len() / self.channels).min((write - read) as usize);
+        let available = write - read;
+        let requested = (output.len() / self.channels) as u64;
+        let short = !ended && available < requested;
+        if short {
+            starvations.fetch_add(1, Ordering::Relaxed);
+        }
+        // After a gap, coalesce late chunks. Once any PCM returns, hold it for at
+        // most 60 ms, or resume sooner with a quarter second buffered or final PCM.
+        let wait = self.refill_wait_left.load(Ordering::Relaxed);
+        if !ended && wait > 0 && available < self.refill_target {
+            if available == 0 {
+                return 0;
+            }
+            if wait >= requested {
+                self.refill_wait_left
+                    .store(wait - requested, Ordering::Relaxed);
+                return 0;
+            }
+        }
+        if short && write > 0 {
+            self.refill_wait_left
+                .store(self.max_refill_wait, Ordering::Relaxed);
+        } else if wait > 0 {
+            self.refill_wait_left.store(0, Ordering::Relaxed);
+        }
+        let frames = requested.min(available) as usize;
         let start = (read % self.capacity) as usize * self.channels;
         let count = frames * self.channels;
         let first = count.min(self.samples.len() - start);
@@ -139,9 +170,9 @@ impl CallbackState {
         }
     }
 
-    pub(super) fn stream(capacity: u64, channels: u8) -> Self {
+    pub(super) fn stream(capacity: u64, channels: u8, sample_rate: u32) -> Self {
         let mut state = Self::new(Vec::new(), channels);
-        state.ring = Some(Ring::new(capacity, usize::from(channels)));
+        state.ring = Some(Ring::new(capacity, usize::from(channels), sample_rate));
         state
     }
 
@@ -202,7 +233,7 @@ impl CallbackState {
         // Acquire EOS before reading ring indices so the final producer write is visible.
         let ended = self.eos.load(Ordering::Acquire);
         let count = if let Some(ring) = &self.ring {
-            ring.pop(output)
+            ring.pop(output, ended, &self.starvations)
         } else {
             let start = position as usize * self.channels;
             let count = output.len().min(self.pcm.len() - start);
@@ -214,9 +245,6 @@ impl CallbackState {
         if let Some(ring) = &self.ring {
             if ended && ring.empty() {
                 return PA_COMPLETE;
-            }
-            if count < output.len() {
-                self.starvations.fetch_add(1, Ordering::Relaxed);
             }
             0
         } else if position + (count / self.channels) as u64 == self.total.load(Ordering::Relaxed) {
@@ -344,7 +372,7 @@ mod tests {
 
     #[test]
     fn ring_preserves_stereo_order_across_wrap_and_full_backpressure() {
-        let state = CallbackState::stream(3, 2);
+        let state = CallbackState::stream(3, 2, 48_000);
         assert_eq!(state.append(&[1., 2., 3., 4., 5., 6., 7., 8.]), 6);
         assert_eq!(state.append(&[9., 10.]), 0);
         let mut out = [0.; 4];
@@ -360,8 +388,109 @@ mod tests {
     }
 
     #[test]
+    fn late_chunks_recover_without_fragmenting_speech_or_delaying_healthy_start() {
+        // Ten-millisecond callbacks. Four chunks arrive late before the producer catches up.
+        for delayed in [false, true] {
+            let state = CallbackState::stream(48_000, 1, 24_000);
+            let arrivals = if delayed {
+                [0, 10, 20, 30, 40, 41, 42, 43]
+            } else {
+                [0, 8, 16, 24, 32, 40, 48, 56]
+            };
+            let mut samples = Vec::new();
+            let mut gaps = 0;
+            let mut silent_frames = 0;
+            let mut in_gap = false;
+            let mut completed = false;
+            for tick in 0..100 {
+                if let Some(chunk) = arrivals.iter().position(|&arrival| arrival == tick) {
+                    let pcm: Vec<_> = (chunk * 1920 + 1..=(chunk + 1) * 1920)
+                        .map(|sample| sample as f32)
+                        .collect();
+                    assert_eq!(state.append(&pcm), pcm.len());
+                    if chunk + 1 == arrivals.len() {
+                        state.eos.store(true, Ordering::Release);
+                    }
+                }
+                let mut output = [0.; 240];
+                let status = state.render(&mut output, 0);
+                if tick == 0 {
+                    assert_eq!(output[0], 1.);
+                }
+                for sample in output {
+                    if sample == 0. {
+                        silent_frames += 1;
+                        if !in_gap {
+                            gaps += 1;
+                        }
+                        in_gap = true;
+                    } else {
+                        samples.push(sample as usize);
+                        in_gap = false;
+                    }
+                }
+                if status == PA_COMPLETE {
+                    completed = true;
+                    break;
+                }
+            }
+            assert!(completed);
+            assert_eq!(samples, (1..=arrivals.len() * 1920).collect::<Vec<_>>());
+            assert_eq!(gaps, usize::from(delayed));
+            assert_eq!(silent_frames, if delayed { 1920 } else { 0 });
+            assert_eq!(state.underflows.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn refill_releases_on_reserve_or_eos_and_respects_pause_and_cancel() {
+        let state = CallbackState::stream(500, 2, 1000);
+        let mut output = [0.; 20];
+        state.append(&[1.; 20]);
+        state.render(&mut output, 0);
+        state.render(&mut output, 0);
+        assert_eq!(output, [0.; 20]);
+        state.append(&[2.; 40]);
+        state.render(&mut output, 0);
+        assert_eq!(output, [0.; 20]);
+        state.append(&[2.; 460]);
+        state.render(&mut output, 0);
+        assert_eq!(output, [2.; 20]);
+        assert_eq!(state.starvations.load(Ordering::Relaxed), 1);
+
+        for cancel in [false, true] {
+            let state = CallbackState::stream(500, 2, 1000);
+            state.append(&[1.; 12]);
+            state.render(&mut output, 0);
+            assert_eq!(state.position.load(Ordering::Relaxed), 6);
+            state.append(&[2.; 6]);
+            state.paused.store(true, Ordering::Release);
+            for _ in 0..10 {
+                state.render(&mut output, 0);
+            }
+            assert_eq!(state.position.load(Ordering::Relaxed), 6);
+            state.paused.store(false, Ordering::Release);
+            state.render(&mut output, 0);
+            assert_eq!(output, [0.; 20]);
+            state.eos.store(true, Ordering::Release);
+            state.cancelled.store(cancel, Ordering::Release);
+            let status = state.render(&mut output, 0);
+            if cancel {
+                assert_eq!(status, PA_ABORT);
+                assert_eq!(state.position.load(Ordering::Relaxed), 6);
+                assert_eq!(output, [0.; 20]);
+            } else {
+                assert_eq!(status, PA_COMPLETE);
+                assert_eq!(state.position.load(Ordering::Relaxed), 9);
+                assert_eq!(output[..6], [2.; 6]);
+                assert_eq!(output[6..], [0.; 14]);
+            }
+        }
+    }
+
+    #[test]
     fn starvation_eos_and_cancel_are_distinct() {
-        let state = CallbackState::stream(4, 1);
+        let state = CallbackState::stream(4, 1, 24_000);
         let mut out = [8.; 4];
         assert_eq!(state.render(&mut out, PA_OUTPUT_UNDERFLOW), 0);
         assert_eq!(out, [0.; 4]);
@@ -395,7 +524,7 @@ mod tests {
     }
     #[test]
     fn concurrent_producer_drains_all_frames_once_and_in_order() {
-        let mut state = CallbackState::stream(23, 2);
+        let mut state = CallbackState::stream(23, 2, 48_000);
         state.pin_samples().unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -429,7 +558,7 @@ mod tests {
 
     #[test]
     fn paused_stream_preserves_ring_and_cancel_does_not_consume_late_data() {
-        let mut state = CallbackState::stream(2, 1);
+        let mut state = CallbackState::stream(2, 1, 24_000);
         let address = state.ring.as_ref().unwrap().samples.as_ptr();
         state.pin_samples().unwrap();
         state.pin_samples().unwrap();

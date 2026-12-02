@@ -4,6 +4,10 @@
 
 ### Interface polish
 
+- [ ] In first-run setup, show missing capture and reading areas as actionable warnings and align the dialogue and story area buttons.
+- [ ] Improve the dialogue and story area selector together: separate guidance from keyboard controls, remove duplicate instructions, use a faster default arrow step and preserve fine adjustment. Reproduce the left-edge drag on macOS and keep the overlay aligned with the captured window.
+- [ ] Make both OCR review previews use the available width with a legible image at their initial size and when resizing. Show an actionable recovery message when required OCR files are missing.
+- [ ] Move the model cache path and screenshot directory from reading status messages to diagnostics. Check `IsolatedSpeechBackend._report_loading_assets` and `RuntimeLifecycleComponent.start` on first-run line playback.
 - [ ] During interface polish, decide whether to keep character portraits in the app or remove them entirely.
 
 ### First audible line
@@ -12,7 +16,6 @@
 
 ### Game and live speech setup
 
-- [ ] Reproduce the live Pocket TTS pauses with a delayed PCM stream. Verify that buffering reduces gaps when synthesis falls behind and preserves time to first sound on a healthy stream.
 - [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.
 - [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.

@@ -116,7 +116,7 @@ impl<'a> Active<'a> {
             pa,
             stream: ptr::null_mut(),
             state: Box::new(match capacity {
-                Some(capacity) => CallbackState::stream(capacity, clip.channels),
+                Some(capacity) => CallbackState::stream(capacity, clip.channels, clip.sample_rate),
                 None => CallbackState::new(clip.pcm, clip.channels),
             }),
             id: clip.id,
@@ -820,7 +820,7 @@ mod tests {
         );
         clip.position.store(2, Ordering::Release);
         assert_eq!(unexpected_stop_error(&clip), None);
-        let stream = CallbackState::stream(2, 1);
+        let stream = CallbackState::stream(2, 1, 24_000);
         assert_eq!(
             unexpected_stop_error(&stream),
             Some("native stream stopped before end-of-stream")
