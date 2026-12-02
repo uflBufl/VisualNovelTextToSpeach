@@ -2,13 +2,6 @@
 
 ## Reader-first desktop experience
 
-### Interface polish
-
-- [ ] Improve the dialogue and story area selector together: separate guidance from keyboard controls, remove duplicate instructions, use a faster default arrow step and preserve fine adjustment. Reproduce the left-edge drag on macOS and keep the overlay aligned with the captured window.
-- [ ] Make both OCR review previews use the available width with a legible image at their initial size and when resizing. Show an actionable recovery message when required OCR files are missing.
-- [ ] Move the model cache path and screenshot directory from reading status messages to diagnostics. Check `IsolatedSpeechBackend._report_loading_assets` and `RuntimeLifecycleComponent.start` on first-run line playback.
-- [ ] During interface polish, decide whether to keep character portraits in the app or remove them entirely.
-
 ### First audible line
 
 - [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
@@ -80,6 +73,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       names. Keep current configured languages until quality is qualified.
 
 ## Remaining Reading and deferred layout work
+
+- [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
 
 - [ ] **Deferred document and new-game reading layouts.**
       Architecture: [text-reading-architecture.md](docs/text-reading-architecture.md).

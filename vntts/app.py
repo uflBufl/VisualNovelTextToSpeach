@@ -116,7 +116,7 @@ from vntts.diagnostics import (
     macos_permission_warnings,
 )
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.dialog_capture import ShortDialogueModelRequired, format_runtime_error
+from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
     DurableSettingsMixin,
@@ -154,6 +154,7 @@ from vntts.ocr import (
     save_dialog_region,
     save_story_region,
 )
+from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.ocr_corrections_ui import OCRCorrectionsDialog
 from vntts.ocr_review_ui import OCRReviewDialog
@@ -242,7 +243,6 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
-from vntts.text_detection import StoryTextModelRequired
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -4981,6 +4981,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         except _OnboardingModelSetupRequired as error:
             return error
+        except RecognitionFilesUnavailable as error:
+            if cancel_event.is_set():
+                return False, "OCR-to-speech test cancelled."
+            logging.getLogger(__name__).exception(
+                "Reading test recognition files unavailable"
+            )
+            return False, error.recovery
         except SpeechRuntimeError as error:
             if cancel_event.is_set():
                 return False, "OCR-to-speech test cancelled."
@@ -5276,7 +5283,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return
         self._pocket_model_reload_pending = True
-        if getattr(self, "_active_settings_dialog", None) is None:
+        if self._active_settings_dialog is None:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
     def _reload_prepared_pocket_model(
@@ -7395,7 +7402,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def report_controller_error(self, error: BaseException) -> None:
         logging.getLogger(__name__).error("Controller operation failed", exc_info=error)
-        if isinstance(error, (StoryTextModelRequired, ShortDialogueModelRequired)):
+        if isinstance(error, RecognitionFilesUnavailable):
             self.signals.error_reported.emit(error)
             return
         message = format_runtime_error(error)
@@ -7408,9 +7415,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _show_controller_error(self, error: BaseException) -> None:
         message = format_runtime_error(error)
-        if isinstance(error, (StoryTextModelRequired, ShortDialogueModelRequired)):
+        if isinstance(error, RecognitionFilesUnavailable):
             self.support_log.add("error", message)
-            self._set_reading_status(message)
+            self._set_reading_status(error.recovery)
             return
         if (
             isinstance(error, SpeechRuntimeError)

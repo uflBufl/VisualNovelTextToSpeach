@@ -80,6 +80,7 @@ from vntts.release_backends import (
 )
 from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.services.tts_engine import TTSConfigurationError
+from vntts.settings import AppSettings
 
 QWEN_BACKEND = "qwen-tts"
 POCKET_BACKEND = "pocket-tts"
@@ -325,7 +326,7 @@ class ModelSetup(QObject):
             )
         )
 
-    def ready_models(self, settings=None) -> dict[str, str]:
+    def ready_models(self, settings: AppSettings | None = None) -> dict[str, str]:
         from vntts.speech_catalog import speech_catalog_entries
 
         return {
@@ -593,9 +594,12 @@ class ModelSetup(QObject):
 
     def _close_request_dialog(self) -> None:
         # A consumer can retire its continuation without stopping shared work.
+        dialog = self._dialog
+        if dialog is None:
+            return
         self._preserve_transfer_on_close = True
         try:
-            self._dialog.close()
+            dialog.close()
         finally:
             self._preserve_transfer_on_close = False
 
@@ -1391,9 +1395,10 @@ class ModelDownloadPanel(QWidget):
         self.updateGeometry()
         # Word-wrapped status changes can increase the dialog's required height.
         window = self.window()
-        if window.isVisible():
-            window.layout().activate()
-            required = window.layout().totalHeightForWidth(window.width())
+        window_layout = window.layout()
+        if window.isVisible() and window_layout is not None:
+            window_layout.activate()
+            required = window_layout.totalHeightForWidth(window.width())
             if required > window.height():
                 window.resize(window.width(), required)
 
@@ -1450,7 +1455,9 @@ class ModelCatalogPanel(QWidget):
 
     xtts_terms_changed = Signal(bool)
 
-    def __init__(self, setup: ModelSetup, parent: QWidget, *, settings=None) -> None:
+    def __init__(
+        self, setup: ModelSetup, parent: QWidget, *, settings: AppSettings | None = None
+    ) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         from vntts.speech_catalog import (
@@ -1529,6 +1536,7 @@ class ModelCatalogPanel(QWidget):
         layout.addLayout(self.grid)
         self._headers: list[QWidget] = []
         self.sort_buttons: dict[str, QToolButton] = {}
+        heading: QToolButton | QLabel
         for column, name in enumerate(
             ("Model", "Time for 1 min of audio", "Loaded memory", "Model files")
         ):
@@ -1572,11 +1580,13 @@ class ModelCatalogPanel(QWidget):
         self._cells = {}
         self._dividers = {}
         self._sort_values = {}
-        self._installed = set()
-        self._ordered_keys = []
+        self._installed: set[str | tuple[str, str]] = set()
+        self._ordered_keys: list[str | tuple[str, str]] = []
         self._pocket_options: dict[str, tuple[QCheckBox, QPushButton]] = {}
         self._compact: bool | None = None
-        self._layout_state = None
+        self._layout_state: (
+            tuple[bool, str, bool, frozenset[str | tuple[str, str]]] | None
+        ) = None
         self._local_headers: list[QLabel] = []
         for row_key, (backend, label, model_name) in self._row_models.items():
             divider = QWidget()
@@ -1778,15 +1788,16 @@ class ModelCatalogPanel(QWidget):
             widths = [header.sizeHint().width()]
             for cells in self._cells.values():
                 if column == 3:
-                    actions = cells[3].layout()
-                    widths.extend(
-                        actions.itemAt(i).widget().minimumSizeHint().width()
-                        for i in range(actions.count())
-                    )
+                    for widget in cells[3].findChildren(
+                        QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+                    ):
+                        widths.append(widget.minimumSizeHint().width())
                 else:
                     widths.append(cells[column].minimumSizeHint().width())
             wide_width += max(widths)
-        margins = self.layout().contentsMargins()
+        layout = self.layout()
+        assert layout is not None
+        margins = layout.contentsMargins()
         compact = width < wide_width + margins.left() + margins.right()
         state = (
             compact,
@@ -1803,12 +1814,14 @@ class ModelCatalogPanel(QWidget):
             header.setVisible(not compact)
         for header in self._local_headers:
             header.setVisible(compact)
-        for key, button in self.sort_buttons.items():
-            field = "Time for 1 min of audio" if key == "time" else "Loaded memory"
-            active = self._sort_key == key
+        for metric_key, button in self.sort_buttons.items():
+            field = (
+                "Time for 1 min of audio" if metric_key == "time" else "Loaded memory"
+            )
+            active = self._sort_key == metric_key
             direction = (
                 ("slowest first" if self._sort_descending else "fastest first")
-                if key == "time"
+                if metric_key == "time"
                 else ("highest first" if self._sort_descending else "lowest first")
             )
             button.setArrowType(
@@ -1851,7 +1864,7 @@ class ModelCatalogPanel(QWidget):
             if not keys:
                 continue
 
-            def sort_value(key):
+            def sort_value(key: str | tuple[str, str]) -> tuple[bool, float, str]:
                 value = self._sort_values[key][self._sort_key]
                 return (
                     value is None,
@@ -1874,13 +1887,19 @@ class ModelCatalogPanel(QWidget):
                 divider.setVisible(index > 0)
                 self.grid.addWidget(divider, row, 0, 1, 4)
                 identity, time, memory, files = self._cells[key]
-                identity.layout().setContentsMargins(0, 12, 0, 4 if compact else 12)
+                identity_layout = identity.layout()
+                assert identity_layout is not None
+                identity_layout.setContentsMargins(0, 12, 0, 4 if compact else 12)
                 for cell in (time, memory):
-                    cell.layout().setContentsMargins(
+                    cell_layout = cell.layout()
+                    assert cell_layout is not None
+                    cell_layout.setContentsMargins(
                         0, 2 if compact else 12, 0, 4 if compact else 12
                     )
-                files.layout().setContentsMargins(0, 2 if compact else 12, 0, 12)
-                files.layout().setDirection(
+                files_layout = files.layout()
+                assert isinstance(files_layout, QBoxLayout)
+                files_layout.setContentsMargins(0, 2 if compact else 12, 0, 12)
+                files_layout.setDirection(
                     QBoxLayout.Direction.LeftToRight
                     if compact
                     else QBoxLayout.Direction.TopToBottom

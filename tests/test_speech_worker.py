@@ -236,6 +236,48 @@ class BackendFactoryTests(unittest.TestCase):
 
 
 class DeferredWorkerStartupTests(unittest.TestCase):
+    def test_loading_assets_keeps_cache_paths_in_diagnostics_without_a_callback(self):
+        backend = self.backend()
+        for overrides, expected in (
+            ({"HF_HUB_CACHE": "explicit-cache"}, "explicit-cache"),
+            ({"HUGGINGFACE_HUB_CACHE": "legacy-cache"}, "legacy-cache"),
+            ({}, str(Path("model-home") / "hub")),
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertLogs("vntts.speech_worker", level="INFO") as logs:
+                    backend._report_loading_assets(
+                        {"HF_HOME": "model-home", **overrides}
+                    )
+                self.assertIn(expected, "\n".join(logs.output))
+
+    def test_background_failures_keep_exception_paths_out_of_statuses(self):
+        statuses = []
+        backend = self.backend(startup_progress=statuses.append)
+        error = TTSConfigurationError("Cannot read /internal-cache/model.bin")
+        with (
+            patch.object(backend, "_prepare_runtime", side_effect=error),
+            self.assertLogs("vntts.speech_worker", level="ERROR") as logs,
+        ):
+            future = backend.load_in_background()
+            with self.assertRaises(TTSConfigurationError) as raised:
+                future.result(3)
+            self.assertTrue(backend._startup.finished.wait(3))
+        self.assertIs(raised.exception, error)
+        self.assertEqual(
+            statuses, ["Fallback speech model failed to load; retry on demand"]
+        )
+        self.assertIn(str(error), "\n".join(logs.output))
+        statuses.clear()
+        with (
+            patch.object(backend, "warm_up", side_effect=error),
+            self.assertLogs("vntts.speech_worker", level="ERROR") as logs,
+        ):
+            backend._warm_background_voices(None, lambda: False)
+        self.assertEqual(
+            statuses, ["Voice warm-up was incomplete; voices will load on demand"]
+        )
+        self.assertIn(str(error), "\n".join(logs.output))
+
     def test_pocket_worker_uses_its_only_profile_when_settings_retain_stable(self):
         backend = IsolatedSpeechBackend(
             "pocket-tts",
@@ -1808,6 +1850,7 @@ print("worker-import-ready")
             with (
                 patch.dict(os.environ, overrides),
                 patch("vntts.speech_worker._runtime_paths", return_value=paths),
+                self.assertLogs("vntts.speech_worker", level="INFO") as logs,
             ):
                 backend = IsolatedSpeechBackend(
                     "moss-tts",
@@ -1819,9 +1862,9 @@ print("worker-import-ready")
                 for name, value in overrides.items():
                     self.assertEqual(captured[name], value)
                     self.assertEqual(os.environ[name], value)
-            self.assertTrue(
-                any(overrides["HF_HUB_CACHE"] in status for status in statuses)
-            )
+            self.assertIn("Loading speech model assets...", statuses)
+            self.assertFalse(any(str(root) in status for status in statuses))
+            self.assertIn(overrides["HF_HUB_CACHE"], "\n".join(logs.output))
 
     def test_offline_first_and_reading_first_use_the_same_worker_model_cache(self):
         with TemporaryDirectory() as directory:
@@ -1851,6 +1894,7 @@ print("worker-import-ready")
                     return_value=root / "appdata",
                 ),
                 patch("vntts.speech_worker._runtime_paths", return_value=paths),
+                self.assertLogs("vntts.speech_worker", level="INFO") as logs,
             ):
                 for reading_first in (False, True):
                     if reading_first:
@@ -1866,9 +1910,9 @@ print("worker-import-ready")
                         self.assertNotIn("HF_HOME", os.environ)
             expected = str(root / "appdata/models/huggingface")
             self.assertEqual([e["HF_HOME"] for e in environments], [expected, expected])
-            self.assertTrue(
-                any(str(Path(expected) / "hub") in status for status in statuses)
-            )
+            self.assertIn("Loading speech model assets...", statuses)
+            self.assertFalse(any(str(root) in status for status in statuses))
+            self.assertIn(str(Path(expected) / "hub"), "\n".join(logs.output))
 
     def test_invalid_volume_never_installs_runtime_or_launches_process(self):
         for backend in (

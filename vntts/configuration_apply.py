@@ -86,6 +86,7 @@ class _Signals(Protocol):
 
 
 class ConfigurationApplyMixin:
+    _active_settings_dialog: "SettingsDialog | None" = None
     cancel_configuration_action: QAction
     configuration_runner: LatestTaskRunner
     _configuration_generation: int | None
@@ -383,7 +384,7 @@ class ConfigurationApplyMixin:
             return None
 
     def open_settings(self, *, section: str | None = None) -> None:
-        current = getattr(self, "_active_settings_dialog", None)
+        current = self._active_settings_dialog
         if current is not None:
             if section:
                 current.section_navigation.setCurrentText(section)

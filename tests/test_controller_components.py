@@ -32,6 +32,55 @@ from vntts.window_capture import (
 
 
 class ControllerComponentsTest(unittest.TestCase):
+    def test_start_keeps_screenshot_directory_in_diagnostics(self):
+        for warm_up in (False, True):
+            with self.subTest(warm_up=warm_up):
+                statuses = []
+                directory = Path("internal-captures").resolve()
+                controller = SimpleNamespace(
+                    settings=AppSettings(warm_up_voices=warm_up),
+                    shutdown_requested=Event(),
+                    is_ready=False,
+                    status_handler=statuses.append,
+                )
+                lifecycle = RuntimeLifecycleComponent(controller)
+
+                def ready(_use_xtts):
+                    if warm_up:
+                        statuses.append("Speech model and voices ready")
+                    return True
+
+                with (
+                    patch("vntts.controller_components.open_ocr_worker"),
+                    patch.object(
+                        RuntimeLifecycleComponent,
+                        "_initialize_backend",
+                        return_value=True,
+                    ),
+                    patch.object(
+                        RuntimeLifecycleComponent,
+                        "_initialize_voice_routing",
+                        side_effect=ready,
+                    ),
+                    patch.object(
+                        RuntimeLifecycleComponent,
+                        "_construct_live_runtime",
+                        return_value=directory,
+                    ),
+                    self.assertLogs(
+                        "vntts.controller_components", level="INFO"
+                    ) as logs,
+                ):
+                    self.assertTrue(lifecycle.start())
+                self.assertEqual(
+                    statuses[-1],
+                    "Speech model and voices ready"
+                    if warm_up
+                    else "Reading is ready; voice warm-up skipped",
+                )
+                self.assertFalse(any(str(directory) in status for status in statuses))
+                self.assertIn(str(directory), "\n".join(logs.output))
+
     def test_start_preserves_native_moss_install_required_for_the_models_dialog(self):
         error = MossCppInstallRequired(4096, 8192, 16384)
         errors = []

@@ -1,5 +1,6 @@
 """Resolve MOSS MLX assets inside the isolated model runtime."""
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,18 +33,20 @@ def open_asset(
     if not directory.exists():
         directory = cached_remote_model(source) or directory
     asset = f"MOSS {kind} {source}"
+    label = f"MOSS {kind}" if _is_local_path(source) else asset
     try:
         if not directory.exists() and not _is_local_path(source):
             directory = Path(
                 download_snapshot(
-                    source, asset=asset, report=report, allow_patterns=patterns
+                    source, asset=label, report=report, allow_patterns=patterns
                 )
             ).resolve()
             asset = f"{asset} from {directory}"
         else:
             directory = directory.resolve(strict=True)
             asset = f"MOSS {kind} {directory}"
-        report(f"Loading {asset}")
+        logging.getLogger(__name__).info("Loading %s", asset)
+        report(f"Loading {label}")
         yield directory
     except Exception as error:
         raise TTSConfigurationError(f"Could not load {asset}: {error}") from error

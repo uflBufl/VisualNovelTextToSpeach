@@ -7,6 +7,15 @@ from vntts.model_assets import ModelAssetManager
 from vntts.runtime_paths import get_bundle_root
 
 
+class RecognitionFilesUnavailable(RuntimeError):
+    """Keep installation details in diagnostics and give desktop users a recovery."""
+
+    recovery = (
+        "Text recognition files are missing or damaged. "
+        "Install a VNTTS desktop build to restore them, then check the area again."
+    )
+
+
 def recognition_assets(fallback: ModelAssetManager | None = None) -> ModelAssetManager:
     bundle = get_bundle_root()
     if bundle:

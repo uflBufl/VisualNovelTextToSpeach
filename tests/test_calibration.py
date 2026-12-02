@@ -222,7 +222,8 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.addCleanup(review.close)
         recognizer.assert_not_called()
         self.assertTrue(review.save_button.isEnabled())
-        self.assertIn("any game frame", review.result_text.toPlainText())
+        self.assertIn("before a caption appears", review.guidance_note.text())
+        self.assertTrue(review.result_text.isHidden())
         self.assertEqual(review.save_button.text(), "Confirm story area")
 
     def test_story_review_uses_frozen_full_frame_and_saves_only_after_confirmation(
@@ -267,7 +268,10 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.assertFalse(cancelled.is_set())
         self.assertIn("A central story phrase.", review.result_text.toPlainText())
         self.assertFalse(review.story_text_preview.isHidden())
-        self.assertEqual(review.story_text_preview.pixmap().size(), QSize(640, 128))
+        preview = review.story_text_preview
+        self.assertAlmostEqual(
+            preview.pixmap().deviceIndependentSize().width(), preview.width(), delta=1
+        )
         review.show_enlarged_capture()
         self.assertIn("story area", review.capture_preview.windowTitle())
         save.assert_not_called()
@@ -348,7 +352,7 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.addCleanup(review.deleteLater)
         review._recognition_finished(None, StoryTextModelRequired("Missing detector"))
         setup.request_ready.assert_not_called()
-        self.assertIn("Missing detector", review.result_text.toPlainText())
+        self.assertIn("desktop build", review.result_text.toPlainText())
         review.reject()
         self.assertFalse(review.runner.active)
         recognize.assert_not_called()
@@ -538,7 +542,15 @@ class DialogRegionOverlayTest(unittest.TestCase):
             QRect(overlay.origin, overlay.current), QRect(780, 430, 20, 20)
         )
         QTest.keyClick(overlay, Qt.Key.Key_Left)
-        self.assertEqual(overlay.bounds_inputs["Left"].value(), 778)
+        self.assertEqual(overlay.bounds_inputs["Left"].value(), 775)
+        QTest.keyClick(overlay, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(overlay.bounds_inputs["Left"].value(), 774)
+        QTest.keyClick(
+            overlay,
+            Qt.Key.Key_Right,
+            Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier,
+        )
+        self.assertEqual(overlay.bounds_inputs["Width"].value(), 21)
         QTest.keyClick(overlay, Qt.Key.Key_Escape)
         self.assertFalse(overlay.bounds_editor.isVisible())
         save.assert_not_called()
@@ -1188,7 +1200,7 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.assertEqual(
             QRect(overlay.origin, overlay.current), QRect(80, 225, 640, 180)
         )
-        self.assertIn("Enter reviews", overlay._instruction_text())
+        self.assertIn("Enter: Review", overlay.accessibleDescription())
         overlay.save_error = "disk full"
         QTest.keyClick(overlay, Qt.Key.Key_Return)
         overlay.reviewer.assert_called_once()
@@ -1377,9 +1389,42 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.assertAlmostEqual(region.height, 0.32)
         self.assertEqual(crop.size, (1280, 288))
         self.assertTrue(overlay.accessibleName())
-        self.assertIn("Shift plus arrows", overlay.accessibleDescription())
+        self.assertIn("Enter: Use suggested area", overlay.accessibleDescription())
+        self.assertEqual(overlay.minimumSize(), overlay.maximumSize())
+        QTest.keyClick(overlay, Qt.Key.Key_Return)
+        self.assertIn("Shift + arrows: Resize", overlay.accessibleDescription())
         overlay.close()
         overlay.deleteLater()
+
+    def test_drag_from_window_edge_reviews_the_same_retina_pixels_in_both_modes(self):
+        image = Image.new("RGB", (800, 600), "navy")
+        image.paste("gold", (0, 100, 222, 282))
+        for dialogue in (None, DialogRegion(0.02, 0.2, 0.1, 0.12)):
+            with self.subTest(story=dialogue is not None):
+                overlay = show_calibration_overlay(
+                    WindowGeometry(20, 40, 400, 300),
+                    background=image,
+                    story_dialogue_region=dialogue,
+                    save_region=Mock(),
+                )
+                self.addCleanup(overlay.deleteLater)
+                self.addCleanup(overlay.close)
+                reviewer = Mock(return_value=QDialog())
+                overlay.reviewer = reviewer
+                initial = overlay.geometry()
+                overlay.resize(300, 300)
+                QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(0, 50))
+                QTest.mouseMove(overlay, QPoint(110, 140))
+                QTest.mouseRelease(
+                    overlay, Qt.MouseButton.LeftButton, pos=QPoint(110, 140)
+                )
+                self.assertEqual(overlay.geometry(), initial)
+                crop = reviewer.call_args.args[0]
+                self.assertEqual(crop.size, (222, 182))
+                self.assertEqual(
+                    crop.tobytes(), image.crop((0, 100, 222, 282)).tobytes()
+                )
+                overlay.close()
 
 
 if __name__ == "__main__":

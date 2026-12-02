@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
+from typing import TYPE_CHECKING
 
 from durable_file import atomic_write_json
 
@@ -30,6 +31,11 @@ from vntts.release_backends import (
 )
 from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.services.tts_engine import TTSConfigurationError
+
+if TYPE_CHECKING:
+    from huggingface_hub.utils import DeleteCacheStrategy
+
+    from vntts.settings import AppSettings
 
 DEFAULT_XTTS = "tts_models/multilingual/multi-dataset/xtts_v2"
 DEFAULT_MOSS = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
@@ -296,7 +302,9 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     raise ValueError(f"Unknown speech model {backend}")
 
 
-def speech_catalog_entries(settings=None) -> dict[str, tuple[str, str | None]]:
+def speech_catalog_entries(
+    settings: "AppSettings | None" = None,
+) -> dict[str, tuple[str, str | None]]:
     models = {"coqui-xtts": DEFAULT_XTTS, "moss-tts": DEFAULT_MOSS}
     if settings is not None:
         if settings.offline_speech_backend in models and settings.offline_tts_model:
@@ -770,7 +778,9 @@ def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, st
     return {(source, revision)}
 
 
-def _remote_removal(backend: str, model_name: str | None):
+def _remote_removal(
+    backend: str, model_name: str | None
+) -> "DeleteCacheStrategy | None":
     from vntts.model_catalog_assets import managed_snapshot_removal
 
     snapshots = _remote_snapshots(backend, model_name)
@@ -789,8 +799,8 @@ def remove_configured_speech(backend: str, model_name: str | None = None) -> Non
             with exclusive_advisory_lock(installation_root() / "setup.lock"):
                 if _owned_native_weights(model_name) != files:
                     raise TTSConfigurationError("Model storage changed; retry removal.")
-                for path in files:
-                    path.unlink()
+                for model_file in files:
+                    model_file.unlink()
                 return
     if backend == "coqui-xtts":
         from vntts.authoring.advisory_lock import exclusive_advisory_lock

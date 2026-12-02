@@ -15078,7 +15078,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller = Mock(settings=settings, is_ready=False, is_live_running=False)
         controller.start.return_value = True
         controller.test_current_dialog.side_effect = [
-            StoryTextModelRequired("Missing detector"),
+            StoryTextModelRequired("Missing detector. Run the developer command."),
             ("Narrator", "Evening."),
         ]
         tray = TrayApplication(
@@ -15088,14 +15088,16 @@ class TrayApplicationTest(unittest.TestCase):
         tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
         results = []
         tray.signals.onboarding_test_finished.connect(
-            lambda success, _message: results.append(success)
+            lambda success, message: results.append((success, message))
         )
         with patch.object(tray.model_setup, "request_ready") as request:
             tray.run_onboarding_test(settings)
             request.assert_not_called()
-            self.assertEqual(results, [False])
+            self.assertFalse(results[0][0])
+            self.assertIn("desktop build", results[0][1])
+            self.assertNotIn("developer command", results[0][1])
             tray.run_onboarding_test(settings)
-            self.assertEqual(results, [False, True])
+            self.assertEqual([success for success, _ in results], [False, True])
             self.assertEqual(controller.settings.speech_backend, "pocket-tts")
 
     def test_present_but_invalid_native_moss_requests_explicit_repair(self):

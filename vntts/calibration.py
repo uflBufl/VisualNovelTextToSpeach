@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable, Sequence
 from math import ceil, floor
@@ -28,6 +29,7 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QPen,
+    QPixmap,
     QResizeEvent,
     QShowEvent,
 )
@@ -51,6 +53,7 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.calibration_help import SelectionHelp
 from vntts.diagnostics_ui import DiagnosticsDialog
 from vntts.model_download_ui import ModelSetup
 from vntts.ocr import (
@@ -62,6 +65,7 @@ from vntts.ocr import (
     get_dialog_region_file,
     save_dialog_region,
 )
+from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.qt_images import pixmap_from_pil
 from vntts.ui_text import shortcut_tooltip
@@ -77,10 +81,6 @@ StoryAreaRecognizer = Callable[
     [Image.Image, DialogRegion, DialogRegion, Event], OCRResult
 ]
 CALIBRATION_OCR_TIMEOUT_SECONDS = 10.0
-DIALOG_REGION_GUIDANCE = (
-    "Allow for the tallest dialogue box: extra lines can move the speaker name upwards. "
-    "Leave space above the current name."
-)
 _active_overlay: DialogRegionOverlay | None
 
 
@@ -207,15 +207,11 @@ class CalibrationReviewDialog(QDialog):
         self.setWindowTitle("Confirm dialogue capture")
         self.resize(760, 380)
         self.preview_pixmap = pixmap_from_pil(image)
+        self._scaled_previews: dict[QLabel, tuple[int, int, float]] = {}
         self.capture_preview: QDialog | None = None
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
-        )
-        self.preview.installEventFilter(self)
-        self.preview.setMinimumHeight(100)
-        self.preview.setMaximumHeight(260)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.preview.setAccessibleName("Selected dialogue region preview")
         self.preview.setAccessibleDescription(
             "Frozen screenshot crop used for calibration review"
@@ -236,12 +232,10 @@ class CalibrationReviewDialog(QDialog):
         )
         note = QLabel(
             "Compare the complete speaker name and dialogue in the image with the OCR result. "
-            + DIALOG_REGION_GUIDANCE
-            + ' Use "Draw again" if the area is too small.'
+            'Use "Draw again" if the area is too small.'
         )
         note.setWordWrap(True)
         self.guidance_note = note
-        note.installEventFilter(self)
         buttons = self._create_buttons()
         body = QWidget()
         body_layout = QVBoxLayout(body)
@@ -252,6 +246,8 @@ class CalibrationReviewDialog(QDialog):
         )
         body_layout.addWidget(self.result_text, 1)
         self._create_story_text_preview(body_layout)
+        for widget in (self.preview, self.story_text_preview, note):
+            widget.installEventFilter(self)
         body_layout.addWidget(self.progress)
         self.body_scroll = QScrollArea()
         self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -272,12 +268,11 @@ class CalibrationReviewDialog(QDialog):
             self._start_recognition(image.copy(), recognizer)
 
     def _create_story_text_preview(self, body_layout: QVBoxLayout) -> None:
+        self.story_preview_pixmap: QPixmap | None = None
         self.story_text_preview = QLabel()
         self.story_text_preview.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
         )
-        self.story_text_preview.setMinimumHeight(48)
-        self.story_text_preview.setMaximumHeight(140)
         self.story_text_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.story_text_preview.setAccessibleName("Detected story text crop")
         self.story_text_preview.setToolTip(
@@ -305,16 +300,11 @@ class CalibrationReviewDialog(QDialog):
         self.resize(760, 560)
         self.preview.setAccessibleName("Allowed story area preview")
         note.setText(
-            "Confirm the game scene including its centre and the whole dialogue box. "
-            "Keep menus, buttons and chapter labels outside it. No central phrase needs "
-            "to be visible now: future story text will be found here automatically. "
-            'Use "Draw again" to adjust the area.'
+            "Check that the image includes the dialogue box and the places where story text appears. "
+            "You can confirm the area before a caption appears."
         )
         self.result_text.setAccessibleName("Story area recognition result")
-        self.result_text.setPlainText(
-            "This area will be used throughout Reading. You can confirm it on any game frame. "
-            "Checking text in the current image is optional."
-        )
+        self.result_text.clear()
         self.result_text.hide()
         self.save_button.setText("Confirm story area")
         self.save_button.setAccessibleName("Confirm story area")
@@ -331,6 +321,7 @@ class CalibrationReviewDialog(QDialog):
         ):
             return
         self.check_story_button.setEnabled(False)
+        self.story_preview_pixmap = None
         self.story_text_preview.hide()
         self.story_input_label.hide()
         self.progress.show()
@@ -421,8 +412,12 @@ class CalibrationReviewDialog(QDialog):
         return buttons
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.preview:
-            if event.type() == QEvent.Type.Resize:
+        if watched in (self.preview, self.story_text_preview):
+            if event.type() in (
+                QEvent.Type.Resize,
+                QEvent.Type.Show,
+                QEvent.Type.DevicePixelRatioChange,
+            ):
                 QTimer.singleShot(0, self, self._scale_preview)
         elif watched is self.guidance_note and event.type() in (
             QEvent.Type.Resize,
@@ -439,13 +434,35 @@ class CalibrationReviewDialog(QDialog):
         )
 
     def _scale_preview(self) -> None:
-        self.preview.setPixmap(
-            self.preview_pixmap.scaled(
-                self.preview.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
+        for preview, source in (
+            (self.preview, self.preview_pixmap),
+            (self.story_text_preview, self.story_preview_pixmap),
+        ):
+            if source is None or source.isNull():
+                continue
+            width = max(1, preview.contentsRect().width())
+            ratio = preview.devicePixelRatioF()
+            key = (source.cacheKey(), width, ratio)
+            if self._scaled_previews.get(preview) == key:
+                continue
+            self._scaled_previews[preview] = key
+            scaled = source.scaledToWidth(
+                round(width * ratio),
                 Qt.TransformationMode.SmoothTransformation,
             )
-        )
+            scaled.setDevicePixelRatio(ratio)
+            # Width determines image height; the scroll area absorbs tall captures.
+            preview.setFixedHeight(max(1, ceil(scaled.height() / ratio)))
+            preview.setPixmap(scaled)
+
+    @staticmethod
+    def _recognition_error(error: Exception) -> str:
+        if isinstance(error, RecognitionFilesUnavailable):
+            logging.getLogger(__name__).warning(
+                "Calibration recognition files unavailable", exc_info=error
+            )
+            return error.recovery
+        return str(error)
 
     def _start_recognition(
         self, image: Image.Image, recognizer: Callable[[Image.Image], OCRResult]
@@ -467,7 +484,7 @@ class CalibrationReviewDialog(QDialog):
             return
         if error is not None:
             self.result_text.setPlainText(
-                f"OCR preview failed: {error}\n\nDraw again, or save the selected area without recognized text."
+                f"OCR preview failed: {self._recognition_error(error)}\n\nDraw again, or save the selected area without recognized text."
             )
             self.save_button.setText("Save without OCR")
             self.save_button.setAccessibleName("Save selected area without OCR preview")
@@ -483,6 +500,11 @@ class CalibrationReviewDialog(QDialog):
             return
         speaker = result.speaker_note or result.character or "No name recognized"
         dialogue = result.text.strip()
+        empty_dialogue = (
+            RecognitionFilesUnavailable.recovery
+            if result.sparse_model_needed
+            else "No dialogue recognized. Draw again, or save without OCR to keep the selected area."
+        )
         confidence = (
             f"Speaker OCR confidence: {result.speaker_confidence:.1f}%\n"
             if result.speaker_confidence is not None
@@ -491,10 +513,7 @@ class CalibrationReviewDialog(QDialog):
         confidence += f"Dialogue OCR confidence: {(result.dialogue_confidence if result.dialogue_confidence is not None else result.confidence):.1f}%"
         self.result_text.setPlainText(
             f"Speaker: {speaker}\n\n"
-            + (
-                dialogue
-                or "No dialogue recognized. Draw again, or save without OCR to keep the selected area."
-            )
+            + (dialogue or empty_dialogue)
             + f"\n\n{confidence}"
         )
         self.save_button.setText("Save without OCR" if not dialogue else "Save region")
@@ -507,7 +526,7 @@ class CalibrationReviewDialog(QDialog):
         self.check_story_button.setEnabled(True)
         self.result_text.show()
         if error is not None:
-            message = f"Story text preview failed: {error}"
+            message = f"Story text preview failed: {self._recognition_error(error)}"
         elif not isinstance(result, OCRResult):
             message = "Story text preview returned an invalid result."
         elif result.profile == "dialogue-active":
@@ -530,21 +549,11 @@ class CalibrationReviewDialog(QDialog):
         else:
             message = f"Story text:\n{result.text}\n\nRecognition confidence: {result.confidence:.1f}%"
             if result.processed_image is not None:
-                pixmap = pixmap_from_pil(result.processed_image)
-                self.story_text_preview.setPixmap(
-                    pixmap.scaled(
-                        640,
-                        140,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
+                self.story_preview_pixmap = pixmap_from_pil(result.processed_image)
                 self.story_text_preview.show()
                 self.story_input_label.show()
-        self.result_text.setPlainText(
-            message
-            + "\n\nConfirm saves only the allowed area. It does not start reading."
-        )
+                self._scale_preview()
+        self.result_text.setPlainText(message)
         self.save_button.setEnabled(True)
 
     def _cancel_recognition(self) -> None:
@@ -621,18 +630,14 @@ class DialogRegionOverlay(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Dialogue region calibration overlay")
-        self.setAccessibleDescription(
-            "Select the whole dialogue box, including the speaker name and continue indicator. "
-            + DIALOG_REGION_GUIDANCE
-            + " Press Enter for a suggested region, use arrows to move it, Shift plus "
-            "arrows to resize it, and Enter again to review. Escape cancels. "
-            "F2 opens exact pixel coordinates."
+        self.help_panel = SelectionHelp(
+            self, story=story_dialogue_region is not None, macos=platform == "darwin"
         )
         self._create_bounds_editor()
+        self._sync_bounds_editor()
         if story_dialogue_region is not None:
             self.setWindowTitle("Select the allowed story area")
             self.setAccessibleName("Story area calibration overlay")
-            self.setAccessibleDescription(self._instruction_text())
             self.bounds_editor.setWindowTitle("Story area coordinates")
             self.bounds_editor.setAccessibleName("Exact story area bounds")
             for name, control in self.bounds_inputs.items():
@@ -700,6 +705,7 @@ class DialogRegionOverlay(QWidget):
         if self._bounds_rectangle is not None and rectangle != self._bounds_rectangle:
             self.save_error = None
         self._bounds_rectangle = rectangle
+        self._position_help()
         self.bounds_error.setText(self.save_error or "")
         self.bounds_error.setVisible(bool(self.save_error))
         values = (
@@ -731,6 +737,14 @@ class DialogRegionOverlay(QWidget):
         self.origin, self.current = rectangle.topLeft(), rectangle.bottomRight()
         self._sync_bounds_editor()
         self.update()
+
+    def _position_help(self) -> None:
+        selection = (
+            QRect(self.origin, self.current).normalized()
+            if self.origin is not None and self.current is not None
+            else QRect()
+        )
+        self.help_panel.position_over(self.rect(), selection, self.save_error)
 
     def _reset_selection(self) -> None:
         self.origin = None
@@ -769,7 +783,7 @@ class DialogRegionOverlay(QWidget):
             self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self.origin is not None:
+        if self.origin is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.current = event.position().toPoint()
             self._sync_bounds_editor()
             self.update()
@@ -895,6 +909,7 @@ class DialogRegionOverlay(QWidget):
         self.save_error = message
         self.bounds_error.setText(self.save_error)
         self.bounds_error.show()
+        self._position_help()
         self.bounds_editor.adjustSize()
         self.save_failed.emit(message)
         self.show()
@@ -935,7 +950,11 @@ class DialogRegionOverlay(QWidget):
         if self.origin is None or self.current is None:
             return
         rectangle = QRect(self.origin, self.current).normalized()
-        step = 10 if modifiers & Qt.KeyboardModifier.ControlModifier else 2
+        step = 5
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            step = 1
+        elif modifiers & Qt.KeyboardModifier.ControlModifier:
+            step = 10
         horizontal = {
             Qt.Key.Key_Left: -step,
             Qt.Key.Key_Right: step,
@@ -1051,50 +1070,6 @@ class DialogRegionOverlay(QWidget):
                 "Dialogue area (keep inside)",
             )
 
-        font = painter.font()
-        font.setBold(True)
-        painter.setFont(font)
-        instruction = self._instruction_text()
-        text_width = max(1, self.width() - 80)
-        text_bounds = painter.fontMetrics().boundingRect(
-            QRect(0, 0, text_width, 0), Qt.TextFlag.TextWordWrap, instruction
-        )
-        instructions = QRect(24, 24, text_width + 32, text_bounds.height() + 16)
-        if self.origin is not None and self.current is not None:
-            if instructions.intersects(QRect(self.origin, self.current).normalized()):
-                instructions.moveBottom(self.height() - 24)
-        painter.fillRect(instructions, QColor(0, 0, 0, 190))
-        painter.setPen(Qt.GlobalColor.white)
-        painter.drawText(
-            instructions.adjusted(16, 8, -16, -8),
-            Qt.AlignmentFlag.AlignLeft
-            | Qt.AlignmentFlag.AlignVCenter
-            | Qt.TextFlag.TextWordWrap,
-            instruction,
-        )
-
-    def _instruction_text(self) -> str:
-        if self.save_error:
-            return f"{self.save_error}. Enter reviews and retries; R starts again; Esc cancels."
-        selected = self.origin is not None and self.current is not None
-        return (
-            (
-                "Select the game scene including its centre and the entire yellow dialogue box. "
-                "Exclude menus, buttons and chapter labels. Any game frame works; "
-                "no central text needs to be visible."
-                if self.story_dialogue_region is not None
-                else "Select the whole dialogue box, including the name and continue indicator. "
-                + DIALOG_REGION_GUIDANCE
-            )
-            + " "
-            + (
-                "Enter reviews the area. "
-                if selected
-                else "Drag to select, or Enter suggests an area. "
-            )
-            + "Arrows move; Shift + arrows resize; F2 edits exact coordinates; R starts again; Esc cancels."
-        )
-
 
 def fit_calibration_preview(
     desired: QRect, available: QRect, image_size: tuple[int, int]
@@ -1150,6 +1125,8 @@ def show_calibration_overlay(
             )
         overlay.setGeometry(desired)
         overlay.show()
+        # Lock the mapped content size. Locking before show shifts the Cocoa frame.
+        overlay.setFixedSize(desired.size())
         overlay.raise_()
     overlay.activateWindow()
     overlay.setFocus(Qt.FocusReason.OtherFocusReason)

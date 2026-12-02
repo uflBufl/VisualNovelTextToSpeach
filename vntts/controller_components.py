@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterable, Mapping
 from contextlib import AbstractContextManager, ExitStack
@@ -322,8 +323,8 @@ class RuntimeLifecycleComponent:
 
         if not controller.settings.warm_up_voices:
             controller.status_handler("Reading is ready; voice warm-up skipped")
-        controller.status_handler(
-            f"Screenshots will be stored in {screenshot_directory}"
+        logging.getLogger(__name__).info(
+            "Screenshots will be stored in %s", screenshot_directory
         )
         return True
 

@@ -1409,10 +1409,14 @@ class IsolatedSpeechBackend:
             self._start_worker(cancellation=cancelled)
         except BaseException as error:
             startup.future.set_exception(error)
-            if not cancelled() and self.startup_progress is not None:
-                self.startup_progress(
-                    f"Fallback speech model failed to load: {error}; retry on demand"
+            if not cancelled():
+                logging.getLogger(__name__).exception(
+                    "Fallback speech model failed to load"
                 )
+                if self.startup_progress is not None:
+                    self.startup_progress(
+                        "Fallback speech model failed to load; retry on demand"
+                    )
         else:
             startup.future.set_result(None)
             if not cancelled() and self.startup_progress is not None:
@@ -1431,9 +1435,13 @@ class IsolatedSpeechBackend:
     ) -> None:
         try:
             self.warm_up(progress=progress, cancellation=cancelled)
-        except Exception as error:
-            if not cancelled() and self.startup_progress is not None:
-                self.startup_progress(f"Voice warm-up was incomplete: {error}")
+        except Exception:
+            if not cancelled():
+                logging.getLogger(__name__).exception("Voice warm-up was incomplete")
+                if self.startup_progress is not None:
+                    self.startup_progress(
+                        "Voice warm-up was incomplete; voices will load on demand"
+                    )
 
     def load(self) -> None:
         self._ensure_worker()
@@ -1490,16 +1498,19 @@ class IsolatedSpeechBackend:
                 activity.close()
 
     def _report_loading_assets(self, environment: Mapping[str, str]) -> None:
+        cache = (
+            environment.get("HF_HUB_CACHE")
+            or environment.get("HUGGINGFACE_HUB_CACHE")
+            or str(Path(environment["HF_HOME"]) / "hub")
+        )
+        logging.getLogger(__name__).info(
+            "Loading %s speech model assets from cache: %s", self.name, cache
+        )
         if self.startup_progress is not None:
-            cache = (
-                environment.get("HF_HUB_CACHE")
-                or environment.get("HUGGINGFACE_HUB_CACHE")
-                or str(Path(environment["HF_HOME"]) / "hub")
-            )
             self.startup_progress(
                 "Starting Qwen3-TTS model worker..."
                 if self.name == "qwen-tts"
-                else f"Loading speech model assets (cache: {cache})..."
+                else "Loading speech model assets..."
             )
 
     def _launch_worker(

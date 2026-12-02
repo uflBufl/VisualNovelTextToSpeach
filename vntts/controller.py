@@ -115,6 +115,7 @@ from vntts.ocr import (
     get_dialog_region,
     get_ocr_regions,
 )
+from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
 from vntts.playback import (
     PreparedPlayback,
@@ -168,7 +169,6 @@ from vntts.speech_worker import (
 from vntts.story_text_matching import compare_text, prepare_text
 from vntts.text_detection import (
     ScreenTextDetection,
-    StoryTextModelRequired,
     cached_text_detection_models,
 )
 from vntts.text_detection_worker import TextDetectionWorker
@@ -1809,7 +1809,7 @@ class AppController:
                 discovery = self._prepare_caption_discovery(cancellation)
             except ModelDownloadCancelled, OCRPreviewCancelled:
                 raise
-            except StoryTextModelRequired as error:
+            except RecognitionFilesUnavailable as error:
                 if require_model:
                     raise
                 self.caption_discovery_unavailable = True

@@ -44,6 +44,7 @@ from vntts.ocr import (
     get_dialog_region,
     resolve_ocr_regions,
 )
+from vntts.ocr_assets import RecognitionFilesUnavailable, recognition_repair_hint
 from vntts.ocr_backend import OCRBackend
 from vntts.ocr_corrections import OCRCorrectionDictionary
 from vntts.ocr_worker import recognize_dialog_image_result
@@ -80,7 +81,7 @@ class OCRError(RuntimeError):
     pass
 
 
-class ShortDialogueModelRequired(OCRError):
+class ShortDialogueModelRequired(OCRError, RecognitionFilesUnavailable):
     """Standard OCR found a compact English dialogue line it could not read."""
 
 
@@ -992,8 +993,6 @@ def analyze_dialog_snapshot(
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)
     if prefer_dialogue and result.sparse_model_needed and not result.text.strip():
-        from vntts.ocr_assets import recognition_repair_hint
-
         raise ShortDialogueModelRequired(
             f"Short dialogue recognition files are missing or damaged. {recognition_repair_hint()}"
         )

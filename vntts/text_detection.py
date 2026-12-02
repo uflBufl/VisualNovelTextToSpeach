@@ -17,7 +17,11 @@ from PIL import Image
 from vntts.asset_integrity import AssetError, ModelIntegrityError
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
 from vntts.ocr import DialogRegion
-from vntts.ocr_assets import recognition_assets, recognition_repair_hint
+from vntts.ocr_assets import (
+    RecognitionFilesUnavailable,
+    recognition_assets,
+    recognition_repair_hint,
+)
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
 TEXT_DETECTION_DOWNLOAD_BYTES = 4_745_517
@@ -33,7 +37,7 @@ _DETECTOR_ASSET = ModelAsset(
 )
 
 
-class StoryTextModelRequired(ModelIntegrityError):
+class StoryTextModelRequired(ModelIntegrityError, RecognitionFilesUnavailable):
     """The optional managed story text detector needs explicit installation."""
 
 
@@ -42,15 +46,17 @@ def _bundled_recognizer_path() -> Path:
         rapidocr = import_module("rapidocr")
         import_module("onnxruntime")
     except ImportError as error:
-        raise RuntimeError(
+        raise RecognitionFilesUnavailable(
             "Screen text detection requires RapidOCR and ONNX Runtime. Run `uv sync`."
         ) from error
     package_file = rapidocr.__file__
     if package_file is None:
-        raise RuntimeError("RapidOCR installation has no model directory")
+        raise RecognitionFilesUnavailable(
+            "RapidOCR installation has no model directory"
+        )
     recognizer_path = Path(package_file).parent / "models" / "PP-OCRv6_rec_small.onnx"
     if not recognizer_path.is_file():
-        raise RuntimeError(
+        raise RecognitionFilesUnavailable(
             f"Screen text recognition model is missing: {recognizer_path}. "
             "Install a RapidOCR release bundling PP-OCRv6 small recognition."
         )

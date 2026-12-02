@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.application_directories import get_local_data_directory
@@ -500,6 +501,7 @@ class OfflineAudioPreparationDialog(QDialog):
             runner.activeChanged.connect(self.activityChanged.emit)
 
     def _initialize_state(self) -> None:
+        self._refresh_focus: QWidget | None = None
         self._progress_baseline: tuple[float, int] | None = None
         self._progress_snapshot: OfflineGenerationProgress | None = None
         self._reading_line_id: str | None = None
@@ -3268,7 +3270,7 @@ class OfflineAudioPreparationDialog(QDialog):
         options_scroll_position = (
             self.selection_options_scroll.verticalScrollBar().value()
         )
-        focused = getattr(self, "_refresh_focus", None) or self.focusWidget()
+        focused = self._refresh_focus or self.focusWidget()
         self._refresh_focus = None
         current_story = self.stories.current_story_item()
         current_story_id = (
@@ -3334,7 +3336,11 @@ class OfflineAudioPreparationDialog(QDialog):
                 )
                 if current is not None and current.story_index_sha256 == previous_sha:
                     self.stories.verticalScrollBar().setValue(scroll_position)
-                if focused is not None and focused.isVisibleTo(self):
+                if (
+                    focused is not None
+                    and isValid(focused)
+                    and focused.isVisibleTo(self)
+                ):
                     focused.setFocus(Qt.FocusReason.OtherFocusReason)
 
             QTimer.singleShot(0, self, restore_navigation)

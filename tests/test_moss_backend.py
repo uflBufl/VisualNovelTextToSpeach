@@ -205,6 +205,7 @@ class MossTTSBackendTest(unittest.TestCase):
                 patch("vntts.speech_backend.activate_moss_tts_runtime"),
                 patch("vntts.moss_compat.install_moss_quantized_codec_compat"),
                 patch.dict(sys.modules, modules),
+                self.assertLogs("vntts.moss_mlx_assets", level="INFO") as logs,
             ):
                 progress = []
                 self.assertIs(
@@ -213,10 +214,12 @@ class MossTTSBackendTest(unittest.TestCase):
                 self.assertEqual(
                     progress,
                     [
-                        f"Loading MOSS model {model_dir}",
-                        f"Loading MOSS codec {codec_dir}",
+                        "Loading MOSS model",
+                        "Loading MOSS codec",
                     ],
                 )
+                self.assertIn(str(model_dir), "\n".join(logs.output))
+                self.assertIn(str(codec_dir), "\n".join(logs.output))
                 loader.assert_called_once_with(
                     model_dir, lazy=False, model_name_parts=[str(model_dir)]
                 )
@@ -267,6 +270,7 @@ class MossTTSBackendTest(unittest.TestCase):
                         ),
                         patch("huggingface_hub.snapshot_download", snapshot),
                         patch("huggingface_hub.utils.tqdm.tqdm", Progress),
+                        self.assertLogs("vntts.moss_mlx_assets", level="INFO") as logs,
                         open_asset(
                             "codec", "example/codec", ["*.json"], progress.append
                         ) as snapshot_dir,
@@ -275,10 +279,37 @@ class MossTTSBackendTest(unittest.TestCase):
                     expected = ["Resolving MOSS codec example/codec..."]
                     if required_bytes:
                         expected.append("Downloading MOSS codec example/codec...")
-                    expected.append(
-                        f"Loading MOSS codec example/codec from {snapshot_dir}"
-                    )
+                    expected.append("Loading MOSS codec example/codec")
                     self.assertEqual(progress, expected)
+                    self.assertIn(str(snapshot_dir), "\n".join(logs.output))
+
+    def test_cached_asset_reports_model_identity_without_snapshot_path(self):
+        from vntts.moss_mlx_assets import open_asset
+
+        with TemporaryDirectory() as root:
+            progress = []
+            with (
+                patch.dict(
+                    sys.modules,
+                    {
+                        "mlx_audio.utils": SimpleNamespace(
+                            _is_local_path=lambda _: False
+                        )
+                    },
+                ),
+                patch(
+                    "vntts.speech_catalog.cached_remote_model", return_value=Path(root)
+                ),
+                patch("vntts.moss_mlx_assets.download_snapshot") as download,
+                self.assertLogs("vntts.moss_mlx_assets", level="INFO") as logs,
+                open_asset(
+                    "codec", "example/codec", ["*.json"], progress.append
+                ) as asset,
+            ):
+                self.assertEqual(asset, Path(root).resolve())
+            self.assertEqual(progress, ["Loading MOSS codec example/codec"])
+            self.assertIn(str(asset), "\n".join(logs.output))
+            download.assert_not_called()
 
     def test_constructor_keeps_subclass_profiles_and_late_volume_setter(self):
         class CheckedBackend(MossTTSVoiceRouterBackend):

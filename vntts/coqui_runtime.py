@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Any
 
 from TTS.api import TTS
 from TTS.utils.manage import ModelItem
@@ -12,7 +13,7 @@ from vntts.services.tts_engine import TTSConfigurationError
 class ManagedCoquiTTS(TTS):
     """Load the same verified, revision-pinned files as the in-app downloader."""
 
-    def __init__(self, *args, allow_download: bool = True, **kwargs):
+    def __init__(self, *args: Any, allow_download: bool = True, **kwargs: Any) -> None:
         self.allow_download = allow_download
         super().__init__(*args, **kwargs)
 
