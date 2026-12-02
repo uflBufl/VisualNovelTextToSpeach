@@ -44,7 +44,11 @@ from tests.pocket_model_fixtures import (
     pocket_model_readiness,
     public_pocket_model_readiness,
 )
-from tests.pregeneration_fixtures import ambiguous_fixture, fixture  # noqa: E402
+from tests.pregeneration_fixtures import (  # noqa: E402
+    ambiguous_fixture,
+    clean_wav_bytes,
+    fixture,
+)
 from tests.qt_task_fixtures import ManualThreadPool, destruction_threads  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import (  # noqa: E402
@@ -6690,6 +6694,7 @@ class TrayApplicationTest(unittest.TestCase):
 
     def loaded_pocket_controller(self):
         readiness = self.enterContext(pocket_model_readiness(False))
+        voice_directory = self.enterContext(TemporaryDirectory())
         settings = AppSettings(
             speech_backend="pocket-tts",
             auto_advance_enabled=False,
@@ -6699,6 +6704,7 @@ class TrayApplicationTest(unittest.TestCase):
         public_backend, cloning_backend = object(), object()
         controller = Mock(
             settings=settings,
+            voice_library=VoiceLibrary(voice_directory),
             is_ready=True,
             is_live_running=False,
             is_one_shot_read_running=False,
@@ -7045,6 +7051,135 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIn("selected game window", dialog.auto_advance_reason.text())
         self.assertFalse(dialog.settings().auto_advance_enabled)
         delete_dialog(dialog)
+
+    def test_settings_capture_and_hotkey_edits_reuse_decoded_voice_library(self):
+        for live_backend, offline_backend in (
+            ("pocket-tts", "pocket-tts"),
+            ("moss-tts", "pocket-tts"),
+            ("qwen-tts", "pocket-tts"),
+            ("pocket-tts", "qwen-tts"),
+        ):
+            with (
+                self.subTest(live=live_backend, offline=offline_backend),
+                TemporaryDirectory() as directory,
+            ):
+                library = VoiceLibrary(Path(directory) / "voices")
+                library.select("Narrator", route="voice", source_id="preset:marius")
+                with patch.object(
+                    library, "_decode_index", wraps=library._decode_index
+                ) as decode:
+                    dialog = SettingsDialog(
+                        AppSettings(
+                            speech_backend=live_backend,
+                            offline_speech_backend=offline_backend,
+                        ),
+                        voice_library=library,
+                    )
+                    decode.reset_mock()
+                    dialog.capture_mode.setCurrentIndex(
+                        dialog.capture_mode.findData("window")
+                    )
+                    dialog.screenshot_directory.setText(str(Path(directory) / "shots"))
+                    dialog.read_hotkey.set_hotkey("<ctrl>+j")
+                    dialog.live_hotkey.set_hotkey("<ctrl>+k")
+                    decode.assert_not_called()
+                delete_dialog(dialog)
+
+    def test_settings_validation_refreshes_external_narrator_binding(self):
+        for live_backend, offline_backend in (
+            ("moss-tts", "pocket-tts"),
+            ("qwen-tts", "pocket-tts"),
+            ("pocket-tts", "qwen-tts"),
+        ):
+            for legacy_file in (False, True):
+                with (
+                    self.subTest(
+                        live=live_backend, offline=offline_backend, legacy=legacy_file
+                    ),
+                    TemporaryDirectory() as directory,
+                ):
+                    root = Path(directory)
+                    reference = root / "reference.wav"
+                    reference.write_bytes(clean_wav_bytes())
+                    library = VoiceLibrary(root / "voices")
+                    alternative = library.discover("Narrator", reference)
+                    peer = VoiceLibrary(library.path)
+                    rollback = peer.binding_rollback()
+                    dialog = SettingsDialog(
+                        AppSettings(
+                            speech_backend=live_backend,
+                            offline_speech_backend=offline_backend,
+                            tts_speaker_wav=str(root / "missing.wav")
+                            if legacy_file
+                            else None,
+                        ),
+                        voice_library=library,
+                    )
+                    target = (
+                        dialog.narrator_reference
+                        if legacy_file
+                        else dialog.choose_narrator_button
+                    )
+                    self.assertIn(
+                        target, [widget for _, widget, _ in dialog.validation_errors()]
+                    )
+                    original_label = dialog.narrator_voice.text()
+                    peer.select(
+                        "Narrator",
+                        route="voice",
+                        source_sha256=alternative.sha256,
+                        evidence={"selected_character": "Matilda"},
+                        rollback=rollback,
+                    )
+                    errors = dialog.update_validation_summary()
+                    self.assertNotIn(target, [widget for _, widget, _ in errors])
+                    self.assertEqual(dialog.narrator_voice.text(), "Matilda")
+                    self.assertTrue(peer.rollback_bindings(rollback))
+                    errors = dialog.update_validation_summary()
+                    self.assertIn(target, [widget for _, widget, _ in errors])
+                    self.assertEqual(dialog.narrator_voice.text(), original_label)
+                    delete_dialog(dialog)
+
+    def test_settings_validation_refreshes_picker_binding_without_settings_changes(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(Path(directory) / "voices")
+            original = AppSettings(speech_backend="moss-tts")
+            dialog = SettingsDialog(original, voice_library=library)
+            for source in ("matilda", "rhiannon"):
+                with patch("vntts.app.GameNarratorDialog") as picker:
+
+                    def choose():
+                        library.select(
+                            "Narrator",
+                            route="voice",
+                            source_id=f"character:{source}",
+                            rollback=picker.call_args.kwargs["voice_binding_rollback"],
+                        )
+                        return QDialog.DialogCode.Accepted
+
+                    picker.return_value.exec.side_effect = choose
+                    picker.return_value.result_settings = original
+                    dialog.choose_narrator()
+                self.assertEqual(dialog.narrator_voice.text(), source.title())
+                self.assertNotIn(
+                    dialog.choose_narrator_button,
+                    [widget for _, widget, _ in dialog.validation_errors()],
+                )
+            delete_dialog(dialog)
+
+    def test_settings_direct_validation_skips_unused_narrator_library(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(Path(directory) / "voices")
+            dialog = SettingsDialog(AppSettings(), voice_library=library)
+            library.select("Narrator", route="voice", source_id="preset:marius")
+            with patch.object(
+                library, "_decode_index", wraps=library._decode_index
+            ) as decode:
+                self.assertEqual(dialog.validation_errors(), ())
+                decode.assert_not_called()
+            delete_dialog(dialog)
 
     def test_settings_narrator_picker_stages_voice_and_preserves_other_edits(self):
         original = AppSettings(speech_backend="moss-tts")

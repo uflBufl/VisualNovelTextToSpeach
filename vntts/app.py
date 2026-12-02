@@ -95,6 +95,7 @@ from vntts.calibration import (
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import AreaSelection, ConfigurationApplyMixin
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.controller import (
     AUTO_ADVANCE_CONFIRMED_STATUS,
     AUTO_ADVANCE_DISPATCHED_STATUS,
@@ -245,7 +246,11 @@ from vntts.text_detection import StoryTextModelRequired
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
-from vntts.voice_library import VoiceLibrary, VoiceLibraryError
+from vntts.voice_library import (
+    VoiceLibrary,
+    VoiceLibraryError,
+    VoiceLibraryReadSnapshot,
+)
 from vntts.voices import (
     application_voice_library,
     find_default_voice_manifest,
@@ -450,6 +455,8 @@ class SettingsDialog(QDialog):
         self.moss_runtime_action = moss_runtime_action
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.voice_library = voice_library or application_voice_library()
+        self._voice_snapshot: VoiceLibraryReadSnapshot | None = None
+        self._voice_snapshot_signature: SourceSignature | None = None
         self.dialogue_region = dialogue_region
         self.story_region = story_region
         self.area_edits: CaptureAreaEdits = {}
@@ -1590,7 +1597,31 @@ class SettingsDialog(QDialog):
         self.story_area_button.setEnabled(True)
         self.dialogue_area_button.setEnabled(True)
 
-    def validation_errors(self) -> tuple[ValidationError, ...]:
+    def _voice_index_signature(self) -> SourceSignature | None:
+        try:
+            return reusable_file_signature(self.voice_library.path)
+        except OSError:
+            return None
+
+    def _current_voice_snapshot(self) -> VoiceLibraryReadSnapshot:
+        signature = self._voice_index_signature()
+        if (
+            self._voice_snapshot is not None
+            and signature is not None
+            and self._voice_snapshot_signature == signature
+        ):
+            return self._voice_snapshot
+        self._voice_snapshot = self.voice_library.read_snapshot(self._voice_snapshot)
+        self._voice_snapshot_signature = (
+            signature
+            if signature is not None and self._voice_index_signature() == signature
+            else None
+        )
+        return self._voice_snapshot
+
+    def validation_errors(
+        self, voice_snapshot: VoiceLibraryReadSnapshot | None = None
+    ) -> tuple[ValidationError, ...]:
         errors: list[ValidationError] = []
 
         def add(section: int, widget: QWidget, message: str | None) -> None:
@@ -1629,21 +1660,22 @@ class SettingsDialog(QDialog):
             add(2, self.xtts_terms, "XTTS license: accept the CPML terms.")
         backend = self.speech_backend.currentData()
         offline_backend = self.offline_speech_backend.currentData()
-        narrator_binding = self.voice_library.binding("Narrator")
-        if "qwen-tts" in {backend, offline_backend} and (
-            not self.narrator_reference.text().strip()
-            and not (narrator_binding and narrator_binding.source_sha256s)
+        reference = self.narrator_reference.text().strip()
+        qwen_requires_voice = not reference and "qwen-tts" in {backend, offline_backend}
+        moss_requires_voice = not reference and backend == "moss-tts"
+        narrator_binding = None
+        if qwen_requires_voice or moss_requires_voice or reference:
+            snapshot = voice_snapshot or self._current_voice_snapshot()
+            narrator_binding = snapshot.binding("Narrator")
+        if qwen_requires_voice and not (
+            narrator_binding and narrator_binding.source_sha256s
         ):
             add(
                 2,
                 self.choose_narrator_button,
                 "Narrator voice: choose a game voice or reference recording for Qwen3-TTS.",
             )
-        if (
-            backend == "moss-tts"
-            and not self.narrator_reference.text().strip()
-            and narrator_binding is None
-        ):
+        if moss_requires_voice and narrator_binding is None:
             add(
                 2,
                 self.choose_narrator_button,
@@ -1748,10 +1780,11 @@ class SettingsDialog(QDialog):
             self._game_pack_error = None
         from vntts.speech_presentation import narrator_voice_label
 
+        snapshot = self._current_voice_snapshot()
         self.narrator_voice.setText(
-            narrator_voice_label(self._raw_settings(), self.voice_library)
+            narrator_voice_label(self._raw_settings(), snapshot)
         )
-        errors = self.validation_errors()
+        errors = self.validation_errors(snapshot)
         message = (
             "Check these settings before saving:\n"
             + "\n".join(f"- {message}" for _section, _widget, message in errors)
