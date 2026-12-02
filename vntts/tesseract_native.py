@@ -78,7 +78,7 @@ def _load_library(
     raise RuntimeError(
         "Unable to load native Tesseract. Install a matching Tesseract shared "
         "library and its dependencies, or set VNTTS_TESSERACT_LIBRARY to its "
-        f"full path. Configured executable: {executable}. {details}"
+        f"full path. {details}"
     )
 
 
@@ -151,6 +151,7 @@ class NativeTesseract:
 
     def _bind(self) -> None:
         signatures = {
+            "TessVersion": (ct.c_char_p, []),
             "TessBaseAPICreate": (ct.c_void_p, []),
             "TessBaseAPIInit3": (ct.c_int, [ct.c_void_p, ct.c_char_p, ct.c_char_p]),
             "TessBaseAPISetVariable": (
@@ -182,6 +183,13 @@ class NativeTesseract:
                 "The Tesseract shared library lacks the required C API; install "
                 "Tesseract 5 or select a matching VNTTS_TESSERACT_LIBRARY."
             ) from error
+
+    @property
+    def version(self) -> str:
+        version: bytes | None = self._lib.TessVersion()
+        if not version:
+            raise RuntimeError("The Tesseract library returned an empty version")
+        return version.decode("ascii")
 
     def _check_loaded_languages(self) -> None:
         languages = self._lib.TessBaseAPIGetLoadedLanguagesAsVector(self._handle)

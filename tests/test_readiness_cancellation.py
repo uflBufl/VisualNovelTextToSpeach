@@ -111,7 +111,7 @@ class ReadinessCancellationTest(unittest.TestCase):
                 cancelled = Event()
                 token = cancelled if token_kind == "event" else cancelled.is_set
 
-                def recognize(_image, **options):
+                def recognize(**options):
                     self.assertFalse(options["cancelled"]())
                     cancelled.set()
                     self.assertTrue(options["cancelled"]())
@@ -119,9 +119,8 @@ class ReadinessCancellationTest(unittest.TestCase):
 
                 diagnostics = self.diagnostics(tesseract_probe=None)
                 with (
-                    patch("pytesseract.get_tesseract_version", return_value="5.5"),
                     patch(
-                        "vntts.ocr_worker.recognize_dialog_image_result",
+                        "vntts.ocr_worker.probe_native_ocr",
                         side_effect=recognize,
                     ) as native,
                     patch("vntts.ocr_worker.open_ocr_worker") as reopen,
@@ -133,20 +132,18 @@ class ReadinessCancellationTest(unittest.TestCase):
                 reopen.assert_not_called()
                 diagnostics.audio_probe.assert_not_called()
 
-    def test_cancelled_version_probe_does_not_enter_native_ocr(self):
+    def test_cancelled_readiness_does_not_enter_native_ocr(self):
         cancelled = Event()
+        cancelled.set()
         with (
-            patch(
-                "pytesseract.get_tesseract_version", side_effect=lambda: cancelled.set()
-            ),
-            patch("vntts.ocr_worker.recognize_dialog_image_result") as native,
+            patch("vntts.ocr_worker.probe_native_ocr") as native,
             self.assertRaises(RuntimePreparationCancelled),
         ):
             probe_tesseract(cancellation=cancelled)
         native.assert_not_called()
 
     def test_genuine_uncancelled_ocr_failure_is_reported_and_logged(self):
-        failure = RuntimeError("Tesseract executable was not found")
+        failure = RuntimeError("Unable to load native Tesseract")
         diagnostics = self.diagnostics(tesseract_probe=Mock(side_effect=failure))
         with self.assertLogs("vntts.onboarding", level="ERROR") as logged:
             results = diagnostics.run(self.settings(), cancellation=Event())

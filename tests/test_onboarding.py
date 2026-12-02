@@ -177,9 +177,8 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         )
         failure = RuntimeError("Missing language data: jpn")
         with (
-            patch("pytesseract.get_tesseract_version", return_value="5.5.0"),
             patch(
-                "vntts.ocr_worker.recognize_dialog_image_result", side_effect=failure
+                "vntts.ocr_worker.probe_native_ocr", side_effect=failure
             ) as recognize,
             self.assertLogs("vntts.onboarding", level="ERROR"),
         ):
@@ -187,6 +186,20 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         result = next(result for result in results if result.name == "Tesseract OCR")
         self.assertEqual((result.status, result.message), ("error", str(failure)))
         self.assertEqual(recognize.call_args.kwargs["language"], "jpn")
+
+    def test_native_ocr_is_ready_without_the_command_line_executable(self):
+        with (
+            patch(
+                "pytesseract.get_tesseract_version", side_effect=FileNotFoundError
+            ) as cli,
+            patch("vntts.ocr_worker.probe_native_ocr", return_value="5.5.1") as native,
+        ):
+            result = OnboardingDiagnostics()._check_tesseract(
+                AppSettings(ocr_language="eng+rus")
+            )
+        self.assertEqual((result.status, result.message), ("ok", "Version 5.5.1"))
+        native.assert_called_once_with(language="eng+rus", cancelled=None)
+        cli.assert_not_called()
 
     def test_missing_or_incompatible_component_has_build_guidance_and_can_recover(self):
         build_command = "uv run --no-project python scripts/build.py"
@@ -472,7 +485,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
 
     def test_missing_external_components_are_actionable_errors(self):
         def fail_tesseract():
-            raise RuntimeError("Tesseract executable was not found")
+            raise RuntimeError("Tesseract library was not found")
 
         def fail_audio():
             raise RuntimeError("No output device")
@@ -489,7 +502,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         )
         errors = {result.name: result for result in results if not result.passed}
 
-        self.assertIn("Tesseract executable", errors["Tesseract OCR"].message)
+        self.assertIn("Tesseract library", errors["Tesseract OCR"].message)
         self.assertIn("No output device", errors["Audio output"].message)
         self.assertEqual(errors["Tesseract OCR"].remediation, "external-ocr")
         self.assertEqual(errors["Audio output"].remediation, "external-audio")
@@ -2372,7 +2385,7 @@ class OnboardingWizardTest(unittest.TestCase):
                 DiagnosticResult(
                     "Tesseract OCR",
                     "error",
-                    "Tesseract executable was not found",
+                    "Tesseract library was not found",
                 ),
             ),
             None,

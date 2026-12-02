@@ -1,4 +1,3 @@
-import shutil
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -6,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageOps
 
+from tests.native_ocr_fixtures import requires_native_tesseract
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     fingerprint_dialog_frame,
@@ -487,7 +487,7 @@ class AdaptiveOCRTest(unittest.TestCase):
                 self.assertIsNone(result.speaker_confidence)
                 self.assertEqual(result.speaker_note, "")
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_original_six_narrator_frames_keep_dialogue_and_live_acceptance(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)
@@ -549,7 +549,7 @@ class AdaptiveOCRTest(unittest.TestCase):
                     self.assertIsNone(result.speaker_confidence)
                     self.assertEqual(result.speaker_note, "")
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_recorded_scenery_frames_are_accepted_without_a_speaker(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)
@@ -776,7 +776,7 @@ class AdaptiveOCRTest(unittest.TestCase):
                         (None, "") if confidence == 20 else ("X", "..."),
                     )
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_real_wide_sample_keeps_single_letter_name(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)

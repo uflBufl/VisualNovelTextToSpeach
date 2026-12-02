@@ -1,7 +1,6 @@
 import json
 import math
 import os
-import shutil
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
+from tests.native_ocr_fixtures import requires_native_tesseract
 from vntts.ocr import (
     DialogRegion,
     OCRPreviewCancelled,
@@ -89,7 +89,7 @@ class OCRPreprocessingTest(unittest.TestCase):
                     self.assertLess(glyphs.getextrema()[0], background[0] - 100)
                     self.assertGreater(len(glyphs.getcolors()), 2)
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_real_ocr_reads_sparse_interjection_over_bright_scenery(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)
@@ -108,7 +108,7 @@ class OCRPreprocessingTest(unittest.TestCase):
         self.assertTrue(result.is_confident())
         self.assertEqual(result.attempts, 1)
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_sauvola_live_frames_resolve_speaker_and_dialogue(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)
@@ -1092,7 +1092,7 @@ class RecognizedDialogTest(unittest.TestCase):
 
             self.assertEqual(list(directory.iterdir()), [])
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_real_sample_screenshots_resolve_speaker_and_dialog(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)

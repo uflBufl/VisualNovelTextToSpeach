@@ -1,4 +1,3 @@
-import shutil
 import unittest
 from concurrent.futures import Future
 from dataclasses import replace
@@ -10,6 +9,7 @@ import numpy as np
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
+from tests.native_ocr_fixtures import requires_native_tesseract
 from tests.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
@@ -916,7 +916,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         self.assertEqual(resolved.confidence, 96)
         self.assertEqual(resolution.match_result, "expected-text-only")
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_retained_frames_reach_the_canonical_generated_recording(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)

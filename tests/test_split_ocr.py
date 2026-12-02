@@ -1,5 +1,4 @@
 import json
-import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw, ImageOps
 
+from tests.native_ocr_fixtures import requires_native_tesseract
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     dialog_glyphs_visible,
@@ -75,7 +75,7 @@ class SplitOCRTest(unittest.TestCase):
                     padded.getpixel((padded.width - 1, padded.height - 1)), 255
                 )
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_native_ocr_keeps_isolde_on_light_gray_name_background(self):
         fixture = (
             Path(__file__).parent
@@ -462,10 +462,13 @@ class SplitOCRTest(unittest.TestCase):
         self.assertEqual(snapshots[0].speaker_confidence, 95)
         self.assertEqual(snapshots[0].dialogue_confidence, 96)
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_native_worker_reads_labelled_game_dialogue(self):
         worker = PersistentOCR()
         self.addCleanup(worker.close)
+        version = worker.probe("eng", cancelled=None)
+        self.assertRegex(version, r"^\d+\.")
+        ready_pid = worker.pid
         samples = Path(__file__).resolve().parents[1] / "samples"
         labels = json.loads((samples / "ocr-expected.json").read_text(encoding="utf-8"))
         tight_x_nameplate = OCRRegions(
@@ -485,6 +488,7 @@ class SplitOCRTest(unittest.TestCase):
                 self.assertEqual(result.character, labels[filename]["speaker"])
                 self.assertEqual(result.text, labels[filename]["text"])
                 self.assertTrue(result.is_confident())
+                self.assertEqual(worker.pid, ready_pid)
 
 
 if __name__ == "__main__":

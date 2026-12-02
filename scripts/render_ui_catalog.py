@@ -2291,7 +2291,7 @@ def _onboarding_diagnostics_story(
             DiagnosticResult(
                 "Tesseract OCR",
                 "error",
-                "Tesseract executable was not found.",
+                "Tesseract library was not found.",
                 "external-ocr",
             ),
             DiagnosticResult(
@@ -2313,7 +2313,7 @@ def _onboarding_diagnostics_story(
             DiagnosticResult(
                 "Tesseract OCR",
                 "error",
-                "Tesseract executable was not found.",
+                "Tesseract library was not found.",
                 "external-ocr",
             ),
         ),
@@ -2902,9 +2902,9 @@ def _render_stories(
                 DiagnosticResult(
                     "Tesseract OCR",
                     "error",
-                    "Tesseract executable was not found in the application environment."
+                    "Tesseract library was not found in the application environment."
                     if not state.startswith("long-error")
-                    else "Tesseract executable was not found at /Applications/"
+                    else "Tesseract language data was not found at /Applications/"
                     + "An Example App/Resources/" * 8,
                     "external-ocr",
                 ),

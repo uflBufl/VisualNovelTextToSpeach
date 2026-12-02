@@ -228,7 +228,9 @@ class ReadinessDialogTest(unittest.TestCase):
 
     def test_long_details_can_scroll_to_end_at_compact_size(self):
         pool = ManualThreadPool()
-        message = "Missing OCR path: " + "/Example Folder" * 50 + "/tesseract"
+        message = (
+            "Missing OCR language data: " + "/Example Folder" * 50 + "/eng.traineddata"
+        )
         diagnostics = type(
             "Diagnostics",
             (),
@@ -253,7 +255,9 @@ class ReadinessDialogTest(unittest.TestCase):
         scrollbar = dialog.selected_details.verticalScrollBar()
         self.assertGreater(scrollbar.maximum(), 0)
         self.assertGreaterEqual(scrollbar.value(), scrollbar.maximum() - 1)
-        self.assertTrue(dialog.selected_details.toPlainText().endswith("/tesseract"))
+        self.assertTrue(
+            dialog.selected_details.toPlainText().endswith("/eng.traineddata")
+        )
         dialog.copy_selected.click()
         self.assertIn(message, self.application.clipboard().text())
         dialog.close()
@@ -612,7 +616,7 @@ class ReadinessDialogTest(unittest.TestCase):
 
         self.assertEqual(dialog.table.currentRow(), 0)
         self.assertIn(
-            "system's app search path (PATH)", dialog.remediation_reason.text()
+            "Tesseract OCR library with language data", dialog.remediation_reason.text()
         )
         self.assertEqual(dialog.remediation_button.text(), "Tesseract install guide")
         self.assertEqual(

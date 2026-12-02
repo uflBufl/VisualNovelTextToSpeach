@@ -6,7 +6,8 @@ import atexit
 import json
 import multiprocessing
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -113,6 +114,8 @@ def _worker_main(
                         "data": data,
                         "pid": os.getpid(),
                     }
+                    if request.get("version"):
+                        result["version"] = engine.version
             except Exception as error:
                 result = {"ok": False, "error": str(error), "pid": os.getpid()}
             payload = json.dumps(result).encode("utf-8")
@@ -325,6 +328,27 @@ class PersistentOCR:
             )
         return result
 
+    def probe(self, language: str, cancelled: Callable[[], bool] | None) -> str:
+        image = Image.new("L", (32, 32), 255)
+        with self._request_scope(image, _DEFAULT_TIMEOUT, cancelled) as (check, _):
+            result = self._run_request(
+                image,
+                check,
+                {
+                    "language": language,
+                    "psm": 6,
+                    "text": True,
+                    "data": True,
+                    "version": True,
+                },
+            )
+            version = result.get("version")
+            if not isinstance(version, str) or not version:
+                raise RuntimeError(
+                    "The native OCR worker did not report its Tesseract version"
+                )
+            return version
+
     def recognize(
         self,
         image: Image.Image,
@@ -341,6 +365,46 @@ class PersistentOCR:
         recognize_sparse: OcrSparseRecognizer | None = None,
         diagnose_missing_sparse_model: bool = False,
     ) -> OCRResult:
+        with self._request_scope(image, timeout, cancelled) as (check, is_cancelled):
+            if (
+                recognize_text is None
+                and recognize_data is None
+                and recognize_combined is None
+            ):
+                recognize_combined = self._recognize_combined
+            return recognize_pipeline(
+                image,
+                voice_registry,
+                recognize_text=recognize_text
+                or (
+                    lambda img, **kw: self._run_native(
+                        img, check, text=True, data=False, **kw
+                    )[0]
+                ),
+                recognize_data=recognize_data
+                or (
+                    lambda img, **kw: self._run_native(
+                        img, check, text=False, data=True, **kw
+                    )[1]
+                ),
+                recognize_combined=recognize_combined,
+                minimum_confidence=minimum_confidence,
+                language=language,
+                ocr_regions=ocr_regions,
+                timeout=check(),
+                cancelled=is_cancelled,
+                recognize_sparse=recognize_sparse
+                or (self._run_sparse if self._sparse_model_path else None),
+                diagnose_missing_sparse_model=diagnose_missing_sparse_model,
+            )
+
+    @contextmanager
+    def _request_scope(
+        self,
+        image: Image.Image,
+        timeout: float | None,
+        cancelled: Callable[[], bool] | None,
+    ) -> Iterator[tuple[Callable[[], float | None], Callable[[], bool]]]:
         def is_cancelled() -> bool:
             return cancellation.is_set() or (cancelled is not None and cancelled())
 
@@ -370,39 +434,8 @@ class PersistentOCR:
                 check()
             worker_started = monotonic()
             check()
-            if (
-                recognize_text is None
-                and recognize_data is None
-                and recognize_combined is None
-            ):
-                recognize_combined = self._recognize_combined
-            result = recognize_pipeline(
-                image,
-                voice_registry,
-                recognize_text=recognize_text
-                or (
-                    lambda img, **kw: self._run_native(
-                        img, check, text=True, data=False, **kw
-                    )[0]
-                ),
-                recognize_data=recognize_data
-                or (
-                    lambda img, **kw: self._run_native(
-                        img, check, text=False, data=True, **kw
-                    )[1]
-                ),
-                recognize_combined=recognize_combined,
-                minimum_confidence=minimum_confidence,
-                language=language,
-                ocr_regions=ocr_regions,
-                timeout=check(),
-                cancelled=is_cancelled,
-                recognize_sparse=recognize_sparse
-                or (self._run_sparse if self._sparse_model_path else None),
-                diagnose_missing_sparse_model=diagnose_missing_sparse_model,
-            )
+            yield check, is_cancelled
             check()
-            return result
         except BaseException as error:
             completed = monotonic()
             outcome = (
@@ -464,17 +497,24 @@ def configure_sparse_ocr(model_path: str | Path | None) -> None:
         service.configure_sparse_model(model_path)
 
 
-def recognize_dialog_image_result(
-    image: Image.Image, voice_registry: VoiceRegistry | None = None, **options: Any
-) -> OCRResult:
+def _shared_service() -> PersistentOCR:
     global _service
     with _service_lock:
         if not _accepting:
             raise RuntimeError("OCR service is shutting down")
         if _service is None:
             _service = PersistentOCR(_sparse_model_path)
-        service = _service
-    return service.recognize(image, voice_registry, **options)
+        return _service
+
+
+def probe_native_ocr(*, language: str, cancelled: Callable[[], bool] | None) -> str:
+    return _shared_service().probe(language, cancelled)
+
+
+def recognize_dialog_image_result(
+    image: Image.Image, voice_registry: VoiceRegistry | None = None, **options: Any
+) -> OCRResult:
+    return _shared_service().recognize(image, voice_registry, **options)
 
 
 def cancel_pending_ocr() -> None:

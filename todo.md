@@ -70,13 +70,11 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       desktop or global-audio fallback. Investigate ScreenCaptureKit -3805 lifetime
       interference only if serialized ownership reproduces it.
 
-## Remaining OCR model selection and cleanup
+## OCR model selection
 
 - [ ] Choose multilingual model sets using labelled genuine game captures with
       Russian within English lines, French/German accents, partial text and moving
       names. Keep current configured languages until quality is qualified.
-- [ ] Retire the CLI reference OCR backend and its helpers once fixed fixtures
-      preserve the comparison coverage needed by the native backend.
 
 ## Remaining Reading and deferred layout work
 

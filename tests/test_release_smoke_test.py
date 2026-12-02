@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import unittest
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -9,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from tests.native_ocr_fixtures import requires_native_tesseract
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from vntts import release_smoke_test
@@ -46,7 +46,7 @@ class ReleaseSmokeTest(unittest.TestCase):
             release_smoke_test._production_auto_advance("game")
         controller.shutdown.assert_called_once_with()
 
-    @unittest.skipUnless(shutil.which("tesseract"), "Tesseract is not installed")
+    @requires_native_tesseract
     def test_real_sample_reaches_speech_stage(self):
         from vntts.ocr_worker import close_ocr_worker, open_ocr_worker
 

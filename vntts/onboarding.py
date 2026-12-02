@@ -582,30 +582,16 @@ class OnboardingDiagnostics:
         )
 
 
-def probe_tesseract(
-    *, language: str = "eng", cancellation: Cancellation = None
-) -> object:
-    import pytesseract
-    from PIL import Image
+def probe_tesseract(*, language: str = "eng", cancellation: Cancellation = None) -> str:
+    from vntts.ocr_worker import probe_native_ocr
 
-    from vntts.ocr_worker import recognize_dialog_image_result
-
-    check_runtime_cancelled(cancellation)
-    version = pytesseract.get_tesseract_version()
     check_runtime_cancelled(cancellation)
     cancelled = (
         cancellation.is_set
         if isinstance(cancellation, CancellationToken)
         else cancellation
     )
-    # Verify the shared library as well as the executable and warm the OCR owner.
-    recognize_dialog_image_result(
-        Image.new("L", (32, 32), 255),
-        language=language,
-        minimum_confidence=0,
-        timeout=15,
-        cancelled=cancelled,
-    )
+    version = probe_native_ocr(language=language, cancelled=cancelled)
     check_runtime_cancelled(cancellation)
     return version
 

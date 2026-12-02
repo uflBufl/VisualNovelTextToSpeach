@@ -389,9 +389,8 @@ class ReadinessDialog(QDialog):
                 or "your selected OCR language"
             )
             self.remediation_reason.setText(
-                "Install Tesseract OCR (the text-recognition app) with language "
-                f"data for {language_name}. Add the folder containing Tesseract to your "
-                "system's app search path (PATH). "
+                "Install the Tesseract OCR library with language "
+                f"data for {language_name}. "
                 "Restart VNTTS, then run checks again."
             )
             self.remediation_button.setText("Tesseract install guide")
