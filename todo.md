@@ -159,10 +159,9 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Qualify remaining model dependency risks
 
-- [ ] Qualify Coqui 0.28 with real pinned model weights and generated audio on
-      CPU/CUDA. Check persisted voice reuse across upgrade;
-      tiny GPT generation and constructor/config checks do not qualify audio
-      quality, full checkpoint loading or accelerator behavior.
+- [ ] On CUDA, load the pinned XTTS v2 weights with Coqui 0.28 and generate
+      speech with a pre-upgrade saved voice. Restart the process and verify
+      that it uses the same voice file to speak a new line on the GPU.
 - [ ] Qualify the fixed candidate against MOSS Delay's trusted remote processor
       and model loading, including AutoModel's injected GenerationMixin and
       automatic custom-generation lookup. The captured default model snapshot
