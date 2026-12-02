@@ -196,6 +196,60 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(prepare.call_count, 2)
         owner.close()
 
+    def test_long_cloning_progress_grows_the_shared_dialog_without_shrinking(self):
+        self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        setup = self.make_setup()
+        setup.open_dialog(backend=POCKET_CLONING)
+        dialog = setup._dialog
+        panel = dialog.findChild(ModelDownloadPanel)
+        measured = []
+
+        def prepare(*, progress, **_kwargs):
+            progress(
+                AssetProgress(
+                    "runtime",
+                    "\n".join(
+                        [
+                            "Preparing Pocket runtime dependencies. "
+                            "Checking the selected speech runtime environment."
+                        ]
+                        * 12
+                    ),
+                )
+            )
+            self.app.processEvents()
+            measured.append(
+                (
+                    dialog.width(),
+                    dialog.height(),
+                    panel.phase_label.height(),
+                    panel.phase_label.heightForWidth(panel.phase_label.width()),
+                )
+            )
+            progress(AssetProgress("runtime", "Checking Pocket runtime..."))
+            self.app.processEvents()
+            measured.append(dialog.height())
+
+        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
+            panel.button.click()
+            self.assertTrue(panel.cloning.active)
+            self.assertTrue(panel.close_button.isVisible())
+            self.assertEqual(panel.close_button.text(), "Cancel")
+            dialog.resize(440, 180)
+            self.app.processEvents()
+            width, height = dialog.width(), dialog.height()
+            pool.run_next()
+            self.app.processEvents()
+        expanded_width, expanded_height, label_height, required_height = measured[0]
+        self.assertEqual(expanded_width, width)
+        self.assertGreater(expanded_height, height)
+        self.assertGreaterEqual(label_height, required_height)
+        self.assertEqual(measured[1], expanded_height)
+
     def test_disposing_standalone_editor_retires_its_cloning_request(self):
         self.enterContext(pocket_model_readiness(False))
         pool = ManualThreadPool()

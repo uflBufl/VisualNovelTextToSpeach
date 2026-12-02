@@ -1804,6 +1804,8 @@ class EndToEndTestPage(QWizardPage):
         self.progress.hide()
         self.status = QLabel("The test has not run.")
         self.status.setWordWrap(True)
+        self.error_notice = InlineNotice()
+        self.error_notice.label.setAccessibleName("Reading test error")
         layout = QVBoxLayout(self)
         self.speech_controls: QWidget | None = None
         if speech_form is not None:
@@ -1818,6 +1820,7 @@ class EndToEndTestPage(QWizardPage):
         layout.addLayout(actions)
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
+        layout.addWidget(self.error_notice)
         layout.addStretch()
 
     def initializePage(self) -> None:
@@ -1835,6 +1838,8 @@ class EndToEndTestPage(QWizardPage):
         self.progress.setValue(0)
         self.progress.hide()
         self.status.setText("" if self.flow.reading_setup else "The test has not run.")
+        self.status.show()
+        self.error_notice.hide()
         self.completeChanged.emit()
 
     def run_test(self) -> None:
@@ -1857,11 +1862,9 @@ class EndToEndTestPage(QWizardPage):
         self.running = True
         self.cancelling = False
         self.button.setEnabled(True)
-        set_playback_button_state(self.button, "preparing", label="OCR-to-speech test")
-        self.button.setText("Cancel test")
-        set_action_icon(self.button, "x")
-        self.button.setAccessibleName("Cancel test")
-        self.button.setToolTip("Cancel test")
+        self.error_notice.hide()
+        self.status.show()
+        self.set_playing(False)
         self.progress.setRange(0, 0)
         self.progress.show()
         self.status.setText(
@@ -1888,10 +1891,16 @@ class EndToEndTestPage(QWizardPage):
             return
         if playing:
             self.status.setText("Playing the captured line...")
+        caption = "Stop" if playing else "Cancel test"
         self.button.setProperty("playbackState", "playing" if playing else "preparing")
+        set_action_icon(self.button, "square" if playing else "x")
+        self.button.setText(caption)
+        self.button.setAccessibleName(caption)
+        self.button.setToolTip(caption)
 
     def set_result(self, successful: bool, message: str) -> None:
-        if self.cancelling:
+        cancelled = self.cancelling or message == "OCR-to-speech test cancelled."
+        if cancelled:
             successful = False
             message = "OCR-to-speech test cancelled."
         self.successful = successful
@@ -1905,20 +1914,25 @@ class EndToEndTestPage(QWizardPage):
         self.progress.setRange(0, 100)
         self.progress.setValue(100 if successful else 0)
         self.progress.hide()
-        self.status.setText(
-            f"{message}\n\nTest completed. If you heard no sound, check system "
-            "output and read the line again. "
-            + (
-                "Save and start reading to begin following the game dialogue."
-                if self.flow.start_live_after_save
-                else "Save setup to return to Reading, then choose Start reading."
-            )
-            if successful and self.flow.reading_setup
-            else f"{message}\n\nSetup is ready. Finish setup, then choose Prepare offline "
-            "audio to select stories and voices, or use Start reading immediately."
-            if successful
-            else message
+        failed = not successful and not cancelled
+        self.error_notice.show_message(
+            message if failed else "", QStyle.StandardPixmap.SP_MessageBoxCritical
         )
+        self.status.setVisible(not failed)
+        if successful:
+            if self.flow.reading_setup:
+                next_step = (
+                    "Save and start reading to begin following the game dialogue."
+                    if self.flow.start_live_after_save
+                    else "Save setup to return to Reading, then choose Start reading."
+                )
+                message += (
+                    "\n\nTest completed. If you heard no sound, check system output and read the line again. "
+                    + next_step
+                )
+            else:
+                message += "\n\nSetup is ready. Finish setup, then choose Prepare offline audio to select stories and voices, or use Start reading immediately."
+        self.status.setText("" if failed else message)
         self.completeChanged.emit()
         if successful:
             self.flow.finish_button.setFocus()

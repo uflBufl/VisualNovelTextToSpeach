@@ -41,6 +41,7 @@ from vntts.ocr import (
     VoiceRegistry,
     default_minimum_ocr_confidence,
     detect_standalone_ellipsis_frame,
+    format_ocr_confidence,
     get_dialog_region,
     resolve_ocr_regions,
 )
@@ -90,7 +91,7 @@ class OCRUncertainError(OCRError):
         self.result = result
         self.minimum_confidence = minimum_confidence
         super().__init__(
-            f"confidence {result.confidence:.0f}% is below the required "
+            f"confidence {format_ocr_confidence(result.confidence, minimum_confidence)} is below the required "
             f"{minimum_confidence}%"
         )
 

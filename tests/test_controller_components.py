@@ -620,7 +620,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             patch("vntts.controller_components.configure_sparse_ocr") as configure,
         ):
             lifecycle._configure_sparse_ocr()
-            self.assertIs(prepare.call_args.args[0], controller.model_assets)
+            prepare.assert_called_once_with()
             self.assertEqual(configure.call_args.args, (model,))
             prepare.reset_mock()
             configure.reset_mock()

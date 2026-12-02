@@ -8,9 +8,34 @@ import unittest
 from unittest.mock import Mock, patch
 
 from vntts.async_ui import _Task
+from vntts.runtime_preparation import RuntimePreparationCancelled
+from vntts.support import PerformanceLog
 
 
 class TaskSignalLifetimeTest(unittest.TestCase):
+    def test_performance_distinguishes_cancellation_and_safe_failure_reasons(self):
+        for error, outcome in (
+            (RuntimePreparationCancelled("cancelled"), "cancelled"),
+            (RuntimeError("dependency import failed token=private-value"), "failed"),
+        ):
+            with self.subTest(outcome=outcome):
+                performance = PerformanceLog()
+                task = _Task(1, Mock(side_effect=error), Mock())
+                with (
+                    patch("vntts.async_ui.isValid", return_value=True),
+                    patch("vntts.support.performance_log", performance),
+                    self.assertLogs("vntts.async_ui"),
+                ):
+                    task.run()
+                event = performance.report()["events"][0]
+                self.assertEqual(event["outcome"], outcome)
+                self.assertEqual(event["error_type"], type(error).__name__)
+                self.assertNotIn("private-value", event["reason"])
+                if outcome == "failed":
+                    self.assertEqual(
+                        event["reason"], "RuntimeError: Operation could not complete"
+                    )
+
     def test_live_signal_error_is_not_hidden(self):
         signals = Mock()
         failure = RuntimeError("unrelated delivery failure")

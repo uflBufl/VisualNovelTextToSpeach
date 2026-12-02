@@ -278,6 +278,21 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
+    def test_reading_status_tracks_pending_preparation_for_the_attached_story(self):
+        tray, _controller, panel, _saved = self._tray()
+        for pending, expected in (
+            (True, "preparation continues"),
+            (False, "Reading is ready"),
+        ):
+            with self.subTest(pending=pending):
+                panel.pending_work = pending
+                self.assertTrue(
+                    tray._attach_preparation_reading(
+                        panel.current_settings, start_live=False
+                    )
+                )
+                self.assertIn(expected, panel.reading_status.text())
+
     def test_prepared_setup_without_start_intent_only_saves(self):
         tray, controller, panel, _saved, wizard, pool = self._setup_during_generation(
             start_live=False

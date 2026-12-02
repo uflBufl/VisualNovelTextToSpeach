@@ -578,19 +578,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.engine_choice.setAccessibleName("Offline generation engine")
         self._refresh_engine_choices()
-        self.model_choice = QLineEdit(self.settings.offline_tts_model or "")
-        self.model_choice.setReadOnly(True)
-        self.model_choice.setPlaceholderText("Default model for this engine")
-        self.model_choice.setAccessibleName("Offline generation model")
-        self.model_choice.setEnabled(
-            self.engine_choice.currentData() in {"coqui-xtts", "moss-tts"}
-        )
-        self.model_choice.setVisible(self.model_choice.isEnabled())
         self.engine_choice.currentIndexChanged.connect(self._engine_changed)
-        self.model_choice.textChanged.connect(self._model_changed)
-        self.model_choice.editingFinished.connect(
-            lambda: self.offlinePreferencesChanged.emit(self.settings)
-        )
         self.engine_controls = QWidget()
         engine_row = QHBoxLayout(self.engine_controls)
         engine_row.setContentsMargins(0, 0, 0, 0)
@@ -603,7 +591,6 @@ class OfflineAudioPreparationDialog(QDialog):
             ModelPickerRow(self.engine_choice, self.models_button),
             alignment=Qt.AlignmentFlag.AlignVCenter,
         )
-        engine_row.addWidget(self.model_choice, 1)
         engine_row.addStretch()
         self.engine_controls.show()
 
@@ -2083,17 +2070,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._refresh_engine_choices()
         self._cancel_story_audio_check()
         self._story_audio_changed()
-        with (
-            QSignalBlocker(self.engine_choice),
-            QSignalBlocker(self.model_choice),
-        ):
-            self.engine_choice.setCurrentIndex(
-                self.engine_choice.findData(settings.offline_model_choice)
-            )
-            self.model_choice.setText(settings.offline_tts_model or "")
-        self.model_choice.setVisible(
-            self.engine_choice.currentData() in {"coqui-xtts", "moss-tts"}
-        )
         self._voice_plan = None
         self._generation_configuration = None
         self._prepared_voice_manifest = None
@@ -2129,20 +2105,11 @@ class OfflineAudioPreparationDialog(QDialog):
             offline_tts_model=model,
             offline_tts_profile="default" if backend == "pocket-tts" else "stable",
         )
-        with QSignalBlocker(self.model_choice):
-            self.model_choice.setText(model or "")
-        self.model_choice.setEnabled(backend in {"coqui-xtts", "moss-tts"})
-        self.model_choice.setVisible(backend in {"coqui-xtts", "moss-tts"})
         self._update_pocket_setup_visibility()
         self._voice_plan = None
         self._refresh_narrator_status()
         self._selection_changed()
         self.offlinePreferencesChanged.emit(self.settings)
-
-    def _model_changed(self, model: str) -> None:
-        self.settings = self.settings.updated(offline_tts_model=model.strip() or None)
-        self._voice_plan = None
-        self._refresh_narrator_status()
 
     def _generation_engine_available(self) -> bool:
         return (
@@ -2166,9 +2133,6 @@ class OfflineAudioPreparationDialog(QDialog):
         selected = self.engine_choice.currentData()
         if only_if_selection_changed and selected == previous:
             return
-        has_model_field = selected in {"coqui-xtts", "moss-tts"}
-        self.model_choice.setVisible(has_model_field)
-        self.model_choice.setEnabled(has_model_field and self.engine_choice.isEnabled())
         self.pocket_setup.refresh()
         self._refresh_narrator_status()
         if not self.has_pending_work():
@@ -6335,10 +6299,6 @@ class OfflineAudioPreparationDialog(QDialog):
         if enabled and not self.selection_panel.isHidden():
             self._update_pocket_setup_visibility()
         self.engine_choice.setEnabled(enabled)
-        self.model_choice.setEnabled(
-            enabled
-            and self.settings.offline_speech_backend in {"coqui-xtts", "moss-tts"}
-        )
         self.source.setEnabled(enabled)
         self.refresh_button.setEnabled(enabled)
         self.browse_button.setEnabled(enabled)

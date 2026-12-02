@@ -2919,7 +2919,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_auditions.suspend()
         self._stop_live_then(
             partial(self._apply_capture_source, window),
-            "Stopping reading before changing the capture source...",
+            "Stopping reading before changing the capture source..."
+            if self._needs_modal_stop()
+            else "",
         )
 
     def _apply_capture_source(self, window: WindowInfo | None) -> None:
@@ -3621,11 +3623,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 backend.progress_wait_request = dialog.prioritize_line
                 backend.progress_line_observed = dialog.readingLineObserved.emit
             self._apply_controller_action_state()
-            self._set_reading_status(
-                "Reading uses finished recordings while preparation continues. "
-                "If you catch up, it waits for that dialogue instead of starting "
-                "a second TTS generation."
-            )
+            if self._progress_preparation_active:
+                self._set_reading_status(
+                    "Reading uses finished recordings while preparation continues. "
+                    "If you catch up, it waits for that dialogue instead of starting "
+                    "a second TTS generation."
+                )
+            elif not start_live:
+                self._set_reading_status("Reading is ready. Select Start reading.")
             if start_live and not self.controller.is_live_running:
                 self.toggle_live(window_checked=True)
             return True
@@ -4782,7 +4787,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._onboarding_start_live = start_live
         wizard.voices_requested.connect(lambda: self._open_onboarding_voices(wizard))
         wizard.test_requested.connect(self.run_onboarding_test)
-        wizard.cancel_requested.connect(self.cancel_onboarding_download)
+        wizard.cancel_requested.connect(self.cancel_onboarding_test)
         self.signals.onboarding_test_finished.connect(wizard.test_page.set_result)
         wizard.finished.connect(
             lambda result, active_wizard=wizard: self.finish_onboarding(
@@ -5188,14 +5193,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._onboarding_test_generation = None
         if not self._lifecycle_is_current(generation):
             return
+        self._controller_ready = bool(self.controller.is_ready)
+        if self._controller_ready:
+            self.last_controller_error = None
         self._finish_controller_lifecycle()
-        self.set_ready(self.controller.is_ready)
+        if self.onboarding_cancel_event.is_set():
+            self.set_status(None, details="Reading test cancelled.")
+            self.signals.onboarding_test_finished.emit(
+                False, "OCR-to-speech test cancelled."
+            )
+            return
         if isinstance(result, _OnboardingModelSetupRequired):
-            if self.onboarding_cancel_event.is_set():
-                self.signals.onboarding_test_finished.emit(
-                    False, "OCR-to-speech test cancelled."
-                )
-                return
             wizard = self.onboarding_wizard
             settings = result.settings
             if wizard is not None and wizard.test_page.speech_controls is not None:
@@ -5220,11 +5228,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         assert result is not None
         self.signals.onboarding_test_finished.emit(*result)
 
-    def cancel_onboarding_download(self) -> None:
-        if self.model_setup.cancel_request(self.onboarding_wizard or self):
-            return
-        self.session_owner.cancel()
-        self.set_status("Cancelling setup test in background...")
+    def cancel_onboarding_test(self) -> None:
+        if self._lifecycle_is_current(self._onboarding_test_generation):
+            self.session_owner.cancel()
 
     def _create_settings_dialog(self) -> SettingsDialog:
         try:
@@ -5790,7 +5796,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._live_stop_wait_for_speech = wait_for_speech
         self._modal_stop_pending = self._modal_stop_pending or wait_for_speech
         self._set_modal_launchers_enabled(False)
-        self.set_status(status)
+        if status:
+            self.set_status(status)
         self.live_stop_runner.start(
             self.session_owner.run,
             self._live_stop_generation,
@@ -6353,8 +6360,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 normalize_character_name(candidate)
                 for candidate in self._queued_unknown_speakers
             }
-            if normalize_character_name(speaker) not in queued:
-                self._queued_unknown_speakers.append(speaker)
+            if normalize_character_name(speaker) in queued:
+                return
+            self._queued_unknown_speakers.append(speaker)
             self.set_status(
                 f"Using the narrator for {speaker}. Manage its voice after "
                 f"{active_speaker} if needed."

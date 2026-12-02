@@ -519,6 +519,15 @@ class OCRLine:
     bottom: int
 
 
+def format_ocr_confidence(score: float, minimum: float) -> str:
+    """Keep the displayed score on the same side of the recognition threshold."""
+    for places in (0, 1, 2):
+        value = f"{score:.{places}f}"
+        if (float(value) < minimum) == (score < minimum):
+            return f"{value}%"
+    return f"{score}%"
+
+
 @dataclass(frozen=True)
 class OCRResult:
     character: str

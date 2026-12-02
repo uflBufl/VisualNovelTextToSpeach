@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.ocr import format_ocr_confidence
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.ocr_review import OCRReviewSample, OCRReviewStore
 from vntts.qt_dialogs import CloseGuardedDialog
@@ -283,13 +284,16 @@ class OCRReviewDialog(CloseGuardedDialog):
             preview = " ".join(sample.text.split()) or "No text"
             if len(preview) > 52:
                 preview = f"{preview[:49]}..."
+            confidence = format_ocr_confidence(
+                sample.confidence, sample.minimum_confidence
+            )
             self.sample_list.addItem(
-                f"{sample.confidence:.0f}% - {sample.character or 'No speaker'}\n{preview}"
+                f"{confidence} - {sample.character or 'No speaker'}\n{preview}"
             )
             self.sample_list.item(self.sample_list.count() - 1).setToolTip(
                 f"{sample.character or 'No speaker detected'}\n{sample.text or 'No text detected'}\n"
-                f"Recognition confidence: {sample.confidence:.0f}% "
-                f"(review below {sample.minimum_confidence:.0f}%)"
+                f"Recognition confidence: {confidence} "
+                f"(review below {sample.minimum_confidence:g}%)"
             )
         if not self.samples:
             self.progress.setText("0 lines to review")

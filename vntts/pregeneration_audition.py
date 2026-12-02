@@ -67,7 +67,11 @@ from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language
 from vntts.settings import AppSettings
 from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.support import performance_operation_id, record_background_operation
+from vntts.support import (
+    background_failure_details,
+    performance_operation_id,
+    record_background_operation,
+)
 from vntts.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
@@ -120,17 +124,18 @@ def measure_audition_phase(name: str) -> Iterator[None]:
     if performance_operation_id.get() is None:
         operation_token = performance_operation_id.set(secrets.token_hex(16))
     started, cpu_started = monotonic(), process_time()
-    outcome = "complete"
+    details = {"outcome": "complete"}
     try:
         yield
-    except BaseException:
-        outcome = "failed"
+    except BaseException as error:
+        details = background_failure_details(error)
         raise
     finally:
         record_background_operation(
             f"pregeneration-audition-{name}",
             (monotonic() - started) * 1000,
-            outcome,
+            details.pop("outcome"),
+            **details,
             operation_id=performance_operation_id.get(),
             parent_operation=parent_name,
             timing_scope="inclusive",

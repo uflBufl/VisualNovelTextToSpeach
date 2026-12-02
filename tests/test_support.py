@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from vntts.support import (
     PregenerationSupportState,
     RuntimeSupportLog,
     SupportBundleBuilder,
+    background_failure_details,
     collect_active_content_identity,
     collect_build_identity,
     collect_ocr_metrics,
@@ -1523,6 +1525,42 @@ class RuntimeSupportLogTest(unittest.TestCase):
 
 
 class PerformanceLogTest(unittest.TestCase):
+    def test_failure_reason_uses_safe_metadata_in_persistence_and_export(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "performance.log"
+            log = PerformanceLog(path=path)
+            cause = OSError(
+                errno.ENOSPC,
+                f"Missing dependency at {Path.home()}/runtime token=private-token "
+                + "x" * 1000,
+                "/tmp/private-dialogue.wav",
+            )
+            failure = RuntimeError("Unable to start the preview model")
+            failure.__cause__ = cause
+            log.record("startup", 1, **background_failure_details(failure))
+            event = log.report()["events"][0]
+            self.assertEqual(event["outcome"], "failed")
+            self.assertEqual(event["error_type"], "RuntimeError")
+            self.assertEqual(event["reason"], f"OSError: {os.strerror(errno.ENOSPC)}")
+            self.assertLessEqual(len(event["reason"]), 512)
+            for value in (path.read_text(), repr(event)):
+                self.assertNotIn("private-token", value)
+                self.assertNotIn("Missing dependency", value)
+                self.assertNotIn("/tmp/private-dialogue.wav", value)
+                self.assertNotIn(str(Path.home()), value)
+
+    def test_unknown_messages_and_invalid_module_names_never_become_performance_data(
+        self,
+    ):
+        for error in (
+            RuntimeError("Private dialogue /tmp/private.wav token=credential"),
+            ImportError("Private dialogue", name="/tmp/private.module"),
+        ):
+            with self.subTest(error_type=type(error).__name__):
+                details = background_failure_details(error)
+                for content in ("Private dialogue", "/tmp/", "credential"):
+                    self.assertNotIn(content, repr(details))
+
     def test_correlated_fast_spans_keep_counters_and_timing_scope(self):
         log = PerformanceLog()
         log.record(

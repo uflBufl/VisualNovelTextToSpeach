@@ -75,7 +75,7 @@ _V2_SCHEMA = (
     "CREATE TABLE record_locations (line_id TEXT PRIMARY KEY, source_offset INTEGER NOT NULL, "
     "source_length INTEGER NOT NULL, row_sha256 TEXT NOT NULL) STRICT, WITHOUT ROWID",
 )
-_SCHEMA = (
+_TABLES = (
     *_V2_SCHEMA,
     "CREATE TABLE dialogue_source (id INTEGER PRIMARY KEY CHECK(id=1), header BLOB NOT NULL) STRICT",
     "CREATE TABLE dialogue (id INTEGER PRIMARY KEY, line_id TEXT NOT NULL UNIQUE, "
@@ -83,6 +83,10 @@ _SCHEMA = (
     "exact_key TEXT NOT NULL, normalized_key TEXT NOT NULL, projection TEXT NOT NULL, "
     "projection_length INTEGER NOT NULL, original_speech INTEGER NOT NULL, "
     "full_source_audio INTEGER NOT NULL, voice_character TEXT, payload TEXT NOT NULL) STRICT",
+    "CREATE VIRTUAL TABLE dialogue_grams USING fts5(tokens, tokenize='ascii', detail='none', content='')",
+    "CREATE VIRTUAL TABLE dialogue_frequency USING fts5vocab(dialogue_grams, 'row')",
+)
+_SECONDARY_INDEXES = (
     "CREATE INDEX dialogue_chapter ON dialogue(chapter, id)",
     "CREATE INDEX dialogue_speaker ON dialogue(speaker_key, id)",
     "CREATE INDEX dialogue_exact ON dialogue(symbol_only, exact_key, speaker_key)",
@@ -91,8 +95,6 @@ _SCHEMA = (
     "CREATE INDEX dialogue_length ON dialogue(projection_length)",
     "CREATE INDEX dialogue_original ON dialogue(original_speech)",
     "CREATE INDEX dialogue_full_audio ON dialogue(full_source_audio)",
-    "CREATE VIRTUAL TABLE dialogue_grams USING fts5(tokens, tokenize='ascii', detail='none', content='')",
-    "CREATE VIRTUAL TABLE dialogue_frequency USING fts5vocab(dialogue_grams, 'row')",
 )
 
 
@@ -100,7 +102,7 @@ _SCHEMA = (
 def _schema_objects() -> set[tuple[str, str, str | None]]:
     # SQLite owns FTS shadow schemas; compare with this runtime's template.
     with closing(sqlite3.connect(":memory:")) as connection:
-        for statement in _SCHEMA:
+        for statement in (*_TABLES, *_SECONDARY_INDEXES):
             connection.execute(statement)
         return set(
             connection.execute(
@@ -529,7 +531,7 @@ class StoryCatalog:
                 connection.execute("PRAGMA synchronous = FULL")
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("BEGIN IMMEDIATE")
-                for statement in _SCHEMA:
+                for statement in _TABLES:
                     connection.execute(statement)
                 connection.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
                 connection.execute(f"PRAGMA user_version = {_VERSION}")
@@ -538,6 +540,8 @@ class StoryCatalog:
                     self._write_records(
                         connection, document, story, source_semantics_valid, progress
                     )
+                for statement in _SECONDARY_INDEXES:
+                    connection.execute(statement)
                 connection.commit()
             _sync_regular_file(temporary)
             self._check_replaceable(document["schema_version"])

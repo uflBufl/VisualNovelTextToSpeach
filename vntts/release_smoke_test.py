@@ -14,6 +14,7 @@ from vntts.cli import CLIReportResult
 from vntts.ocr import (
     default_dialog_region,
     default_minimum_ocr_confidence,
+    format_ocr_confidence,
 )
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.path_safety import ensure_separate_output, open_regular_binary
@@ -188,7 +189,7 @@ def run_release_smoke_test(
             raise RuntimeError("OCR did not recognize dialog text")
         if not result.is_confident(minimum_confidence):
             raise RuntimeError(
-                f"OCR confidence {confidence:.0f}% is below {minimum_confidence:g}%"
+                f"OCR confidence {format_ocr_confidence(confidence, minimum_confidence)} is below {minimum_confidence:g}%"
             )
         if (
             expected_speaker
@@ -210,7 +211,7 @@ def run_release_smoke_test(
                 "status": "ok",
                 "message": (
                     f"{recognized_speaker}: {recognized_text} "
-                    f"({confidence:.0f}% confidence)"
+                    f"({format_ocr_confidence(confidence, minimum_confidence)} confidence)"
                 ),
             }
         )

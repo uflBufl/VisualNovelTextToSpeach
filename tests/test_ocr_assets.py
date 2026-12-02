@@ -58,6 +58,24 @@ class PackagedRecognitionTest(unittest.TestCase):
                     dest.mkdir(parents=True, exist_ok=True)
                     shutil.copy(file, dest)
                 with (
+                    patch(
+                        "vntts.ocr_assets._source_staging_directory", return_value=build
+                    ),
+                    patch(
+                        "vntts.model_assets.get_local_data_directory",
+                        return_value=profile.storage_root,
+                    ),
+                    patch.object(
+                        ModelAssetManager,
+                        "download",
+                        side_effect=AssertionError("unexpected download"),
+                    ),
+                ):
+                    self.assertTrue(
+                        cached_text_detection_models()[0].is_relative_to(build)
+                    )
+                    self.assertTrue(cached_sparse_ocr_model().is_relative_to(build))
+                with (
                     patch("vntts.ocr_assets.get_bundle_root", return_value=bundle),
                     patch.object(
                         ModelAssetManager,

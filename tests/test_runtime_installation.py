@@ -15,6 +15,7 @@ from tests.symlink_support import symlink_or_skip
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.runtime_installation import (
     _nvidia_driver_status,
+    _runtime_install_progress,
     ensure_speech_runtime,
     runtime_installation_available,
 )
@@ -38,6 +39,35 @@ from vntts.speech_worker import (
 
 
 class RuntimeInstallationTest(unittest.TestCase):
+    def test_uv_activity_reports_real_stages_and_only_known_package_sizes(self):
+        messages = []
+        for line in (
+            "Using CPython 3.14.6 interpreter at: /private/environment/python",
+            "Creating virtual environment at: /private/environment",
+            "Resolved 5 packages in 20ms",
+            "Downloading torch (58.2MiB)",
+            "Downloading safetensors",
+            "Downloaded torch",
+            "Prepared 2 packages in 1.5s",
+            "Installed 5 packages in 20ms",
+            "warning: token=private-response",
+            "Building /private/source",
+        ):
+            _runtime_install_progress(line, messages.append)
+        self.assertEqual(
+            messages,
+            [
+                "Preparing Python for the speech runtime...",
+                "Creating the speech runtime environment...",
+                "Resolved 5 speech runtime packages",
+                "Downloading speech dependency: torch (58.2MiB)",
+                "Downloading speech dependency: safetensors",
+                "Downloaded speech dependency: torch",
+                "Prepared 2 speech runtime packages",
+                "Installed 5 speech runtime packages",
+            ],
+        )
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -689,6 +719,11 @@ class RuntimeInstallationTest(unittest.TestCase):
             self.assertIn("3.14", command)
             self.assertNotIn("VIRTUAL_ENV", run.call_args.kwargs["environment"])
             self.assertTrue(any("Checking" in message for message in progress))
+            report = run.call_args.kwargs["stderr_progress"]
+            report("Downloading torch (58.2MiB)")
+            self.assertEqual(
+                progress[-1], "Downloading speech dependency: torch (58.2MiB)"
+            )
             self.assertTrue((paths[0].parents[2] / "verified.json").is_file())
             (self.project / "uv.lock").write_text("version = 2\n", encoding="utf-8")
             self.assertIsNone(find_managed_speech_runtime("pocket-tts"))

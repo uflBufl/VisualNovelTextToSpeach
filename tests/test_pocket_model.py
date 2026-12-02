@@ -809,8 +809,10 @@ class PocketModelTests(unittest.TestCase):
             _authorize()
         save.assert_called_once_with({"access_token": "private-token"})
         self.assertEqual(
-            [call.args[0] for call in event.call_args_list], ["authorize", "progress"]
+            [call.args[0] for call in event.call_args_list],
+            ["authorize", "authorization_pending", "progress"],
         )
+        self.assertIn("already being used", event.call_args_list[1].kwargs["message"])
         self.assertNotIn("private-device", repr(event.call_args_list))
         self.assertNotIn("private-token", repr(event.call_args_list))
         self.assertTrue(
@@ -827,7 +829,7 @@ class PocketModelTests(unittest.TestCase):
         from huggingface_hub.errors import DeviceCodeError
         from huggingface_hub.utils import _oauth_device
 
-        for reason in ("access_denied", "expired_token", "deadline"):
+        for reason in ("access_denied", "expired_token", "invalid_grant", "deadline"):
             with self.subTest(reason=reason):
                 info = {
                     "interval": 5,
@@ -862,8 +864,14 @@ class PocketModelTests(unittest.TestCase):
                     "expired_token" if reason == "deadline" else reason,
                 )
                 save.assert_not_called()
+                if reason == "deadline":
+                    session.post.assert_not_called()
+                else:
+                    session.post.assert_called_once()
+                clock.sleep.assert_not_called()
                 self.assertEqual(
-                    [call.args[0] for call in event.call_args_list], ["authorize"]
+                    [call.args[0] for call in event.call_args_list],
+                    ["authorize", "authorization_pending"],
                 )
 
     def test_declined_and_expired_authorization_have_distinct_retry_guidance(self):
@@ -982,6 +990,7 @@ class PocketSetupProcessTests(unittest.TestCase):
                     "code": "code",
                     "expires_in": 600,
                 },
+                {"kind": "authorization_pending", "message": "Waiting for sign-in"},
                 {"kind": "terms"},
                 {"kind": "download", "downloaded": 45, "total": 100},
                 {"kind": "ready"},
@@ -1013,10 +1022,14 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.assertEqual(
             observed[-1], ("https://huggingface.co/kyutai/pocket-tts", "", 0)
         )
-        progress.assert_called_once_with(
-            AssetProgress(
-                "downloading", "Pocket TTS voice cloning", model_bytes=(45, 100)
-            )
+        self.assertEqual(
+            [call.args[0] for call in progress.call_args_list],
+            [
+                AssetProgress("authorization", "Waiting for sign-in"),
+                AssetProgress(
+                    "downloading", "Pocket TTS voice cloning", model_bytes=(45, 100)
+                ),
+            ],
         )
         self.assertEqual(process.stdin.write.call_args.args, ("continue\n",))
         self.assertEqual(

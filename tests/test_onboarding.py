@@ -1371,15 +1371,18 @@ class OnboardingWizardTest(unittest.TestCase):
         for successful, message in ((False, "No dialogue"), (True, "Read a line")):
             page.button.click()
             self.assertTrue(page.running)
+            self.assertTrue(page.error_notice.isHidden())
             page.set_playing(True)
             page.set_result(successful, message)
             self.assertTrue(page.progress.isHidden())
             self.assertTrue(page.button.isEnabled())
             self.assertEqual(wizard.finish_button.isEnabled(), successful)
-            final_text = page.status.text()
+            label = page.status if successful else page.error_notice.label
+            self.assertEqual(page.error_notice.isHidden(), successful)
+            final_text = label.text()
             self.assertIn(message, final_text)
             page.set_playing(True)
-            self.assertEqual(page.status.text(), final_text)
+            self.assertEqual(label.text(), final_text)
         wizard.deleteLater()
 
     def test_cancelled_test_ignores_late_updates_and_allows_retry(self):
@@ -1398,6 +1401,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertIn("Cancelling", page.status.text())
         self.assertTrue(page.running)
         page.set_result(True, "A late completed recording")
+        self.assertTrue(page.error_notice.isHidden())
         self.assertIn("cancelled", page.status.text())
         self.assertFalse(page.successful)
         self.assertFalse(wizard.finish_button.isEnabled())
@@ -1422,8 +1426,8 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(page.button.text(), "Cancel test")
         page.set_playing(True)
         self.assertEqual(page.button.property("playbackState"), "playing")
-        self.assertEqual(page.button.text(), "Cancel test")
-        self.assertEqual(page.button.accessibleName(), "Cancel test")
+        self.assertEqual(page.button.text(), "Stop")
+        self.assertEqual(page.button.accessibleName(), "Stop")
         page.button.click()
         self.assertEqual(cancellations, [True])
         self.assertEqual(page.button.property("playbackState"), "preparing")
@@ -1479,9 +1483,10 @@ class OnboardingWizardTest(unittest.TestCase):
                 self.assertIsInstance(scroll, QScrollArea)
                 self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
                 self.assertEqual(
-                    wizard.test_page.status.textFormat(), Qt.TextFormat.PlainText
+                    wizard.test_page.error_notice.label.textFormat(),
+                    Qt.TextFormat.PlainText,
                 )
-                self.assertEqual(wizard.test_page.status.text(), message)
+                self.assertEqual(wizard.test_page.error_notice.label.text(), message)
                 for button in (
                     wizard.back_button,
                     wizard.cancel_button,

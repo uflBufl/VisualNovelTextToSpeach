@@ -823,7 +823,17 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     received, [(None if failure is not None else "Captured", failure)]
                 )
                 timing.assert_called_once_with(
-                    "capture", 250.0, "failed" if failure is not None else "complete"
+                    "capture",
+                    250.0,
+                    "failed" if failure is not None else "complete",
+                    **(
+                        {
+                            "error_type": "ValueError",
+                            "reason": "ValueError: Invalid operation data",
+                        }
+                        if failure is not None
+                        else {}
+                    ),
                 )
                 self.assertFalse(runner.active)
                 runner.deleteLater()
@@ -1090,7 +1100,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             chooser.assert_called_once_with(AppSettings(), dialog)
             self.assertIs(dialog.settings, selected)
             self.assertIn("Marius", plain_label_text(dialog.narrator_status))
-            self.assertTrue(dialog.model_choice.isHidden())
             self.assertFalse(dialog.engine_controls.isHidden())
             self.assertTrue(dialog.pocket_setup.isHidden())
             chooser.side_effect = None
@@ -1244,7 +1253,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.application.clipboard().text(),
             )
             self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
-            self.assertEqual(dialog.model_choice.text(), "selected-model.gguf")
+            self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
 
             dialog.continue_button.click()
             self._run_tasks(pool)
@@ -1277,7 +1286,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.engine_choice.setCurrentIndex(
                 dialog.engine_choice.findData("moss-tts")
             )
-            dialog.model_choice.setText("selected-model.gguf")
+            dialog.apply_narrator_settings(
+                dialog.settings.updated(offline_tts_model="selected-model.gguf")
+            )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
             self.assertEqual(settings.speech_backend, "pocket-tts")
             dialog.select_all_button.click()
@@ -1297,7 +1308,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog.progress_configuration.isVisibleTo(dialog))
             self.assertFalse(dialog.story_context.isVisibleTo(dialog))
             self.assertFalse(dialog.engine_choice.isEnabled())
-            self.assertFalse(dialog.model_choice.isEnabled())
             self.assertFalse(dialog.game_narrator_button.isEnabled())
             self.assertIn("Centurion", plain_label_text(dialog.progress_configuration))
             self.assertIn("Model:", plain_label_text(dialog.progress_configuration))

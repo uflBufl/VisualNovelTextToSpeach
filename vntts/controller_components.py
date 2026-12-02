@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable, Mapping
-from contextlib import AbstractContextManager, ExitStack
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
@@ -584,7 +584,7 @@ class RuntimeLifecycleComponent:
         model = None
         if self.controller.settings.ocr_language.casefold() in {"eng", "en"}:
             try:
-                model = cached_sparse_ocr_model(self.controller.model_assets)
+                model = cached_sparse_ocr_model()
             except OSError, ModelIntegrityError:
                 pass  # Optional rescue for short lines. Standard OCR works without it.
         configure_sparse_ocr(model)
@@ -2030,8 +2030,15 @@ class DiagnosticsComponent:
         controller = self.controller
         if prepare_live is not None:
             prepare_live()
-        if not guard() or not controller._speak_with_live_backend(character, text):
-            raise RuntimeError("Audio playback did not complete. Read the line again.")
+        with self._interruptible_test_output(
+            controller.speech_backend or controller.voice_router
+        ):
+            if not guard() or not controller._speak_with_live_backend(
+                character, text, guard
+            ):
+                raise RuntimeError(
+                    "Audio playback did not complete. Read the line again."
+                )
         controller.last_audio_source_description = controller._describe_audio_source(
             None
         )
@@ -2059,9 +2066,39 @@ class DiagnosticsComponent:
             route
         )
         controller.last_audio_route_trace = route.trace
-        outcome = backend.play_route(route, playback_guard=guard)
+        with self._interruptible_test_output(backend):
+            outcome = backend.play_route(route, playback_guard=guard)
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Speech backend returned an untyped playback outcome")
         raise_playback_failure(outcome)
         if not guard() or outcome.status is not PlaybackStatus.COMPLETED:
             raise RuntimeError("Audio playback did not complete. Read the line again.")
+
+    @contextmanager
+    def _interruptible_test_output(self, backend: object) -> Iterator[None]:
+        # A buffered stream can wait inside its native drain after the last guard.
+        stop = getattr(backend, "stop", None)
+        if not callable(stop):
+            yield
+            return
+        finished = Event()
+        shutdown = self.controller.shutdown_requested
+
+        def watch() -> None:
+            while not finished.wait(0.025):
+                if shutdown.is_set():
+                    try:
+                        stop()
+                    except Exception:
+                        logging.getLogger(__name__).exception(
+                            "Unable to stop test playback"
+                        )
+                    return
+
+        watcher = Thread(target=watch, name="vntts-reading-test-stop", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            watcher.join()

@@ -5,6 +5,7 @@ import json
 import logging
 import marshal
 import math
+import os
 import platform
 import re
 import shutil
@@ -1543,6 +1544,8 @@ performance_fields = (
     "files_examined",
     "bytes_examined",
     "cache_state",
+    "error_type",
+    "reason",
 )
 
 
@@ -1641,6 +1644,50 @@ def record_background_operation(
         )
     except Exception:
         pass
+
+
+def background_failure_details(error: BaseException) -> dict[str, str]:
+    """Keep cancellation and safe causes without arbitrary exception text or paths."""
+    cancelled = any(
+        kind.__name__.endswith(("Cancelled", "CancelledError"))
+        for kind in type(error).__mro__
+    )
+    cause = error
+    seen = {id(cause)}
+    while cause.__cause__ is not None and id(cause.__cause__) not in seen:
+        cause = cause.__cause__
+        seen.add(id(cause))
+    reason = "Background operation failed"
+    if isinstance(cause, TimeoutError):
+        reason = "Operation timed out"
+    elif isinstance(cause, ImportError):
+        module = cause.name
+        reason = "Python import failed"
+        if (
+            isinstance(module, str)
+            and len(module) <= 128
+            and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", module, re.ASCII)
+        ):
+            reason += f": {module}"
+    elif isinstance(cause, OSError):
+        reason = (
+            os.strerror(cause.errno)
+            if type(cause.errno) is int and 0 <= cause.errno < 4096
+            else "Operating system operation failed"
+        )
+    elif isinstance(cause, MemoryError):
+        reason = "Insufficient memory"
+    elif isinstance(cause, ValueError):
+        reason = "Invalid operation data"
+    elif isinstance(cause, RuntimeError):
+        reason = "Operation could not complete"
+    return {
+        "outcome": "cancelled" if cancelled else "failed",
+        "error_type": type(error).__name__,
+        "reason": "User cancelled the operation"
+        if cancelled
+        else f"{type(cause).__name__}: {reason}",
+    }
 
 
 game_import_fields = (

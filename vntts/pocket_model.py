@@ -565,6 +565,8 @@ def _consume_setup_events(
         kind = event["kind"]
         if kind == "progress":
             progress(AssetProgress("resolving", event["message"]))
+        elif kind == "authorization_pending":
+            progress(AssetProgress("authorization", event["message"]))
         elif kind == "download":
             downloaded, total = event["downloaded"], event["total"]
             if (

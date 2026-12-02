@@ -212,6 +212,35 @@ class StoryCatalogTest(unittest.TestCase):
         self.assertEqual(self.catalog.read_bytes(), original)
         self.assertEqual(list(self.catalog.parent.glob(".story-catalog-*")), [])
 
+    def test_secondary_index_failure_keeps_previous_complete_cache(self):
+        original = self.catalog.read_bytes()
+        connect = sqlite3.connect
+
+        def refusing_connection(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_authorizer(
+                lambda action, name, *_: (
+                    sqlite3.SQLITE_DENY
+                    if action == sqlite3.SQLITE_CREATE_INDEX
+                    and name == "dialogue_projection"
+                    else sqlite3.SQLITE_OK
+                )
+            )
+            return connection
+
+        with patch(
+            "vntts.story_catalog.sqlite3.connect", side_effect=refusing_connection
+        ):
+            with self.assertRaisesRegex(StoryCatalogError, "not authorized"):
+                StoryCatalog(self.catalog).save(
+                    self.document(), story=load_story_index_document(self.path)
+                )
+        self.assertEqual(self.catalog.read_bytes(), original)
+        self.assertEqual(list(self.catalog.parent.glob(".story-catalog-*")), [])
+        self.assertEqual(
+            inspect_story_index(self.path).selections, self.first.selections
+        )
+
     def test_missing_read_creates_nothing_and_linked_sidecar_is_rejected(self):
         missing = self.root / "absent" / "catalog.sqlite3"
         self.assertIsNone(StoryCatalog(missing).load("a", "b", 8))

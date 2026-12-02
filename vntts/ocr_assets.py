@@ -7,6 +7,13 @@ from vntts.model_assets import ModelAssetManager
 from vntts.runtime_paths import get_bundle_root
 
 
+def _source_staging_directory() -> Path | None:
+    project = Path(__file__).resolve().parents[1]
+    if (project / "packaging" / "pyinstaller").is_dir():
+        return project / "build" / "ocr-assets"
+    return None
+
+
 class RecognitionFilesUnavailable(RuntimeError):
     """Keep installation details in diagnostics and give desktop users a recovery."""
 
@@ -20,7 +27,10 @@ def recognition_assets(fallback: ModelAssetManager | None = None) -> ModelAssetM
     bundle = get_bundle_root()
     if bundle:
         return ModelAssetManager(bundle / "ocr-assets")
-    return fallback or ModelAssetManager()
+    if fallback is not None:
+        return fallback
+    staged = _source_staging_directory()
+    return ModelAssetManager(staged if staged and staged.is_dir() else None)
 
 
 def recognition_repair_hint() -> str:
@@ -33,7 +43,7 @@ def stage_recognition_assets(storage: Path | None = None) -> list[tuple[str, str
     from vntts.sparse_ocr import prepare_sparse_ocr_model
     from vntts.text_detection import prepare_text_detection_models
 
-    manager = ModelAssetManager(storage)
+    manager = ModelAssetManager(storage or _source_staging_directory())
     detector, _bundled_recognizer = prepare_text_detection_models(manager)
     sparse = prepare_sparse_ocr_model(manager)
     return [

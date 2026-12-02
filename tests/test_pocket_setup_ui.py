@@ -116,6 +116,54 @@ class PocketCloningPanelTest(unittest.TestCase):
         self.panel.browser_button.click()
         self.clipboard.setText.assert_called_once_with("ABCD-EFGH")
 
+    def test_browser_only_error_keeps_pending_sign_in_recoverable_with_a_new_code(self):
+        callbacks = self._start()
+        callbacks["authorize"]("https://huggingface.co/device", "OLD-CODE", 60)
+        callbacks["progress"](
+            AssetProgress(
+                "authorization",
+                "If the browser says this code is already being used, click Get new code.",
+            )
+        )
+        self.assertIn("already being used", self.status.text())
+        self.assertEqual(self.panel.code.text(), "OLD-CODE")
+        self.assertEqual(self.panel.retry_button.text(), "Get new code")
+        self.assertFalse(self.panel.copy_button.isHidden())
+        self.assertFalse(self.panel.browser_button.isHidden())
+        self.assertTrue(self.progress.isHidden())
+        self.assertTrue(self.panel._code_timer.isActive())
+        previous = self.panel.cancel_event
+        self.panel.retry_button.click()
+        self.assertTrue(previous.is_set())
+        self.assertTrue(self.panel.active)
+        self.pool.run_next()
+        self.assertIsNot(self.panel.cancel_event, previous)
+        callbacks["progress"](AssetProgress("authorization", "stale pending status"))
+        self.assertNotIn("stale", self.status.text())
+        current = self._start()
+        current["authorize"]("https://huggingface.co/device", "NEW-CODE", 60)
+        self.assertEqual(self.panel.code.text(), "NEW-CODE")
+
+    def test_terminal_sign_in_failure_clears_the_code_and_offers_retry_immediately(
+        self,
+    ):
+        for reason in ("sign-in was declined", "sign-in code expired"):
+            with self.subTest(reason=reason):
+
+                def prepare(*, authorize, progress, **_kwargs):
+                    authorize("https://huggingface.co/device", "OLD-CODE", 60)
+                    progress(AssetProgress("authorization", "Waiting for sign-in"))
+                    raise RuntimeError(f"Hugging Face {reason}")
+
+                self.prepare.side_effect = prepare
+                self.panel.start()
+                self.pool.run_next()
+                self.assertFalse(self.panel.active)
+                self.assertIn(reason, self.status.text())
+                self._assert_no_code_actions()
+                self.assertFalse(self.panel.retry_button.isHidden())
+                self.assertEqual(self.panel.retry_button.text(), "Retry")
+
     def test_countdown_expires_and_offers_fresh_code_without_stale_actions(self):
         callbacks = self._start()
         with patch("vntts.pocket_setup_ui.monotonic", return_value=100):
@@ -184,6 +232,9 @@ class PocketCloningPanelTest(unittest.TestCase):
             old_callbacks[0]["authorize"]("https://huggingface.co/device", "STALE", 60)
             old_callbacks[0]["progress"](
                 AssetProgress("downloading", "stale status", percent=99)
+            )
+            old_callbacks[0]["progress"](
+                AssetProgress("authorization", "stale browser error")
             )
             self.assertEqual(
                 self.status.text(), "Preparing the original Pocket model..."

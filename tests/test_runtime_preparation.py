@@ -107,6 +107,108 @@ class RuntimePreparationTest(unittest.TestCase):
                 b"stdout\nstderr\n",
             )
 
+    def test_streams_partial_stderr_once_before_the_child_finishes(self):
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        chunks = iter(
+            [
+                b"Downloading torch (58.2MiB)\rPrepare",
+                b"d 2 packages in 1s\nChecking ",
+                b"runtime",
+            ]
+        )
+        capture = []
+        updates = []
+
+        def launch(*_args, **kwargs):
+            capture.append(kwargs["stderr"])
+            return process
+
+        def wait(*_args, **_kwargs):
+            capture[0].write(next(chunks))
+            capture[0].flush()
+            if process.communicate.call_count < 3:
+                # Windows' communicate() does not include captured output on timeout.
+                raise subprocess.TimeoutExpired("uv", 0.1)
+            return b"result", None
+
+        process.communicate.side_effect = wait
+
+        def progress(line):
+            updates.append((line, process.communicate.call_count))
+
+        with patch("vntts.runtime_preparation.launch_process", side_effect=launch):
+            result = run_runtime_command(
+                ["uv"], cancellation=None, stderr_progress=progress
+            )
+        self.assertEqual(result, b"result")
+        self.assertTrue(capture[0].closed)
+        self.assertFalse(Path(capture[0].name).exists())
+        self.assertEqual(
+            updates,
+            [
+                ("Downloading torch (58.2MiB)", 1),
+                ("Prepared 2 packages in 1s", 2),
+                ("Checking runtime", 3),
+            ],
+        )
+
+    def test_real_command_progress_can_cancel_the_running_installer(self):
+        cancellation = Event()
+        updates = []
+        captures, children = [], []
+        native_popen = subprocess.Popen
+
+        def launch(*args, **kwargs):
+            captures.append(kwargs["stderr"])
+            child = native_popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        def progress(line):
+            updates.append(line)
+            cancellation.set()
+
+        with (
+            patch("vntts.runtime_preparation.launch_process", side_effect=launch),
+            self.assertRaises(RuntimePreparationCancelled),
+        ):
+            run_runtime_command(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys,time; print('Downloading dependency', "
+                    "file=sys.stderr, flush=True); time.sleep(30)",
+                ],
+                cancellation=cancellation,
+                stderr_progress=progress,
+                timeout=5,
+            )
+        self.assertEqual(updates, ["Downloading dependency"])
+        self.assertIsNotNone(children[0].poll())
+        self.assertTrue(captures[0].closed)
+        self.assertFalse(Path(captures[0].name).exists())
+
+    def test_progress_capture_preserves_command_failure_diagnostics(self):
+        updates = []
+        with self.assertRaisesRegex(
+            TTSConfigurationError, "install speech dependencies"
+        ) as failure:
+            run_runtime_command(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; print('dependency probe rejected', file=sys.stderr); "
+                    "sys.exit(3)",
+                ],
+                cancellation=None,
+                stderr_progress=updates.append,
+                timeout=5,
+            )
+        self.assertEqual(updates, ["dependency probe rejected"])
+        self.assertNotIn("dependency probe rejected", str(failure.exception))
+        self.assertIn("dependency probe rejected", failure.exception.__notes__)
+
     def test_real_command_drains_both_pipes_and_supplies_stdin(self):
         payload = b"input" * 40000
         output = run_runtime_command(

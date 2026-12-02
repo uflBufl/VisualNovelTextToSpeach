@@ -38,6 +38,7 @@ from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoiceCandidate, VoicePlanStore
 from vntts.services.tts_engine import TTSSynthesisError
 from vntts.settings import AppSettings
+from vntts.support import PerformanceLog
 from vntts.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
@@ -45,6 +46,46 @@ from vntts.synthesis import (
 
 
 class VoiceAuditionPreviewServiceTest(unittest.TestCase):
+    def test_startup_performance_records_cancellation_and_the_safe_failure_cause(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled), TemporaryDirectory() as directory:
+                cancellation = Event()
+                performance = PerformanceLog()
+
+                def start(*_args, **_kwargs):
+                    if cancelled:
+                        cancellation.set()
+                    raise ModuleNotFoundError(
+                        "private dialogue /tmp/private.wav token=private-response",
+                        name="required_runtime",
+                    )
+
+                service = VoiceAuditionPreviewService(directory, backend_factory=start)
+                self.addCleanup(service.close)
+                with (
+                    patch("vntts.support.performance_log", performance),
+                    self.assertRaises(
+                        VoiceAuditionCancelled if cancelled else VoiceAuditionError
+                    ),
+                ):
+                    service.warmup(
+                        AppSettings(speech_backend="moss-tts"),
+                        cancel_event=cancellation,
+                    )
+                event = performance.report()["events"][0]
+                self.assertEqual(
+                    event["operation"], "pregeneration-audition-model-startup"
+                )
+                self.assertEqual(
+                    event["outcome"], "cancelled" if cancelled else "failed"
+                )
+                self.assertNotIn("private-response", event["reason"])
+                if not cancelled:
+                    self.assertEqual(
+                        event["reason"],
+                        "ModuleNotFoundError: Python import failed: required_runtime",
+                    )
+
     def test_uncached_preview_never_installs_a_missing_model(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

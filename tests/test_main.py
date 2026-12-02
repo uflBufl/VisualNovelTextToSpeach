@@ -2600,9 +2600,41 @@ class MainTest(unittest.TestCase):
         )
         controller.voice_router.play_prepared.assert_called_once_with(
             prepared,
-            playback_guard=None,
+            playback_guard=ANY,
+        )
+        self.assertTrue(
+            controller.voice_router.play_prepared.call_args.kwargs["playback_guard"]()
         )
         controller.voice_router.speak.assert_not_called()
+
+    def test_reading_test_cancellation_interrupts_queued_audio_during_drain(self):
+        controller = AppController(AppSettings(), tts_factory=Mock())
+        backend = controller.voice_router = Mock()
+        backend.prepare_playback.return_value = PreparedPlayback(
+            object(), None, None, None, "test"
+        )
+        draining, released = Event(), Event()
+        backend.stop.side_effect = released.set
+
+        def drain(_prepared, *, playback_guard):
+            self.assertTrue(playback_guard())
+            draining.set()
+            self.assertTrue(released.wait(3), "test returned only after natural drain")
+            return PlaybackOutcome(PlaybackStatus.INTERRUPTED, 0)
+
+        backend.play_prepared.side_effect = drain
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            playback = pool.submit(
+                controller.diagnostics._test_audio_route, "Narrator", "Hello.", None
+            )
+            try:
+                self.assertTrue(draining.wait(2))
+                controller.request_shutdown()
+                with self.assertRaisesRegex(RuntimeError, "playback did not complete"):
+                    playback.result(timeout=1)
+            finally:
+                released.set()
+        backend.stop.assert_called_once_with()
 
     def test_controller_preview_uses_draft_dialogue_and_story_regions(self):
         dialogue = DialogRegion(0.2, 0.6, 0.6, 0.3)
@@ -6672,7 +6704,7 @@ class MainTest(unittest.TestCase):
         controller._offer_unknown_speaker_mapping("Narrator", "Scene description")
 
         self.assertEqual(offered, ["Selone"])
-        self.assertIn("Using the narrator for Selone", statuses[-1])
+        self.assertFalse(any("Using the narrator" in status for status in statuses))
 
     def test_exact_unknown_label_uses_narrator_without_hiding_named_unknowns(self):
         offered = []
@@ -8011,6 +8043,11 @@ class MainTest(unittest.TestCase):
             statuses[-1],
             "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the dialogue and Story areas if the text moved.",
         )
+        for confidence, displayed in ((59.78, "59.8%"), (59.999, "59.999%")):
+            controller._ocr_uncertain(
+                OCRResult("Marcus", "Text", confidence, "balanced", 3), 60
+            )
+            self.assertIn(f"{displayed} (requires 60%)", statuses[-1])
         self.assertNotIn("Possibly incorrect", repr(statuses))
         self.assertNotIn("Marcus", repr(statuses))
         self.assertIsNone(reader.suppressed_generation)

@@ -8,7 +8,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from shiboken6 import isValid
 
-from vntts.support import record_background_operation
+from vntts.support import background_failure_details, record_background_operation
 
 
 class _TaskSignals(QObject):
@@ -32,13 +32,14 @@ class _Task(QRunnable):
         started = perf_counter()
         result: object = None
         failure: Exception | None = None
+        details = {"outcome": "complete"}
         try:
             result = self.function()
         except Exception as error:
             failure = error
-            cancelled = type(error).__name__.endswith(("Cancelled", "CancelledError"))
+            details = background_failure_details(error)
             logging.getLogger(__name__).log(
-                logging.INFO if cancelled else logging.ERROR,
+                logging.INFO if details["outcome"] == "cancelled" else logging.ERROR,
                 "Background task %s ended with an exception",
                 _operation_name(self.function),
                 exc_info=True,
@@ -46,7 +47,8 @@ class _Task(QRunnable):
         record_background_operation(
             _operation_name(self.function),
             (perf_counter() - started) * 1000,
-            "failed" if failure is not None else "complete",
+            details.pop("outcome"),
+            **details,
         )
         # QApplication destruction retires native signals even while a queued
         # callable still owns their Python wrapper. Its result has no receiver.

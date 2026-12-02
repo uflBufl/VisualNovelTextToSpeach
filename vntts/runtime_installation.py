@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -45,6 +46,29 @@ from vntts.services.tts_engine import TTSConfigurationError
 
 PathInput: TypeAlias = str | Path
 RuntimePaths: TypeAlias = tuple[Path, Path, Path]
+
+
+def _runtime_install_progress(line: str, report: ProgressCallback) -> None:
+    """Use uv's actual activity without exposing paths or estimating transferred bytes."""
+    package = re.fullmatch(
+        r"(Downloading|Downloaded|Building|Built) ([A-Za-z0-9][A-Za-z0-9_.-]*)"
+        r"(?: \((\d+(?:\.\d+)?\s*[KMGT]?i?B)\))?",
+        line,
+    )
+    if package:
+        action, name, size = package.groups()
+        report(f"{action} speech dependency: {name}" + (f" ({size})" if size else ""))
+        return
+    stage = re.fullmatch(
+        r"(Resolved|Prepared|Installed|Uninstalled) (\d+) packages? in .+", line
+    )
+    if stage:
+        action, count = stage.groups()
+        report(f"{action} {count} speech runtime packages")
+    elif line.startswith("Using CPython "):
+        report("Preparing Python for the speech runtime...")
+    elif line.startswith("Creating virtual environment"):
+        report("Creating the speech runtime environment...")
 
 
 def runtime_installation_available(backend: str) -> bool:
@@ -240,10 +264,15 @@ def _install_runtime_generation(
                         runtime_python_version(backend),
                         "--no-dev",
                         "--no-install-project",
+                        "--color",
+                        "never",
                     ],
                     cancellation=cancellation,
                     environment=environment,
                     runtime_use=use,
+                    stderr_progress=lambda line: _runtime_install_progress(
+                        line, report
+                    ),
                 )
                 report(f"Checking {label} runtime...")
                 paths = resolve_speech_runtime_paths(backend, runtime)

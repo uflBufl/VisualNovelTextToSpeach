@@ -166,7 +166,11 @@ class PocketCloningPanel(QWidget):
             and self.runner.active
             and not self.cancel_event.is_set()
         ):
-            self._clear_authorization()
+            if activity.phase == "authorization":
+                if not self._code_value:
+                    return
+            else:
+                self._clear_authorization()
             self._show_progress(activity)
 
     def _authorize(self, url: str, code: str, expires_in: int) -> None:

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
 )
 from vntts_artifacts import write_story_index_document  # noqa: E402
@@ -1499,6 +1500,43 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.settings.offline_tts_model, small)
             dialog._models_changed()
             self.assertEqual(dialog.engine_choice.currentData(), small)
+
+    def test_configured_model_path_survives_refresh_and_shared_settings_save(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            model = str(root / "models" / "custom-model.gguf")
+            settings = AppSettings(
+                offline_speech_backend="moss-tts", offline_tts_model=model
+            )
+            dialog = OfflineAudioPreparationDialog(
+                settings,
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+            )
+            self.addCleanup(dialog.deleteLater)
+
+            self.assertEqual(dialog.engine_controls.findChildren(QLineEdit), [])
+            dialog._models_changed()
+            self.assertEqual(dialog.settings.offline_tts_model, model)
+            self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
+            self.assertEqual(
+                dialog.selection_configuration_values[-1].text(), "custom-model.gguf"
+            )
+            self.assertIn(model, dialog._full_narrator_configuration())
+            self.assertTrue(dialog._generation_engine_available())
+
+            replacement = str(root / "models" / "replacement-model.gguf")
+            dialog.apply_narrator_settings(
+                settings.updated(offline_tts_model=replacement)
+            )
+            self.assertEqual(dialog.settings.offline_tts_model, replacement)
+            self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
+            self.assertEqual(
+                dialog.selection_configuration_values[-1].text(),
+                "replacement-model.gguf",
+            )
+            self.assertIn(replacement, dialog._full_narrator_configuration())
 
     def test_selection_estimate_and_engine_remedy_are_visible_in_the_shared_flow(self):
         with TemporaryDirectory() as directory:

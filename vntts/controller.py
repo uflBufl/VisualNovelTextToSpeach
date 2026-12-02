@@ -112,6 +112,7 @@ from vntts.ocr import (
     OCRResult,
     UncertainFrameRecorder,
     default_minimum_ocr_confidence,
+    format_ocr_confidence,
     get_dialog_region,
     get_ocr_regions,
 )
@@ -765,7 +766,7 @@ class AppController:
         self.sequence_status_handler = sequence_status_handler or (
             lambda _snapshot: None
         )
-        self.unknown_speaker_handler = unknown_speaker_handler or (lambda _name: None)
+        self.unknown_speaker_handler = unknown_speaker_handler
         self.error_handler = error_handler
         self._initialize_live_sequence_state()
         self.capture_target = self._create_capture_target()
@@ -1690,7 +1691,7 @@ class AppController:
                 raise OCRPreviewCancelled("Screen text preparation cancelled")
             if self.caption_discovery is None:
                 self.status_handler("Preparing screen text recognition…")
-                detector, recognizer = cached_text_detection_models(self.model_assets)
+                detector, recognizer = cached_text_detection_models()
                 if cancellation.is_set() or self.shutdown_requested.is_set():
                     raise OCRPreviewCancelled("Screen text preparation cancelled")
                 self.caption_discovery = TextDetectionWorker(detector, recognizer)
@@ -2419,14 +2420,19 @@ class AppController:
             self._refresh_diagnostic_metrics()
         return choice.label, text
 
-    def _speak_with_live_backend(self, character: str, text: str) -> bool:
+    def _speak_with_live_backend(
+        self,
+        character: str,
+        text: str,
+        playback_guard: Callable[[], bool] | None = None,
+    ) -> bool:
         live_backend: object = self.speech_backend
         if isinstance(live_backend, GeneratedAudioFallbackBackend):
             live_backend = live_backend.live_backend
         live_backend = live_backend or self.voice_router
         if not _is_typed_playback_backend(live_backend):
             raise TypeError("Live backend does not implement typed playback")
-        return play_typed_text(live_backend, character, text)
+        return play_typed_text(live_backend, character, text, playback_guard)
 
     def _apply_narrator_voice(self, voice: CharacterVoice | None) -> None:
         voice_router = self.voice_router
@@ -4394,11 +4400,10 @@ class AppController:
             return False
         self.reported_unknown_speakers.add(key)
         self.pending_unknown_speakers.add(key)
-        self.status_handler(
-            f"Using the narrator for {character.strip()}; assign another voice "
-            "later if needed"
-        )
-        self.unknown_speaker_handler(character.strip())
+        if self.unknown_speaker_handler is not None:
+            self.unknown_speaker_handler(character.strip())
+        else:
+            self.status_handler(f"Using the narrator for {character.strip()}.")
         return False
 
     def _speaker_requires_voice_decision(
@@ -4654,8 +4659,9 @@ class AppController:
                             suppressed_generation=reader.suppressed_generation,
                             **context,
                         )
+        confidence = format_ocr_confidence(result.confidence, minimum_confidence)
         self.status_handler(
-            f"OCR uncertain: {result.confidence:.0f}% (requires {minimum_confidence}%). "
+            f"OCR uncertain: {confidence} (requires {minimum_confidence:g}%). "
             "Waiting for readable text. Check the dialogue and Story areas "
             "if the text moved."
         )

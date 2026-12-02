@@ -3973,6 +3973,10 @@ class TrayApplicationTest(unittest.TestCase):
                     tray_application.status_action.text(),
                 )
                 self.assertIn("after Selone", tray_application.status_action.text())
+                with patch.object(tray_application, "set_status") as publish:
+                    tray_application.signals.unknown_speaker.emit("Hotelier")
+                    self.application.processEvents()
+                    publish.assert_not_called()
                 self.assertNotIn(
                     "narrator for Hotelier",
                     tray_application.compact_controller.action_reason.toPlainText(),
@@ -8827,6 +8831,7 @@ class TrayApplicationTest(unittest.TestCase):
         start = tray.dashboard.prepare_reading_button
         with patch("vntts.app.list_windows", return_value=[game]):
             tray.choose_capture_source(game)
+            self.assertNotIn("Stopping reading", tray.status_action.text())
             self.assertFalse(start.isEnabled())
             pool.run_next()
             self.wait_until(lambda: tray.configuration_runner.active)
@@ -15417,14 +15422,14 @@ class TrayApplicationTest(unittest.TestCase):
             tray.shutdown()
 
     def test_onboarding_test_shuts_down_when_cancelled_after_start(self):
-        controller = Mock()
+        controller = Mock(is_ready=False)
         tray_application = TrayApplication(
             self.application,
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
         controller.start.side_effect = lambda: (
-            tray_application.cancel_onboarding_download(),
+            tray_application.cancel_onboarding_test(),
             True,
         )[1]
         results = []
@@ -15438,6 +15443,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.shutdown.assert_called_once_with()
         controller.test_current_dialog.assert_not_called()
         self.assertEqual(results, [(False, "OCR-to-speech test cancelled.")])
+        self.assertEqual(tray_application.status_action.text(), "")
         tray_application.shutdown()
 
     def test_onboarding_test_displays_the_controller_startup_error(self):
@@ -15615,7 +15621,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         controller.start.side_effect = lambda: (
-            tray_application.cancel_onboarding_download(),
+            tray_application.cancel_onboarding_test(),
             False,
         )[1]
         results = []
@@ -15644,7 +15650,7 @@ class TrayApplicationTest(unittest.TestCase):
         heartbeat = []
 
         QTimer.singleShot(0, lambda: heartbeat.append(True))
-        tray_application.cancel_onboarding_download()
+        tray_application.cancel_onboarding_test()
         self.application.processEvents()
 
         self.assertEqual(heartbeat, [True])

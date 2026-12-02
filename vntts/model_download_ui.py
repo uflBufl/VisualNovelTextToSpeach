@@ -1365,7 +1365,8 @@ class ModelDownloadPanel(QWidget):
             activity = self.cloning.activity
             state = (
                 self.setup._activity_state(activity)
-                if activity is not None and activity.phase != "ready"
+                if activity is not None
+                and activity.phase not in {"ready", "authorization"}
                 else ModelDownloadState("")
             )
             if activity is not None:
@@ -1376,22 +1377,22 @@ class ModelDownloadPanel(QWidget):
             self.transfer_fields.hide()
             self.button.hide()
             self._previous = None
-            return
-        state = self.setup.state()
-        if state == self._previous:
-            return
-        self._previous = state
-        self.close_button.setVisible(
-            self.setup._operation != "download" or not state.action
-        )
-        self.phase_label.setText(state.title)
-        self.detail.setText(state.detail)
-        self.detail.setVisible(bool(state.detail))
-        self._refresh_progress(state)
-        self._refresh_transfer_fields(state)
-        self.button.setText(state.action)
-        self.button.setVisible(bool(state.action))
-        self.button.setDefault(bool(state.action) and not state.busy)
+        else:
+            state = self.setup.state()
+            if state == self._previous:
+                return
+            self._previous = state
+            self.close_button.setVisible(
+                self.setup._operation != "download" or not state.action
+            )
+            self.phase_label.setText(state.title)
+            self.detail.setText(state.detail)
+            self.detail.setVisible(bool(state.detail))
+            self._refresh_progress(state)
+            self._refresh_transfer_fields(state)
+            self.button.setText(state.action)
+            self.button.setVisible(bool(state.action))
+            self.button.setDefault(bool(state.action) and not state.busy)
         self.updateGeometry()
         # Word-wrapped status changes can increase the dialog's required height.
         window = self.window()

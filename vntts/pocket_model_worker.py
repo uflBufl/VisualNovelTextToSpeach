@@ -190,6 +190,12 @@ def _authorize() -> None:
         code=info["user_code"],
         expires_in=info["expires_in"],
     )
+    # A browser error can leave /oauth/token pending; keep that wait recoverable.
+    _event(
+        "authorization_pending",
+        message="Waiting for Hugging Face to confirm sign-in. If the browser says "
+        "this code is already being used, click Get new code.",
+    )
     _save_oauth_token(poll_device_token(info))
     # The new browser login supersedes an expired inherited token in this child.
     os.environ.pop("HF_TOKEN", None)
