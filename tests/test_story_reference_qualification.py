@@ -21,6 +21,7 @@ from vntts.pregeneration_audition import (
 )
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import (
+    _REFERENCE_POLICY,
     PLAYER_VOICE_CANDIDATES_FIELD,
     PregenerationVoiceCancelled,
     PregenerationVoiceError,
@@ -124,7 +125,9 @@ class StoryReferenceQualificationTest(unittest.TestCase):
         binding = library.binding("Rhiannon")
         self.assertEqual(binding.source_sha256s, self.alternative.reference_sha256s)
         self.assertEqual(binding.provenance["method"], "automatic")
-        self.assertEqual(binding.provenance["algorithm"], "voice-plan-v3-qualified")
+        self.assertEqual(
+            binding.provenance["algorithm"], f"{_REFERENCE_POLICY}-qualified"
+        )
         saved = store.saved_documents()[0]
         saved_group = next(
             g for g in saved["groups"] if g["group_id"] == group.group_id
@@ -201,16 +204,24 @@ class StoryReferenceQualificationTest(unittest.TestCase):
 
     def test_cancellation_rolls_back_and_leaves_existing_plan_unchanged(self):
         library = VoiceLibrary(self.root / "library")
+        previous = remember_voice_binding(
+            library,
+            CharacterVoiceRegistry.from_file(self.manifest),
+            "Rhiannon",
+            self.baseline.source_id,
+            method="automatic",
+            algorithm="voice-plan-v3-qualified",
+        )
         store = VoicePlanStore(self.jobs)
         prior_plan = store.saved_documents()
         self.backend.on_render = self.cancellation.set
         with self.assertRaises(PregenerationVoiceCancelled):
             self.create(library=library)
-        self.assertIsNone(library.binding("Rhiannon"))
+        self.assertEqual(library.binding("Rhiannon"), previous)
         self.assertEqual(store.saved_documents(), prior_plan)
         self.assertEqual(self.transcribe.call_count, 0)
 
-    def test_saved_manual_and_automatic_choices_do_not_get_requalified(self):
+    def test_manual_and_current_qualified_choices_do_not_get_requalified(self):
         for method in ("manual", "automatic"):
             with self.subTest(method=method):
                 library = VoiceLibrary(self.root / method)
@@ -220,6 +231,7 @@ class StoryReferenceQualificationTest(unittest.TestCase):
                     "Rhiannon",
                     self.baseline.source_id,
                     method=method,
+                    algorithm=f"{_REFERENCE_POLICY}-qualified",
                 )
                 before = library.binding("Rhiannon")
                 self.create(library=library)

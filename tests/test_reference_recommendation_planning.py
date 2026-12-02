@@ -14,12 +14,13 @@ from vntts.pregeneration_audition import (
     VoiceAuditionPreview,
     preview_identity,
 )
+from vntts.pregeneration_queue import PregenerationInputStore
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoiceDecisionStore, VoicePlanStore
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.settings import AppSettings
 from vntts.story_reference_qualification import qualify_story_references
-from vntts.voice_library import VoiceLibrary
+from vntts.voice_library import VoiceLibrary, VoiceLibraryError
 from vntts.voices import (
     CharacterVoiceRegistry,
     remember_voice_binding,
@@ -148,27 +149,106 @@ class ReferenceRecommendationPlanningTest(unittest.TestCase):
         )
         self.assertEqual(self.transcribe.call_count, 2)
 
-    def test_existing_manual_or_automatic_binding_retains_player_voice(self):
+    def test_manual_binding_retains_player_voice(self):
         self._cache_checks()
         registry = CharacterVoiceRegistry.from_file(self.manifest)
-        for method in ("manual", "automatic"):
-            with self.subTest(method=method):
-                library = VoiceLibrary(self.root / method)
-                remember_voice_binding(
-                    library,
-                    registry,
-                    "Rhiannon",
-                    self.baseline.source_id,
-                    method=method,
-                )
-                binding = library.binding("Rhiannon")
-                selected = self._group(self._plan(library=library))
-                self.assertEqual(
-                    selected.reference_sha256s, self.baseline.reference_sha256s
-                )
-                self.assertEqual(selected.resolution, "saved-voice-assignment")
-                self.assertEqual(library.binding("Rhiannon"), binding)
+        library = VoiceLibrary(self.root / "library")
+        binding = remember_voice_binding(
+            library, registry, "Rhiannon", self.baseline.source_id
+        )
+        selected = self._group(self._plan(library=library))
+        self.assertEqual(selected.reference_sha256s, self.baseline.reference_sha256s)
+        self.assertEqual(selected.resolution, "saved-voice-assignment")
+        self.assertEqual(library.binding("Rhiannon"), binding)
         self.assertEqual(self.transcribe.call_count, 2)
+
+    def test_policy_change_reranks_old_automatic_choice_once(self):
+        library = VoiceLibrary(self.root / "library")
+        remember_voice_binding(
+            library,
+            CharacterVoiceRegistry.from_file(self.manifest),
+            "Narrator",
+            self.baseline.source_id,
+        )
+        inputs = PregenerationInputStore(self.jobs)
+        with patch("vntts.pregeneration_voices._REFERENCE_POLICY", "old-policy"):
+            initial = self._plan(library=library)
+            prepared = inputs.materialize(self.job, initial)
+            old_binding = library.binding("Rhiannon")
+            self._cache_checks()
+            self.assertEqual(
+                self._group(self._plan(library=library)).reference_sha256s,
+                self.baseline.reference_sha256s,
+            )
+        revised = self._plan(library=library)
+        selected = self._group(revised)
+        self.assertEqual(selected.source_id, self.alternative.source_id)
+        updated = library.binding("Rhiannon")
+        self.assertNotEqual(
+            updated.provenance["algorithm"], old_binding.provenance["algorithm"]
+        )
+        self.assertEqual(updated.source_sha256s, self.alternative.reference_sha256s)
+        self.assertNotEqual(
+            inputs.materialize(self.job, revised).directory, prepared.directory
+        )
+        self.assertEqual(sha256_file(prepared.queue), prepared.queue_sha256)
+        self.assertEqual(
+            sha256_file(prepared.voice_manifest), prepared.voice_manifest_sha256
+        )
+        self.assertEqual(
+            self._group(self._plan(library=library)).resolution,
+            "saved-voice-assignment",
+        )
+        self.assertEqual(library.binding("Rhiannon"), updated)
+        self.assertEqual(self.transcribe.call_count, 2)
+
+    def test_partial_catalog_preserves_automatic_reference_for_missing_character(self):
+        library = VoiceLibrary(self.root / "library")
+        previous = remember_voice_binding(
+            library,
+            CharacterVoiceRegistry.from_file(self.manifest),
+            "Rhiannon",
+            self.baseline.source_id,
+            method="automatic",
+        )
+        # A later story only imports other characters.
+        self.manifest.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "voices": [
+                        {
+                            "character": "Other",
+                            "speaker": "other",
+                            "references": ["references/rhiannon-2.wav"],
+                        }
+                    ],
+                }
+            )
+        )
+        selected = self._group(self._plan(library=library))
+        self.assertEqual(selected.reference_sha256s, previous.source_sha256s)
+        self.assertEqual(library.binding("Rhiannon"), previous)
+
+    def test_manual_confirmation_during_migration_wins_even_for_same_recording(self):
+        self._cache_checks()
+        registry = CharacterVoiceRegistry.from_file(self.manifest)
+        library = VoiceLibrary(self.root / "library")
+        remember_voice_binding(
+            library, registry, "Rhiannon", self.baseline.source_id, method="automatic"
+        )
+
+        def confirm_during_qualification(plan):
+            remember_voice_binding(
+                library, registry, "Rhiannon", self.baseline.source_id
+            )
+            return {self._group(plan).group_id: self.alternative.source_id}
+
+        with self.assertRaisesRegex(VoiceLibraryError, "binding changed"):
+            self._plan(library=library, qualifier=confirm_during_qualification)
+        saved = library.binding("Rhiannon")
+        self.assertEqual(saved.provenance["method"], "manual")
+        self.assertEqual(saved.source_sha256s, self.baseline.reference_sha256s)
 
     def test_explicit_saved_decision_precedes_cached_recommendation(self):
         decisions = VoiceDecisionStore(self.root / "decisions.json")

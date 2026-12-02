@@ -78,6 +78,29 @@ class SpeechContentAdviceTest(unittest.TestCase):
         self.assertEqual(mixed[0].expected_words, ("what",))
         self.assertEqual(mixed[0].observed_words, ("which", "wine"))
 
+    def test_percentage_unit_is_part_of_the_spoken_amount(self):
+        for written, spoken in (
+            ("50%", "50 percent"),
+            ("5 %", "five per cent"),
+            ("2.5%", "2.5 percent"),
+        ):
+            for expected, observed in ((written, spoken), (spoken, written)):
+                with self.subTest(expected=expected, observed=observed):
+                    advice = assess_speech_content(expected, observed)
+                    self.assertEqual(advice.status, "no_asr_mismatch")
+        for expected, observed, issue in (
+            ("Power is at 50%.", "Power is at 50.", "possible_missing_content"),
+            ("Power is at 50.", "Power is at 50%.", "possible_added_content"),
+        ):
+            with self.subTest(expected=expected, observed=observed):
+                advice = assess_speech_content(expected, observed)
+                self.assertEqual(advice.status, "review_possible_content_mismatch")
+                self.assertEqual([item.kind for item in advice.issues], [issue])
+        self.assertNotEqual(
+            assess_speech_content("50% to 80", "50 to 80%").status,
+            "no_asr_mismatch",
+        )
+
     def test_numeric_symbols_do_not_disappear_into_a_clean_match(self):
         for expected, observed in (
             ("-7", "+7"),

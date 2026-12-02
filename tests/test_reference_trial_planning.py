@@ -221,7 +221,9 @@ class ReferenceTrialPlanningTest(unittest.TestCase):
                     (self.preferred, *self.baseline.candidates[:2]),
                 )
 
-    def test_saved_manual_and_automatic_bindings_and_decisions_keep_priority(self):
+    def test_trial_refreshes_legacy_automatic_binding_and_preserves_manual_choices(
+        self,
+    ):
         registry = CharacterVoiceRegistry.from_file(self.manifest)
         source_id = self.baseline.candidates[0].source_id
         for method in ("manual", "automatic"):
@@ -230,10 +232,13 @@ class ReferenceTrialPlanningTest(unittest.TestCase):
                 library, registry, "Rhiannon", source_id, method=method
             )
             selected = self.group(self.create(trial=self.dual_trial, library=library))
+            expected = self.baseline if method == "manual" else self.preferred
+            self.assertEqual(selected.reference_sha256s, expected.reference_sha256s)
             self.assertEqual(
-                selected.reference_sha256s, self.baseline.reference_sha256s
+                library.binding("Rhiannon").source_sha256s, expected.reference_sha256s
             )
-            self.assertEqual(selected.resolution, "saved-voice-assignment")
+            if method == "manual":
+                self.assertEqual(selected.resolution, "saved-voice-assignment")
         decisions = VoiceDecisionStore(self.root / "decisions.json")
         decisions.remember(self.baseline, source_id)
         selected = self.group(self.create(trial=self.dual_trial, decisions=decisions))

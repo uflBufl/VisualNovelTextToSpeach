@@ -305,6 +305,97 @@ class VoiceLibraryTest(unittest.TestCase):
 
             self.assertEqual(library.bindings(), ())
 
+    def test_selection_replaces_only_the_observed_binding_and_can_roll_back(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            previous = library.select(
+                "Role", route="voice", source_id="preset:old", method="automatic"
+            )
+            rollback = library.binding_rollback()
+
+            selected = library.select(
+                "Role",
+                route="voice",
+                source_id="preset:new",
+                method="automatic",
+                expected_binding=previous,
+                rollback=rollback,
+            )
+
+            self.assertEqual(selected.source_id, "preset:new")
+            self.assertEqual(library.binding("Role"), selected)
+            self.assertTrue(library.rollback_bindings(rollback))
+            self.assertEqual(library.binding("Role"), previous)
+
+    def test_selection_conflict_preserves_changed_or_removed_binding(self):
+        for change in ("manual", "evidence", "timestamp", "clear"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                library = VoiceLibrary(directory)
+                previous = library.select(
+                    "Role",
+                    route="voice",
+                    source_id="preset:old",
+                    method="automatic",
+                    evidence={"selected": "old"},
+                    timestamp="initial",
+                )
+                peer = VoiceLibrary(directory)
+                if change == "clear":
+                    peer.clear("Role")
+                else:
+                    peer.select(
+                        "Role",
+                        route="voice",
+                        source_id="preset:old",
+                        method="manual" if change == "manual" else "automatic",
+                        evidence={
+                            "selected": change if change == "evidence" else "old"
+                        },
+                        timestamp="changed" if change == "timestamp" else "initial",
+                    )
+                unchanged = library_hashes(library.root)
+                rollback = library.binding_rollback()
+
+                with self.assertRaisesRegex(VoiceLibraryError, "Voice binding changed"):
+                    library.select_many(
+                        (
+                            VoiceSelection("Other", "narrator"),
+                            VoiceSelection(
+                                "Role",
+                                "voice",
+                                source_id="preset:new",
+                                expected_binding=previous,
+                            ),
+                        ),
+                        rollback=rollback,
+                    )
+
+                self.assertEqual(library_hashes(library.root), unchanged)
+                self.assertTrue(library.rollback_bindings(rollback))
+                self.assertEqual(library_hashes(library.root), unchanged)
+
+    def test_guarded_clear_preserves_newer_binding_and_clears_observed_binding(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            previous = library.select("Role", route="narrator", method="automatic")
+            newer = VoiceLibrary(directory).select("Role", route="live-fallback")
+            unchanged = library_hashes(library.root)
+
+            with self.assertRaisesRegex(VoiceLibraryError, "Voice binding changed"):
+                library.clear("Role", expected_binding=previous)
+
+            self.assertEqual(library_hashes(library.root), unchanged)
+            self.assertEqual(library.binding("Role"), newer)
+            rollback = library.binding_rollback()
+            self.assertTrue(
+                library.clear("Role", expected_binding=newer, rollback=rollback)
+            )
+            self.assertIsNone(library.binding("Role"))
+            with self.assertRaisesRegex(VoiceLibraryError, "Voice binding changed"):
+                library.clear("Role", expected_binding=newer)
+            self.assertTrue(library.rollback_bindings(rollback))
+            self.assertEqual(library.binding("Role"), newer)
+
     def test_missing_required_document_fields_are_rejected_without_rewriting(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

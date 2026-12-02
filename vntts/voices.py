@@ -199,9 +199,11 @@ class CharacterVoiceRegistry:
         ]
         return cls(voices)
 
-    def resolve(self, character: str | None) -> CharacterVoice | None:
+    def resolve(
+        self, character: str | None, *, use_assignment: bool = True
+    ) -> CharacterVoice | None:
         normalized_name = normalize_character_name(synthesis_character(character))
-        if normalized_name in self.assignments:
+        if use_assignment and normalized_name in self.assignments:
             voice = self.assignments[normalized_name]
         else:
             voice = self.voices.get(normalized_name)
@@ -466,6 +468,7 @@ def remember_voice_binding(
     source_excerpts: Sequence[str] = (),
     algorithm: str | None = None,
     only_if_unbound: bool = False,
+    expected_binding: VoiceBinding | None = None,
     rollback: VoiceBindingRollback | None = None,
     expected_reference_sha256s: tuple[str, ...] | None = None,
 ) -> VoiceBinding:
@@ -486,6 +489,7 @@ def remember_voice_binding(
             evidence=evidence,
             algorithm=algorithm,
             only_if_unbound=only_if_unbound,
+            expected_binding=expected_binding,
             rollback=rollback,
         )
     if voice is None:
@@ -500,6 +504,7 @@ def remember_voice_binding(
             evidence=evidence,
             algorithm=algorithm,
             only_if_unbound=only_if_unbound,
+            expected_binding=expected_binding,
             rollback=rollback,
         )
     if expected_reference_sha256s is None and any(
@@ -548,6 +553,7 @@ def remember_voice_binding(
         evidence=source_evidence,
         algorithm=algorithm,
         only_if_unbound=only_if_unbound,
+        expected_binding=expected_binding,
         rollback=rollback,
     )
 

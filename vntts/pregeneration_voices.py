@@ -149,6 +149,8 @@ class Cancellation(Protocol):
 
 voice_plan_schema_version = 5
 voice_decisions_schema_version = 1
+# Bump when automatic character reference ranking or qualification changes.
+_REFERENCE_POLICY = "voice-plan-v4"
 PLAYER_VOICE_CANDIDATES_FIELD = "vntts.player.voice_candidates"
 PLAYER_VOICE_CANDIDATES_SCHEMA = "vntts.player-voice-candidates"
 PLAYER_VOICE_CANDIDATES_VERSION = 7
@@ -817,7 +819,6 @@ class VoicePlanStore:
         grouped = self._group_selected_lines(
             job,
             records,
-            settings,
             source_completion,
             authoritative_source_lines,
             queue_bindings,
@@ -830,6 +831,7 @@ class VoicePlanStore:
             count=len(records),
         )
 
+        previous_bindings: dict[str, VoiceBinding] = {}
         groups, registry, person_aliases = self._resolve_groups(
             grouped,
             settings,
@@ -846,6 +848,7 @@ class VoicePlanStore:
             reference_bytes,
             reference_facts,
             reference_selector,
+            previous_bindings,
         )
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
@@ -883,7 +886,13 @@ class VoicePlanStore:
             _raise_if_cancelled(cancellation)
             phase_started, cpu_started = perf_counter(), process_time()
             plan = self._apply_automatic_references(
-                plan, selections, registry, controls, rollback, cancellation
+                plan,
+                selections,
+                registry,
+                controls,
+                rollback,
+                cancellation,
+                previous_bindings,
             )
             _record_plan_phase(
                 "apply-choices", phase_started, cpu_started, count=len(selections)
@@ -908,6 +917,7 @@ class VoicePlanStore:
         reference_bytes: int,
         reference_facts: _VoiceReferenceFacts,
         reference_selector: ReferenceSelector | None,
+        previous_bindings: dict[str, VoiceBinding],
     ) -> tuple[list[VoiceGroup], CharacterVoiceRegistry, dict[str, str]]:
         phase_started, cpu_started = perf_counter(), process_time()
         person_aliases = (
@@ -945,6 +955,7 @@ class VoicePlanStore:
                     cancellation,
                     reference_facts,
                     reference_selector,
+                    previous_bindings,
                 )
             )
         if self.voice_library is not None:
@@ -973,12 +984,25 @@ class VoicePlanStore:
         controls: SynthesisControls,
         rollback: VoiceBindingRollback | None,
         cancellation: Cancellation | None,
+        previous_bindings: Mapping[str, VoiceBinding],
     ) -> VoicePlan:
         groups: list[VoiceGroup] = []
         for group in plan.groups:
             _raise_if_cancelled(cancellation)
             source_id = selections.get(group.group_id)
+            previous = previous_bindings.get(group.group_id)
             if source_id is None or group.resolution.startswith("saved-"):
+                if previous is not None and self.voice_library is not None:
+                    if group.route == "voice":
+                        raise PregenerationVoiceError(
+                            f"Missing automatic reference selection for {group.character!r}"
+                        )
+                    self.voice_library.clear(
+                        previous.role,
+                        variant_key=previous.variant_key,
+                        expected_binding=previous,
+                        rollback=rollback,
+                    )
                 groups.append(group)
                 continue
             candidate = next(
@@ -1000,30 +1024,17 @@ class VoicePlanStore:
                 else "automatic-reference-selection"
             )
             if self.voice_library is not None:
-                binding = remember_voice_binding(
+                _save_automatic_reference(
                     self.voice_library,
                     registry,
                     group.character,
-                    source_id,
-                    variant_key=group.variant_key,
-                    method="automatic",
-                    evidence={"resolution": resolution},
-                    source_excerpts=candidate.source_excerpts,
-                    algorithm="voice-plan-v3-qualified",
-                    expected_reference_sha256s=candidate.reference_sha256s,
-                    only_if_unbound=True,
-                    rollback=rollback,
+                    group.variant_key,
+                    candidate,
+                    resolution,
+                    previous,
+                    rollback,
+                    algorithm=f"{_REFERENCE_POLICY}-qualified",
                 )
-                if (
-                    binding.provenance.get("method") != "automatic"
-                    or not voice_binding_matches_references(
-                        binding, candidate.reference_sha256s
-                    )
-                    or (not binding.source_sha256s and binding.source_id != source_id)
-                ):
-                    raise PregenerationVoiceError(
-                        "Saved voice choice changed during voice planning; retry matching"
-                    )
             groups.append(
                 replace(
                     group,
@@ -1044,7 +1055,6 @@ class VoicePlanStore:
         self,
         job: PregenerationJob,
         records: dict[str, StoryIndexRecord],
-        settings: AppSettings,
         source_completion: str | None,
         authoritative_source_lines: frozenset[str],
         queue_bindings: Mapping[str, str],
@@ -1056,7 +1066,7 @@ class VoicePlanStore:
         )
         portrait_snapshots: dict[str, PortraitSnapshot] = {}
         grouped: dict[str, list[GroupValue]] = {}
-        role_cache: dict[str, tuple[str, str | None]] = {}
+        role_cache: dict[str, str] = {}
         for line_id in job.selected_line_ids:
             record = records[line_id]
             if not record.speakable or _has_authoritative_source_audio(
@@ -1064,21 +1074,13 @@ class VoicePlanStore:
             ):
                 continue
             role = synthesis_character_for_line(record.speaker, record.voice_character)
-            role_values = role_cache.get(role)
-            if role_values is None:
-                character = (
+            if role not in role_cache:
+                role_cache[role] = (
                     library.canonical_role(role) if library is not None else role
                 )
-                assignment = _effective_assignment_source(
-                    settings, character, library=library
-                )
-                role_values = character, assignment
-                role_cache[role] = role_values
-            character, assignment = role_values
+            character = role_cache[role]
             evidence = _variant_evidence(record)
-            bound_source = assignment or _bound_source_for_record(
-                record, queue_bindings
-            )
+            bound_source = _bound_source_for_record(record, queue_bindings)
             portrait_image, portrait_image_sha256 = _portrait_snapshot(
                 Path(job.story_index).expanduser().resolve().parent,
                 evidence.portrait,
@@ -1159,6 +1161,7 @@ class VoicePlanStore:
                     self.voice_library.clear(
                         binding.role,
                         variant_key=binding.variant_key,
+                        expected_binding=binding,
                         rollback=rollback,
                     )
         snapshot = self.voice_library.read_snapshot(snapshot)
@@ -1169,7 +1172,10 @@ class VoicePlanStore:
                 and binding.provenance.get("method") == "automatic"
             ):
                 self.voice_library.clear(
-                    binding.role, variant_key=binding.variant_key, rollback=rollback
+                    binding.role,
+                    variant_key=binding.variant_key,
+                    expected_binding=binding,
+                    rollback=rollback,
                 )
         snapshot = self.voice_library.read_snapshot(snapshot)
         return registry_with_voice_library(registry, snapshot), snapshot
@@ -1228,7 +1234,8 @@ class VoicePlanStore:
         library_snapshot: VoiceLibraryReadSnapshot | None,
         cancellation: Cancellation | None,
         reference_facts: _VoiceReferenceFacts,
-        reference_selector: ReferenceSelector | None = None,
+        reference_selector: ReferenceSelector | None,
+        previous_bindings: dict[str, VoiceBinding],
     ) -> VoiceGroup:
         records = tuple(value.record for value in values)
         character = values[0].character
@@ -1243,7 +1250,7 @@ class VoicePlanStore:
         if any(value.evidence.source_voice_id != source_voice_id for value in values):
             source_voice_id = None
         bound_sources = {value.bound_source for value in values}
-        bound_source = next(iter(bound_sources)) if len(bound_sources) == 1 else None
+        dialogue_source = next(iter(bound_sources)) if len(bound_sources) == 1 else None
         portrait_value = next(
             (value for value in values if value.portrait_image), values[0]
         )
@@ -1258,6 +1265,7 @@ class VoicePlanStore:
             routing_role,
             library=library_snapshot,
         )
+        bound_source = assignment_source or dialogue_source
         binding = (
             library_snapshot.binding(character)
             if library_snapshot is not None
@@ -1293,45 +1301,54 @@ class VoicePlanStore:
                     source_id = voice_binding_source_id(archived)
                     if source_id is not None:
                         archived_sources.append(source_id)
-        candidate_inventory = _candidate_inventory(
-            character,
-            bound_source,
-            settings,
-            registry,
-            candidate_variants,
-            assignment_source=assignment_source,
-            linked_names=linked_names,
-            archived_sources=archived_sources,
-            reference_facts=reference_facts,
-        )
-        if (
-            binding is not None
-            and binding.provenance.get("method") == "automatic"
-            and any(
-                candidate.source_id == assignment_source
-                and candidate.candidate_origin == UNLINKED_BANK_MEDIA
-                for candidate in candidate_inventory
-            )
-            and self.voice_library is not None
-        ):
-            self.voice_library.clear(
-                binding.role, variant_key=binding.variant_key, rollback=rollback
-            )
-            if bound_source == assignment_source:
-                bound_source = None
-            assignment_source = None
-            registry = registry_with_voice_library(registry, self.voice_library)
-            candidate_inventory = _candidate_inventory(
+
+        def inventory(
+            assignment: str | None, bound: str | None
+        ) -> tuple[VoiceCandidate, ...]:
+            return _candidate_inventory(
                 character,
-                bound_source,
+                bound,
                 settings,
                 registry,
                 candidate_variants,
-                assignment_source=None,
+                assignment_source=assignment,
                 linked_names=linked_names,
                 archived_sources=archived_sources,
                 reference_facts=reference_facts,
             )
+
+        candidate_inventory = inventory(assignment_source, bound_source)
+        previous = None
+        if (
+            binding is not None
+            and binding.route == "voice"
+            and assignment_source
+            and not assignment_source.startswith("preset:")
+            and binding.provenance.get("method") == "automatic"
+            and not is_narrator(character)
+        ):
+            ineligible = any(
+                candidate.source_id == assignment_source
+                and not _automatic_candidate_is_eligible(candidate)
+                for candidate in candidate_inventory
+            )
+            algorithm = binding.provenance.get("algorithm")
+            current = algorithm == f"{_REFERENCE_POLICY}-qualified" or (
+                not defer_automatic_bindings and algorithm == _REFERENCE_POLICY
+            )
+            # A story catalog can omit this role. Keep its saved recording until
+            # the algorithm has same-character evidence to rank again.
+            if ineligible or not current:
+                fresh_inventory = inventory(None, dialogue_source)
+                if ineligible or any(
+                    candidate.match_score >= _CLEAR_WINNER_SCORE
+                    for candidate in _eligible_candidates(fresh_inventory)
+                ):
+                    previous = binding
+                    previous_bindings[group_id] = binding
+                    assignment_source = None
+                    bound_source = dialogue_source
+                    candidate_inventory = fresh_inventory
         if self.voice_library is not None and library_snapshot is not None:
             self.voice_library.discover_many(
                 _group_voice_discoveries(
@@ -1483,18 +1500,22 @@ class VoicePlanStore:
             )
         if self.voice_library is not None and assignment_source is None:
             if route == "voice" and not defer_automatic_bindings:
-                remember_voice_binding(
+                _save_automatic_reference(
                     self.voice_library,
                     registry,
                     character,
-                    source_id,
+                    variant_key,
+                    eligible_candidates[0],
+                    resolution,
+                    previous,
+                    rollback,
+                    algorithm=_REFERENCE_POLICY,
+                )
+            elif previous is not None and not defer_automatic_bindings:
+                self.voice_library.clear(
+                    character,
                     variant_key=variant_key,
-                    method="automatic",
-                    evidence={"resolution": resolution},
-                    source_excerpts=eligible_candidates[0].source_excerpts,
-                    algorithm="voice-plan-v2-advisory",
-                    expected_reference_sha256s=eligible_candidates[0].reference_sha256s,
-                    only_if_unbound=True,
+                    expected_binding=previous,
                     rollback=rollback,
                 )
             elif route == "narrator" and is_narrator(character):
@@ -1564,6 +1585,44 @@ class VoicePlanStore:
             portrait_image_sha256=portrait_image_sha256,
             routing_role=routing_role,
             variant_key=variant_key,
+        )
+
+
+def _save_automatic_reference(
+    library: VoiceLibrary,
+    registry: CharacterVoiceRegistry,
+    character: str,
+    variant_key: str | None,
+    candidate: VoiceCandidate,
+    resolution: str,
+    previous: VoiceBinding | None,
+    rollback: VoiceBindingRollback | None,
+    *,
+    algorithm: str,
+) -> None:
+    saved = remember_voice_binding(
+        library,
+        registry,
+        character,
+        candidate.source_id,
+        variant_key=variant_key,
+        method="automatic",
+        evidence={"resolution": resolution},
+        source_excerpts=candidate.source_excerpts,
+        algorithm=algorithm,
+        expected_reference_sha256s=candidate.reference_sha256s,
+        only_if_unbound=previous is None,
+        expected_binding=previous,
+        rollback=rollback,
+    )
+    if (
+        saved.provenance.get("method") != "automatic"
+        or saved.provenance.get("algorithm") != algorithm
+        or not voice_binding_matches_references(saved, candidate.reference_sha256s)
+        or (not saved.source_sha256s and saved.source_id != candidate.source_id)
+    ):
+        raise PregenerationVoiceError(
+            "Saved voice choice changed during voice planning; retry matching"
         )
 
 
@@ -1775,7 +1834,7 @@ def _candidate_for(
         ):
             return None
         return (source_id, candidate) if candidate is not None else None
-    voice = registry.resolve(character)
+    voice = registry.resolve(character, use_assignment=False)
     if voice is None or not _usable_voice(voice):
         return None
     if settings.speech_backend == "zonos3-mini" and not voice.references:
@@ -2292,12 +2351,7 @@ def _eligible_candidates(
         candidate
         for candidate in candidates
         if candidate.source_id == manually_selected_source
-        or automatic_voice_reference_is_eligible(
-            candidate_origin=candidate.candidate_origin,
-            source_bank=candidate.source_bank,
-            source_line_ids=candidate.source_line_ids,
-            duration_seconds=candidate.reference_duration_seconds,
-        )
+        or _automatic_candidate_is_eligible(candidate)
     )
     if len(candidates) < 2:
         return candidates
@@ -2340,6 +2394,15 @@ def _eligible_candidates(
     if playable is not None and playable not in shortlist:
         shortlist[-1] = playable
     return tuple(shortlist)
+
+
+def _automatic_candidate_is_eligible(candidate: VoiceCandidate) -> bool:
+    return automatic_voice_reference_is_eligible(
+        candidate_origin=candidate.candidate_origin,
+        source_bank=candidate.source_bank,
+        source_line_ids=candidate.source_line_ids,
+        duration_seconds=candidate.reference_duration_seconds,
+    )
 
 
 def automatic_voice_reference_is_eligible(

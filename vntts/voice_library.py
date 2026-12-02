@@ -135,6 +135,7 @@ class VoiceSelection:
     algorithm: str | None = None
     timestamp: str | None = None
     only_if_unbound: bool = False
+    expected_binding: VoiceBinding | None = None
 
 
 @dataclass(frozen=True)
@@ -335,6 +336,7 @@ class VoiceLibrary:
         algorithm: str | None = None,
         timestamp: str | None = None,
         only_if_unbound: bool = False,
+        expected_binding: VoiceBinding | None = None,
         rollback: VoiceBindingRollback | None = None,
     ) -> VoiceBinding:
         """Atomically replace one choice, or leave it intact when requested."""
@@ -352,6 +354,7 @@ class VoiceLibrary:
                     algorithm=algorithm,
                     timestamp=timestamp,
                     only_if_unbound=only_if_unbound,
+                    expected_binding=expected_binding,
                 ),
             ),
             rollback=rollback,
@@ -377,6 +380,13 @@ class VoiceLibrary:
                     selection.role, selection.variant_key, document
                 )
                 current = document["bindings"].get(identity)
+                if selection.expected_binding is not None and (
+                    current is None
+                    or _to_binding(current) != selection.expected_binding
+                ):
+                    raise VoiceLibraryError(
+                        "Voice binding changed. Rebuild the voice plan."
+                    )
                 if selection.only_if_unbound and current is not None:
                     results.append(_to_binding(current))
                     continue
@@ -505,6 +515,7 @@ class VoiceLibrary:
         role: str,
         *,
         variant_key: str | None = None,
+        expected_binding: VoiceBinding | None = None,
         rollback: VoiceBindingRollback | None = None,
     ) -> bool:
         """Remove one explicit decision while keeping its alternatives."""
@@ -513,6 +524,13 @@ class VoiceLibrary:
             identity, _role, _variant = self._binding_identity(
                 role, variant_key, document
             )
+            current = document["bindings"].get(identity)
+            if expected_binding is not None and (
+                current is None or _to_binding(current) != expected_binding
+            ):
+                raise VoiceLibraryError(
+                    "Voice binding changed. Rebuild the voice plan."
+                )
             if identity not in document["bindings"]:
                 return False
             self._rollback_before(rollback, document, (identity,))

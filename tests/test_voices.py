@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from tests.symlink_support import symlink_or_skip
-from vntts.voice_library import VoiceBinding, VoiceLibrary
+from vntts.voice_library import VoiceBinding, VoiceLibrary, VoiceLibraryError
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
@@ -29,6 +29,38 @@ from vntts.voices import (
 
 
 class CharacterVoiceRegistryTest(unittest.TestCase):
+    def test_remember_binding_preserves_a_manual_choice_after_automatic_planning(self):
+        for source in ("character:local", "character:preset", "default"):
+            with self.subTest(source=source), TemporaryDirectory() as directory:
+                root = Path(directory)
+                reference = root / "voice.wav"
+                with wave.open(str(reference), "wb") as audio:
+                    audio.setparams((1, 2, 24_000, 0, "NONE", "not compressed"))
+                    audio.writeframes(b"\x00\x00")
+                registry = CharacterVoiceRegistry(
+                    [
+                        CharacterVoice("Local", "local", references=(reference,)),
+                        CharacterVoice("Preset", "preset"),
+                    ]
+                )
+                library = VoiceLibrary(root / "library")
+                observed = library.select("Role", route="narrator", method="automatic")
+                manual = VoiceLibrary(library.root).select(
+                    "Role", route="voice", source_id="preset:manual"
+                )
+
+                with self.assertRaisesRegex(VoiceLibraryError, "Voice binding changed"):
+                    remember_voice_binding(
+                        library,
+                        registry,
+                        "Role",
+                        source,
+                        method="automatic",
+                        expected_binding=observed,
+                    )
+
+                self.assertEqual(library.binding("Role"), manual)
+
     def test_saved_voice_label_uses_readable_donor_without_changing_identity(self):
         binding = VoiceBinding(
             role="Narrator",

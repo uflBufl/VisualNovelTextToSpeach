@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Literal, TypeAlias
 
+# Cached evidence is the raw transcript. Tokenization runs again on lookup.
 SPEECH_CONTENT_ADVICE_VERSION = 1
 
 SpeechContentStatus: TypeAlias = Literal[
@@ -40,6 +41,7 @@ _NUMERIC_FORMAT = re.compile(
     r"(?<![\w'’+\-−.,:/])(?:[+\-−]\s*|\.)?\(?\d+\)?"
     r"(?:\s*[.,:/\-]\s*\(?\d+\)?|\s+\(?\d+\)?)*(?![\w'’]|[.,:/+\-−]\w)"
 )
+_PERCENT_UNIT = re.compile(r"(?<=\d)\s*[%％٪]|\bper\s+cent\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,7 @@ def normalize_speech_text(text: str) -> tuple[str, ...]:
     Numeric punctuation still needs the protection in ``assess_speech_content``;
     tokens alone cannot distinguish a signed number from an unsigned one.
     """
+    text = _PERCENT_UNIT.sub(" percent ", text)
     # shortcut: only isolated English digits; qualify other number readings separately.
     text = _NUMERIC_FORMAT.sub(
         lambda match: _DIGIT_WORDS.get(match[0].strip("()"), match[0]), text
