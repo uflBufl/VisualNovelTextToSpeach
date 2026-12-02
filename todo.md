@@ -162,16 +162,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       not a permanent reachability exemption. Preserve revision forwarding,
       CUDA/BF16 refusal, dtype/attention options and actual generated audio.
 
-## P0 - Play while offline audio is still preparing
-
-- [ ] **Investigate from one fresh support archive:** `story-line-no-match` now
-      records normalized OCR text/speaker hashes, lengths, eligible and
-      speaker-matching candidate counts, missing identities, best bounded evidence
-      and a concrete rejection reason without storing dialogue. Reproduce the ten
-      prepared-story misses, classify each rejection, then fix only the proven
-      boundary. Gate: every captured miss has a reason, valid candidates use the
-      prepared WAV, and only proven out-of-pack lines reach live TTS.
-
 ## P0 - Stabilize Windows audio and the OpenMOSS runtime
 
 - [ ] **Validate on Windows:** the captured `wdmaud.drv`/PortAudio teardown race
