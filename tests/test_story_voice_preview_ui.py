@@ -137,7 +137,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_missing_model_opens_catalog_without_queuing_preview(self):
         settings = self.dialog.settings
         with (
-            patch.object(self.dialog.model_setup, "is_ready_for_use", return_value=False),
+            patch.object(
+                self.dialog.model_setup, "is_ready_for_use", return_value=False
+            ),
             patch.object(self.dialog.model_setup, "open_catalog") as catalog,
         ):
             self.row_button(self.group).click()
