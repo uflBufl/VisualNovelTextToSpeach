@@ -324,20 +324,15 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         result = diagnostics._check_capture_source(AppSettings(capture_mode="screen"))
         self.assertEqual(result.remediation, "settings")
 
-    def test_hotkey_readiness_reports_runtime_platform_availability(self):
-        diagnostics = OnboardingDiagnostics()
-        for platform, status in (("darwin", "warning"), ("win32", "ok")):
+    def test_hotkey_readiness_validates_shortcuts_on_both_platforms(self):
+        for platform in ("darwin", "win32"):
             with (
                 self.subTest(platform=platform),
                 patch("vntts.onboarding.sys.platform", platform),
             ):
-                result = diagnostics._check_hotkeys(AppSettings())
-                self.assertEqual(result.status, status)
-                self.assertTrue(result.passed)
-                if platform == "darwin":
-                    self.assertIn("Global hotkeys are unavailable", result.message)
-                    self.assertIn("control window or compact controls", result.message)
-                    self.assertIsNone(result.remediation)
+                result = OnboardingDiagnostics()._check_hotkeys(AppSettings())
+                self.assertEqual(result.status, "ok")
+                self.assertIsNone(result.remediation)
 
     def test_failed_readiness_probe_logs_the_original_exception_chain(self):
         cause = OSError("device disconnected")
@@ -567,7 +562,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         self.assertIn("missing.wav", voice_result.message)
         self.assertEqual(voice_result.remediation, "voices")
 
-    def test_xtts_without_voice_pack_requires_narrator(self):
+    def test_xtts_without_voice_pack_does_not_require_explicit_narrator(self):
         diagnostics = OnboardingDiagnostics(
             tesseract_probe=lambda: "5.5.0",
             audio_probe=lambda: "Speakers",
@@ -582,9 +577,8 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         voice_result = next(
             result for result in results if result.name == "Character voices"
         )
-        self.assertEqual(voice_result.status, "error")
-        self.assertIn("narrator speaker", voice_result.message)
-        self.assertEqual(voice_result.remediation, "settings")
+        self.assertEqual(voice_result.status, "warning")
+        self.assertEqual(voice_result.remediation, "voices")
 
     def test_pocket_ignores_stale_xtts_model_when_using_default_narrator(self):
         diagnostics = OnboardingDiagnostics(
@@ -749,20 +743,6 @@ class OnboardingWizardTest(unittest.TestCase):
                 wizard = OnboardingWizard(apply_game_pack(settings, str(managed)))
                 self.assertTrue(wizard.configuration_page.validatePage())
                 wizard.deleteLater()
-
-    def test_macos_hotkey_warning_explains_buttons_without_installation_action(self):
-        with patch("vntts.onboarding.sys.platform", "darwin"):
-            result = OnboardingDiagnostics()._check_hotkeys(AppSettings())
-        wizard = OnboardingWizard(AppSettings())
-        page = wizard.diagnostics_page
-
-        page._checks_finished((result,), None)
-
-        self.assertTrue(page.isComplete())
-        self.assertIn("[WARNING] Hotkeys", page.results.item(0).text())
-        self.assertEqual(page.remediation_reason.text(), result.message)
-        self.assertTrue(page.remediation_button.isHidden())
-        wizard.deleteLater()
 
     @classmethod
     def setUpClass(cls):
@@ -952,6 +932,30 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(wizard.draft_settings.active_profile_id, "selected")
         wizard.close()
         wizard.deleteLater()
+
+    def test_reading_ocr_language_is_visible_and_keeps_validated_draft(self):
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="screen", ocr_language="eng"),
+            reading_setup=True,
+        )
+        self.addCleanup(wizard.deleteLater)
+        wizard.show()
+        page = wizard.configuration_page
+        self.assertTrue(page.ocr_language.isVisibleTo(wizard))
+        self.assertTrue(page.advanced_toggle.isHidden())
+        page.ocr_language.setText("jpn")
+        self.assertTrue(page.validatePage())
+        self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
+        wizard.resume_after_editor(
+            page.original_settings.updated(output_volume_percent=80)
+        )
+        self.assertEqual(page.ocr_language.text(), "jpn")
+        self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
+        page.ocr_language.clear()
+        self.assertFalse(page.validatePage())
+        self.assertIn("OCR language", page.validation_summary.text())
+        self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
+        wizard.close()
 
     def test_reading_screen_region_hides_window_and_explains_auto_advance(self):
         windows = Mock()
@@ -1150,17 +1154,15 @@ class OnboardingWizardTest(unittest.TestCase):
             "Claribel Dervla",
         )
 
-    def test_macos_setup_explains_control_window_only_hotkeys(self):
+    def test_macos_setup_can_change_shortcuts(self):
         with patch("vntts.onboarding_ui.sys.platform", "darwin"):
             wizard = OnboardingWizard(AppSettings())
-
-        page = wizard.configuration_page
-        self.assertFalse(page.macos_hotkey_notice.isHidden())
-        self.assertIn("Global hotkeys are unavailable", page.macos_hotkey_notice.text())
-        self.assertIn("compact controls", page.macos_hotkey_notice.text())
-        self.assertFalse(page.read_hotkey.isEnabled())
-        self.assertFalse(page.live_hotkey.isEnabled())
-        wizard.deleteLater()
+            page = wizard.configuration_page
+            self.assertTrue(page.read_hotkey.isEnabled())
+            self.assertTrue(page.live_hotkey.isEnabled())
+            page.read_hotkey.set_hotkey("<cmd>+j")
+            self.assertEqual(page.hotkey_assignments()["Read once"], "<cmd>+j")
+            wizard.deleteLater()
 
     def test_reading_requires_both_areas_before_running_first_line(self):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
@@ -1320,7 +1322,7 @@ class OnboardingWizardTest(unittest.TestCase):
                 wizard.close()
 
     def test_finish_requires_successful_end_to_end_test(self):
-        wizard = OnboardingWizard(AppSettings(discover_text_layouts=False))
+        wizard = OnboardingWizard(AppSettings(discover_text_layouts=True))
 
         wizard.accept()
         self.assertFalse(wizard.settings().onboarding_completed)
@@ -1886,7 +1888,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(page.advanced_content.isVisibleTo(wizard))
         self.assertTrue(page.game_pack.isVisibleTo(wizard))
         self.assertTrue(page.speech_backend.isVisibleTo(wizard))
-        self.assertEqual(page.advanced_toggle.text(), "Hide advanced options")
+        self.assertEqual(page.advanced_toggle.text(), "Advanced options")
         wizard.deleteLater()
 
     def test_recommended_setup_discloses_auto_advance_before_diagnostics(self):
@@ -1928,10 +1930,14 @@ class OnboardingWizardTest(unittest.TestCase):
         page.capture_mode.setCurrentIndex(page.capture_mode.findData("screen"))
 
         self.assertFalse(page.auto_advance.isEnabled())
-        self.assertFalse(page.auto_advance.isChecked())
+        self.assertTrue(page.auto_advance.isChecked())
         self.assertFalse(page.auto_advance_reason.isHidden())
         self.assertIn("selected game window", page.auto_advance_reason.text())
-        self.assertFalse(page.settings().auto_advance_enabled)
+        self.assertTrue(page.settings().auto_advance_enabled)
+        self.assertIn("Saved preference: on", page.auto_advance_reason.text())
+        page.capture_mode.setCurrentIndex(page.capture_mode.findData("window"))
+        self.assertTrue(page.auto_advance.isChecked())
+        self.assertTrue(page.auto_advance.isEnabled())
         wizard.deleteLater()
 
     def test_window_discovery_requires_selection_and_preserves_cleared_selection(self):
@@ -2323,6 +2329,24 @@ class OnboardingWizardTest(unittest.TestCase):
         page.remediation_button.click()
         self.assertEqual(wizard.current_page_index, 1)
         self.assertTrue(wizard.configuration_page.advanced_toggle.isChecked())
+        wizard.deleteLater()
+
+    def test_voice_issue_opens_the_voice_picker(self):
+        wizard = OnboardingWizard(AppSettings())
+        page = wizard.diagnostics_page
+        page._checks_finished(
+            (
+                DiagnosticResult(
+                    "Character voices", "warning", "Missing recording", "voices"
+                ),
+            ),
+            None,
+        )
+        self.assertEqual(page.remediation_button.text(), "Open Voices")
+        with patch.object(wizard.configuration_page, "choose_narrator") as choose:
+            page.remediation_button.click()
+            self.application.processEvents()
+            choose.assert_called_once_with()
         wizard.deleteLater()
 
     def test_capture_retry_preserves_checks_and_selected_window(self):

@@ -14,7 +14,6 @@ from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
 from vntts.ocr import DialogRegion, save_dialog_region  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.voice_library import VoiceLibrary  # noqa: E402
 
 
 class SettingsCaptureAreasTest(unittest.TestCase):
@@ -32,12 +31,10 @@ class SettingsCaptureAreasTest(unittest.TestCase):
                 {"VNTTS_DIALOG_REGION_FILE": str(self.root / "region.json")},
             )
         )
-        self.library = VoiceLibrary(self.root / "voices")
 
     def dialog(self, **kwargs):
         dialog = SettingsDialog(
             AppSettings(screenshot_directory=str(self.root)),
-            voice_library=self.library,
             **kwargs,
         )
         self.addCleanup(self.delete_dialog, dialog)
@@ -68,6 +65,18 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
         self.assertFalse(dialog.game_window.isVisibleTo(dialog))
 
+    def test_ocr_language_is_visible_and_validated_without_advanced_settings(self):
+        dialog = self.dialog()
+        dialog.show()
+        self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
+        dialog.ocr_language.clear()
+        self.assertIn("OCR language", dialog.validation_summary.toPlainText())
+        dialog.validate_and_accept()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        dialog.ocr_language.setText("jpn")
+        self.assertNotIn("OCR language", dialog.validation_summary.toPlainText())
+        self.assertEqual(dialog.settings().ocr_language, "jpn")
+
     def test_area_summaries_describe_saved_selection_and_changed_source(self):
         dialog = self.dialog(
             dialogue_region=DialogRegion(0, 0.7, 1, 0.3),
@@ -82,6 +91,32 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertIn("Not set", dialog.story_area_summary.text())
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
         self.assertIn("top 70%", dialog.dialogue_area_summary.text())
+
+    def test_story_reading_toggle_gates_its_picker_and_keeps_saved_area(self):
+        dialogue = DialogRegion(0, 0.7, 1, 0.3)
+        story = DialogRegion(0, 0, 1, 1)
+        dialog = self.dialog(dialogue_region=dialogue, story_region=story)
+        dialog.show()
+        toggle = dialog.discover_text_layouts
+        form = dialog.capture_form
+        layout = next(
+            form.itemAt(row, form.ItemRole.FieldRole).layout()
+            for row in range(form.rowCount())
+            if (label := form.itemAt(row, form.ItemRole.LabelRole))
+            and label.widget().text() == "Story area"
+        )
+        self.assertIs(layout.itemAt(0).widget(), toggle)
+        self.assertIs(layout.itemAt(1).widget(), dialog.story_area_button)
+        toggle.click()
+        self.assertFalse(dialog.story_area_button.isEnabled())
+        self.assertFalse(dialog.story_area_summary.isVisibleTo(dialog))
+        self.assertTrue(dialog.dialogue_area_button.isEnabled())
+        self.assertFalse(dialog.settings().discover_text_layouts)
+        self.assertEqual(dialog.capture_areas(), (dialogue, story))
+        toggle.click()
+        self.assertTrue(dialog.story_area_button.isEnabled())
+        self.assertTrue(dialog.story_area_summary.isVisibleTo(dialog))
+        self.assertEqual(dialog.story_area_button.text(), "Adjust story area...")
 
     def test_area_summaries_follow_remembered_draft_target(self):
         remembered = Mock(
@@ -111,7 +146,7 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         from vntts.configuration_apply import AreaSelection
 
         dialog = self.dialog()
-        dialog.screenshot_directory.clear()
+        dialog.voice_manifest.setText(str(self.root / "missing-voices.json"))
         dialog.story_area_button.click()
         self.assertIn("dialogue area first", dialog.validation_summary.toPlainText())
         dialog.dialogue_area_button.click()
@@ -126,9 +161,9 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertEqual(dialog.edited_capture_areas(), (dialogue, story))
         self.assertTrue(dialog.discover_text_layouts.isChecked())
         dialog.validate_and_accept()
-        self.assertIn("Screenshot directory", dialog.validation_summary.toPlainText())
+        self.assertIn("Voice manifest", dialog.validation_summary.toPlainText())
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-        dialog.screenshot_directory.setText(str(self.root))
+        dialog.voice_manifest.clear()
         dialog.validate_and_accept()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertFalse((self.root / "region.json").exists())

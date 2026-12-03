@@ -25,7 +25,10 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueueError,
 )
 
-from vntts.application_directories import get_local_data_directory
+from vntts.application_directories import (
+    get_local_data_directory,
+    resolve_data_reference,
+)
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
     load_generation_state_from_snapshot,
@@ -50,7 +53,7 @@ if TYPE_CHECKING:
     from vntts.reading_catalog import ReadingCatalog
 
 job_schema_version = 1
-story_catalog_schema_version = 12
+story_catalog_schema_version = 13
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 # ponytail: assumes 12 text chars/sec and PCM16 mono 24 kHz; upgrade with measured
 # durations and the selected backend's output format if storage estimates matter.
@@ -1197,7 +1200,7 @@ class PregenerationJobStore:
         ).hexdigest()[:24]
         try:
             snapshot = create_selected_story_snapshot(
-                Path(job.story_index),
+                resolve_data_reference(job.story_index),
                 job.story_index_sha256,
                 job.selected_line_ids,
                 job.selected_story_ids,
@@ -1254,10 +1257,13 @@ class PregenerationJobStore:
         self, content_hash: str | None = None
     ) -> tuple[Path, ...]:
         """Query immutable input metadata from the preparation catalog."""
-        directories = self._catalog_call(self.catalog.input_directories, content_hash)
+        directories = tuple(
+            path if path.exists() else resolve_data_reference(path)
+            for path in self._catalog_call(self.catalog.input_directories, content_hash)
+        )
         root = self.root.resolve()
         if any(
-            path.parent.parent != root
+            path.parent.parent.resolve() != root
             or path.is_symlink()
             or path.is_junction()
             or path.parent.is_symlink()
@@ -1267,7 +1273,7 @@ class PregenerationJobStore:
             raise PregenerationSetupError(
                 "Saved generation input leaves its preparation directory"
             )
-        return directories
+        return tuple(path.resolve() for path in directories)
 
     def remember_story_source(self, path: PathInput) -> None:
         self._catalog_call(
@@ -1276,8 +1282,14 @@ class PregenerationJobStore:
 
     def source_story_indexes(self) -> tuple[Path, ...]:
         sources = (
-            *(Path(job.catalog_story_index).expanduser() for job in self._saved_jobs()),
-            *(Path(path) for path in self._catalog_call(self.catalog.story_sources)),
+            *(
+                resolve_data_reference(job.catalog_story_index)
+                for job in self._saved_jobs()
+            ),
+            *(
+                resolve_data_reference(path)
+                for path in self._catalog_call(self.catalog.story_sources)
+            ),
         )
         return tuple(dict.fromkeys(source for source in sources if source.is_file()))
 

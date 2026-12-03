@@ -115,17 +115,33 @@ def hotkey_from_qt_sequence(
         raise HotkeyValidationError("press a shortcut")
     combination = _first_combination(sequence)
     modifiers = combination.keyboardModifiers()
+    key_value = combination.key().value
+    if (
+        platform == "darwin"
+        and modifiers & Qt.KeyboardModifier.KeypadModifier
+        and (key_value < Qt.Key.Key_Escape.value or key_value == Qt.Key.Key_Enter.value)
+    ):
+        raise HotkeyValidationError("use a key on the main keyboard")
     tokens: list[str] = []
     for modifier, token in _qt_modifier_tokens(platform).items():
         if modifiers & modifier:
             tokens.append(token)
 
-    key_value = combination.key().value
     key = _key_token(key_value)
     if key is None:
         raise HotkeyValidationError("this key is unavailable for a global shortcut")
     tokens.append(key)
     return "+".join(tokens)
+
+
+def hotkey_display_text(hotkey: str) -> str:
+    try:
+        return qt_sequence_from_hotkey(hotkey).toString(
+            QKeySequence.SequenceFormat.NativeText
+        )
+    except HotkeyValidationError:
+        # A manually configured physical key may have no Qt equivalent.
+        return hotkey
 
 
 def qt_sequence_from_hotkey(

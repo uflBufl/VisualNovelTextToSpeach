@@ -4,7 +4,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pynput import keyboard  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QKeyCombination, Qt  # noqa: E402
 from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -61,12 +61,14 @@ class HotkeyValidationTest(unittest.TestCase):
             parsed = keyboard.HotKey.parse(hotkey)
             with self.subTest(hotkey=hotkey):
                 if parsed[0] in canonical:
-                    validate_hotkey_assignments({"Read once": hotkey})
+                    validate_hotkey_assignments({"Read once": hotkey}, platform="win32")
                 else:
                     with self.assertRaisesRegex(
                         HotkeyValidationError, "canonical modifier"
                     ):
-                        validate_hotkey_assignments({"Read once": hotkey})
+                        validate_hotkey_assignments(
+                            {"Read once": hotkey}, platform="win32"
+                        )
 
 
 class HotkeyRecorderTest(unittest.TestCase):
@@ -89,6 +91,23 @@ class HotkeyRecorderTest(unittest.TestCase):
         recorder.setKeySequence(QKeySequence("Meta+Alt+F2"))
 
         self.assertEqual(recorder.hotkey(), "<ctrl>+<alt>+<f2>")
+
+    def test_macos_numeric_keypad_is_rejected_without_rejecting_navigation(self):
+        modifiers = (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier
+        )
+        with self.assertRaisesRegex(HotkeyValidationError, "main keyboard"):
+            hotkey_from_qt_sequence(
+                QKeySequence(QKeyCombination(modifiers, Qt.Key.Key_1)),
+                platform="darwin",
+            )
+        self.assertEqual(
+            hotkey_from_qt_sequence(
+                QKeySequence(QKeyCombination(modifiers, Qt.Key.Key_Left)),
+                platform="darwin",
+            ),
+            "<cmd>+<left>",
+        )
 
     def test_recorder_round_trips_named_qt_keys_and_plus(self):
         for hotkey in (

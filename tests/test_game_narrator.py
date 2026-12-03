@@ -37,6 +37,7 @@ from vntts.game_narrator import (
     narrator_preview_plan,
 )
 from vntts.game_narrator_ui import GameNarratorDialog
+from vntts.inline_notice import ERROR_ACCENT
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
@@ -168,7 +169,7 @@ class GameNarratorTest(unittest.TestCase):
             self.pool.run_next()
         self.fail("Voice editor did not become idle")
 
-    def editor(self, *, settings=None, rollback=None, wait_for_initial_role=True):
+    def editor(self, *, settings=None, wait_for_initial_role=True):
         self.backend.name = (settings or self.settings).speech_backend
         dialog = GameNarratorDialog(
             settings or self.settings,
@@ -177,7 +178,6 @@ class GameNarratorTest(unittest.TestCase):
             thread_pool=self.pool,
             player=self.player,
             voice_library=self.library,
-            voice_binding_rollback=rollback,
             use_offline_engine=False,
         )
         self.addCleanup(self.close_editor, dialog)
@@ -273,7 +273,10 @@ class GameNarratorTest(unittest.TestCase):
     def test_preview_failures_stay_visible_and_independent_above_footer(self):
         self.bind_narrator()
         bindings = self.library.bindings()
-        cause = "The voice model could not be loaded: model.safetensors is missing."
+        cause = (
+            "Unable to start the voice preview model: "
+            "zonos3-mini isolated worker failed health check: No module named 'psutil'"
+        )
         for font_scale in (1, 2):
             with self.subTest(font_scale=font_scale):
                 dialog = self.editor()
@@ -302,6 +305,16 @@ class GameNarratorTest(unittest.TestCase):
                     self.assertIn(cause, candidate_message)
                     self.assertIn("retry", candidate_message)
                     self.assertTrue(panel.current_status.isHidden())
+                    self.assertTrue(panel._candidate_notice.icon.isVisible())
+                    self.assertEqual(
+                        panel._candidate_notice.grab().toImage().pixelColor(1, 1),
+                        ERROR_ACCENT,
+                    )
+                    self.assertEqual(panel.status.verticalScrollBar().maximum(), 0)
+                    self.assertGreaterEqual(
+                        panel.status.viewport().height(),
+                        panel.status.document().size().height(),
+                    )
                     panel.current_play.click()
                     self.drain()
                 current_message = panel.current_status.toPlainText()
@@ -313,14 +326,12 @@ class GameNarratorTest(unittest.TestCase):
                 for position in (0, scroll.verticalScrollBar().maximum()):
                     scroll.verticalScrollBar().setValue(position)
                     panel._refresh_runtime()
+                    QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
                     self.application.processEvents()
                     self.assertIs(panel.messages.parentWidget(), dialog)
                     for field in (panel.status, panel.current_status):
                         self.assertTrue(field.isVisible())
                         self.assertEqual(field.visibleRegion(), QRegion(field.rect()))
-                        self.assertLessEqual(
-                            field.height(), field.fontMetrics().lineSpacing() * 2 + 12
-                        )
                         self.assertGreater(
                             field.mapTo(dialog, field.rect().topLeft()).y(),
                             dialog.editor_splitter.geometry().bottom(),
@@ -955,6 +966,109 @@ class GameNarratorTest(unittest.TestCase):
         self.assertIn("Centurion", sources)
         self.assertIn("Rhiannon", targets)
 
+    def test_imported_character_groups_recordings_and_restores_the_saved_choice(self):
+        document = json.loads(self.manifest.read_text())
+        variants = (
+            ("aaaaaaaaaaaa", "Centurion", "centurion-alternate.wav", 0.3),
+            ("bbbbbbbbbbbb", None, "centurion-legacy.wav", 0.4),
+            ("cccccccccccc", "Rhiannon", "rhiannon-alternate.wav", 0.5),
+        )
+        for suffix, source_character, name, amplitude in variants:
+            (self.manifest.parent / "references" / name).write_bytes(
+                clean_wav_bytes(amplitude=amplitude)
+            )
+            entry = {
+                "character": f"Player candidate Centurion {suffix}",
+                "speaker": f"candidate-{suffix}",
+                "aliases": [],
+                "references": [f"references/{name}"],
+            }
+            if source_character is not None:
+                entry["vntts.source_character"] = source_character
+            document["voices"].append(entry)
+        self.manifest.write_text(json.dumps(document))
+        centurion_sources = {
+            "character:centurion",
+            "character:playercandidatecenturionaaaaaaaaaaaa",
+            "character:playercandidatecenturionbbbbbbbbbbbb",
+        }
+        rhiannon_sources = {
+            "character:rhiannon",
+            "character:playercandidatecenturioncccccccccccc",
+        }
+        chosen = "character:playercandidatecenturionaaaaaaaaaaaa"
+
+        def table_sources(panel):
+            return {
+                panel.reference_model.index(row, 0).data(Qt.ItemDataRole.UserRole)
+                for row in range(panel.reference_model.rowCount())
+            }
+
+        dialog = self.editor()
+        sources = [
+            dialog.catalog_choice.itemText(index)
+            for index in range(dialog.catalog_choice.count())
+        ]
+        self.assertEqual(sources.count("Centurion"), 1)
+        self.assertEqual(sources.count("Rhiannon"), 1)
+        self.select(dialog, "catalog", source="character:centurion")
+        panel = dialog.voice_panel
+        self.assertEqual(table_sources(panel), centurion_sources)
+        self.select(dialog, "catalog", source="character:rhiannon")
+        self.assertEqual(table_sources(panel), rhiannon_sources)
+        self.select(dialog, "catalog", source="character:centurion")
+        row = next(
+            row
+            for row in range(panel.reference_model.rowCount())
+            if panel.reference_model.index(row, 0).data(Qt.ItemDataRole.UserRole)
+            == chosen
+        )
+        panel.reference_table.setCurrentIndex(
+            panel.reference_proxy.mapFromSource(panel.reference_model.index(row, 0))
+        )
+        self.drain()
+        self.assertEqual(panel.current_selection[2], chosen)
+        self.listen(dialog, original=True)
+        expected = self.manifest.parent / "references" / "centurion-alternate.wav"
+        self.assertEqual(
+            self.player.play_bytes.call_args.args[0], expected.read_bytes()
+        )
+        self.save(dialog)
+        binding = self.library.binding("Narrator")
+        self.assertEqual(binding.provenance["evidence"]["source_id"], chosen)
+        self.assertEqual(binding.source_sha256s, (sha256_file(expected),))
+
+        reopened = self.editor(settings=dialog.result_settings)
+        self.assertEqual(reopened.source.currentData(), "catalog")
+        self.assertEqual(reopened.catalog_choice.currentText(), "Centurion")
+        self.assertEqual(table_sources(reopened.voice_panel), centurion_sources)
+        self.assertEqual(reopened.voice_panel.current_selection[2], chosen)
+        self.assertFalse(reopened.voice_panel.a_use.isEnabled())
+
+    def test_imported_recordings_show_matching_dialogue_and_audio_length(self):
+        manifest = write_player_candidate_manifest(self.root / "game", "a" * 64)
+        document = json.loads(manifest.read_text())
+        variants = document["vntts.player.voice_candidates"]["variants"]
+        for voice, variant in zip(document["voices"], variants, strict=True):
+            name = f"Player candidate Rhiannon {variant['variant_id'][:12]}"
+            voice["character"] = variant["voice_character"] = name
+        variants[1]["reference_sha256"] = "0" * 64
+        manifest.write_text(json.dumps(document))
+        dialog = self.editor(
+            settings=self.settings.updated(voice_manifest=str(manifest))
+        )
+        self.select(dialog, "catalog")
+        self.assertTrue(dialog.catalog_choice.isHidden())
+        self.assertEqual(dialog.reference_source_label.text(), "Recordings: Rhiannon")
+        rows = dialog.voice_panel.reference_model
+        self.assertEqual(
+            {
+                (rows.item(i, 1).text(), rows.item(i, 2).text())
+                for i in range(rows.rowCount())
+            },
+            {("Original line 1.", "4.0 s"), ("No transcript", "5.0 s")},
+        )
+
     def test_missing_saved_reference_shows_an_error_without_selecting_a_donor(self):
         self.bind_narrator()
         for reference in self.library.resolve_source_paths("Narrator"):
@@ -1457,7 +1571,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(panel.current_selection[0], plan)
         self.assertEqual(
             dialog.tts_model_label.text(),
-            "<b>TTS model:</b> selected-preview-model.gguf",
+            "<b>Preview model:</b> selected-preview-model.gguf",
         )
         self.assertIn(
             "Model: selected-preview-model.gguf",
@@ -1690,21 +1804,21 @@ class GameNarratorTest(unittest.TestCase):
         self.assertIn("Pocket", dialog.status.text())
         self.assertEqual(self.backend.requests, [])
 
-    def test_shared_outer_rollback_covers_multiple_accepted_editor_saves(self):
+    def test_editor_rollback_preserves_previous_accepted_editor_save(self):
         self.library.select("Aderyn", route="voice", source_id="preset:marius")
         self.library.select("Narrator", route="voice", source_id="preset:alba")
-        rollback = self.library.binding_rollback()
-        first = self.editor(rollback=rollback)
+        first = self.editor()
         self.select(first, "catalog", role="Aderyn", source="character:rhiannon")
         self.listen(first, original=True)
         self.save(first)
+        accepted_binding = self.library.binding("Aderyn")
         self.new_service()
-        second = self.editor(rollback=rollback)
+        second = self.editor()
         self.select(second, "catalog", source="character:centurion")
         self.listen(second, original=True)
         self.save(second)
         second.restore_initial_voice_bindings()
-        self.assertEqual(self.library.binding("Aderyn").source_id, "preset:marius")
+        self.assertEqual(self.library.binding("Aderyn"), accepted_binding)
         self.assertEqual(self.library.binding("Narrator").source_id, "preset:alba")
 
     def test_cancel_discards_late_discovery_and_preserves_current_bindings(self):

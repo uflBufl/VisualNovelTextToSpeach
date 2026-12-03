@@ -18,31 +18,22 @@ preparation cannot mix metrics from different chunks.
 
 The selector keeps these boundaries:
 
-1. In active live mode, exact original speech verified as a full reading with
-   authoritative timing remains game-owned under every audio-source policy.
-   It also takes precedence over a voice override, preventing a second reading
-   over the game's complete speech. Main-story source authority may require
-   the configured source resolver to verify timing before routing; failure
-   blocks that route rather than inventing a duration.
+1. A recognized line confirmed to have full original speech belongs to the game
+   in both modes, including one-shot reads and lines with a voice override.
+   Automatic advance requires verified timing. An untimed original stays silent
+   in VNTTS.
 2. An exact authorized audio-event omission is a distinct non-playing route.
-3. Otherwise manual voice overrides select live synthesis. The generated
-   policies can use checksum-verified prepared audio only at speed `1.0`.
-4. A partial game-owned cue under `prefer-game-audio` waits for its duration
-   plus 350 ms post-roll, then uses the full generated/live reading. The wait
-   can be anchored to first text observation so time already elapsed is not
-   counted again.
+3. Otherwise manual voice overrides select live synthesis. **Prepared audio,
+   then live TTS** can use checksum-verified recordings at speed `1.0`.
+4. A verified partial game cue can delay the reading until the cue and its
+   post-roll finish. The full line remains eligible for prepared or live speech.
 5. When a bound library has durable generation in progress, an uncovered line
    can return `PendingGeneratedAudioRoute`. Playback waits for a verified
    published artifact or an explicit terminal decision; a temporarily missing
    WAV is not permission to synthesize a competing version.
 6. A backend-compatible explicit fallback decision routes through
    `LiveFallbackRoute`; remaining eligible cases use `LiveTTSRoute` with a
-   recorded reason. `live-tts-only` skips generated selection, but does not
-   override confirmed full original speech during live reading.
-
-One-shot reading is a deliberate application playback and does not silently
-pass through game-owned audio. Source availability alone, or measured duration
-with unknown semantic completeness, cannot authorize the full-original route.
+   recorded reason. **Live TTS only** skips prepared recordings.
 
 Generated WAV verification reads bytes once, hashes those exact bytes, and
 decodes the same snapshot. A sufficiently long unique indexed prefix expands to

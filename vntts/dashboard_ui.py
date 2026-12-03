@@ -40,7 +40,6 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStyle,
     QTabWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -54,6 +53,7 @@ from vntts.auto_advance_policy import (
 from vntts.game_window_picker import GameWindowPicker
 from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
+from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
     engine_model_label,
@@ -104,6 +104,8 @@ class RuntimeControlState:
     loading_voice: bool = False
     finding_current_line: bool = False
     reading_notice: str = ""
+    read_shortcut: str = ""
+    live_shortcut: str = ""
 
     @property
     def can_read(self) -> bool:
@@ -117,18 +119,16 @@ class RuntimeControlState:
     @property
     def read_label(self) -> str:
         return (
-            "Read indexed current line"
-            if self.indexed_current
-            else "Read current dialogue"
+            "Read indexed current line" if self.indexed_current else "Read current line"
         )
 
     @property
     def read_tooltip(self) -> str:
         return (
-            "Use original game audio, prepared audio or the configured live fallback "
-            "for the indexed line; continue manually in the game."
+            "Read the indexed line once, then continue manually in the game. "
+            "Lines voiced by the game are skipped."
             if self.indexed_current
-            else "Read the dialogue currently visible on screen once."
+            else "Read the current line on screen once."
         )
 
     @property
@@ -164,11 +164,11 @@ class RuntimeControlState:
     @property
     def pause_description(self) -> str:
         if self.output_interrupted:
-            return "Resume the dialogue interrupted by an audio output change."
+            return "Resume the line interrupted by an audio output change."
         return (
-            "Resume VNTTS speech and automatic dialogue continuation."
+            "Resume speech and auto advance."
             if self.paused
-            else "Pause VNTTS speech and automatic dialogue continuation until resumed."
+            else "Pause speech and auto advance."
         )
 
     def reason_for(self, control: str) -> str:
@@ -197,7 +197,7 @@ class RuntimeControlState:
                 )
             )
         reasons = {
-            "read": "Stop reading and speech before reading the visible dialogue once.",
+            "read": "Stop reading and speech before reading the current line once.",
             "pause": "Start reading or speech before pausing.",
         }
         return reasons.get(control, "Control is unavailable in the current state.")
@@ -264,6 +264,12 @@ def _apply_reading_capabilities(
         if state.can_read
         else state.reason_for("read")
     )
+    for button, shortcut in (
+        (read_button, state.read_shortcut),
+        (live_button, state.live_shortcut),
+    ):
+        if shortcut and button.isEnabled():
+            button.setToolTip(f"{button.toolTip()} ({shortcut})")
 
 
 def _set_live_button_presentation(
@@ -277,7 +283,7 @@ def _set_live_button_presentation(
     button.setAccessibleDescription(
         "Primary action: immediately stop reading, current speech, queued speech and auto advance"
         if running
-        else "Primary action: start following dialogue in the game"
+        else "Primary action: start following text in the game"
     )
 
 
@@ -395,7 +401,7 @@ class ControlDashboard(QMainWindow):
         self.reading_state.setStyleSheet("font-weight: 600;")
         self.speaker = QLabel()
         self.speaker.setTextFormat(Qt.TextFormat.PlainText)
-        self.speaker.setAccessibleName("Current dialogue speaker")
+        self.speaker.setAccessibleName("Current speaker")
         self.speaker.setWordWrap(True)
         self.voice = QLabel()
         self.audio_source = QLabel()
@@ -410,11 +416,11 @@ class ControlDashboard(QMainWindow):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
         self.dialogue = QPlainTextEdit(
-            "The detected dialogue will appear here.",
+            "The detected text will appear here.",
             readOnly=True,
             tabChangesFocus=True,
         )
-        self.dialogue.setAccessibleName("Full dialogue text")
+        self.dialogue.setAccessibleName("Full text of the line")
         dialogue_font = self.dialogue.font()
         dialogue_font.setPointSize(dialogue_font.pointSize() + 2)
         self.dialogue.setFont(dialogue_font)
@@ -466,7 +472,7 @@ class ControlDashboard(QMainWindow):
             "Primary action: start or stop continuous live reading"
         )
         self.read_button.setAccessibleDescription(
-            "Read the currently visible dialogue once"
+            "Read the current line on screen once"
         )
         self.read_button.clicked.connect(self.read_requested.emit)
         self.live_button.clicked.connect(self.live_requested.emit)
@@ -535,7 +541,7 @@ class ControlDashboard(QMainWindow):
         layout.addWidget(self.help_button)
 
     def _build_dialogue_card(self) -> QGroupBox:
-        card = QGroupBox("Current dialogue")
+        card = QGroupBox("Current line")
         self.dialogue_card = card
         card_layout = QVBoxLayout(card)
         self.speaker.setStyleSheet("font-weight: 600;")
@@ -548,9 +554,7 @@ class ControlDashboard(QMainWindow):
         self.audio_source.setStyleSheet("font-weight: 600;")
         self.audio_source.setAccessibleName("Audio source")
         line_audio.addWidget(self.audio_source, 1)
-        self.dialogue_info_button = QToolButton()
-        set_action_icon(self.dialogue_info_button, "info")
-        self.dialogue_info_button.setCheckable(True)
+        self.dialogue_info_button = SectionButton("Voice and audio")
         self.dialogue_info_button.setAccessibleName(
             "Show voice and audio for this line"
         )
@@ -598,7 +602,7 @@ class ControlDashboard(QMainWindow):
     def _build_recognition_area(self) -> QWidget:
         self.recognition = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
         self.recognition.setAccessibleName("Last recognized on screen")
-        self.recognition.setPlaceholderText("No dialogue text was recognized.")
+        self.recognition.setPlaceholderText("No text was recognized.")
         self._fit_text_height(self.recognition, 2)
         self.recognition.installEventFilter(self)
         self.recognition_area = QWidget()
@@ -607,7 +611,7 @@ class ControlDashboard(QMainWindow):
         recognition_label = QLabel("Last recognized on screen")
         recognition_label.setBuddy(self.recognition)
         self.recognition_note = QLabel(
-            "Can’t read the dialogue reliably. Check that the dialogue area covers the text."
+            "Can’t read the text reliably. Check that the dialogue area covers the text."
         )
         self.recognition_note.setWordWrap(True)
         recognition_layout.addWidget(self.recognition_note)
@@ -668,7 +672,7 @@ class ControlDashboard(QMainWindow):
         self.game_window.setModel(self.game_window_model)
         self.game_window.setAccessibleName("Capture source")
         self.game_window.setAccessibleDescription(
-            "Select a running game window or screen region for dialogue reading; the list refreshes when opened"
+            "Select a running game window or screen region for reading. The list refreshes when opened"
         )
         self.game_window.setMinimumContentsLength(12)
         self.game_window.setSizeAdjustPolicy(
@@ -1106,7 +1110,7 @@ class ControlDashboard(QMainWindow):
         )
         self.auto_advance_check.setText(auto_advance_label(settings.auto_advance_key))
         was_blocked = self.auto_advance_check.blockSignals(True)
-        self.auto_advance_check.setChecked(enabled)
+        self.auto_advance_check.setChecked(settings.auto_advance_enabled)
         self.auto_advance_check.blockSignals(was_blocked)
         self.auto_advance_check.setEnabled(allowed and not busy)
         if not allowed:
@@ -1416,9 +1420,9 @@ class ControlDashboard(QMainWindow):
             ).strip()
         self.recognition.setAccessibleDescription(description)
         self.recognition_note.setText(
-            "No dialogue text found. Check the dialogue area if dialogue is visible in the game."
+            "No text found. Check the reading areas if text is visible in the game."
             if text is not None and not text.strip()
-            else "The dialogue is unclear. Check that the dialogue area covers the text."
+            else "The text is unclear. Check that the reading areas cover it."
         )
         self._update_reading_issue()
 
@@ -1443,18 +1447,18 @@ class ControlDashboard(QMainWindow):
 
     def _update_dialogue_title(self) -> None:
         text = self._dialogue_text or (
-            "Waiting for dialogue in the game."
+            "Waiting for text in the game."
             if self._live
-            else "Start reading to follow dialogue in the game."
+            else "Start reading to follow text in the game."
             if self._ready
-            else "The detected dialogue will appear here."
+            else "The detected text will appear here."
         )
         if self.dialogue.toPlainText() != text:
             self.dialogue.setPlainText(text)
         self.dialogue_card.setTitle(
-            "Current dialogue"
+            "Current line"
             if self._dialogue_current or not self._dialogue_text
-            else "Last detected dialogue"
+            else "Last detected line"
         )
 
     def set_loading(self, loading: bool) -> None:
@@ -1537,15 +1541,15 @@ class ControlDashboard(QMainWindow):
             if state.can_initialize
             else "Not ready"
             if not state.ready
-            else "Finding current dialogue"
+            else "Finding current line"
             if state.starting
             else f"Speaking: {state.speaking_character}"
             if state.speaking and state.speaking_character
-            else "Speaking current dialogue"
+            else "Reading current line"
             if state.speaking
             else "Speech queued"
             if state.queued
-            else "Waiting for dialogue"
+            else "Waiting for text"
             if state.live
             else "Reading stopped"
         )
@@ -1568,7 +1572,7 @@ class ControlDashboard(QMainWindow):
             )
         elif state.ready:
             self._set_action_reason(
-                "Ready. Start reading, or read the current dialogue once."
+                "Ready. Start reading, or read the current line once."
             )
         else:
             self._set_action_reason(self._reading_setup_reason())
@@ -1642,7 +1646,7 @@ class ControlDashboard(QMainWindow):
             self._set_action_reason(
                 "Reading is active; Stop reading ends speech immediately."
                 if running
-                else "Ready: start reading in the game, or read the current dialogue once."
+                else "Ready: start reading in the game, or read the current line once."
             )
 
     def set_diagnostic(self, snapshot: DiagnosticSnapshot) -> None:
@@ -1722,8 +1726,8 @@ class CompactController(QWidget):
         )
         self.last_line = QLabel("Last line")
         self.last_line.hide()
-        self.speaker = self._message_field("Dialogue speaker", lines=1)
-        self.dialogue = self._message_field("Spoken dialogue", lines=3)
+        self.speaker = self._message_field("Speaker", lines=1)
+        self.dialogue = self._message_field("Spoken line", lines=3)
         self.speaker.hide()
         self.dialogue.hide()
         self.action_reason = self._message_field("Reading notice", lines=2)
@@ -1940,7 +1944,7 @@ class CompactController(QWidget):
         if state.waiting_for_game:
             return "Return to the game", ""
         if state.finding_current_line:
-            return "Finding current line", "Keep the dialogue visible in the game."
+            return "Finding current line", "Keep the line visible in the game."
         if state.starting or state.transition == "starting":
             return "Starting", ""
         if state.speaking:

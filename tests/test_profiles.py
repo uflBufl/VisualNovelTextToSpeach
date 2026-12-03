@@ -522,7 +522,17 @@ class GameProfileStoreTest(unittest.TestCase):
         values["audio_source_policy"] = "prefer-game-audio"
         self.assertEqual(
             GameProfile.from_mapping(values, source_schema=12).audio_source_policy,
-            "prefer-game-audio",
+            "prefer-generated",
+        )
+        current = GameProfile.from_mapping(
+            values, source_schema=profiles_schema_version
+        )
+        self.assertEqual(current.audio_source_policy, "prefer-generated")
+        self.assertEqual(
+            current.to_mapping()["audio_source_policy"], "prefer-generated"
+        )
+        self.assertEqual(
+            current.apply(AppSettings()).audio_source_policy, "prefer-generated"
         )
 
     def test_only_legacy_planless_auto_profiles_migrate_to_ocr_reading(self):
@@ -1011,6 +1021,10 @@ class GameProfilesDialogTest(unittest.TestCase):
                 "No stored profile is active",
             )
             self.assertIn("No profiles yet", dialog.summary.text())
+            self.assertIn(
+                "capture target and areas, OCR language, content and audio routing",
+                dialog.summary.text(),
+            )
             self.assertTrue(dialog.create_button.isEnabled())
             self.assertEqual(
                 dialog.create_button.text(),
@@ -1063,6 +1077,15 @@ class GameProfilesDialogTest(unittest.TestCase):
             self.assertIn("/voices/same-name.json", copied)
             self.assertIsNone(dialog.settings().active_profile_id)
             self.assertEqual(dialog.current_profile().id, profile.id)
+
+    def test_summary_names_screen_region_capture(self):
+        with TemporaryDirectory() as temporary_directory:
+            store = GameProfileStore(Path(temporary_directory) / "profiles.json")
+            store.create("Game", AppSettings(capture_mode="screen"))
+            dialog = GameProfilesDialog(AppSettings(), store)
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            self.assertIn("Capture: Screen region", plain_label_text(dialog.summary))
 
     def test_pack_summary_does_not_promise_stale_loose_manifest_paths(self):
         with TemporaryDirectory() as temporary_directory:

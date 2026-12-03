@@ -43,7 +43,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -57,8 +56,10 @@ from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_narrator import (
     bind_voice_library_selection,
     game_character_preview_plan,
+    imported_character_preview_plan,
     narrator_preview_plan,
 )
+from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
@@ -81,6 +82,7 @@ from vntts.pregeneration_voices import (
 )
 from vntts.qt_audio import QtPcmPlayer
 from vntts.searchable_combo import SearchableComboBox
+from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
 from vntts.speech_presentation import engine_model_label, speech_model_label
 from vntts.tts_benchmark import create_backend
@@ -145,6 +147,8 @@ class GameNarratorDialog(QDialog):
         self.editor_splitter.addWidget(self.editor_body)
         self.editor_splitter.setSizes([190, 880])
         layout = QVBoxLayout(self)
+        self.story_context_warning = InlineNotice()
+        layout.addWidget(self.story_context_warning)
         layout.addWidget(self.status)
         layout.addWidget(self.progress)
         layout.addWidget(self.editor_splitter, 1)
@@ -184,7 +188,6 @@ class GameNarratorDialog(QDialog):
         player: QtPcmPlayer | None = None,
         binder: Binder = bind_voice_library_selection,
         voice_library: VoiceLibrary | None = None,
-        voice_binding_rollback: VoiceBindingRollback | None = None,
         use_offline_engine: bool = True,
         model_setup: ModelSetup | None = None,
     ) -> None:
@@ -199,7 +202,6 @@ class GameNarratorDialog(QDialog):
             thread_pool,
             binder,
             voice_library,
-            voice_binding_rollback,
             use_offline_engine,
         )
         self.status = QLabel()
@@ -336,7 +338,6 @@ class GameNarratorDialog(QDialog):
         thread_pool: QThreadPool | None,
         binder: Binder,
         voice_library: VoiceLibrary | None,
-        voice_binding_rollback: VoiceBindingRollback | None,
         use_offline_engine: bool,
     ) -> None:
         self.settings_value = (
@@ -344,8 +345,7 @@ class GameNarratorDialog(QDialog):
         )
         self.result_settings: AppSettings | None = None
         self.voice_library = voice_library or application_voice_library()
-        self._voice_binding_rollback = voice_binding_rollback
-        self._owns_voice_binding_rollback = voice_binding_rollback is None
+        self._voice_binding_rollback: VoiceBindingRollback | None = None
         self.binder = binder
         self.importer = importer or Reverse1999GameImporter()
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
@@ -381,7 +381,8 @@ class GameNarratorDialog(QDialog):
         self.role_navigation.setMinimumWidth(165)
         role_layout = QVBoxLayout(self.role_navigation)
         role_layout.setContentsMargins(0, 0, 0, 0)
-        role_layout.addWidget(QLabel("Voice for"))
+        self.role_caption = QLabel("Voice for", wordWrap=True)
+        role_layout.addWidget(self.role_caption)
         self.role_search = QLineEdit()
         self.role_search.setPlaceholderText("Find character")
         self.role_search.setAccessibleName("Find narrator or character")
@@ -419,9 +420,7 @@ class GameNarratorDialog(QDialog):
         self.reference_source_label.setWordWrap(True)
         self.reference_source_label.setTextFormat(Qt.TextFormat.PlainText)
         self.reference_source_label.setAccessibleName("Source of displayed references")
-        self.source_toggle = QToolButton()
-        self.source_toggle.setText("Change")
-        self.source_toggle.setCheckable(True)
+        self.source_toggle = SectionButton("Voice source")
         self.source_toggle.setAccessibleName("Change voice source")
         self.source_toggle.setToolTip(
             "Choose a game character, imported or built-in voice, or narrator fallback."
@@ -493,6 +492,9 @@ class GameNarratorDialog(QDialog):
         panel_layout.removeWidget(self.voice_panel.messages)
         content.addWidget(self.voice_panel.messages)
         panel_layout.removeItem(self.voice_panel.outcome_actions)
+        self.save_scope = QLabel(wordWrap=True)
+        self.save_scope.hide()
+        content.addWidget(self.save_scope)
         content.addLayout(actions)
 
     @property
@@ -502,6 +504,22 @@ class GameNarratorDialog(QDialog):
             or self.current_voice_runner.active
             or self.voice_panel.active
         )
+
+    @property
+    def can_change_context(self) -> bool:
+        return not (self._settings_dirty or self.active or self._closing)
+
+    def show_story_context_blocked(self) -> None:
+        self.story_context_warning.show_message(
+            "Finish, save or cancel this voice edit, then reopen the voice from Stories."
+        )
+
+    def show_story_editor_scope(self) -> None:
+        self.role_caption.setText("Voices for selected stories")
+        self.save_scope.setText(
+            "Save updates this role for future reading and preparation."
+        )
+        self.save_scope.show()
 
     def _set_status(self, text: str) -> None:
         self.status.setText(text)
@@ -602,7 +620,7 @@ class GameNarratorDialog(QDialog):
         plan: VoicePlan | None = None,
         character: str | None = None,
         *,
-        roles: Sequence[str] = (),
+        roles: Sequence[str] | None = None,
         story_titles: Sequence[str] = (),
     ) -> None:
         """Hydrate role metadata atomically before selecting its source."""
@@ -624,34 +642,37 @@ class GameNarratorDialog(QDialog):
             self._catalog_registry = CharacterVoiceRegistry()
         with QSignalBlocker(self.catalog_choice):
             self.catalog_choice.clear()
-            for voice in sorted(
-                self._catalog_registry.unique_voices(),
-                key=lambda voice: voice.character.casefold(),
+            donors: dict[str, str] = {}
+            for voice in self._catalog_registry.unique_voices():
+                if voice.references:
+                    donors.setdefault(voice.donor_id, voice.donor_name)
+            for donor_id, name in sorted(
+                donors.items(), key=lambda item: item[1].casefold()
             ):
-                self.catalog_choice.addItem(
-                    voice_source_label(voice.source_character or voice.character),
-                    f"character:{normalize_character_name(voice.character)}",
-                )
+                self.catalog_choice.addItem(name, donor_id)
             self.catalog_choice.setCurrentIndex(
                 0 if self.catalog_choice.count() else -1
             )
         selected = character or self.selected_role or "Narrator"
-        available = {
-            *roles,
-            *(binding.role for binding in self.voice_library.bindings()),
-            *(
-                voice.character
-                for voice in self._catalog_registry.unique_voices()
-                if not voice.character.startswith(("Game narrator ", "Game voice "))
-                and voice_source_label(voice.character) == voice.character
-            ),
-            *(
-                (group.routing_role or group.character for group in plan.groups)
-                if plan
-                else ()
-            ),
-            selected,
-        }
+        available = (
+            set(roles)
+            if roles is not None
+            else {
+                *(binding.role for binding in self.voice_library.bindings()),
+                *(
+                    voice.character
+                    for voice in self._catalog_registry.unique_voices()
+                    if not voice.character.startswith(("Game narrator ", "Game voice "))
+                    and voice_source_label(voice.character) == voice.character
+                ),
+                *(
+                    (group.routing_role or group.character for group in plan.groups)
+                    if plan
+                    else ()
+                ),
+            }
+        )
+        available.add(selected)
         display_roles: dict[str, str] = {}
         for role in available:
             identity = normalize_character_name(role)
@@ -774,6 +795,13 @@ class GameNarratorDialog(QDialog):
             model.item(self.source.findData("automatic")).setEnabled(not narrator)
             model.item(self.source.findData("narrator")).setEnabled(not narrator)
         mode = "game"
+        donor_index = -1
+        if selected and selected.startswith("character:"):
+            voice = self._catalog_registry.voices.get(
+                normalize_character_name(selected.removeprefix("character:"))
+            )
+            if voice is not None:
+                donor_index = self.catalog_choice.findData(voice.donor_id)
         if not narrator and selected is None:
             mode = "automatic"
         elif not narrator and selected == "default":
@@ -782,14 +810,12 @@ class GameNarratorDialog(QDialog):
             with QSignalBlocker(self.presets):
                 self.presets.setCurrentIndex(self.presets.findData(selected))
             mode = "preset"
-        elif saved_reference and self.catalog_choice.findData(selected) < 0:
-            mode = "saved"
-        elif selected and self.catalog_choice.findData(selected) >= 0:
+        elif donor_index >= 0:
             with QSignalBlocker(self.catalog_choice):
-                self.catalog_choice.setCurrentIndex(
-                    self.catalog_choice.findData(selected)
-                )
+                self.catalog_choice.setCurrentIndex(donor_index)
             mode = "catalog"
+        elif saved_reference:
+            mode = "saved"
         with QSignalBlocker(self.source):
             self.source.setCurrentIndex(self.source.findData(mode))
 
@@ -1146,7 +1172,9 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.hide()
         self.voice_panel.playback_guard = None
         self.form.setRowVisible(self.presets, mode == "preset")
-        self.form.setRowVisible(self.catalog_choice, mode == "catalog")
+        self.form.setRowVisible(
+            self.catalog_choice, mode == "catalog" and self.catalog_choice.count() > 1
+        )
         self.form.setRowVisible(self.characters, mode == "game")
         if mode == "game":
             group = self._story_group()
@@ -1200,21 +1228,37 @@ class GameNarratorDialog(QDialog):
                 self.settings_value,
                 self.selected_role,
             )
-        else:
-            source_id = (
-                self.presets.currentData()
-                if mode == "preset"
-                else self.catalog_choice.currentData()
-            )
-            if source_id:
+        elif mode == "preset" and self.presets.currentData():
+            try:
                 self._show_source(
-                    None if mode == "preset" else self._catalog_manifest, source_id
+                    narrator_preview_plan(
+                        self.settings_value,
+                        None,
+                        self.presets.currentData(),
+                        COMPARISON_PREVIEW_TEXT,
+                    )
                 )
-            else:
-                self.voice_panel.hide()
-                self._set_status(
-                    "No imported voices available. Choose a game voice or built-in voice."
-                )
+            except (OSError, ValueError) as error:
+                logger.exception("Unable to prepare built-in voice preview")
+                self._set_status(str(error))
+        elif (
+            mode == "catalog"
+            and self._catalog_manifest
+            and self.catalog_choice.currentData()
+        ):
+            self._start(
+                "catalog",
+                "Loading reference recordings...",
+                imported_character_preview_plan,
+                self.settings_value,
+                Path(self._catalog_manifest),
+                self.catalog_choice.currentData(),
+                COMPARISON_PREVIEW_TEXT,
+            )
+        else:
+            self._set_status(
+                "No imported voices available. Choose a game voice or built-in voice."
+            )
         self._update()
         self._settings_choice_changed()
 
@@ -1264,33 +1308,16 @@ class GameNarratorDialog(QDialog):
             plan, group_id=group.group_id, label=label, choice_id=source_id
         )
 
-    def _show_source(self, manifest: str | Path | None, source_id: str) -> None:
-        try:
-            plan = narrator_preview_plan(
-                self.settings_value, manifest, source_id, COMPARISON_PREVIEW_TEXT
+    def _show_source(self, plan: VoicePlan) -> None:
+        self._show_character_plan(plan)
+        if not self._engine_available():
+            self.voice_panel.a_play.setEnabled(False)
+            self._set_status(
+                "Accept the XTTS model terms in Settings before previewing."
+                if self.settings_value.speech_backend == "coqui-xtts"
+                and not self.settings_value.xtts_terms_accepted
+                else "This engine is not included in this package. Choose an available engine in Settings."
             )
-            group = replace(
-                plan.groups[0],
-                character=self.selected_role,
-                speakers=(self.selected_role,),
-                candidate_inventory=plan.groups[0].candidates,
-            )
-            self._candidate_manifest = manifest
-            self.voice_panel.start(
-                replace(plan, groups=(group,)), group_id=group.group_id
-            )
-            if not self._engine_available():
-                self.voice_panel.a_play.setEnabled(False)
-                self._set_status(
-                    "Accept the XTTS model terms in Settings before previewing."
-                    if self.settings_value.speech_backend == "coqui-xtts"
-                    and not self.settings_value.xtts_terms_accepted
-                    else "This engine is not included in this package. Choose an available engine in Settings."
-                )
-        except (OSError, ValueError) as error:
-            logger.exception("Unable to prepare selected voice source preview")
-            self.voice_panel.hide()
-            self._set_status(str(error))
 
     def _show_narrator(self) -> None:
         self._narrator_binding = self.voice_library.binding("Narrator")
@@ -1496,10 +1523,26 @@ class GameNarratorDialog(QDialog):
             plan.groups[0],
             character=self.selected_role,
             speakers=(self.selected_role,),
-            source_id=saved or plan.groups[0].source_id,
+            source_id=(
+                saved
+                if saved
+                and any(
+                    candidate.source_id == saved
+                    for candidate in plan.groups[0].candidates
+                )
+                else plan.groups[0].source_id
+            ),
         )
         self._candidate_manifest = plan.voice_manifest
         self.voice_panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+
+    def _source_context(self) -> tuple[str, str, str, str | None]:
+        return (
+            self.selected_role,
+            self.source.currentData(),
+            self._selected_character,
+            self.catalog_choice.currentData(),
+        )
 
     def _start(
         self,
@@ -1511,11 +1554,7 @@ class GameNarratorDialog(QDialog):
         if self.runner.active:
             return
         self._operation = operation
-        self._operation_context = (
-            self.selected_role,
-            self.source.currentData(),
-            self._selected_character,
-        )
+        self._operation_context = self._source_context()
         self.cancellation.clear()
         self._set_status(message)
         self.runner.start(function, *arguments)
@@ -1527,11 +1566,7 @@ class GameNarratorDialog(QDialog):
             return
         operation = self._operation
         self._operation = None
-        if self._operation_context != (
-            self.selected_role,
-            self.source.currentData(),
-            self._selected_character,
-        ):
+        if self._operation_context != self._source_context():
             self._source_changed()
             return
         if error is not None:
@@ -1540,6 +1575,8 @@ class GameNarratorDialog(QDialog):
         self._set_status("")
         if operation == "discover":
             self._discovery_finished(result)
+        elif operation == "catalog" and isinstance(result, VoicePlan):
+            self._show_source(result)
         elif operation == "prepare" and self.source.currentData() == "game":
             if isinstance(result, VoicePlan):
                 try:
@@ -1607,8 +1644,7 @@ class GameNarratorDialog(QDialog):
             and self._saved_voice_binding is not None
         ):
             self._check_saved_voice_authority(self._saved_voice_binding)
-        if self._owns_voice_binding_rollback:
-            self._voice_binding_rollback = self.voice_library.binding_rollback()
+        self._voice_binding_rollback = self.voice_library.binding_rollback()
         if source_id == "automatic":
             self.voice_library.clear(
                 role,
@@ -1772,7 +1808,7 @@ class GameNarratorDialog(QDialog):
             "catalog": self.catalog_choice,
             "preset": self.presets,
         }.get(mode)
-        if self.runner.active:
+        if self.runner.active and self._operation_context == self._source_context():
             text = "Loading references..."
         elif names:
             group = self.voice_panel.current_group()
@@ -1797,14 +1833,12 @@ class GameNarratorDialog(QDialog):
             not self.runner.active
             and not self.source_controls.isHidden()
             and donor is not None
+            and not donor.isHidden()
             and len(names) == 1
             and normalize_character_name(names[0])
             == normalize_character_name(donor.currentText())
         )
         self.reference_source_label.setVisible(not duplicate)
-        self.source_toggle.setText(
-            "Done" if self.source_toggle.isChecked() else "Change"
-        )
 
     def _update(self, *_args: object) -> None:
         self._update_reference_source()
@@ -1826,7 +1860,7 @@ class GameNarratorDialog(QDialog):
                 and pocket_model_ready(self.settings_value.effective_tts_model),
             )
         self.tts_model_label.setText(
-            "<b>TTS model:</b> "
+            "<b>Preview model:</b> "
             + escape(speech_model_label(backend, model, pocket_cloning=cloning))
         )
         self.tts_model_label.setToolTip(

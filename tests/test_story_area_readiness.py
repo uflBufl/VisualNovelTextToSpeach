@@ -67,9 +67,9 @@ class StoryAreaReadinessTest(unittest.TestCase):
         self.assertEqual(result.status, "warning")
         self.assertTrue(result.passed)
         self.assertEqual(result.remediation, "story-area")
-        self.assertIn("Set Story area", result.message)
-        self.assertIn("Story phrases outside Dialogue area", result.message)
-        self.assertIn("Dialogue-only reading remains available", result.message)
+        self.assertIn("Set the story area", result.message)
+        self.assertIn("outside the dialogue box", result.message)
+        self.assertIn("reading uses the dialogue area", result.message)
 
     def test_disabled_discovery_needs_no_profile_or_extra_permission(self):
         loader = Mock(

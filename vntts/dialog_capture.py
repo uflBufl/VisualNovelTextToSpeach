@@ -1016,13 +1016,12 @@ def read_dialog(
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
 ) -> None:
-    image, output, result = analyze_dialog_snapshot(
+    image, _output, result = analyze_dialog_snapshot(
         screenshot_directory,
         voice_router.registry,
         capture_target=capture_target,
         region=region,
         minimum_confidence=minimum_confidence,
-        save_screenshot=True,
         diagnostic_handler=diagnostic_handler,
         voice_resolver=voice_resolver,
         ocr_language=ocr_language,
@@ -1046,10 +1045,10 @@ def read_dialog(
         uncertain_frame_recorder.reset()
 
     if is_empty(text):
-        print(f"Screenshot {output} has no text")
+        print("Captured dialog has no text")
     else:
         print(f"{character} is speaking now")
-        print(f"Screenshot {output} with text:\n{text}")
+        print(f"Captured dialog with text:\n{text}")
 
         if speech_handler is None:
             speak_dialog(text, lambda value: voice_router.speak(character, value))

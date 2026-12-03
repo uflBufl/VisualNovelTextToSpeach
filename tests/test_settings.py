@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from vntts.settings import (
     AppSettings,
+    audio_source_policies,
+    audio_source_policy_labels,
     content_path_import_error,
     content_path_setting_names,
     get_config_directory,
@@ -464,6 +466,41 @@ class SettingsTest(unittest.TestCase):
 
     def test_prepared_audio_is_the_default_audio_source_policy(self):
         self.assertEqual(AppSettings().audio_source_policy, "prefer-generated")
+        self.assertEqual(audio_source_policies, ("prefer-generated", "live-tts-only"))
+        self.assertEqual(
+            tuple(
+                audio_source_policy_labels[policy] for policy in audio_source_policies
+            ),
+            ("Prepared audio, then live TTS", "Live TTS only"),
+        )
+
+    def test_legacy_original_audio_policy_is_normalized_at_all_settings_boundaries(
+        self,
+    ):
+        settings = AppSettings(audio_source_policy="prefer-game-audio")
+        self.assertEqual(settings.audio_source_policy, "prefer-generated")
+        self.assertEqual(
+            AppSettings().updated(audio_source_policy="prefer-game-audio"), settings
+        )
+        for schema in (32, settings_schema_version):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                path = Path(directory) / "settings.json"
+                path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": schema,
+                            "audio_source_policy": "prefer-game-audio",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                loaded = load_app_settings(path, environment={})
+                self.assertEqual(loaded.audio_source_policy, "prefer-generated")
+                loaded.save(path)
+                self.assertEqual(
+                    json.loads(path.read_text(encoding="utf-8"))["audio_source_policy"],
+                    "prefer-generated",
+                )
 
     def test_legacy_live_only_default_migrates_but_current_explicit_choice_survives(
         self,
@@ -493,7 +530,7 @@ class SettingsTest(unittest.TestCase):
             AppSettings.from_mapping(
                 {"schema_version": 32, "audio_source_policy": "prefer-game-audio"}
             ).audio_source_policy,
-            "prefer-game-audio",
+            "prefer-generated",
         )
 
     def test_ocr_driven_reading_is_the_new_install_default(self):
@@ -639,7 +676,7 @@ class SettingsTest(unittest.TestCase):
             {"VNTTS_AUDIO_SOURCE_POLICY": "prefer-game-audio"}
         )
 
-        self.assertEqual(settings.audio_source_policy, "prefer-game-audio")
+        self.assertEqual(settings.audio_source_policy, "prefer-generated")
 
     def test_unknown_audio_source_policy_uses_default(self):
         warnings = []

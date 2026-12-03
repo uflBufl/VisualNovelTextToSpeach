@@ -420,6 +420,19 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         controller.speech_backend.library.find_with_preflight.assert_not_called()
         live.prepare_playback.assert_not_called()
 
+    def test_known_original_without_timing_never_competes_with_the_game(self):
+        original = replace(
+            story_line("original", "The original spoken line.", full=True),
+            source_audio_duration_seconds=None,
+        )
+        controller, live = self.controller((original,))
+        admitted, line = self.resolve(controller, original.text)
+        route = self.route(controller, admitted, line)
+        self.assertIsInstance(route, SourceAudioRoute)
+        self.assertIsNone(route.prepared.completion_seconds)
+        controller.speech_backend.library.find_with_preflight.assert_not_called()
+        live.prepare_playback.assert_not_called()
+
     def test_controller_builds_source_route_without_a_generated_library(self):
         original = story_line("original", "The original spoken line.", full=True)
         for policy in ("prefer-generated", "live-tts-only"):
@@ -476,7 +489,6 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             replace(original, source_audio_completeness="partial"),
             replace(original, source_audio_completeness="unknown"),
             replace(original, source_audio_authoritative=False),
-            replace(original, source_audio_duration_seconds=None),
             replace(original, source_audio_status="absent"),
         ):
             for generated in (False, True):

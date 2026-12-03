@@ -1,6 +1,5 @@
 import os
 import unittest
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
@@ -16,7 +15,6 @@ from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.voice_library import VoiceLibrary  # noqa: E402
 from vntts.window_capture import WindowGeometry  # noqa: E402
 
 
@@ -58,7 +56,6 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         with TemporaryDirectory() as directory, pocket_model_readiness(False):
             dialog = SettingsDialog(
                 AppSettings(screenshot_directory=directory),
-                voice_library=VoiceLibrary(Path(directory) / "voices"),
             )
             owner = WorkflowOwner()
             loop = QEventLoop()
@@ -71,7 +68,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                     (
                         dialog.isVisible(),
                         dialog.section_navigation.currentIndex(),
-                        dialog.screenshot_directory.text(),
+                        dialog.ocr_language.text(),
                         dialog.focusWidget(),
                     )
                 )
@@ -104,7 +101,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                 loop.quit()
 
             def start():
-                dialog.screenshot_directory.setText("unsaved")
+                dialog.ocr_language.setText("unsaved")
                 dialog.dialogue_area_button.setFocus()
                 dialog.dialogue_area_button.click()
                 QTimer.singleShot(0, cancel)

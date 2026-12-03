@@ -43,7 +43,13 @@ from vntts.live_sequence import LiveSequenceEvent, LiveSequencePlan
 from vntts.live_sequence import _next_visible_events as _next_visible_events
 from vntts.live_sequence import _ordered_visible_events as _ordered_visible_events
 from vntts.path_safety import read_regular_bytes
-from vntts.settings import AppSettings, audio_source_policies, load_app_settings
+from vntts.settings import (
+    AppSettings,
+    audio_source_policies,
+    default_audio_source_policy,
+    load_app_settings,
+    normalize_audio_source_policy,
+)
 
 SEQUENCE_REPLAY_SEAL_VERSION = 1
 PathInput: TypeAlias = str | os.PathLike[str]
@@ -89,7 +95,7 @@ def seal_sequence_replay(
     sequence_plan: PathInput,
     mode: str = "audio-manual",
     generated_audio_manifest: PathInput | None = None,
-    audio_source_policy: str = "prefer-game-audio",
+    audio_source_policy: str = default_audio_source_policy,
     recognizer: ReplayRecognizer | None = None,
     interval_seconds: float = 0.01,
     timeout_seconds: float = 30.0,
@@ -97,6 +103,7 @@ def seal_sequence_replay(
     """Publish a contained v2 corpus only after its production replay passes."""
     if mode not in {"shadow", "audio-manual", "audio-auto"}:
         raise SequenceReplaySealError(f"Unsupported sequence replay mode: {mode!r}")
+    audio_source_policy = normalize_audio_source_policy(audio_source_policy)
     if audio_source_policy not in audio_source_policies:
         raise SequenceReplaySealError(
             f"Unsupported audio source policy: {audio_source_policy!r}"
@@ -634,11 +641,10 @@ def _sealed_dialogue(
                 raise SequenceReplaySealError(
                     f"Canonical line disappeared while sealing: {line_id}"
                 )
-            if line.has_full_source_audio:
+            if line.has_original_speech:
                 expected_source = "game"
             elif (
-                audio_source_policy in {"prefer-generated", "prefer-game-audio"}
-                and line_id in generated_lines
+                audio_source_policy == "prefer-generated" and line_id in generated_lines
             ):
                 expected_source = "generated"
             else:
@@ -1031,7 +1037,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--audio-source-policy",
-        choices=tuple(sorted(audio_source_policies)),
+        type=normalize_audio_source_policy,
+        choices=audio_source_policies,
     )
     parser.add_argument("--timeout", type=float, default=30.0)
     return parser

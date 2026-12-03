@@ -60,7 +60,12 @@ from vntts.numeric_values import optional_finite_number
 from vntts.ocr import DialogRegion, OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
-from vntts.settings import AppSettings
+from vntts.settings import (
+    AppSettings,
+    audio_source_policies,
+    default_audio_source_policy,
+    normalize_audio_source_policy,
+)
 from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.support import GenerationTimelineLog, generation_timeline_stages
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
@@ -820,7 +825,7 @@ class LiveReplayRunner:
         recognizer: ReplayRecognizer | None = None,
         interval_seconds: float = 0.01,
         timeout_seconds: float = 30.0,
-        audio_source_policy: str = "prefer-game-audio",
+        audio_source_policy: str = default_audio_source_policy,
     ) -> None:
         if not corpus.dialogue:
             raise ValueError("Live replay corpus has no dialogue frames")
@@ -830,7 +835,7 @@ class LiveReplayRunner:
         self.interval_seconds = _positive_replay_seconds(interval_seconds, "interval")
         self.timeout_seconds = _replay_timeout_seconds(timeout_seconds)
         _replay_confirmation_seconds(self.interval_seconds)
-        self.audio_source_policy = audio_source_policy
+        self.audio_source_policy = normalize_audio_source_policy(audio_source_policy)
 
     def run(self) -> ReplayReport:
         _replay_confirmation_seconds(self.interval_seconds)
@@ -886,6 +891,7 @@ class LiveReplayRunner:
         library = (
             GeneratedAudioLibrary(generated_audio_index)
             if generated_audio_index is not None
+            and self.audio_source_policy != "live-tts-only"
             else None
         )
         live_backend = ReplayLiveSpeechBackend(
@@ -1018,7 +1024,8 @@ class LiveReplayRunner:
         tracker_options: dict[str, object] = {
             "idle_flush_seconds": max(0.5, self.interval_seconds * 10),
             "min_chunk_characters": 1,
-            "complete_dialogue_only": self.audio_source_policy != "live-tts-only",
+            "complete_dialogue_only": self.audio_source_policy != "live-tts-only"
+            or resolver.has_original_speech,
         }
         if tracker_options["complete_dialogue_only"]:
             tracker_options["incomplete_dialogue_probe"] = (
@@ -2488,8 +2495,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
         "--audio-source-policy",
-        choices=("live-tts-only", "prefer-generated", "prefer-game-audio"),
-        default="prefer-game-audio",
+        type=normalize_audio_source_policy,
+        choices=audio_source_policies,
+        default=default_audio_source_policy,
     )
     return parser
 

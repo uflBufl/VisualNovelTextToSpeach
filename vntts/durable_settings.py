@@ -9,10 +9,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from PySide6.QtWidgets import QDialog
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.auto_advance_policy import (
-    auto_advance_control_state,
-    guard_auto_advance_settings,
-)
+from vntts.auto_advance_policy import auto_advance_control_state
 from vntts.ocr import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -658,9 +655,7 @@ class DurableSettingsMixin:
         if not allowed:
             self._update_auto_advance_action()
             return
-        candidate = guard_auto_advance_settings(
-            self.settings.updated(auto_advance_enabled=effective)
-        )
+        candidate = self.settings.updated(auto_advance_enabled=effective)
         try:
             self._save_settings_candidate(candidate)
         except OSError as error:

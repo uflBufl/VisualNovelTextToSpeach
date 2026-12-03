@@ -11,7 +11,6 @@ from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QDialogButtonBox,
     QFrame,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -55,6 +53,7 @@ from vntts.path_safety import read_regular_text
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip
 
 
@@ -239,7 +238,7 @@ class FailureReferenceAuditDialog(CloseGuardedDialog):
         )
         self.cases.setColumnWidth(0, 260)
         self.cases.setColumnWidth(1, 150)
-        self.technical_details = QCheckBox("Affected failed lines")
+        self.technical_details = SectionButton("Affected failed lines")
         self.technical_details.setAccessibleName("Show affected failed line details")
         self.technical_details.setAccessibleDescription(
             "Reveal the exact failed lines affected by this reference decision"
@@ -420,13 +419,7 @@ class FailureReferenceAuditDialog(CloseGuardedDialog):
         playback = review_form_layout()
         playback.addRow(self.candidate_label, self.candidate_choice)
         playback.addRow(self.play, self.stop)
-        self.preview_toggle = QToolButton()
-        set_action_icon(self.preview_toggle, "settings")
-        self.preview_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.preview_toggle.setText("Preview options")
-        self.preview_toggle.setCheckable(True)
+        self.preview_toggle = SectionButton("Preview options")
         self.preview_toggle.setChecked(False)
         self.preview_toggle.setAccessibleName("Show optional generated preview")
         self.preview_toggle.setToolTip(self.preview_toggle.accessibleName())
@@ -442,11 +435,6 @@ class FailureReferenceAuditDialog(CloseGuardedDialog):
         affected_line_row.addRow(self.preview_text_label, self.preview_text_choice)
         self.preview_panel.hide()
         self.preview_toggle.toggled.connect(self.preview_panel.setVisible)
-        self.preview_toggle.toggled.connect(
-            lambda visible: self.preview_toggle.setText(
-                "Hide preview options" if visible else "Preview options"
-            )
-        )
         decisions_row = review_form_layout()
         decisions_row.addRow(self.choose, self.neither)
         group_navigation = review_form_layout()

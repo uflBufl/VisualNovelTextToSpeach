@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
@@ -9,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, RLock, Thread
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -59,6 +60,7 @@ from vntts.main import (
     OCRError,
     OCRUncertainError,
     ScreenCaptureError,
+    _run_macos_event_loop,
     capture_dialog,
     create_dialog_read_scheduler,
     create_screenshot_path,
@@ -1118,7 +1120,7 @@ class MainTest(unittest.TestCase):
             )
 
     def test_artifact_audio_policy_waits_for_one_exact_complete_dialogue(self):
-        routed = AppController(AppSettings(audio_source_policy="prefer-game-audio"))
+        routed = AppController(AppSettings(audio_source_policy="prefer-generated"))
         live = AppController(AppSettings(audio_source_policy="live-tts-only"))
 
         self.assertTrue(
@@ -1129,6 +1131,32 @@ class MainTest(unittest.TestCase):
         self.assertFalse(
             live._get_live_configuration()["tracker_options"]["complete_dialogue_only"]
         )
+
+    def test_live_only_with_originals_waits_for_complete_typewriter_dialogue(self):
+        text = "Go. The complete original dialogue takes time to appear."
+        controller = AppController(
+            AppSettings(audio_source_policy="live-tts-only"),
+            chapter_voice_preloader=ChapterVoicePreloader(
+                [
+                    ChapterDialogue(
+                        "game:1",
+                        "1",
+                        1,
+                        "Ada",
+                        text,
+                        text_sha256(text),
+                        source_audio_status="available",
+                        source_audio_authoritative=True,
+                        source_audio_completeness="full",
+                        source_audio_duration_seconds=1.0,
+                    )
+                ]
+            ),
+        )
+        options = controller._get_live_configuration()["tracker_options"]
+        self.assertTrue(options["complete_dialogue_only"])
+        self.assertTrue(options["incomplete_dialogue_probe"]("Ada", text[:20]))
+        self.assertTrue(options["incomplete_dialogue_probe"]("Ada", "Go."))
 
     def test_artifact_policy_expands_unique_indexed_prefix_before_routing(self):
         controller = AppController(
@@ -1488,9 +1516,7 @@ class MainTest(unittest.TestCase):
                             speech_backend=engine,
                             story_index="bound-story.jsonl",
                             generated_audio_manifest=str(manifest),
-                            audio_source_policy="prefer-game-audio"
-                            if scenario == "original"
-                            else "prefer-generated",
+                            audio_source_policy="prefer-generated",
                         ),
                         tts_factory=live_factory,
                         pocket_backend_factory=live_factory,
@@ -1832,8 +1858,6 @@ class MainTest(unittest.TestCase):
                         generated_audio_manifest=str(manifest),
                         audio_source_policy="live-tts-only"
                         if scenario == "live-only"
-                        else "prefer-game-audio"
-                        if scenario == "original"
                         else "prefer-generated",
                         force_live_narrator=scenario == "override",
                         speech_rate_percent=150 if scenario == "speed" else 100,
@@ -2389,6 +2413,68 @@ class MainTest(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         controller.shutdown.assert_called_once_with()
 
+    def test_macos_listener_uses_native_hotkeys(self):
+        callbacks = {"<cmd>+<insert>": Mock(), "<ctrl>+<shift>+l": Mock()}
+        listener = Mock()
+        interruption = KeyboardInterrupt()
+        with (
+            redirect_stdout(io.StringIO()),
+            patch("vntts.main.sys.platform", "darwin"),
+            patch("vntts.main.MacOSHotkeys", return_value=listener) as native,
+            patch("vntts.main.keyboard.GlobalHotKeys") as pynput,
+            patch("vntts.main._run_macos_event_loop", side_effect=interruption) as pump,
+            self.assertRaises(KeyboardInterrupt) as caught,
+        ):
+            listen_for_hotkeys(*callbacks, *callbacks.values())
+        native.assert_called_once_with(callbacks)
+        pynput.assert_not_called()
+        pump.assert_called_once_with(listener)
+        self.assertIs(caught.exception, interruption)
+
+    def test_macos_event_pump_dispatches_application_events_and_handles_interrupt(self):
+        application = Mock()
+        event = object()
+        interruption = KeyboardInterrupt()
+        application.nextEventMatchingMask_untilDate_inMode_dequeue_.side_effect = (
+            event,
+            None,
+            interruption,
+        )
+        appkit = SimpleNamespace(
+            NSApplication=Mock(sharedApplication=Mock(return_value=application)),
+            NSApplicationActivationPolicyProhibited=2,
+            NSEventMaskAny=0xFFFFFFFFFFFFFFFF,
+        )
+        foundation = SimpleNamespace(
+            NSDate=Mock(), NSDefaultRunLoopMode="NSDefaultRunLoopMode"
+        )
+        objc = SimpleNamespace(autorelease_pool=lambda: nullcontext())
+        listener = Mock()
+        lifecycle = Mock()
+        lifecycle.attach_mock(application.finishLaunching, "finish_launching")
+        lifecycle.attach_mock(listener.start, "start")
+        lifecycle.attach_mock(listener.stop, "stop")
+        with (
+            patch.dict(
+                sys.modules,
+                {"AppKit": appkit, "Foundation": foundation, "objc": objc},
+            ),
+            self.assertRaises(KeyboardInterrupt) as caught,
+        ):
+            _run_macos_event_loop(listener)
+        listener.start.assert_called_once_with()
+        listener.stop.assert_called_once_with()
+        application.setActivationPolicy_.assert_called_once_with(2)
+        application.finishLaunching.assert_called_once_with()
+        application.sendEvent_.assert_called_once_with(event)
+        self.assertEqual(
+            lifecycle.mock_calls, [call.finish_launching(), call.start(), call.stop()]
+        )
+        foundation.NSDate.dateWithTimeIntervalSinceNow_.assert_has_calls(
+            [call(0.1)] * 3
+        )
+        self.assertIs(caught.exception, interruption)
+
     def test_listener_is_stopped_when_acquisition_or_waiting_is_interrupted(self):
         for stage in ("start", "wait", "join"):
             for cleanup_error in (
@@ -2403,6 +2489,7 @@ class MainTest(unittest.TestCase):
                 with (
                     self.subTest(stage=stage, cleanup_error=cleanup_error),
                     redirect_stdout(io.StringIO()),
+                    patch("vntts.main.sys.platform", "linux"),
                     patch("vntts.main.keyboard.GlobalHotKeys", return_value=listener),
                     self.assertRaises(KeyboardInterrupt) as caught,
                 ):
@@ -2432,6 +2519,7 @@ class MainTest(unittest.TestCase):
                 ),
                 patch("vntts.main.load_app_settings", return_value=AppSettings()),
                 patch("vntts.main.AppController", return_value=controller),
+                patch("vntts.main.sys.platform", "linux"),
                 patch("vntts.main.keyboard.GlobalHotKeys", return_value=listener),
             ):
                 result = main()
@@ -2478,6 +2566,7 @@ class MainTest(unittest.TestCase):
         for error in (
             OSError("listener unavailable"),
             RuntimeError("thread unavailable"),
+            ValueError("key unavailable in the current keyboard layout"),
         ):
             errors = io.StringIO()
             controller.shutdown.reset_mock()
@@ -5419,7 +5508,7 @@ class MainTest(unittest.TestCase):
             live_backend,
             None,
             ChapterVoicePreloader((line,)),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=Mock(),
         )
         controller.speech_backend = backend
@@ -6909,14 +6998,14 @@ class MainTest(unittest.TestCase):
             lookahead_rows=4,
         )
         controller = AppController(
-            AppSettings(audio_source_policy="prefer-game-audio"),
+            AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
             chapter_voice_preloader=preloader,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.resolve.return_value = None
         controller.speech_backend = Mock()
-        controller.speech_backend.will_use_source_audio_in_live_mode.side_effect = (
+        controller.speech_backend.will_use_source_audio.side_effect = (
             lambda _character, text: text in {"Original only", "Original first"}
         )
 
@@ -7414,6 +7503,63 @@ class MainTest(unittest.TestCase):
         self.assertIn("advance manually in the game", statuses[-1])
         self.assertNotIn("Live TTS only", statuses[-1])
         self.assertIn("advance manually", statuses[-1].casefold())
+
+    def test_original_timing_failure_preserves_game_speech_and_cancellation(self):
+        from vntts.game_content_importer import (
+            GameContentImportCancelled,
+            GameContentImportError,
+        )
+
+        controller = AppController(AppSettings(), tts_factory=Mock())
+        line = ChapterDialogue(
+            "game:1",
+            "1",
+            1,
+            "Ada",
+            "Original speech.",
+            "hash",
+            source_audio_status="available",
+            source_audio_main_story=True,
+        )
+        controller.reading_content = Mock()
+        controller.reading_content.prepare_original.side_effect = (
+            GameContentImportError("Original audio could not be decoded")
+        )
+        with patch.object(controller, "_reading_catalog_for", return_value=Mock()):
+            with self.assertLogs("vntts.controller", level="WARNING"):
+                self.assertIs(controller._prepare_original_speech(line), line)
+            controller.reading_content.prepare_original.side_effect = (
+                GameContentImportCancelled("Cancelled")
+            )
+            with self.assertRaises(GameContentImportCancelled):
+                controller._prepare_original_speech(line)
+
+    def test_ocr_test_accepts_original_speech_without_completion_timing(self):
+        from tests.audio_output_fixtures import FakeAudioOutput
+
+        line = ChapterDialogue(
+            "game:1",
+            "1",
+            1,
+            "Ada",
+            "Original speech.",
+            "hash",
+            source_audio_status="available",
+            source_audio_main_story=True,
+        )
+        live = Mock()
+        live.name = "live-test"
+        live.capabilities = SpeechBackendCapabilities(True, True, False)
+        controller = AppController(AppSettings(), tts_factory=Mock())
+        controller.speech_backend = GeneratedAudioFallbackBackend(
+            live, None, ChapterVoicePreloader([line]), audio_output=FakeAudioOutput()
+        )
+
+        controller.diagnostics._test_audio_route("Ada", line.text, None)
+
+        live.prepare_playback.assert_not_called()
+        live.play_prepared.assert_not_called()
+        self.assertIn("Original game audio", controller.last_audio_source_description)
 
     def test_partial_source_cue_description_explains_delayed_full_reading(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -7930,7 +8076,7 @@ class MainTest(unittest.TestCase):
         controller = AppController(
             AppSettings(
                 story_index="story.jsonl",
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 force_live_narrator=True,
             ),
             tts_factory=Mock(),
@@ -8048,6 +8194,9 @@ class MainTest(unittest.TestCase):
                 OCRResult("Marcus", "Text", confidence, "balanced", 3), 60
             )
             self.assertIn(f"{displayed} (requires 60%)", statuses[-1])
+        controller.settings = controller.settings.updated(discover_text_layouts=False)
+        controller._ocr_uncertain(OCRResult("Marcus", "Text", 42, "balanced", 3), 60)
+        self.assertIn("Check the dialogue area if the text moved", statuses[-1])
         self.assertNotIn("Possibly incorrect", repr(statuses))
         self.assertNotIn("Marcus", repr(statuses))
         self.assertIsNone(reader.suppressed_generation)

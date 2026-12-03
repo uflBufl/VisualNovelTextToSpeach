@@ -1790,7 +1790,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 forbidden = {
     "vntts.model_assets", "vntts.settings", "pynput", "PySide6",
-    "torch", "mlx", "mlx_audio", "sounddevice",
+    "torch", "mlx", "mlx_audio", "sounddevice", "psutil",
 }
 
 class RejectHostDependencies(importlib.abc.MetaPathFinder):

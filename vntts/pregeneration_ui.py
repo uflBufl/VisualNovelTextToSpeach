@@ -20,7 +20,14 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QIcon, QPixmap, QResizeEvent, QStandardItemModel
+from PySide6.QtGui import (
+    QCloseEvent,
+    QIcon,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -46,7 +53,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
-    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -64,6 +70,7 @@ from vntts.game_content_importer import (
     Reverse1999GameImporter,
 )
 from vntts.game_narrator import load_original_reference, narrator_preview_plan
+from vntts.game_source_menu import GameSourceMenu
 from vntts.generation_database import state_path as generation_state_path
 from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
@@ -142,7 +149,7 @@ from vntts.prepared_sequence_status import (
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
 from vntts.release_backends import speech_model_selection
-from vntts.searchable_combo import SearchableComboBox
+from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
@@ -358,6 +365,7 @@ class OfflineAudioPreparationDialog(QDialog):
     packReady = Signal()
     readingRequested = Signal(bool)
     readingLineObserved = Signal(str, str)
+    preparedNarratorRequested = Signal()
 
     def __init__(
         self,
@@ -385,6 +393,7 @@ class OfflineAudioPreparationDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.settings = settings
+        self._voice_editor_open = False
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self._playback_settings = playback_settings
         self.voice_library = voice_library or application_voice_library()
@@ -419,13 +428,13 @@ class OfflineAudioPreparationDialog(QDialog):
         self.readingLineObserved.connect(self._reading_line_observed)
         self._configure_window()
         narrator_row = self._build_voice_controls(game_narrator_chooser)
-        source_row = self._build_source_controls()
+        self._build_source_controls()
         story_filters, selection_actions = self._build_story_selection_controls()
         self._build_progress_panel()
         self._build_voice_confirmation(game_narrator_chooser)
         self._build_discovery_panel()
         self._build_buttons()
-        self._build_layout(narrator_row, source_row, story_filters, selection_actions)
+        self._build_layout(narrator_row, story_filters, selection_actions)
         self._finish_setup()
         self.model_setup.models_changed.connect(self._models_changed)
 
@@ -532,7 +541,6 @@ class OfflineAudioPreparationDialog(QDialog):
             str, tuple[GameContent, tuple[str, ...]]
         ] = {}
         self._story_audio_checks: dict[StoryAudioKey, StoryAudioCheck] = {}
-        self._story_playback_speakers: dict[StoryAudioKey, tuple[str, ...]] = {}
         self._checking_story: StoryAudioKey | None = None
         self._story_job_statuses: dict[str, str] = {}
         self._preparation_catalog_error: Exception | None = None
@@ -601,13 +609,6 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         narrator_row = QHBoxLayout()
         narrator_row.addWidget(self.narrator_status, 1)
-        self.copy_narrator_details = copy_text_button(
-            "", self._full_narrator_configuration, self
-        )
-        self.copy_narrator_details.setAccessibleName("Copy narrator configuration")
-        self.copy_narrator_details.setToolTip("Copy narrator, engine and model")
-        self.copy_narrator_details.setAutoDefault(False)
-        narrator_row.addWidget(self.copy_narrator_details)
         self.game_narrator_button = QPushButton("Change narrator...")
         set_action_icon(self.game_narrator_button, "settings")
         self.game_narrator_button.setAccessibleName("Edit narrator voice")
@@ -628,68 +629,65 @@ class OfflineAudioPreparationDialog(QDialog):
 
         return narrator_row
 
-    def _build_source_controls(self) -> QHBoxLayout:
-        self.source = SearchableComboBox("Type to filter game content")
-        self.source.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    def _build_source_controls(self) -> None:
+        self._offer_game_source: bool | None = None
+        self.game_source_button = QPushButton("Choose game...")
+        self.game_source_button.setAutoDefault(False)
+        self.game_source_button.setAccessibleDescription(
+            "Switch games or import game content"
         )
-        self.source.setMinimumContentsLength(12)
-        self.source.setAccessibleName("Detected game content")
-        self.source.setAccessibleDescription(
-            "Detected local story content available for offline preparation"
+        self.game_source_menu = GameSourceMenu(self.game_source_button)
+        self.game_source_button.setMenu(self.game_source_menu)
+        self.game_source_menu.source_selected.connect(self._source_changed)
+        self.game_source_menu.aboutToShow.connect(self._game_source_menu_opened)
+        self.detect_game_action = self.game_source_menu.addAction("Find installed game")
+        set_action_icon(self.detect_game_action, "locate-fixed")
+        self.detect_game_action.triggered.connect(self.import_installed_game)
+        self.import_game_folder_action = self.game_source_menu.addAction(
+            "Choose game folder..."
         )
-        self.source.selection_changed.connect(self._source_changed)
-        self.refresh_button = QPushButton("Refresh content")
-        set_action_icon(self.refresh_button, "refresh-cw")
-        self.refresh_button.clicked.connect(self.refresh)
-        self.browse_button = QToolButton()
-        self.browse_button.setText("Import extracted story index...")
-        self.browse_button.setAutoRaise(True)
-        self.browse_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        set_action_icon(self.import_game_folder_action, "folder-open")
+        self.import_game_folder_action.triggered.connect(self.choose_game_folder)
+        self.import_index_action = self.game_source_menu.addAction(
+            "Import extracted story index..."
         )
-        set_action_icon(self.browse_button, "folder-open")
-        self.browse_button.clicked.connect(self.browse)
-        self.import_button = QPushButton("Find installed game")
-        set_action_icon(self.import_button, "locate-fixed")
-        self.import_button.setAccessibleName("Find installed Reverse: 1999")
-        self.import_button.clicked.connect(self.import_installed_game)
-        self.game_folder_button = QPushButton("Choose game folder...")
-        set_action_icon(self.game_folder_button, "folder-open")
-        self.game_folder_button.clicked.connect(self.choose_game_folder)
-        source_row = QHBoxLayout()
-        self.source_controls = QWidget()
-        source_controls_layout = QHBoxLayout(self.source_controls)
-        source_controls_layout.setContentsMargins(0, 0, 0, 0)
-        self.source_label = QLabel("Game content")
-        self.source_label.setWordWrap(True)
-        source_controls_layout.addWidget(self.source_label, 1)
-        source_controls_layout.addWidget(self.source, 1)
-        source_controls_layout.addWidget(self.refresh_button)
-        source_row.addWidget(self.source_controls, 1)
-        self.import_options = QGroupBox("Add game content")
-        import_options_layout = QVBoxLayout(self.import_options)
-        import_options_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        import_actions = QHBoxLayout()
-        for action in (self.import_button, self.game_folder_button):
-            action.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
-            import_actions.addWidget(action)
-        import_actions.addStretch()
-        import_options_layout.addLayout(import_actions)
-        import_options_layout.addWidget(
-            self.browse_button, alignment=Qt.AlignmentFlag.AlignLeft
-        )
-        self.import_options_toggle = QToolButton()
-        self.import_options_toggle.setText("Add game content")
-        self.import_options_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.import_options_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self.import_options_toggle.setCheckable(True)
-        self.import_options_toggle.toggled.connect(self._update_import_options)
-        source_row.addWidget(self.import_options_toggle)
+        set_action_icon(self.import_index_action, "file-text")
+        self.import_index_action.triggered.connect(self.browse)
 
-        return source_row
+        self.source_summary = QLabel()
+        self.refresh_sources = QPushButton()
+        self.refresh_sources.setAutoDefault(False)
+        self.refresh_sources.setAccessibleName("Refresh game content")
+        self.refresh_sources.setToolTip("Refresh game content")
+        set_action_icon(self.refresh_sources, "refresh-cw")
+        self.refresh_sources.setFixedWidth(self.refresh_sources.sizeHint().height() + 8)
+        self.refresh_sources.clicked.connect(self.refresh)
+        self.refresh_sources.hide()
+        self.source_controls = QWidget()
+        row = QHBoxLayout(self.source_controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.game_source_button)
+        row.addWidget(self.source_summary)
+        row.addWidget(self.refresh_sources)
+        row.addStretch()
+
+    def _game_source_menu_opened(self) -> None:
+        self._offer_game_source = False
+
+    def _offer_first_game(self) -> None:
+        if (
+            self._offer_game_source
+            and not self._content
+            and self.game_source_button.isVisible()
+            and self.game_source_button.isEnabled()
+            and not self.importing
+        ):
+            button = self.game_source_button
+            self.game_source_menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._offer_first_game)
 
     def _build_story_selection_controls(self) -> tuple[QHBoxLayout, QHBoxLayout]:
         self._build_story_list_controls()
@@ -729,6 +727,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_audio_status = QLabel("Highlight a story to check its saved audio.")
         self.story_audio_status.setWordWrap(True)
         self.story_audio_status.setAccessibleName("Highlighted story audio coverage")
+        self.use_prepared_narrator = QPushButton("Use prepared narration")
+        self.use_prepared_narrator.clicked.connect(self.preparedNarratorRequested)
+        self.use_prepared_narrator.hide()
 
     def _build_story_filters(self) -> QHBoxLayout:
         self.story_search = QLineEdit()
@@ -921,6 +922,15 @@ class OfflineAudioPreparationDialog(QDialog):
         self.reading_status.setText(message)
         self.reading_status.setVisible(bool(message))
 
+    def set_voice_editor_open(self, opened: bool) -> None:
+        if self._voice_editor_open == opened:
+            return
+        self._voice_editor_open = opened
+        if not self.has_pending_work():
+            self._set_import_controls(True)
+        if self._awaiting_voice_confirmation:
+            self._refresh_voice_confirmation()
+
     def _build_progress_story_readiness(self) -> None:
         self.progress_story_readiness_label = QLabel("Ready to read")
         self.progress_story_readiness_label.setToolTip(
@@ -988,9 +998,7 @@ class OfflineAudioPreparationDialog(QDialog):
         progress_layout.addWidget(
             self.progress_change_selection, alignment=Qt.AlignmentFlag.AlignLeft
         )
-        self.progress_details_toggle = QPushButton("Show generation details")
-        set_action_icon(self.progress_details_toggle, "list")
-        self.progress_details_toggle.setCheckable(True)
+        self.progress_details_toggle = SectionButton("Generation details")
         self.progress_details_toggle.setAccessibleDescription(
             "Show device, locked voice and model configuration, and source details"
         )
@@ -1008,16 +1016,8 @@ class OfflineAudioPreparationDialog(QDialog):
         details_layout.addWidget(self.story_context)
         progress_layout.addWidget(self.progress_details)
         self.progress_details.hide()
-        self.progress_details_toggle.toggled.connect(
-            self._set_progress_details_expanded
-        )
+        self.progress_details_toggle.toggled.connect(self.progress_details.setVisible)
         self.progress_panel.hide()
-
-    def _set_progress_details_expanded(self, expanded: bool) -> None:
-        self.progress_details.setVisible(expanded)
-        self.progress_details_toggle.setText(
-            "Hide generation details" if expanded else "Show generation details"
-        )
 
     def _build_voice_confirmation(
         self, game_narrator_chooser: Callable[..., AppSettings | None] | None
@@ -1072,7 +1072,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _build_preparation_details(self) -> None:
         self._preparation_changes: OfflinePreparationChanges | None = None
-        self.preparation_details_toggle = QCheckBox("Preparation details")
+        self.preparation_details_toggle = SectionButton("Preparation details")
         self.preparation_details = QWidget()
         self.voice_engine_details = QLabel()
         self.voice_engine_details.setTextFormat(Qt.TextFormat.PlainText)
@@ -1198,7 +1198,7 @@ class OfflineAudioPreparationDialog(QDialog):
             header.setColumnStretch(column, stretch)
 
     def _build_more_voice_actions(self) -> None:
-        self.more_voice_actions_toggle = QCheckBox("More actions")
+        self.more_voice_actions_toggle = SectionButton("More actions")
         self.more_voice_actions = QWidget()
         actions = QVBoxLayout(self.more_voice_actions)
         actions.setContentsMargins(8, 4, 8, 4)
@@ -1280,30 +1280,16 @@ class OfflineAudioPreparationDialog(QDialog):
             QSizePolicy.Policy.Maximum,
         )
         self.discovery_panel.setAccessibleName("Loading game content")
-        self.discovery_message = QLabel(
-            "Finding local stories. Controls unlock when loading finishes."
-        )
+        self.discovery_message = QLabel("Finding local stories...")
         self.discovery_message.setWordWrap(True)
         self.discovery_message.setStyleSheet("font-weight: 600;")
         self.discovery_progress = QProgressBar()
         self.discovery_progress.setRange(0, 0)
         self.discovery_progress.setTextVisible(False)
         self.discovery_progress.setAccessibleName("Finding local game content")
-        self.discovery_import_button = QPushButton("Find installed game")
-        set_action_icon(self.discovery_import_button, "locate-fixed")
-        self.discovery_import_button.setAccessibleName("Find installed Reverse: 1999")
-        self.discovery_import_button.clicked.connect(self.import_installed_game)
-        self.discovery_game_folder_button = QPushButton("Choose game folder...")
-        set_action_icon(self.discovery_game_folder_button, "folder-open")
-        self.discovery_game_folder_button.clicked.connect(self.choose_game_folder)
-        discovery_layout = QVBoxLayout(self.discovery_panel)
-        discovery_layout.addWidget(self.discovery_message)
-        discovery_layout.addWidget(self.discovery_progress)
-        discovery_actions = QHBoxLayout()
-        discovery_actions.addStretch()
-        discovery_actions.addWidget(self.discovery_import_button)
-        discovery_actions.addWidget(self.discovery_game_folder_button)
-        discovery_layout.addLayout(discovery_actions)
+        self.discovery_layout = QVBoxLayout(self.discovery_panel)
+        self.discovery_layout.addWidget(self.discovery_message)
+        self.discovery_layout.addWidget(self.discovery_progress)
         self.discovery_panel.hide()
 
     def _build_buttons(self) -> None:
@@ -1339,16 +1325,11 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.clicked.connect(self._continue_requested)
         self.cancel_button.clicked.connect(self._cancel_or_reject)
 
-    def _build_selection_options(
-        self, source_row: QHBoxLayout, narrator_row: QHBoxLayout
-    ) -> None:
+    def _build_selection_options(self, narrator_row: QHBoxLayout) -> None:
         self.selection_settings = QWidget()
         settings_layout = QVBoxLayout(self.selection_settings)
         settings_layout.setContentsMargins(8, 8, 8, 8)
         settings_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        settings_layout.addLayout(source_row)
-        settings_layout.addWidget(self.import_options)
-        settings_layout.addWidget(self.source_status)
         settings_layout.addWidget(self.engine_controls)
         settings_layout.addLayout(narrator_row)
         settings_layout.addWidget(self.pocket_setup)
@@ -1363,6 +1344,9 @@ class OfflineAudioPreparationDialog(QDialog):
         story_audio_row.addWidget(self.story_audio_status, 1)
         story_audio_row.addWidget(self.check_story_audio)
         details_layout.addLayout(story_audio_row)
+        details_layout.addWidget(
+            self.use_prepared_narrator, alignment=Qt.AlignmentFlag.AlignLeft
+        )
         selection_content = QWidget()
         options_layout = QVBoxLayout(selection_content)
         options_layout.setContentsMargins(0, 0, 0, 0)
@@ -1381,16 +1365,11 @@ class OfflineAudioPreparationDialog(QDialog):
     def _build_layout(
         self,
         narrator_row: QHBoxLayout,
-        source_row: QHBoxLayout,
         story_filters: QHBoxLayout,
         selection_actions: QHBoxLayout,
     ) -> None:
-        self.selection_settings_toggle = QToolButton()
-        self.selection_settings_toggle.setCheckable(True)
-        self.selection_details_toggle = QToolButton()
-        self.selection_details_toggle.setCheckable(True)
-        for toggle in (self.selection_settings_toggle, self.selection_details_toggle):
-            toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.selection_settings_toggle = SectionButton("Voice settings")
+        self.selection_details_toggle = SectionButton("Preparation details")
         self.selection_configuration = QWidget()
         self.selection_configuration.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
@@ -1420,11 +1399,13 @@ class OfflineAudioPreparationDialog(QDialog):
         options_row.addWidget(self.selection_details_toggle)
         options_row.addStretch()
 
-        self._build_selection_options(source_row, narrator_row)
+        self._build_selection_options(narrator_row)
         self.selection_panel = QWidget()
         selection_layout = QVBoxLayout(self.selection_panel)
         selection_layout.setContentsMargins(0, 0, 0, 0)
         selection_layout.setSpacing(4)
+        selection_layout.addWidget(self.source_controls)
+        selection_layout.addWidget(self.source_status)
         selection_layout.addLayout(options_row)
         selection_layout.addWidget(self.selection_configuration)
         self.story_browser = QWidget()
@@ -1504,15 +1485,6 @@ class OfflineAudioPreparationDialog(QDialog):
             and hasattr(self, "selection_splitter")
         ):
             QTimer.singleShot(0, self, self._fit_selection_options)
-        for toggle, title in (
-            (self.selection_settings_toggle, "game and voices"),
-            (self.selection_details_toggle, "preparation details"),
-        ):
-            expanded = toggle.isChecked()
-            toggle.setText(f"{'Hide' if expanded else 'Show'} {title}")
-            toggle.setArrowType(
-                Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-            )
 
     def _selection_splitter_moved(self, _position: int, _index: int) -> None:
         self._selection_splitter_adjusted = True
@@ -1562,14 +1534,10 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _finish_setup(self) -> None:
         availability = self.importer.availability()
-        self.import_button.setEnabled(availability.available)
-        self.import_button.setToolTip(availability.message)
-        self.game_folder_button.setEnabled(availability.available)
-        self.game_folder_button.setToolTip(availability.message)
-        self.discovery_import_button.setEnabled(availability.available)
-        self.discovery_import_button.setToolTip(availability.message)
-        self.discovery_game_folder_button.setEnabled(availability.available)
-        self.discovery_game_folder_button.setToolTip(availability.message)
+        for action in (self.detect_game_action, self.import_game_folder_action):
+            action.setEnabled(availability.available)
+            if not availability.available:
+                action.setToolTip(availability.message)
         if self._background_discovery:
             self._set_discovery_loading(True)
             QTimer.singleShot(0, self, self.refresh)
@@ -1578,12 +1546,9 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def refresh(self) -> None:
         self._refresh_focus = self.focusWidget()
-        self.discovery_message.setText(
-            "Finding local stories. Controls unlock when loading finishes."
-        )
+        self.discovery_message.setText("Finding local stories...")
         self._cancel_story_audio_check()
         self._story_audio_checks.clear()
-        self._story_playback_speakers.clear()
         self._prepared_voice_manifest = None
         self._prepared_voice_job = None
         self._story_audio_changed()
@@ -1721,6 +1686,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         if (
             not self._awaiting_voice_confirmation
+            or self._voice_editor_open
             or self._voice_plan is None
             or self.has_pending_work()
             or self._voice_plan_needs_update()
@@ -1779,17 +1745,22 @@ class OfflineAudioPreparationDialog(QDialog):
         role = self._selected_routing_role()
         unchanged = not self._voice_plan_needs_update()
         ready = role is not None and unchanged and not self.has_pending_work()
+        can_change = ready and not self._voice_editor_open
         self.inspect_character_voice.setEnabled(ready)
         for button in self._summary_preview_rows.values():
-            button.setEnabled(unchanged and not self.has_pending_work())
+            button.setEnabled(
+                unchanged
+                and not self.has_pending_work()
+                and not self._voice_editor_open
+            )
         if role and normalize_character_name(role) == "narrator":
             role = None
         linked = bool(role and self.voice_library.linked_variant_key(role))
         aliases = self._linked_person_aliases(role)
         self.link_identity.setEnabled(
-            ready and bool(role) and not linked and not aliases
+            can_change and bool(role) and not linked and not aliases
         )
-        self.unlink_identity.setEnabled(ready and (linked or bool(aliases)))
+        self.unlink_identity.setEnabled(can_change and (linked or bool(aliases)))
         suggestions = self._suggested_person_links(role) if not linked else ()
         if suggestions:
             matches = ", ".join(
@@ -2039,7 +2010,6 @@ class OfflineAudioPreparationDialog(QDialog):
         if settings.game_pack != previous.game_pack:
             self._cancel_story_audio_check()
             self._story_audio_checks.clear()
-            self._story_playback_speakers.clear()
         self._refresh_story_statuses()
         if not self.has_pending_work() and not self.selection_panel.isHidden():
             self._selection_changed()
@@ -2169,7 +2139,6 @@ class OfflineAudioPreparationDialog(QDialog):
     def _refresh_narrator_status(self) -> None:
         selected = self.engine_choice.currentData() is not None
         self.narrator_status.setVisible(selected)
-        self.copy_narrator_details.setVisible(selected)
         self.game_narrator_button.setVisible(
             selected and self.game_narrator_chooser is not None
         )
@@ -2822,10 +2791,11 @@ class OfflineAudioPreparationDialog(QDialog):
             "Apply voice changes" if changed else "Generate with these voices"
         )
         set_action_icon(self.continue_button, "check" if changed else "wand-sparkles")
-        self.continue_button.setEnabled(ready and not self.preparing_inputs)
-        self.narrator_choice.setEnabled(not self.preparing_inputs)
+        can_change = not self.preparing_inputs and not self._voice_editor_open
+        self.continue_button.setEnabled(ready and can_change)
+        self.narrator_choice.setEnabled(can_change)
         self.game_narrator_button.setEnabled(not self.preparing_inputs)
-        self.pocket_setup.setEnabled(not self.preparing_inputs)
+        self.pocket_setup.setEnabled(can_change)
         self.back_to_story_selection.setEnabled(not self.preparing_inputs)
         self.edit_confirmed_narrator.setEnabled(not self.preparing_inputs)
         can_preview = isinstance(source_id, str) and (
@@ -2838,7 +2808,7 @@ class OfflineAudioPreparationDialog(QDialog):
             and self._voice_plan.synthesis_backend == "pocket-tts"
         )
         self.play_summary_narrator.setEnabled(
-            can_preview and not changed and not self.preparing_inputs
+            can_preview and not changed and can_change
         )
         self.play_summary_narrator.setToolTip(
             "Play the narrator preview shown here."
@@ -3134,8 +3104,8 @@ class OfflineAudioPreparationDialog(QDialog):
         if error is not None:
             discovery = ContentDiscovery((), (str(error),))
         assert isinstance(discovery, ContentDiscovery)
-        self._apply_discovery(discovery)
         self._set_discovery_loading(False)
+        self._apply_discovery(discovery)
         if self._background_discovery and changed:
             self._start_import(None, automatic=True)
 
@@ -3173,7 +3143,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 -1,
             )
             if index >= 0:
-                self.source.setCurrentIndex(index)
+                self._source_changed(self._content[index])
         if not isinstance(job, PregenerationJob):
             self.planning_voices = False
             self._provisional_binding_rollback = None
@@ -3201,10 +3171,18 @@ class OfflineAudioPreparationDialog(QDialog):
         )
 
     def _set_discovery_loading(self, loading: bool) -> None:
-        self.source_controls.setEnabled(not loading)
-        self.import_options.setEnabled(not loading)
-        self.import_options_toggle.setEnabled(not loading)
-        self.refresh_button.setText("Refreshing..." if loading else "Refresh content")
+        if loading and (not self._content or self.importing):
+            self.discovery_layout.addWidget(self.source_controls)
+            self.source_controls.setVisible(not self.importing)
+        else:
+            layout = self.selection_panel.layout()
+            assert isinstance(layout, QVBoxLayout)
+            layout.insertWidget(0, self.source_controls)
+            self.source_controls.show()
+        self.refresh_sources.setEnabled(not loading)
+        self.game_source_button.setEnabled(
+            not loading or (not self._content and not self.importing)
+        )
         if loading and self._content and not self.importing:
             self.prepare_again.hide()
             self.continue_button.setEnabled(False)
@@ -3244,35 +3222,37 @@ class OfflineAudioPreparationDialog(QDialog):
         for content in discovery.content:
             self._carry_story_selection(content)
         self._content = discovery.content
-        with QSignalBlocker(self.source):
-            self.source.clear()
-            for content in self._content:
-                self.source.addItem(_content_label(content), content.story_index_sha256)
-            index = -1
-            if previous is not None:
-                index = next(
+        self.game_source_menu.set_sources(self._content)
+        current = None
+        if previous is not None:
+            current = next(
+                (
+                    item
+                    for item in self._content
+                    if item.story_index == previous.story_index
+                ),
+                None,
+            )
+            if current is None:
+                current = next(
                     (
-                        index
-                        for index, content in enumerate(self._content)
-                        if content.story_index == previous.story_index
+                        item
+                        for item in self._content
+                        if item.story_index_sha256 == previous_sha
                     ),
-                    -1,
+                    None,
                 )
-                if index < 0:
-                    index = self.source.findData(previous.story_index_sha256)
-            self.source.setCurrentIndex(max(0, index) if self._content else -1)
-        if self._content:
-            if previous is None:
-                self.import_options_toggle.setChecked(False)
-            self._update_import_options()
-            self.source_status.clear()
-            self.source_status.hide()
-            self._source_changed(refresh=True)
-        else:
-            self.source_status.setText(discovery.errors[0] if discovery.errors else "")
-            self.source_status.setVisible(bool(discovery.errors))
-            self._update_import_options()
-            self._populate_stories(None)
+        if current is None and self._content:
+            current = self._content[0]
+        self.source_status.setText(
+            discovery.errors[0] if not current and discovery.errors else ""
+        )
+        self.source_status.setVisible(bool(self.source_status.text()))
+        self._source_changed(current, refresh=True)
+        if self._offer_game_source is None:
+            self._offer_game_source = not self._content and not discovery.errors
+        if self._offer_game_source:
+            QTimer.singleShot(0, self, self._offer_first_game)
         self.content_scroll.hide()
         self.voice_confirmation.hide()
         self.selection_panel.show()
@@ -3309,30 +3289,6 @@ class OfflineAudioPreparationDialog(QDialog):
 
             QTimer.singleShot(0, self, restore_navigation)
 
-    def _update_import_options(self, _checked: bool | None = None) -> None:
-        has_content = bool(self._content)
-        self.story_browser.setVisible(has_content)
-        self.source_controls.setVisible(has_content)
-        self.source.setVisible(len(self._content) > 1)
-        current = self.current_content()
-        self.source_label.setText(
-            _content_label(current)
-            if len(self._content) == 1 and current
-            else "Game content"
-        )
-        if not has_content:
-            self.selection_settings_toggle.setChecked(True)
-        expanded = not has_content or self.import_options_toggle.isChecked()
-        self.import_options.setVisible(expanded)
-        self.import_options_toggle.setVisible(has_content)
-        self.import_options_toggle.setText(
-            "Hide import options" if expanded else "Add game content"
-        )
-        self.import_options_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-        )
-        QTimer.singleShot(0, self, self._fit_selection_options)
-
     def browse(self) -> None:
         path, _selected_filter = QFileDialog.getOpenFileName(
             self,
@@ -3347,6 +3303,7 @@ class OfflineAudioPreparationDialog(QDialog):
         except PregenerationSetupError as error:
             self._show_source_status(str(error))
             return
+        self._stop_discovery_for_manual_source()
         status = "Selected extracted game content is ready."
         try:
             self.job_store.remember_story_source(content.story_index)
@@ -3367,20 +3324,14 @@ class OfflineAudioPreparationDialog(QDialog):
             if value.story_index != content.story_index
             and value.story_index_sha256 != content.story_index_sha256
         ) + (content,)
-        with QSignalBlocker(self.source):
-            self.source.clear()
-            for value in self._content:
-                self.source.addItem(_content_label(value), value.story_index_sha256)
-            self.source.setCurrentIndex(len(self._content) - 1)
-        self._source_changed(refresh=True)
+        self.game_source_menu.set_sources(self._content)
+        self._source_changed(content, refresh=True)
         if removed_selections:
             status += (
                 f" {len(removed_selections)} previously selected stories are no "
                 "longer available; review the selection before continuing."
             )
         self._show_source_status(status)
-        self.import_options_toggle.setChecked(False)
-        self._update_import_options()
 
     def _carry_story_selection(self, content: GameContent) -> set[str]:
         pending = (
@@ -3449,8 +3400,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.discovery_progress.setRange(0, 0)
         self.discovery_progress.setAccessibleName("Story import progress")
         self._set_discovery_loading(True)
-        self.discovery_import_button.setEnabled(False)
-        self.discovery_game_folder_button.setEnabled(False)
         self.continue_button.hide()
         self.phaseChanged.emit("Importing installed game")
         self.import_cancel_event.clear()
@@ -3520,8 +3469,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self.discovery_message.setText(f"{phase}...")
 
     def current_content(self) -> GameContent | None:
-        index = self.source.currentIndex()
-        return self._content[index] if 0 <= index < len(self._content) else None
+        return self._displayed_content
 
     def selected_story_ids(self) -> tuple[str, ...]:
         return tuple(
@@ -3561,7 +3509,7 @@ class OfflineAudioPreparationDialog(QDialog):
             ),
             live_speaker_corpus=None,
             generated_audio_manifest=str(state_path),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy=self.playback_settings.audio_source_policy,
             speech_rate_percent=100,
             force_live_narrator=False,
         )
@@ -3686,17 +3634,6 @@ class OfflineAudioPreparationDialog(QDialog):
     def _show_source_status(self, detail: str) -> None:
         self.source_status.setText(detail)
         self.source_status.show()
-        if not self._content:
-            self.selection_settings_toggle.setChecked(True)
-            QTimer.singleShot(
-                0,
-                self,
-                lambda: self.selection_options_scroll.verticalScrollBar().setValue(0),
-            )
-        else:
-            self._reveal_selection_option(
-                self.selection_settings_toggle, self.source_status
-            )
 
     def _set_phase_detail(self, detail: str) -> None:
         self.resume_status.setText(detail)
@@ -4125,7 +4062,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setAccessibleDescription(
             "Close this preparation and activate the saved offline audio pack"
         )
-        self.continue_button.setEnabled(True)
+        self.continue_button.setEnabled(not self._voice_editor_open)
         self.continue_button.setDefault(True)
         self.continue_button.setFocus()
         self.cancel_button.setText("Close")
@@ -4148,8 +4085,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setEnabled(True)
         self._emit_task_progress()
 
-    def _source_changed(self, *, refresh: bool = False) -> None:
-        content = self.current_content()
+    def _source_changed(
+        self, content: GameContent | None, *, refresh: bool = False
+    ) -> None:
         if not refresh and content is self._displayed_content:
             return
         self._cancel_story_audio_check()
@@ -4159,11 +4097,25 @@ class OfflineAudioPreparationDialog(QDialog):
             and content.story_index_sha256 not in self._story_selection_drafts
         )
         self._populate_stories(content)
-        self._update_import_options()
+        self.game_source_menu.select(content)
+        self.game_source_button.setText(
+            content.display_name.replace("&", "&&") if content else "Choose game..."
+        )
+        self.source_summary.setText(_story_count_label(content) if content else "")
+        self.source_summary.setVisible(content is not None)
+        self.refresh_sources.setVisible(
+            content is not None or not self.source_status.isHidden()
+        )
+        self.story_browser.setVisible(content is not None)
+        if content is None:
+            self.selection_settings_toggle.setChecked(True)
+        elif not refresh:
+            self.source_status.hide()
         if restoring_selection:
             self.stories.reveal_checked_story()
 
     def _story_audio_changed(self, *_items: object) -> None:
+        self.use_prepared_narrator.hide()
         self.story_audio_status.setToolTip("")
         item = self.stories.current_story_item()
         self.check_story_audio.setVisible(item is not None)
@@ -4215,7 +4167,7 @@ class OfflineAudioPreparationDialog(QDialog):
         active_manifest: Path | None,
         cancel_event: Event | None = None,
         inspector: StoryAudioInspector | None = None,
-    ) -> tuple[StoryAudioCoverage | None, StoryAudioCoverage | None, tuple[str, ...]]:
+    ) -> tuple[StoryAudioCoverage | None, StoryAudioCoverage | None]:
         def inspect(manifest: Path | None = None) -> StoryAudioCoverage:
             if inspector is not None:
                 return inspector.inspect(selection_id, manifest=manifest)
@@ -4229,10 +4181,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
         active = inspect(active_manifest) if active_manifest else None
         saved = active if active is not None and not active.missing else inspect()
-        selection = next(
-            value for value in content.selections if value.selection_id == selection_id
-        )
-        return saved, active, selection.playback_speakers
+        return saved, active
 
     def _inspect_story_audio_batch(
         self,
@@ -4261,27 +4210,23 @@ class OfflineAudioPreparationDialog(QDialog):
                 results.append((key, result, None))
         return _StoryAudioBatch(tuple(results))
 
-    def _reading_override_reason(
-        self, selection_id: str, coverage: StoryAudioCoverage
-    ) -> str | None:
+    def _reading_override_reason(self, coverage: StoryAudioCoverage) -> str:
         settings = self.playback_settings
+        if not coverage.generated:
+            return ""
         if settings.audio_source_policy == "live-tts-only":
-            return "Reading uses live speech only. Choose a recording playback policy in Settings."
-        if coverage.original and settings.audio_source_policy != "prefer-game-audio":
-            return "This story relies on original game voices. Choose Original game audio in Settings."
-        if coverage.generated and settings.speech_rate_percent != 100:
+            return 'Select "Prepared audio, then live TTS" in Settings to use these recordings.'
+        if settings.speech_rate_percent != 100:
             return "Reading skips prepared recordings at this speed. Set speech speed to 100% in Settings."
-        if settings.force_live_narrator and any(
-            is_narrator(speaker)
-            for speaker in self._story_playback_speakers.get(
-                self._story_audio_key(selection_id), ()
-            )
-        ):
-            return (
-                "Narrator is forced to live speech. Disable that override in Voices "
-                "to use prepared recordings."
-            )
+        if self._uses_live_narrator(coverage):
+            return "Reading currently uses live speech for the narrator."
         return ""
+
+    def _uses_live_narrator(self, coverage: StoryAudioCoverage) -> bool:
+        return (
+            self.playback_settings.force_live_narrator
+            and coverage.has_prepared_narrator
+        )
 
     def _check_story_audio(self) -> None:
         if self._preparation_catalog_error is not None:
@@ -4365,13 +4310,12 @@ class OfflineAudioPreparationDialog(QDialog):
                 error = TypeError("Story audio check returned an invalid result")
             if error is None:
                 assert _is_story_audio_result(result)
-                saved, active, speakers = result
+                saved, active = result
             else:
                 logging.getLogger(__name__).error(
                     "Story audio check failed for %s", key[1], exc_info=error
                 )
-                saved, active, speakers = None, None, ()
-            self._story_playback_speakers[key] = speakers
+                saved, active = None, None
             self._story_audio_checks[key] = (saved, active, error)
         self._checking_story = None
         self._checking_story_ids = ()
@@ -4392,6 +4336,7 @@ class OfflineAudioPreparationDialog(QDialog):
         error: Exception | str | None,
     ) -> None:
         self.story_audio_status.show()
+        self.use_prepared_narrator.hide()
         if error is not None:
             self.story_audio_status.setText(f"Audio needs attention: {error}")
             return
@@ -4399,13 +4344,16 @@ class OfflineAudioPreparationDialog(QDialog):
             coverage = active
         assert coverage is not None
         active_story = coverage is active
-        item = self.stories.current_story_item()
+        playback = self.playback_settings
+        self.use_prepared_narrator.setVisible(
+            active_story
+            and self._uses_live_narrator(coverage)
+            and playback.audio_source_policy != "live-tts-only"
+            and playback.speech_rate_percent == 100
+        )
+        self.use_prepared_narrator.setEnabled(not self._voice_editor_open)
         playback_warning = (
-            self._reading_override_reason(
-                item.data(0, Qt.ItemDataRole.UserRole), coverage
-            )
-            if active_story and item is not None
-            else ""
+            self._reading_override_reason(coverage) if active_story else ""
         )
         state = (
             "Saved audio checked; Reading needs attention. " + playback_warning
@@ -4723,7 +4671,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         if coverage is active:
             detail += "; active in Reading"
-            warning = self._reading_override_reason(selection_id, coverage)
+            warning = self._reading_override_reason(coverage)
             if warning:
                 return "attention", detail + "; " + warning, coverage
         elif coverage.manifest:
@@ -4739,7 +4687,7 @@ class OfflineAudioPreparationDialog(QDialog):
             and checked[2] is None
             and checked[1] is not None
             and not checked[1].missing
-            and not self._reading_override_reason(selection_id, checked[1])
+            and not self._reading_override_reason(checked[1])
             for selection_id in selected
             for checked in (
                 self._story_audio_checks.get(self._story_audio_key(selection_id)),
@@ -5135,6 +5083,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.prepare_again.setEnabled(
             bool(selected)
+            and not self._voice_editor_open
             and not self.has_pending_work()
             and self._generation_engine_available()
         )
@@ -5150,7 +5099,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         assert content is not None
         self._show_selection_summary(content, selected, can_read, saved_manifest)
-        self.continue_button.setEnabled(True)
+        self.continue_button.setEnabled(not self._voice_editor_open)
 
     def _remember_story_selection(
         self, content: GameContent, selected: tuple[str, ...]
@@ -5385,14 +5334,14 @@ class OfflineAudioPreparationDialog(QDialog):
         self.prepare_again.setToolTip("Prepare again: " + ", ".join(titles))
 
     def _prepare_again_requested(self) -> None:
-        if self._preparation_catalog_error is not None:
+        if self._voice_editor_open or self._preparation_catalog_error is not None:
             return
         if self.has_pending_work() or not self._save_story_selection_drafts():
             return
         self._save_selection()
 
     def _continue_requested(self) -> None:
-        if self._preparation_catalog_error is not None:
+        if self._voice_editor_open or self._preparation_catalog_error is not None:
             return
         if not self._save_story_selection_drafts():
             return
@@ -6264,12 +6213,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_discovery_loading(False)
         self.discovery_progress.setRange(0, 0)
         self.discovery_progress.setAccessibleName("Finding local game content")
-        self.discovery_message.setText(
-            "Finding local stories. Controls unlock when loading finishes."
-        )
-        available = self.importer.availability().available
-        self.discovery_import_button.setEnabled(available)
-        self.discovery_game_folder_button.setEnabled(available)
+        self.discovery_message.setText("Finding local stories...")
         if self._close_after_voice_cancel:
             self._show_source_status("Game import cancelled.")
             self.reject()
@@ -6298,16 +6242,14 @@ class OfflineAudioPreparationDialog(QDialog):
         self._refresh_story_statuses()
         if enabled and not self.selection_panel.isHidden():
             self._update_pocket_setup_visibility()
-        self.engine_choice.setEnabled(enabled)
-        self.source.setEnabled(enabled)
-        self.refresh_button.setEnabled(enabled)
-        self.browse_button.setEnabled(enabled)
-        self.import_button.setEnabled(
-            enabled and self.importer.availability().available
-        )
-        self.game_folder_button.setEnabled(
-            enabled and self.importer.availability().available
-        )
+        can_change = enabled and not self._voice_editor_open
+        self.engine_controls.setEnabled(can_change)
+        self.game_source_button.setEnabled(can_change)
+        self.refresh_sources.setEnabled(can_change)
+        self.import_index_action.setEnabled(can_change)
+        available = can_change and self.importer.availability().available
+        self.detect_game_action.setEnabled(available)
+        self.import_game_folder_action.setEnabled(available)
         self.stories.setEnabled(enabled)
         self.check_story_audio.setEnabled(
             enabled
@@ -6321,16 +6263,16 @@ class OfflineAudioPreparationDialog(QDialog):
         self.collapse_stories_button.setEnabled(enabled)
         self.select_all_button.setEnabled(enabled)
         self.select_none_button.setEnabled(enabled)
-        self.change_voices.setEnabled(enabled)
+        self.change_voices.setEnabled(can_change)
         self.prepare_again.setEnabled(
-            enabled
+            can_change
             and bool(self.selected_story_ids())
             and self._generation_engine_available()
         )
         self.game_narrator_button.setEnabled(enabled)
-        self.pocket_setup.setEnabled(enabled)
+        self.pocket_setup.setEnabled(can_change)
         self.continue_button.setEnabled(
-            enabled
+            can_change
             and bool(self.selected_story_ids())
             and (self._can_start_reading() or self._generation_engine_available())
         )
@@ -6488,14 +6430,14 @@ def _story_title(selection: StorySelection, *, grouped: bool = False) -> str:
     return f"{title}: {'; '.join(episodes)}" if episodes else title
 
 
-def _content_label(content: GameContent) -> str:
+def _story_count_label(content: GameContent) -> str:
     count = len(
         {
             (selection.kind, selection.parent_story_id or selection.selection_id)
             for selection in content.selections
         }
     )
-    return f"{content.display_name} - {count} {'story' if count == 1 else 'stories'}"
+    return f"{count} {'story' if count == 1 else 'stories'}"
 
 
 def _story_type_order(kind: str) -> int:
@@ -6538,18 +6480,12 @@ __all__ = ["OfflineAudioPreparationDialog"]
 
 def _is_story_audio_result(
     value: object,
-) -> TypeGuard[
-    tuple[StoryAudioCoverage | None, StoryAudioCoverage | None, tuple[str, ...]]
-]:
+) -> TypeGuard[tuple[StoryAudioCoverage | None, StoryAudioCoverage | None]]:
     return (
         isinstance(value, tuple)
-        and len(value) == 3
-        and any(isinstance(item, StoryAudioCoverage) for item in value[:2])
-        and all(
-            item is None or isinstance(item, StoryAudioCoverage) for item in value[:2]
-        )
-        and isinstance(value[2], tuple)
-        and all(isinstance(speaker, str) for speaker in value[2])
+        and len(value) == 2
+        and any(isinstance(item, StoryAudioCoverage) for item in value)
+        and all(item is None or isinstance(item, StoryAudioCoverage) for item in value)
     )
 
 

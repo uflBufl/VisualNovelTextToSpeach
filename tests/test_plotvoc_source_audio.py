@@ -104,6 +104,17 @@ class PlotVocSourceAudioTests(unittest.TestCase):
             )
             self.assertEqual(story.path.read_bytes(), original)
 
+    def test_preparation_skips_original_in_untimed_main_story(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story = plotvoc_story(root)
+            manifest = root / "voices.json"
+            write_voice_manifest(manifest, {"version": 2, "voices": []})
+            queue = plan_generation_queue(story, (), manifest)
+            line_ids = {row["line_id"] for row in queue.items}
+            self.assertNotIn("reverse1999:100631:59", line_ids)
+            self.assertIn("reverse1999:100631:53", line_ids)
+
     def test_timed_main_plotvoc_ignores_old_generated_archive_authority(self):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory), timed=True)
@@ -123,6 +134,27 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                 (current.store,),
             )
             self.assertTrue(store.line_for_id(stale.line_id).has_full_source_audio)
+
+    def test_stale_partial_recording_cannot_override_known_game_speech(self):
+        with TemporaryDirectory() as directory:
+            story = plotvoc_story(Path(directory))
+            current = ChapterVoicePreloader.load_optional(story.path)
+            original = current.line_for_id("reverse1999:100631:59")
+            archived = replace(
+                original,
+                source_audio_main_story=False,
+                source_audio_completeness="partial",
+                source_audio_authoritative=True,
+                source_audio_duration_seconds=1.0,
+            )
+            previous = ChapterVoicePreloader((archived,)).store
+            for sources, catalogs in (
+                ((("reverse1999", previous),), (current.store,)),
+                ((("reverse1999", previous), ("reverse1999", current.store)), ()),
+            ):
+                with self.subTest(catalogs=catalogs):
+                    merged = PreparedDialogueStore(sources, catalogs)
+                    self.assertIs(merged.line_for_id(original.line_id), original)
 
     def test_source_projection_applies_to_sqlite_hydration_too(self):
         with TemporaryDirectory() as directory:

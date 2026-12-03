@@ -144,7 +144,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_authoritative=True,
             )
             for policy, route_type in (
-                ("prefer-game-audio", SourceAudioRoute),
+                ("live-tts-only", SourceAudioRoute),
                 ("prefer-generated", SourceAudioRoute),
             ):
                 with self.subTest(policy=policy):
@@ -586,7 +586,7 @@ class GeneratedAudioTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             library, _audio = self.create_library(Path(directory))
             for policy, expected in (
-                ("prefer-game-audio", SourceAudioRoute),
+                ("live-tts-only", SourceAudioRoute),
                 ("prefer-generated", SourceAudioRoute),
             ):
                 with self.subTest(policy=policy):
@@ -1343,7 +1343,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     source_audio_completeness="partial",
                     source_audio_authoritative=True,
                 ),
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
                 clock=clock,
             )
@@ -1393,7 +1393,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     source_audio_completeness="partial",
                     source_audio_authoritative=True,
                 ),
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
                 clock=clock,
             )
@@ -1697,7 +1697,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 self.create_live_backend(),
                 library,
                 source_resolver,
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
             )
             overridden_backend = GeneratedAudioFallbackBackend(
@@ -1729,7 +1729,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 self.create_live_backend(),
                 library,
                 resolver,
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
             )
 
@@ -1750,7 +1750,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 self.create_live_backend(),
                 library,
                 resolver,
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
             )
             backend.set_live_mode_active(True)
@@ -1769,17 +1769,19 @@ class GeneratedAudioTest(unittest.TestCase):
             source_audio_duration_seconds=1.0,
             source_audio_authoritative=True,
         )
-        resolver.resolve_exact = Mock(wraps=resolver.resolve_exact)
+        resolver.resolve_exact_with_result = Mock(
+            wraps=resolver.resolve_exact_with_result
+        )
         backend = GeneratedAudioFallbackBackend(
             self.create_live_backend(),
             None,
             resolver,
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
 
         self.assertTrue(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
-        resolver.resolve_exact.assert_called_once_with("Ada", "Hello.")
+        resolver.resolve_exact_with_result.assert_called_once_with("Ada", "Hello.")
         self.assertIsNone(resolver.current_match)
 
     def test_early_prefix_requires_verified_audio_and_carries_reserved_bytes(self):
@@ -1874,7 +1876,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 self.create_live_backend(),
                 library,
                 self.create_resolver(source_audio_status="missing"),
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
             )
             backend.set_live_mode_active(True)
@@ -1972,7 +1974,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     source_audio_duration_seconds=1.0,
                     source_audio_authoritative=True,
                 ),
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="prefer-generated",
                 audio_output=FakeAudioOutput(),
             )
             backend.set_live_mode_active(True)
@@ -1986,7 +1988,7 @@ class GeneratedAudioTest(unittest.TestCase):
         live.prepare_playback.assert_not_called()
 
     def test_full_original_live_route_keeps_timing_and_stop_guard_for_each_policy(self):
-        for policy in ("prefer-game-audio", "prefer-generated", "live-tts-only"):
+        for policy in ("prefer-generated", "live-tts-only"):
             with self.subTest(policy=policy):
                 live = self.create_live_backend()
                 backend = GeneratedAudioFallbackBackend(
@@ -2000,9 +2002,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     audio_source_policy=policy,
                     audio_output=FakeAudioOutput(),
                 )
-                self.assertTrue(
-                    backend.will_use_source_audio_in_live_mode("Ada", "Hello.")
-                )
+                self.assertTrue(backend.will_use_source_audio("Ada", "Hello."))
                 self.assertTrue(
                     backend.has_resolved_route_in_live_mode("Ada", "Hello.")
                 )
@@ -2019,7 +2019,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 live.prepare_playback.assert_not_called()
                 live.play_prepared.assert_not_called()
 
-    def test_full_original_does_not_change_explicit_one_time_generated_reading(self):
+    def test_full_original_one_time_reading_does_not_duplicate_game_audio(self):
         with TemporaryDirectory() as directory:
             library, _audio = self.create_library(Path(directory))
             live = self.create_live_backend()
@@ -2037,8 +2037,55 @@ class GeneratedAudioTest(unittest.TestCase):
 
             route = backend.prepare_route("Ada", "Hello.")
 
-        self.assertIsInstance(route, GeneratedAudioRoute)
+        self.assertIsInstance(route, SourceAudioRoute)
         live.prepare_playback.assert_not_called()
+
+    def test_original_suppression_precedes_overrides_and_reserved_audio_in_all_modes(
+        self,
+    ):
+        for policy in ("prefer-generated", "live-tts-only"):
+            for live_mode in (False, True):
+                for admission_id in ("game:1", None):
+                    with (
+                        self.subTest(
+                            policy=policy,
+                            live_mode=live_mode,
+                            admission_id=admission_id,
+                        ),
+                        TemporaryDirectory() as directory,
+                    ):
+                        library, _audio = self.create_library(Path(directory))
+                        live = self.create_live_backend()
+                        backend = GeneratedAudioFallbackBackend(
+                            live,
+                            library,
+                            self.create_resolver(
+                                source_audio_status="available",
+                                source_audio_duration_seconds=1.0,
+                                source_audio_authoritative=True,
+                            ),
+                            audio_source_policy=policy,
+                            audio_output=FakeAudioOutput(),
+                        )
+                        backend.set_live_mode_active(live_mode)
+                        backend.voice_override = lambda _character: True
+                        reserved = Mock(spec=GeneratedAudioReference)
+                        route = backend.prepare_route(
+                            "Ada",
+                            "Hello.",
+                            line_id=admission_id,
+                            resolve_unidentified=False,
+                            prepared_audio=reserved,
+                        )
+
+                        self.assertIsInstance(route, SourceAudioRoute)
+                        self.assertFalse(
+                            backend.needs_live_voice_for_observation("Ada", "Hello.")
+                        )
+                        self.assertTrue(backend.will_use_source_audio("Ada", "Hello."))
+                        live.prepare_playback.assert_not_called()
+                        live.play_prepared.assert_not_called()
+                        reserved.load.assert_not_called()
 
     def test_unknown_label_preserves_available_game_audio_before_narrator(self):
         live = self.create_live_backend()
@@ -2052,7 +2099,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_duration_seconds=1.0,
                 source_audio_authoritative=True,
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2077,6 +2124,92 @@ class GeneratedAudioTest(unittest.TestCase):
 
         self.assertIsInstance(route, LiveTTSRoute)
         live.prepare_playback.assert_called_once_with("Narrator", "Hello.")
+
+    def test_live_only_ignores_preparation_inventory_for_unvoiced_lines(self):
+        live = self.create_live_backend()
+        library = Mock()
+        library.runtime_progress = True
+        backend = GeneratedAudioFallbackBackend(
+            live,
+            library,
+            self.create_resolver(),
+            audio_source_policy="live-tts-only",
+            audio_output=FakeAudioOutput(),
+        )
+
+        route = backend.prepare_route("Ada", "Hello.")
+
+        self.assertIsInstance(route, LiveTTSRoute)
+        self.assertFalse(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
+        self.assertTrue(backend.needs_live_voice_for_observation("Ada", "Hello."))
+        self.assertEqual(library.mock_calls, [])
+        live.prepare_playback.assert_called_once_with("Ada", "Hello.")
+
+    def test_exact_original_without_ocr_speaker_or_stable_identity_never_generates(
+        self,
+    ):
+        original = self.create_resolver(
+            source_audio_status="available",
+            source_audio_duration_seconds=1.0,
+            source_audio_authoritative=True,
+        ).dialogue[0]
+        for speaker in ("", "???", "Narrator", "Ada"):
+            for identity in (True, False):
+                with self.subTest(speaker=speaker, identity=identity):
+                    line = (
+                        original
+                        if identity
+                        else replace(original, line_id=None, text_sha256=None)
+                    )
+                    live = self.create_live_backend()
+                    backend = GeneratedAudioFallbackBackend(
+                        live,
+                        None,
+                        ChapterVoicePreloader([line]),
+                        audio_source_policy="live-tts-only",
+                        audio_output=FakeAudioOutput(),
+                    )
+                    self.assertTrue(backend.will_use_source_audio(speaker, "Hello."))
+                    self.assertFalse(
+                        backend.needs_live_voice_for_observation(speaker, "Hello.")
+                    )
+                    route = backend.prepare_route(speaker, "Hello.")
+                    self.assertIsInstance(route, SourceAudioRoute)
+                    if line.line_id is not None:
+                        indexed_route = backend.prepare_route(
+                            speaker, "Hello.", line_id=line.line_id
+                        )
+                        self.assertIsInstance(indexed_route, SourceAudioRoute)
+                    live.prepare_playback.assert_not_called()
+
+    def test_missing_speaker_does_not_authorize_ambiguous_or_named_mismatch_original(
+        self,
+    ):
+        original = self.create_resolver(
+            source_audio_status="available",
+            source_audio_duration_seconds=1.0,
+            source_audio_authoritative=True,
+        ).dialogue[0]
+        unvoiced = replace(
+            original,
+            line_id="game:2",
+            sequence=2,
+            speaker="Narrator",
+            source_audio_status="absent",
+        )
+        for speaker, rows in (("Narrator", [original, unvoiced]), ("Bob", [original])):
+            with self.subTest(speaker=speaker):
+                live = self.create_live_backend()
+                backend = GeneratedAudioFallbackBackend(
+                    live,
+                    None,
+                    ChapterVoicePreloader(rows),
+                    audio_source_policy="live-tts-only",
+                    audio_output=FakeAudioOutput(),
+                )
+                route = backend.prepare_route(speaker, "Hello.")
+                self.assertIsInstance(route, LiveTTSRoute)
+                live.prepare_playback.assert_called_once()
 
     def test_unknown_label_preserves_verified_generated_audio(self):
         with TemporaryDirectory() as directory:
@@ -2104,7 +2237,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_status="available",
                 source_audio_id="voice-7",
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2131,12 +2264,12 @@ class GeneratedAudioTest(unittest.TestCase):
             live,
             None,
             resolver,
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
 
-        self.assertFalse(backend.will_use_source_audio("Ada", "Hello."))
-        self.assertTrue(backend.will_use_source_audio_in_live_mode("Ada", "Hello."))
+        self.assertTrue(backend.will_use_source_audio("Ada", "Hello."))
+        self.assertTrue(backend.will_use_source_audio("Ada", "Hello."))
         self.assertIsNone(resolver.current_match)
         backend.set_live_mode_active(True)
 
@@ -2153,7 +2286,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_duration_seconds=1.0,
                 source_audio_authoritative=True,
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2318,7 +2451,7 @@ class GeneratedAudioTest(unittest.TestCase):
             self.create_live_backend(),
             None,
             resolver,
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2338,7 +2471,7 @@ class GeneratedAudioTest(unittest.TestCase):
         self.assertEqual(mismatch.trace.match_result, "line-id-mismatch")
         self.assertIsNone(mismatch.trace.line_id)
 
-    def test_main_story_original_requires_verified_duration_despite_override(self):
+    def test_main_story_original_without_duration_suppresses_tts_despite_override(self):
         line = replace(
             self.create_resolver(source_audio_status="available").dialogue[0],
             source_audio_main_story=True,
@@ -2350,11 +2483,17 @@ class GeneratedAudioTest(unittest.TestCase):
         backend.set_live_mode_active(True)
         backend.voice_override = lambda _character: True
 
-        with self.assertRaisesRegex(RuntimeError, "duration has not been prepared"):
-            backend.prepare_route("Ada", "Hello.")
+        route = backend.prepare_route("Ada", "Hello.")
+        self.assertIsInstance(route, SourceAudioRoute)
+        self.assertIsNone(route.prepared.completion_seconds)
+        self.assertIsNone(route.prepared.completion_source)
+        self.assertIs(
+            backend.play_route(route).status, PlaybackStatus.PASSTHROUGH_UNOBSERVED
+        )
         backend.source_audio_resolver = Mock(return_value=line)
-        with self.assertRaisesRegex(RuntimeError, "duration could not be verified"):
-            backend.prepare_route("Ada", "Hello.")
+        route = backend.prepare_route("Ada", "Hello.")
+        self.assertIsInstance(route, SourceAudioRoute)
+        self.assertIsNone(route.prepared.completion_seconds)
 
         backend.source_audio_resolver = Mock(
             return_value=replace(
@@ -2376,7 +2515,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_duration_seconds=0.001,
                 source_audio_authoritative=True,
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2409,7 +2548,7 @@ class GeneratedAudioTest(unittest.TestCase):
                         source_audio_duration_seconds=1.0,
                         source_audio_authoritative=True,
                     ),
-                    audio_source_policy="prefer-game-audio",
+                    audio_source_policy="prefer-generated",
                     audio_output=FakeAudioOutput(),
                     clock=lambda: now[0],
                 )
@@ -2465,7 +2604,7 @@ class GeneratedAudioTest(unittest.TestCase):
                         source_audio_completeness="partial",
                         source_audio_authoritative=True,
                     ),
-                    audio_source_policy="prefer-game-audio",
+                    audio_source_policy="prefer-generated",
                     audio_output=FakeAudioOutput(),
                     clock=lambda: now[0],
                 )
@@ -2512,7 +2651,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_completeness="partial",
                 source_audio_authoritative=True,
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)
@@ -2536,7 +2675,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_completeness="partial",
                 source_audio_authoritative=True,
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
             clock=clock,
         )
@@ -2565,7 +2704,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 source_audio_duration_seconds=1.25,
                 source_audio_completeness="unknown",
             ),
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
         backend.set_live_mode_active(True)

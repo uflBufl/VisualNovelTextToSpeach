@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionSlider,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -51,6 +50,7 @@ from vntts.authoring.review_context_ui import ReviewDecisionContext, review_scro
 from vntts.playback_button import PlaybackState as PlaybackButtonState
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip
 
 Side = Literal["a", "b"]
@@ -286,24 +286,13 @@ class ModelListeningDialog(CloseGuardedDialog):
             "Current progress through the listening session"
         )
         self.decision_context = self.create_instruction_context()
-        self.context_toggle = QToolButton()
-        set_action_icon(self.context_toggle, "circle-help")
-        self.context_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.context_toggle.setText("Detailed instructions")
-        self.context_toggle.setCheckable(True)
+        self.context_toggle = SectionButton("Detailed instructions")
         self.context_toggle.setAccessibleName("Show blind listening instructions")
         self.context_toggle.setToolTip(self.context_toggle.accessibleName())
         self.context_toggle.setAccessibleDescription(
             "Reveal comparison rules and technical provenance without unblinding A/B"
         )
         self.context_toggle.toggled.connect(self.decision_context.setVisible)
-        self.context_toggle.toggled.connect(
-            lambda visible: self.context_toggle.setText(
-                "Hide instructions" if visible else "Detailed instructions"
-            )
-        )
         self.decision_context.hide()
         self.dialogue = QPlainTextEdit()
         self.dialogue.setReadOnly(True)

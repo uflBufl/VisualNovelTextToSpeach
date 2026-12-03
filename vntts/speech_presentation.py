@@ -321,11 +321,9 @@ def reading_policy_label(settings: AppSettings) -> str:
         policy = "Live TTS only; saved recordings are bypassed."
     else:
         policy = (
-            "Original game voices first, then prepared recordings."
-            if settings.audio_source_policy == "prefer-game-audio"
-            else "Play prepared recordings for current voices when available."
+            "Play prepared recordings for current voices when available. "
+            "TTS is used for missing audio."
         )
-        policy += " TTS is used for missing audio."
     if settings.force_live_narrator:
         policy += " Narrator override: generate live instead of using its recordings."
     return policy

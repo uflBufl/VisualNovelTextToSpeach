@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from threading import Event
 from traceback import format_exception
@@ -15,6 +16,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QSignalBlocker,
+    QSizeF,
     QSortFilterProxyModel,
     Qt,
     QThreadPool,
@@ -40,7 +42,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QTableView,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -49,6 +53,7 @@ from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.authoring.pcm_playback import PcmPlaybackError
 from vntts.document_identity import sha256_file
+from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
 from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import set_playback_button_state
@@ -160,6 +165,35 @@ _preview_service_factory: Callable[[], _VoiceAuditionPreviewer] = (
 
 class VoiceAuditionUIError(RuntimeError):
     """The player audition card received an invalid unresolved plan."""
+
+
+class _PreviewNotice(NoticeFrame):
+    def __init__(self, accessible_name: str) -> None:
+        text = QTextEdit(readOnly=True, tabChangesFocus=True)
+        super().__init__(text)
+        self.text = text
+        self._error = False
+        text.setAccessibleName(accessible_name)
+        text.setFrameShape(QFrame.Shape.NoFrame)
+        text.viewport().setAutoFillBackground(False)
+        text.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        text.document().setDocumentMargin(0)
+        text.document().documentLayout().documentSizeChanged.connect(self._fit_text)
+
+    def set_message(self, message: str, *, error: bool) -> None:
+        self._error = error
+        self.set_symbol(QStyle.StandardPixmap.SP_MessageBoxCritical if error else None)
+        if self.text.toPlainText() != message:
+            self.text.setPlainText(message)
+        self.text.setToolTip(message)
+        self._fit_text(self.text.document().size())
+
+    def _fit_text(self, size: QSizeF) -> None:
+        # Leave room for the editor and its actions when a backend returns a long report.
+        line = self.text.fontMetrics().lineSpacing()
+        height = min(ceil(size.height()), line * 8) if self._error else line * 2
+        self.text.setFixedHeight(height + 2)
 
 
 def voice_preview_progress_label() -> QLabel:
@@ -274,16 +308,14 @@ class VoiceAuditionPanel(QGroupBox):
         self.messages = QWidget()
         messages_layout = QHBoxLayout(self.messages)
         messages_layout.setContentsMargins(0, 0, 0, 0)
-        self.current_status = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
-        self.current_status.setAccessibleName("Current voice preview status")
-        self.status = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
-        self.status.setAccessibleName("Voice preview status")
-        for status in (self.current_status, self.status):
-            status.setFrameShape(QFrame.Shape.NoFrame)
-            status.viewport().setAutoFillBackground(False)
-            status.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-            messages_layout.addWidget(status, 1)
-            status.textChanged.connect(self._refresh_messages)
+        self._current_notice = _PreviewNotice("Current voice preview status")
+        self._candidate_notice = _PreviewNotice("Voice preview status")
+        self.current_status = self._current_notice.text
+        self.status = self._candidate_notice.text
+        for notice in (self._current_notice, self._candidate_notice):
+            messages_layout.addWidget(notice, 1, Qt.AlignmentFlag.AlignTop)
+        self.current_status.textChanged.connect(self._refresh_messages)
+        self.status.textChanged.connect(self._refresh_messages)
         self._refresh_messages()
 
         self._build_layout()
@@ -341,8 +373,6 @@ class VoiceAuditionPanel(QGroupBox):
             box_layout.setSpacing(4)
         self.a_box.setContentsMargins(0, 0, 0, 0)
         for widget in (
-            self.status,
-            self.current_status,
             self.a_play,
             self.a_original,
             self.preview_text,
@@ -537,10 +567,9 @@ class VoiceAuditionPanel(QGroupBox):
         box.setToolTip(message)
         box.setAccessibleDescription(message)
         if current_voice:
-            self.current_status.setPlainText(message if error else "")
-            self.current_status.setToolTip(message)
+            self._current_notice.set_message(message if error else "", error=error)
         else:
-            self._set_status(message if error else "")
+            self._set_status(message if error else "", error=error)
 
     def play_current(self) -> None:
         request = self._queued_preview_request or self._preview_request
@@ -598,13 +627,17 @@ class VoiceAuditionPanel(QGroupBox):
             )
         return self._current_previews.get(self._sample_text)
 
-    def _set_status(self, message: str) -> None:
-        self.status.setPlainText(message)
-        self.status.setToolTip(message)
+    def _set_status(self, message: str, *, error: bool = False) -> None:
+        self._candidate_notice.set_message(message, error=error)
 
     def _refresh_messages(self) -> None:
-        for status in (self.current_status, self.status):
-            status.setVisible(bool(status.toPlainText()))
+        for status, notice in (
+            (self.current_status, self._current_notice),
+            (self.status, self._candidate_notice),
+        ):
+            visible = bool(status.toPlainText())
+            status.setVisible(visible)
+            notice.setVisible(visible)
         self.messages.setVisible(
             not self.current_status.isHidden() or not self.status.isHidden()
         )
@@ -663,8 +696,6 @@ class VoiceAuditionPanel(QGroupBox):
         )
         for button in (self.a_play, self.a_original):
             button.setMinimumWidth(button.sizeHint().width())
-        for status in (self.current_status, self.status):
-            status.setFixedHeight(status.fontMetrics().lineSpacing() * 2 + 12)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.FontChange:
@@ -1276,7 +1307,8 @@ class VoiceAuditionPanel(QGroupBox):
                 else "Retry or choose another voice."
             )
             if preview_error is not None
-            else ""
+            else "",
+            error=preview_error is not None,
         )
 
         self._refresh_saved_reference()
@@ -1345,7 +1377,8 @@ class VoiceAuditionPanel(QGroupBox):
                 "Listen to the original reference or retry."
                 if candidate.reference_sha256s
                 else "Retry or choose another voice."
-            )
+            ),
+            error=True,
         )
         self._refresh_reference_state()
 
@@ -1734,7 +1767,7 @@ class VoiceAuditionPanel(QGroupBox):
         if error is not None:
             self.retry_save_button.setVisible(True)
             self.retry_save_button.setEnabled(True)
-            self._set_status(f"Unable to save the voice choices: {error}")
+            self._set_status(f"Unable to save the voice choices: {error}", error=True)
             self.saveFailed.emit()
             return
         self._save_succeeded = True

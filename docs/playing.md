@@ -10,7 +10,7 @@ Package maintainers can check the [release requirements](release-speech-runtime.
 | Platform | Capture and permissions |
 | --- | --- |
 | Windows 10 version 2004 (build 19041) or later | Run in an interactive desktop session. Use a visible game window in windowed or borderless mode. Minimized and exclusive-fullscreen windows may be unavailable. |
-| macOS 14 or later | In **Privacy & Security**, grant **Screen & System Audio Recording** to the app or terminal that launches it, then restart. Grant **Accessibility** to use auto advance. Use Reading or Compact buttons during play. Global hotkeys are unavailable. |
+| macOS 14 or later | In **Privacy & Security**, grant **Screen & System Audio Recording** to the app or terminal that launches it, then restart. Grant **Accessibility** to use auto advance. In the desktop app, **Cmd+Shift+H** reads the current line and **Cmd+Shift+L** starts or stops reading. Change either combination in **Settings > Keyboard shortcuts**. |
 | Linux X11 | Run in an interactive X11 desktop with `DISPLAY` set. Capture is best effort. Native Wayland and headless sessions are unsupported. |
 
 ## Read as you play
@@ -62,18 +62,16 @@ recalibrate if text is clipped or missed.
    ready story. Open that story in the game and start Reading if it is stopped.
 
 The current-dialogue card identifies the audio used for the line. Saved audio
-keeps its recorded voice. **Narrator voice** selects the live fallback voice.
+keeps its recorded voice. **Voices > Edit voices...** selects the live fallback voice.
 To revoice saved audio, prepare a new result with the desired voice choices.
 Review any remaining live fallbacks before activating prepared audio.
 
 ## Choose where speech comes from
 
-During live Reading, VNTTS lets a recognized and verified full original line
-play in the game, regardless of the selected **Audio source policy**. It uses
-verified timing to advance. For other lines, **Live TTS only** uses synthesis,
-while **Automatic** and **Prefer original game audio** can use
-matching prepared recordings before synthesizing. The original-audio policy
-also waits for a verified partial game cue before reading the full line.
+VNTTS leaves lines with confirmed original speech to the game, including when
+you choose **Read current line**. In Settings, **Audio source** controls the
+remaining lines. **Prepared audio, then live TTS** uses a matching prepared
+recording when available. **Live TTS only** synthesizes those lines as you play.
 A manual character voice or the Narrator force-live option can override
 prepared audio.
 

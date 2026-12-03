@@ -37,7 +37,9 @@ uv run vntts
 ```
 
 On Windows and Linux X11, `Ctrl+Shift+H` reads the current dialogue once and
-`Ctrl+Shift+L` toggles live reading. Read-once requests are ignored during live
+`Ctrl+Shift+L` toggles live reading. On macOS, the defaults are `Cmd+Shift+H`
+and `Cmd+Shift+L`, registered as exclusive system shortcuts without keyboard
+monitoring permission. Read-once requests are ignored during live
 reading. `VNTTS_HOTKEY` and `VNTTS_LIVE_HOTKEY` select other shortcuts in
 [pynput syntax](https://pynput.readthedocs.io/en/latest/keyboard.html#global-hotkeys).
 

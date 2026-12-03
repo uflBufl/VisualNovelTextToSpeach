@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +39,7 @@ from vntts.authoring.terminal_conflict_review import (
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip
 
 
@@ -230,24 +230,13 @@ class TerminalConflictReviewDialog(CloseGuardedDialog):
         self.progress = QLabel()
         self.progress.setAccessibleName("Terminal conflict review progress")
         self.decision_context = ReviewDecisionContext()
-        self.context_toggle = QToolButton()
-        set_action_icon(self.context_toggle, "circle-help")
-        self.context_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.context_toggle.setText("Review context")
-        self.context_toggle.setCheckable(True)
+        self.context_toggle = SectionButton("Review context")
         self.context_toggle.setAccessibleName("Show conflict review context")
         self.context_toggle.setToolTip(self.context_toggle.accessibleName())
         self.context_toggle.setAccessibleDescription(
             "Reveal comparison rules and decision provenance"
         )
         self.context_toggle.toggled.connect(self.decision_context.setVisible)
-        self.context_toggle.toggled.connect(
-            lambda visible: self.context_toggle.setText(
-                "Hide review context" if visible else "Review context"
-            )
-        )
         self.decision_context.hide()
         self.identity = QLabel()
         self.identity.setWordWrap(True)

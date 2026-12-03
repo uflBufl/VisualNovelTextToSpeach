@@ -3,11 +3,6 @@ from collections.abc import Mapping
 
 from pynput import keyboard
 
-macos_hotkey_limitation = (
-    "Global hotkeys are unavailable in the current macOS build. Keep the "
-    "control window or compact controls open and use their buttons during play."
-)
-
 
 class HotkeyValidationError(ValueError):
     def __init__(self, message: str, *, label: str | None = None) -> None:
@@ -44,6 +39,9 @@ def validate_hotkey_assignments(
     assignments: Mapping[str, str], *, platform: str | None = None
 ) -> None:
     platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        _validate_macos_assignments(assignments)
+        return
     parsed_assignments: dict[str, frozenset[keyboard.Key | keyboard.KeyCode]] = {}
     for label, hotkey in assignments.items():
         try:
@@ -80,6 +78,30 @@ def validate_hotkey_assignments(
                 f"{label}: this shortcut is reserved by the operating system",
                 label=label,
             )
+
+
+def _validate_macos_assignments(assignments: Mapping[str, str]) -> None:
+    from vntts.macos_hotkeys import parse_macos_hotkey
+
+    reserved = {
+        parse_macos_hotkey(shortcut) for shortcut in _reserved_hotkeys("darwin")
+    }
+    seen: dict[tuple[str | int, int], str] = {}
+    for label, shortcut in assignments.items():
+        try:
+            parsed = parse_macos_hotkey(shortcut)
+        except (TypeError, ValueError) as error:
+            raise HotkeyValidationError(f"{label}: {error}", label=label) from error
+        if parsed in reserved:
+            raise HotkeyValidationError(
+                f"{label}: this shortcut is reserved by the operating system",
+                label=label,
+            )
+        if parsed in seen:
+            raise HotkeyValidationError(
+                f"{label} duplicates the shortcut used by {seen[parsed]}", label=label
+            )
+        seen[parsed] = label
 
 
 def _reserved_hotkeys(platform: str) -> tuple[str, ...]:

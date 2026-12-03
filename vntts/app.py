@@ -26,6 +26,7 @@ from PIL import Image
 from pynput import keyboard
 from PySide6.QtCore import (
     QEvent,
+    QEventLoop,
     QObject,
     QPointF,
     QRectF,
@@ -55,7 +56,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -64,13 +64,13 @@ from PySide6.QtWidgets import (
     QMenuBar,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStyle,
     QSystemTrayIcon,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -80,12 +80,12 @@ from vntts.action_icons import set_action_icon
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio_output import PcmAdmission, pcm_admission_context
+from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_key_labels,
     auto_advance_label,
     auto_advance_next_step,
-    guard_auto_advance_settings,
 )
 from vntts.calibration import (
     CaptureWindowVisibility,
@@ -93,9 +93,9 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
+from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import AreaSelection, ConfigurationApplyMixin
-from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.controller import (
     AUTO_ADVANCE_CONFIRMED_STATUS,
     AUTO_ADVANCE_DISPATCHED_STATUS,
@@ -109,6 +109,15 @@ from vntts.dashboard_ui import (
     RuntimeControlState,
     configure_floating_window,
 )
+from vntts.data_folder import (
+    apply_pending_data_folder_move,
+    cancel_data_folder_move,
+    data_folder_available,
+    data_folder_move_needed,
+    desktop_storage_lock,
+    relocation_crash_log,
+)
+from vntts.data_folder_ui import DataFolderPanel
 from vntts.diagnostics import (
     DiagnosticSnapshot,
     diagnostic_error_guidance,
@@ -129,13 +138,14 @@ from vntts.game_pack import apply_game_pack, game_pack_component_paths
 from vntts.game_window_picker import GameWindowPicker
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history_ui import DialogueHistoryDialog
-from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
-from vntts.hotkeys import macos_hotkey_limitation, validate_hotkey_assignments
+from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
+from vntts.hotkeys import validate_hotkey_assignments
 from vntts.live import LiveDialogReader, ScreenObservation
 from vntts.macos import (
     configure_macos_launch_at_login,
     get_macos_permission_status,
 )
+from vntts.macos_hotkeys import MacOSHotkeys
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import (
     POCKET_BACKEND,
@@ -203,9 +213,11 @@ from vntts.release_smoke_test import (
 from vntts.runtime_config import get_hotkey, get_live_hotkey
 from vntts.runtime_paths import configure_bundled_dependencies
 from vntts.rust_audio import AudioRuntimeUnavailable, check_audio_runtime
+from vntts.section_button import SectionButton
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import (
     AppSettings,
+    audio_source_policy_labels,
     capture_target_identity,
     content_path_import_errors,
     content_path_setting_names,
@@ -248,11 +260,8 @@ from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
 from vntts.voice_library import (
     VoiceLibrary,
-    VoiceLibraryError,
-    VoiceLibraryReadSnapshot,
 )
 from vntts.voices import (
-    application_voice_library,
     find_default_voice_manifest,
     normalize_character_name,
 )
@@ -437,7 +446,6 @@ class SettingsDialog(QDialog):
         settings: AppSettings,
         parent: QWidget | None = None,
         *,
-        voice_library: VoiceLibrary | None = None,
         dialogue_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         remembered_capture_areas: Callable[
@@ -454,13 +462,9 @@ class SettingsDialog(QDialog):
         self.remembered_game_content = remembered_game_content
         self.moss_runtime_action = moss_runtime_action
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
-        self.voice_library = voice_library or application_voice_library()
-        self._voice_snapshot: VoiceLibraryReadSnapshot | None = None
-        self._voice_snapshot_signature: SourceSignature | None = None
         self.dialogue_region = dialogue_region
         self.story_region = story_region
         self.area_edits: CaptureAreaEdits = {}
-        self._voice_binding_rollback = self.voice_library.binding_rollback()
         self._initialize_settings(settings)
         window_layout = self._build_capture_controls(settings)
         self._build_engine_controls(settings)
@@ -468,9 +472,6 @@ class SettingsDialog(QDialog):
         self._build_playback_controls(settings)
         self._build_application_controls(settings)
         (
-            screenshot_layout,
-            diagnostics_layout,
-            narrator_reference_layout,
             game_pack_layout,
             voice_manifest_layout,
             story_index_layout,
@@ -479,11 +480,8 @@ class SettingsDialog(QDialog):
             generated_audio_manifest_layout,
         ) = self._build_path_selectors()
         shortcuts_form = self._build_shortcuts_form()
-        capture_form = self._build_capture_form(
-            window_layout, screenshot_layout, diagnostics_layout
-        )
+        capture_form = self._build_capture_form(window_layout)
         speech_form = self._build_speech_form(
-            narrator_reference_layout,
             game_pack_layout,
             voice_manifest_layout,
             story_index_layout,
@@ -494,8 +492,6 @@ class SettingsDialog(QDialog):
         playback_form = self._build_playback_form(
             capture_form,
             speech_form,
-            screenshot_layout,
-            diagnostics_layout,
             game_pack_layout,
             voice_manifest_layout,
             story_index_layout,
@@ -534,20 +530,10 @@ class SettingsDialog(QDialog):
             self.read_hotkey,
             self.live_hotkey,
         )
-        self.macos_hotkey_notice = QLabel(
-            f"<b>macOS controls</b><br>{macos_hotkey_limitation}"
-        )
-        self.macos_hotkey_notice.setWordWrap(True)
-        self.macos_hotkey_notice.setVisible(sys.platform == "darwin")
-        if sys.platform == "darwin":
-            for recorder in self.hotkey_recorders:
-                recorder.setEnabled(False)
-        self.screenshot_directory = QLineEdit(settings.screenshot_directory)
         self.retain_uncertain_frames = QCheckBox(
             "Save uncertain frames for OCR diagnostics"
         )
         self.retain_uncertain_frames.setChecked(settings.retain_uncertain_frames)
-        self.ocr_diagnostics_directory = QLineEdit(settings.ocr_diagnostics_directory)
         self.capture_mode = QComboBox()
         self.capture_mode.addItem("Screen region", "screen")
         self.capture_mode.addItem("Selected game window", "window")
@@ -558,7 +544,7 @@ class SettingsDialog(QDialog):
         self.game_window.popup_requested.connect(self.refresh_windows)
         self.game_window.setAccessibleName("Game window")
         self.game_window.setAccessibleDescription(
-            "Window title captured for dialogue recognition"
+            "Game window used for text recognition"
         )
         if settings.game_window_title:
             self.game_window.addItem(settings.game_window_title)
@@ -593,18 +579,8 @@ class SettingsDialog(QDialog):
         self._offline_choice = settings.offline_model_choice
         self._refresh_ready_models()
         self.audio_source_policy = QComboBox()
-        self.audio_source_policy.addItem(
-            "Live TTS only (selected speech engine)",
-            "live-tts-only",
-        )
-        self.audio_source_policy.addItem(
-            "Automatic: current prepared recordings, then live TTS",
-            "prefer-generated",
-        )
-        self.audio_source_policy.addItem(
-            "Prefer original game audio, then generated/live TTS",
-            "prefer-game-audio",
-        )
+        for policy, label in audio_source_policy_labels.items():
+            self.audio_source_policy.addItem(label, policy)
         self.audio_source_policy.setCurrentIndex(
             max(
                 0,
@@ -662,15 +638,9 @@ class SettingsDialog(QDialog):
 
     def _build_speech_routing_controls(self, settings: AppSettings) -> None:
         self.ocr_language = QLineEdit(settings.ocr_language)
-        self.discover_text_layouts = QCheckBox(
-            "Find story text outside the dialogue area"
-        )
+        self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
         self.discover_text_layouts.setChecked(settings.discover_text_layouts)
-        self.discover_text_layouts.setToolTip(
-            "Read temporary text cards as well as the calibrated dialogue area. "
-            "Requires a confirmed story area; otherwise only the dialogue area is read. "
-            "Start reading on a story screen; pause for menus that look like story text."
-        )
+        self.discover_text_layouts.setToolTip(STORY_READING_HINT)
         self.story_area_button = QPushButton()
         self.story_area_button.setToolTip(
             "Select where story text may appear. Save Settings to keep the selection. "
@@ -691,11 +661,6 @@ class SettingsDialog(QDialog):
         for summary in (self.dialogue_area_summary, self.story_area_summary):
             summary.setWordWrap(True)
         self.tts_language = QLineEdit(settings.tts_language or "")
-        self.narrator_reference = QLineEdit(settings.tts_speaker_wav or "")
-        self.narrator_reference.setAccessibleName("Narrator reference")
-        self.narrator_reference.setAccessibleDescription(
-            "Audio reference used for the narrator voice"
-        )
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
         )
@@ -724,7 +689,6 @@ class SettingsDialog(QDialog):
         self.generated_audio_manifest = QLineEdit(
             settings.generated_audio_manifest or ""
         )
-        self.narrator_speaker = QLineEdit(settings.narrator_speaker or "")
 
     def _build_playback_controls(self, settings: AppSettings) -> None:
         self.tts_profile = QComboBox()
@@ -794,39 +758,10 @@ class SettingsDialog(QDialog):
         self.launch_at_login.setEnabled(sys.platform == "darwin")
         self.keep_running_on_close = QCheckBox("Read with Full controls closed")
         self.keep_running_on_close.setChecked(settings.keep_running_on_close)
-        self.xtts_terms = QCheckBox("I agree to the non-commercial CPML terms")
-        self.xtts_terms.setChecked(settings.xtts_terms_accepted)
 
     def _build_path_selectors(
         self,
     ) -> tuple[QHBoxLayout, ...]:
-        (
-            screenshot_layout,
-            self.screenshot_browse_button,
-        ) = self._path_selector(
-            self.screenshot_directory,
-            "Screenshot directory",
-            "Choose where captured screenshots are stored",
-            directory=True,
-        )
-        (
-            diagnostics_layout,
-            self.diagnostics_browse_button,
-        ) = self._path_selector(
-            self.ocr_diagnostics_directory,
-            "Diagnostics directory",
-            "Choose where uncertain OCR frames are stored",
-            directory=True,
-        )
-        (
-            narrator_reference_layout,
-            self.narrator_reference_button,
-        ) = self._path_selector(
-            self.narrator_reference,
-            "Narrator reference",
-            "Choose an audio reference used for the narrator voice",
-            file_filter="Audio files (*.flac *.m4a *.mp3 *.ogg *.wav);;All files (*)",
-        )
         game_pack_layout, self.game_pack_button = self._path_selector(
             self.game_pack,
             "Game pack",
@@ -872,21 +807,7 @@ class SettingsDialog(QDialog):
             "Choose the generated-audio manifest used during live routing",
             file_filter="JSON files (*.json);;All files (*)",
         )
-        for field in (
-            self.speech_backend,
-            self.tts_model,
-            self.tts_language,
-            self.narrator_reference,
-            self.voice_manifest,
-            self.narrator_speaker,
-        ):
-            current = field.accessibleDescription().strip()
-            restart_description = "Changes to this setting reload speech when saved."
-            field.setAccessibleDescription(f"{current} {restart_description}".strip())
         return (
-            screenshot_layout,
-            diagnostics_layout,
-            narrator_reference_layout,
             game_pack_layout,
             voice_manifest_layout,
             story_index_layout,
@@ -897,13 +818,16 @@ class SettingsDialog(QDialog):
 
     def _build_shortcuts_form(self) -> QFormLayout:
         shortcuts_form = QFormLayout()
-        if sys.platform == "darwin":
-            shortcuts_form.addRow(self.macos_hotkey_notice)
-        shortcuts_form.addRow("Read current dialogue hotkey", self.read_hotkey)
-        shortcuts_form.addRow("Start / stop reading hotkey", self.live_hotkey)
+        shortcuts_form.addRow("Read current line", self.read_hotkey)
+        shortcuts_form.addRow("Start / stop", self.live_hotkey)
         return shortcuts_form
 
     def _request_area(self, selection: AreaSelection) -> None:
+        if (
+            selection == AreaSelection.STORY
+            and not self.discover_text_layouts.isChecked()
+        ):
+            return
         if (
             self.capture_mode.currentData() == "window"
             and not self.game_window.selected_text().strip()
@@ -959,7 +883,6 @@ class SettingsDialog(QDialog):
                     "The story area must include the entire dialogue area."
                 )
             story = region
-            self.discover_text_layouts.setChecked(True)
         else:
             dialogue = region
             if story is not None and not story.contains(dialogue):
@@ -974,17 +897,9 @@ class SettingsDialog(QDialog):
     def _build_capture_form(
         self,
         window_layout: QHBoxLayout,
-        screenshot_layout: QHBoxLayout,
-        diagnostics_layout: QHBoxLayout,
     ) -> QFormLayout:
         capture_form = QFormLayout()
         self.capture_form = capture_form
-        _add_composite_form_row(
-            capture_form,
-            "Screenshot directory",
-            self.screenshot_directory,
-            screenshot_layout,
-        )
         capture_form.addRow("Capture source", self.capture_mode)
         _add_composite_form_row(
             capture_form, "Game window", self.game_window, window_layout
@@ -996,24 +911,18 @@ class SettingsDialog(QDialog):
             ("Story area", self.story_area_button, self.story_area_summary),
         ):
             area_layout = QVBoxLayout()
+            if button is self.story_area_button:
+                area_layout.addWidget(self.discover_text_layouts)
             area_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
             area_layout.addWidget(summary)
             _add_composite_form_row(capture_form, title, button, area_layout)
         capture_form.addRow("Minimum OCR confidence", self.ocr_minimum_confidence)
         capture_form.addRow("OCR language", self.ocr_language)
-        capture_form.addRow("Text placement", self.discover_text_layouts)
         capture_form.addRow("OCR diagnostics", self.retain_uncertain_frames)
-        _add_composite_form_row(
-            capture_form,
-            "Diagnostics directory",
-            self.ocr_diagnostics_directory,
-            diagnostics_layout,
-        )
         return capture_form
 
     def _build_speech_form(
         self,
-        narrator_reference_layout: QHBoxLayout,
         game_pack_layout: QHBoxLayout,
         voice_manifest_layout: QHBoxLayout,
         story_index_layout: QHBoxLayout,
@@ -1032,51 +941,20 @@ class SettingsDialog(QDialog):
 
         add_model_row("Live reading engine", self.speech_backend)
         if self.moss_runtime_action is not None:
-            self.moss_runtime_button = QToolButton()
-            self.moss_runtime_button.setToolButtonStyle(
-                Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            self.moss_runtime_button = QPushButton()
+            self.moss_runtime_button.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
             )
-            self.moss_runtime_button.setDefaultAction(self.moss_runtime_action)
+            self.moss_runtime_button.clicked.connect(self.moss_runtime_action.trigger)
             self.moss_runtime_button.setAccessibleName("Load or unload OpenMOSS model")
             speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
             self._update_moss_runtime_controls()
         add_model_row("Offline preparation engine", self.offline_speech_backend)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
-        self.narrator_voice = QLabel()
-        self.narrator_voice.setWordWrap(True)
-        self.narrator_voice.setAccessibleName("Selected narrator voice")
-        self.choose_narrator_button = QPushButton("Narrator...")
-        set_action_icon(self.choose_narrator_button, "audio-lines")
-        self.choose_narrator_button.setToolTip("Choose narrator voice")
-        self.choose_narrator_button.setAccessibleName("Choose narrator voice")
-        self.choose_narrator_button.setAccessibleDescription(
-            "Listen to game or built-in voices and save a narrator"
-        )
-        self.choose_narrator_button.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
-        self.choose_narrator_button.clicked.connect(self.choose_narrator)
-        speech_form.addRow("Narrator voice", self.narrator_voice)
-        speech_form.addRow("", self.choose_narrator_button)
-        self.advanced_narrator = QCheckBox("Advanced: audio file")
-        speech_form.addRow(self.advanced_narrator)
-        speech_form.addRow("Audio source policy", self.audio_source_policy)
+        speech_form.addRow("Audio source", self.audio_source_policy)
         speech_form.addRow("Live reading model", self.tts_model)
         speech_form.addRow("TTS language", self.tts_language)
-        _add_composite_form_row(
-            speech_form,
-            "Narrator reference",
-            self.narrator_reference,
-            narrator_reference_layout,
-        )
-        self.advanced_narrator.toggled.connect(
-            lambda visible: speech_form.setRowVisible(
-                narrator_reference_layout, visible
-            )
-        )
-        speech_form.setRowVisible(narrator_reference_layout, False)
-        self.narrator_reference_layout = narrator_reference_layout
         _add_composite_form_row(
             speech_form, "Game pack", self.game_pack, game_pack_layout
         )
@@ -1107,23 +985,23 @@ class SettingsDialog(QDialog):
             self.generated_audio_manifest,
             generated_audio_manifest_layout,
         )
-        speech_form.addRow("Narrator speaker", self.narrator_speaker)
-        speech_form.addRow("Voice profile", self.tts_profile)
-        speech_form.addRow("XTTS license", self.xtts_terms)
+        speech_form.addRow("Generation profile", self.tts_profile)
         return speech_form
 
     def _update_moss_runtime_controls(self) -> None:
-        if self.moss_runtime_action is not None:
-            self.speech_form.setRowVisible(
-                self.moss_runtime_button, self.moss_runtime_action.isVisible()
-            )
+        action = self.moss_runtime_action
+        if action is not None:
+            button = self.moss_runtime_button
+            button.setText(action.iconText())
+            button.setIcon(action.icon())
+            button.setToolTip(action.toolTip())
+            button.setEnabled(action.isEnabled())
+            self.speech_form.setRowVisible(button, action.isVisible())
 
     def _build_playback_form(
         self,
         capture_form: QFormLayout,
         speech_form: QFormLayout,
-        screenshot_layout: QHBoxLayout,
-        diagnostics_layout: QHBoxLayout,
         game_pack_layout: QHBoxLayout,
         voice_manifest_layout: QHBoxLayout,
         story_index_layout: QHBoxLayout,
@@ -1147,15 +1025,11 @@ class SettingsDialog(QDialog):
         playback_form.addRow("Advance key", self.auto_advance_key)
         playback_form.addRow("Advance delay", self.auto_advance_delay)
 
-        self.advanced_settings = QCheckBox("Show advanced settings")
+        self.advanced_settings = SectionButton("Advanced settings")
         self._advanced_rows = (
-            (capture_form, screenshot_layout),
             (capture_form, self.ocr_minimum_confidence),
-            (capture_form, self.ocr_language),
             (capture_form, self.retain_uncertain_frames),
-            (capture_form, diagnostics_layout),
             (speech_form, self.tts_language),
-            (speech_form, self.advanced_narrator),
             (speech_form, game_pack_layout),
             (speech_form, voice_manifest_layout),
             (speech_form, story_index_layout),
@@ -1175,6 +1049,8 @@ class SettingsDialog(QDialog):
         application_form.addRow(self.warm_up_voices)
         application_form.addRow(self.launch_at_login)
         application_form.addRow(self.keep_running_on_close)
+        self.data_folder = DataFolderPanel(self)
+        application_form.addRow("Data folder", self.data_folder)
         return application_form
 
     def _build_settings_content(
@@ -1190,12 +1066,10 @@ class SettingsDialog(QDialog):
         )
         models_form = QFormLayout()
         models_form.addRow(self.model_catalog)
-        self.model_catalog.xtts_terms_changed.connect(self.xtts_terms.setChecked)
-        self.xtts_terms.toggled.connect(self.model_catalog.set_xtts_terms)
         self.settings_regions = (
             self._settings_region("Keyboard shortcuts", shortcuts_form),
             self._settings_region("Capture and OCR", capture_form),
-            self._settings_region("Speech and voices", speech_form),
+            self._settings_region("Speech", speech_form),
             self._settings_region("Playback and automation", playback_form),
             self._settings_region("Application behavior", application_form),
             self._settings_region("Models", models_form),
@@ -1220,7 +1094,7 @@ class SettingsDialog(QDialog):
     def _build_dialog_layout(self, settings_content_layout: QVBoxLayout) -> None:
         self.section_navigation = QComboBox()
         self.section_navigation.addItems(
-            [region.title() for region in self.settings_regions]
+            [region.accessibleName() for region in self.settings_regions]
         )
         self.section_navigation.setAccessibleName("Settings section")
         self.section_navigation.setAccessibleDescription(
@@ -1240,12 +1114,10 @@ class SettingsDialog(QDialog):
         )
         self.validation_summary.installEventFilter(self)
         self.validation_summary.setAccessibleName("Settings validation summary")
-        self.restart_note = QLabel(
-            "Speech engine and voice changes reload speech when saved."
-        )
-        self.restart_note.setWordWrap(True)
+        self.section_note = QLabel()
+        self.section_note.setWordWrap(True)
         settings_content_layout.insertWidget(
-            settings_content_layout.count() - 1, self.restart_note
+            settings_content_layout.count() - 1, self.section_note
         )
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -1265,11 +1137,6 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.validation_summary)
         layout.addWidget(self.settings_scroll, 1)
         layout.addWidget(buttons)
-        self.setStyleSheet(
-            "QCheckBox::indicator:unchecked:enabled { border: 1px solid #8b8b8b; }"
-            "QCheckBox::indicator:unchecked:disabled { border: 1px solid #777777; }"
-            "QCheckBox::indicator:unchecked:focus { border: 2px solid #2ab044; }"
-        )
         self._resize_for_available_screen()
 
     def _connect_controls(self) -> None:
@@ -1285,7 +1152,6 @@ class SettingsDialog(QDialog):
         self.game_pack.textChanged.connect(self._game_pack_path_changed)
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.game_window.selection_changed.connect(self.update_capture_controls)
-        self.tts_model.textChanged.connect(self.update_terms_control)
         self.speech_backend.opening.connect(self._refresh_ready_models)
         self.offline_speech_backend.opening.connect(self._refresh_ready_models)
         self.model_setup.models_changed.connect(self._refresh_ready_models)
@@ -1294,9 +1160,7 @@ class SettingsDialog(QDialog):
         self.offline_speech_backend.currentIndexChanged.connect(
             self._offline_backend_changed
         )
-        self.retain_uncertain_frames.toggled.connect(
-            self.update_ocr_diagnostics_controls
-        )
+        self.discover_text_layouts.toggled.connect(self._update_area_availability)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.auto_advance_key.currentIndexChanged.connect(
             self.update_auto_advance_controls
@@ -1308,7 +1172,6 @@ class SettingsDialog(QDialog):
         self._connect_validation_updates()
         self.update_capture_controls()
         self.update_speech_backend_controls()
-        self.update_ocr_diagnostics_controls()
         self.update_auto_advance_controls()
         self.update_validation_summary()
         self.section_navigation.setCurrentIndex(1)
@@ -1409,24 +1272,25 @@ class SettingsDialog(QDialog):
     def _set_advanced_settings(self, visible: bool) -> None:
         for form, field in self._advanced_rows:
             form.setRowVisible(field, visible)
-        self.speech_form.setRowVisible(
-            self.narrator_reference_layout,
-            visible and self.advanced_narrator.isChecked(),
-        )
         self.update_speech_backend_controls()
 
     @staticmethod
-    def _settings_region(title: str, form: QFormLayout) -> QGroupBox:
+    def _settings_region(title: str, form: QFormLayout) -> QWidget:
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        region = QGroupBox(title)
+        region = QWidget()
+        region.setAccessibleName(title)
         region.setLayout(form)
         for row in range(form.rowCount()):
             label = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
             if label is not None:
                 widget = label.widget()
                 if isinstance(widget, QLabel):
-                    widget.setWordWrap(True)
+                    widget.setWordWrap(False)
         for choice in region.findChildren(QComboBox):
             if not isinstance(choice, InstalledModelPicker):
                 choice.setSizeAdjustPolicy(
@@ -1495,41 +1359,32 @@ class SettingsDialog(QDialog):
             for position, region in enumerate(self.settings_regions):
                 region.setVisible(position == index)
             self.advanced_settings.setVisible(index in {1, 2, 3})
-            self.restart_note.setText(
-                "Hotkey changes take effect when saved."
-                if index == 0
-                else "Downloads and removals take effect immediately."
-                if self.settings_regions[index].title() == "Models"
-                else "Speech engine and voice changes reload speech when saved."
-            )
-            self.restart_note.setVisible(
-                self.settings_regions[index].title() == "Models"
-                or index == 2
-                or (index == 0 and sys.platform != "darwin")
-            )
+            note = ""
+            if self.section_navigation.itemText(index) == "Models":
+                note = "Downloads and removals take effect immediately."
+            elif index == 0 and sys.platform != "darwin":
+                note = "Hotkey changes take effect when saved."
+            self.section_note.setText(note)
+            self.section_note.setVisible(bool(note))
             self.settings_scroll.verticalScrollBar().setValue(0)
 
     def _connect_validation_updates(self) -> None:
         self.model_setup.pocket_cloning_installed.connect(
             self.update_validation_summary
         )
-        self.narrator_reference.textEdited.connect(self._use_narrator_file)
         for recorder in self.hotkey_recorders:
             recorder.keySequenceChanged.connect(self.update_validation_summary)
         for text_field in (
-            self.screenshot_directory,
-            self.ocr_diagnostics_directory,
+            self.ocr_language,
             self.tts_model,
             self.offline_tts_model,
             self.tts_language,
-            self.narrator_reference,
             self.game_pack,
             self.voice_manifest,
             self.story_index,
             self.live_sequence_plan,
             self.live_speaker_corpus,
             self.generated_audio_manifest,
-            self.narrator_speaker,
         ):
             text_field.textChanged.connect(self.update_validation_summary)
         for combo_box in (
@@ -1541,21 +1396,8 @@ class SettingsDialog(QDialog):
         ):
             combo_box.currentIndexChanged.connect(self.update_validation_summary)
         self.game_window.selection_changed.connect(self.update_validation_summary)
-        for check_box in (
-            self.retain_uncertain_frames,
-            self.xtts_terms,
-        ):
-            check_box.toggled.connect(self.update_validation_summary)
-
-    @staticmethod
-    def _directory_validation_error(label: str, value: str) -> str | None:
-        text = value.strip()
-        if not text:
-            return f"{label}: choose a directory."
-        path = Path(text).expanduser()
-        if path.exists() and not path.is_dir():
-            return f"{label}: the selected path is not a directory."
-        return None
+        self.retain_uncertain_frames.toggled.connect(self.update_validation_summary)
+        self.model_catalog.xtts_terms.toggled.connect(self.update_validation_summary)
 
     @staticmethod
     def _file_validation_error(label: str, value: str) -> str | None:
@@ -1585,8 +1427,7 @@ class SettingsDialog(QDialog):
         pending = self._pending_pack_settings
         self._pending_pack_settings = None
         self.save_button.setEnabled(True)
-        self.story_area_button.setEnabled(True)
-        self.dialogue_area_button.setEnabled(True)
+        self._update_area_availability()
         if pending is None:
             return
         if error is not None:
@@ -1607,34 +1448,9 @@ class SettingsDialog(QDialog):
         self.game_pack_runner.cancel()
         self._pending_pack_settings = None
         self.save_button.setEnabled(True)
-        self.story_area_button.setEnabled(True)
-        self.dialogue_area_button.setEnabled(True)
+        self._update_area_availability()
 
-    def _voice_index_signature(self) -> SourceSignature | None:
-        try:
-            return reusable_file_signature(self.voice_library.path)
-        except OSError:
-            return None
-
-    def _current_voice_snapshot(self) -> VoiceLibraryReadSnapshot:
-        signature = self._voice_index_signature()
-        if (
-            self._voice_snapshot is not None
-            and signature is not None
-            and self._voice_snapshot_signature == signature
-        ):
-            return self._voice_snapshot
-        self._voice_snapshot = self.voice_library.read_snapshot(self._voice_snapshot)
-        self._voice_snapshot_signature = (
-            signature
-            if signature is not None and self._voice_index_signature() == signature
-            else None
-        )
-        return self._voice_snapshot
-
-    def validation_errors(
-        self, voice_snapshot: VoiceLibraryReadSnapshot | None = None
-    ) -> tuple[ValidationError, ...]:
+    def validation_errors(self) -> tuple[ValidationError, ...]:
         errors: list[ValidationError] = []
 
         def add(section: int, widget: QWidget, message: str | None) -> None:
@@ -1645,55 +1461,19 @@ class SettingsDialog(QDialog):
             {"Read once": self.read_hotkey, "Live reading": self.live_hotkey}
         ):
             add(0, recorder, message)
-        add(
-            1,
-            self.screenshot_directory,
-            self._directory_validation_error(
-                "Screenshot directory", self.screenshot_directory.text()
-            ),
-        )
-        if self.retain_uncertain_frames.isChecked():
-            add(
-                1,
-                self.ocr_diagnostics_directory,
-                self._directory_validation_error(
-                    "OCR diagnostics directory",
-                    self.ocr_diagnostics_directory.text(),
-                ),
-            )
         if (
             self.capture_mode.currentData() == "window"
             and not self.game_window.selected_text().strip()
         ):
             add(1, self.game_window, "Capture source: select the game window.")
+        if not self.ocr_language.text().strip():
+            add(1, self.ocr_language, "OCR language: enter a Tesseract language code.")
         if (
             self.speech_backend.currentData() == "coqui-xtts"
             or self.offline_speech_backend.currentData() == "coqui-xtts"
-        ) and not self.xtts_terms.isChecked():
-            add(2, self.xtts_terms, "XTTS license: accept the CPML terms.")
-        backend = self.speech_backend.currentData()
-        offline_backend = self.offline_speech_backend.currentData()
-        reference = self.narrator_reference.text().strip()
-        qwen_requires_voice = not reference and "qwen-tts" in {backend, offline_backend}
-        moss_requires_voice = not reference and backend == "moss-tts"
-        narrator_binding = None
-        if qwen_requires_voice or moss_requires_voice or reference:
-            snapshot = voice_snapshot or self._current_voice_snapshot()
-            narrator_binding = snapshot.binding("Narrator")
-        if qwen_requires_voice and not (
-            narrator_binding and narrator_binding.source_sha256s
-        ):
+        ) and not self.model_catalog.xtts_terms.isChecked():
             add(
-                2,
-                self.choose_narrator_button,
-                "Narrator voice: choose a game voice or reference recording for Qwen3-TTS.",
-            )
-        if moss_requires_voice and narrator_binding is None:
-            add(
-                2,
-                self.choose_narrator_button,
-                "Narrator voice: choose a game voice for MOSS-TTS. "
-                "You can listen before choosing.",
+                5, self.model_catalog.xtts_terms, "XTTS license: accept the CPML terms."
             )
         errors.extend(
             (2, getattr(self, name), message)
@@ -1711,13 +1491,13 @@ class SettingsDialog(QDialog):
             effective_settings, pack_error = self._validate_game_pack()
             add(2, self.game_pack, pack_error)
 
-        for label, field in (
-            ("Narrator reference", self.narrator_reference),
-            ("Live speaker corpus", self.live_speaker_corpus),
-        ):
-            if field is self.narrator_reference and narrator_binding is not None:
-                continue
-            add(2, field, self._file_validation_error(label, field.text()))
+        add(
+            2,
+            self.live_speaker_corpus,
+            self._file_validation_error(
+                "Live speaker corpus", self.live_speaker_corpus.text()
+            ),
+        )
         if game_pack and effective_settings is None:
             return tuple(errors)
         derived_paths = (
@@ -1791,13 +1571,7 @@ class SettingsDialog(QDialog):
         if _args:
             self._cancel_pack_check()
             self._game_pack_error = None
-        from vntts.speech_presentation import narrator_voice_label
-
-        snapshot = self._current_voice_snapshot()
-        self.narrator_voice.setText(
-            narrator_voice_label(self._raw_settings(), snapshot)
-        )
-        errors = self.validation_errors(snapshot)
+        errors = self.validation_errors()
         message = (
             "Check these settings before saving:\n"
             + "\n".join(f"- {message}" for _section, _widget, message in errors)
@@ -1823,75 +1597,6 @@ class SettingsDialog(QDialog):
             min(600, available_height),
         )
 
-    def choose_narrator(self) -> None:
-        offline_qwen = (
-            self.offline_speech_backend.currentData() == "qwen-tts"
-            and self.speech_backend.currentData() != "qwen-tts"
-        )
-        combo = self.offline_speech_backend if offline_qwen else self.speech_backend
-        model = self.offline_tts_model if offline_qwen else self.tts_model
-        backend = combo.currentData()
-        if not backend or not self.model_setup.is_ready_for_use(
-            backend, model_name=model.text() or None
-        ):
-            self._refresh_ready_models()
-            self.show_models()
-            return
-        if not offline_qwen:
-            self._live_model_selected = True
-        self._choose_prepared_narrator(offline_qwen)
-
-    def _choose_prepared_narrator(self, offline_qwen: bool) -> None:
-        dialog = GameNarratorDialog(
-            self._raw_settings(),
-            self,
-            voice_library=self.voice_library,
-            use_offline_engine=offline_qwen,
-            model_setup=self.model_setup,
-            voice_binding_rollback=self._voice_binding_rollback,
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        candidate = dialog.result_settings
-        if candidate is None:
-            return
-        if not offline_qwen:
-            self.speech_backend.setCurrentIndex(
-                self.speech_backend.findData(candidate.live_model_choice)
-            )
-            self.tts_model.setText(candidate.tts_model or "")
-            self.tts_profile.setCurrentText(candidate.tts_profile)
-            self.speaker_announcement_mode.setCurrentIndex(
-                self.speaker_announcement_mode.findData(
-                    candidate.effective_speaker_announcement_mode
-                )
-            )
-        self.voice_manifest.setText(candidate.voice_manifest or "")
-        if not offline_qwen:
-            with QSignalBlocker(self.narrator_reference):
-                self.narrator_reference.setText(candidate.tts_speaker_wav or "")
-            if not candidate.tts_speaker_wav:
-                self.advanced_narrator.setChecked(False)
-        self.update_validation_summary()
-
-    def _use_narrator_file(self, path: str) -> None:
-        if path.strip():
-            self.update_validation_summary()
-
-    def browse_narrator_reference(self) -> None:
-        selected = self._browse_path(
-            self.narrator_reference,
-            "Narrator reference",
-            file_filter="Audio files (*.flac *.m4a *.mp3 *.ogg *.wav);;All files (*)",
-        )
-        if selected:
-            self._use_narrator_file(selected)
-
-    def update_ocr_diagnostics_controls(self) -> None:
-        enabled = self.retain_uncertain_frames.isChecked()
-        self.ocr_diagnostics_directory.setEnabled(enabled)
-        self.diagnostics_browse_button.setEnabled(enabled)
-
     def update_auto_advance_controls(self) -> None:
         allowed, enabled, tooltip = auto_advance_control_state(
             self.capture_mode.currentData(),
@@ -1901,10 +1606,6 @@ class SettingsDialog(QDialog):
         self.auto_advance.setText(
             auto_advance_label(self.auto_advance_key.currentData())
         )
-        if self.auto_advance.isChecked() != enabled:
-            self.auto_advance.blockSignals(True)
-            self.auto_advance.setChecked(enabled)
-            self.auto_advance.blockSignals(False)
         self.auto_advance.setEnabled(allowed)
         guidance = tooltip if not allowed else ""
         if enabled:
@@ -1925,6 +1626,14 @@ class SettingsDialog(QDialog):
         self.update_capture_controls()
         self.update_validation_summary()
 
+    def _update_area_availability(self) -> None:
+        can_select = self._pending_pack_settings is None
+        story_enabled = self.discover_text_layouts.isChecked()
+        self.discover_text_layouts.setEnabled(can_select)
+        self.dialogue_area_button.setEnabled(can_select)
+        self.story_area_button.setEnabled(can_select and story_enabled)
+        self.story_area_summary.setVisible(story_enabled)
+
     def update_capture_controls(self) -> None:
         window_capture = self.capture_mode.currentData() == "window"
         self.capture_form.setRowVisible(self.game_window_layout, window_capture)
@@ -1935,6 +1644,7 @@ class SettingsDialog(QDialog):
             window_capture and bool(self.game_window_help.text())
         )
         self.refresh_windows_button.setEnabled(window_capture)
+        self._update_area_availability()
         dialogue_region, story_region = self.capture_areas()
         for button, summary, region, name in (
             (
@@ -1960,16 +1670,6 @@ class SettingsDialog(QDialog):
             )
         self.update_auto_advance_controls()
 
-    def update_terms_control(self) -> None:
-        backend = self.speech_backend.currentData()
-        uses_xtts = (
-            backend == "coqui-xtts"
-            or self.offline_speech_backend.currentData() == "coqui-xtts"
-        )
-        self.xtts_terms.setEnabled(uses_xtts)
-        self.xtts_terms.setVisible(uses_xtts)
-        self.speech_form.setRowVisible(self.xtts_terms, uses_xtts)
-
     def _offline_backend_changed(self) -> None:
         if backend := self.offline_speech_backend.currentData():
             self._offline_choice = backend
@@ -1978,12 +1678,6 @@ class SettingsDialog(QDialog):
 
     def update_speech_backend_controls(self) -> None:
         backend = self.speech_backend.currentData()
-        narrator_available = (
-            backend is not None
-            or self.offline_speech_backend.currentData() == "qwen-tts"
-        )
-        self.speech_form.setRowVisible(self.narrator_voice, narrator_available)
-        self.speech_form.setRowVisible(self.choose_narrator_button, narrator_available)
         uses_xtts = backend == "coqui-xtts"
         uses_moss = backend == "moss-tts"
         if uses_moss and self.tts_model.text().strip() in {
@@ -2010,13 +1704,8 @@ class SettingsDialog(QDialog):
             self.tts_model, advanced and (uses_xtts or uses_moss)
         )
         self.tts_language.setEnabled(uses_xtts or uses_moss or offline_model)
-        self.narrator_reference.setEnabled(True)
-        self.narrator_reference_button.setEnabled(True)
-        self.narrator_speaker.setEnabled(uses_xtts)
-        self.speech_form.setRowVisible(self.narrator_speaker, advanced and uses_xtts)
         self.tts_profile.setEnabled(uses_xtts or uses_moss)
         self.update_speech_rate_controls()
-        self.update_terms_control()
 
     def update_speech_rate_controls(self) -> None:
         uses_xtts = self.speech_backend.currentData() == "coqui-xtts"
@@ -2030,28 +1719,8 @@ class SettingsDialog(QDialog):
         )
         self.speech_rate_notice.setVisible(changed_speed)
 
-    def restore_initial_voice_bindings(self) -> None:
-        restored = self.voice_library.rollback_bindings(self._voice_binding_rollback)
-        self._voice_binding_rollback = self.voice_library.binding_rollback()
-        if not restored:
-            raise ValueError(
-                "A newer voice selection was kept. Other voice changes from these settings were undone."
-            )
-
     def reject(self) -> None:
         self._cancel_pack_check()
-        if self.result() == QDialog.DialogCode.Accepted:
-            super().reject()
-            return
-        try:
-            self.restore_initial_voice_bindings()
-        except (OSError, VoiceLibraryError) as error:
-            self._show_validation_message(
-                f"Unable to undo voice changes: {error}. Retry Cancel to restore them."
-            )
-            return
-        except ValueError as error:
-            QMessageBox.warning(self, "Newer voice selection kept", str(error))
         super().reject()
 
     def validate_and_accept(self) -> None:
@@ -2069,8 +1738,7 @@ class SettingsDialog(QDialog):
         ):
             self._pending_pack_settings = settings
             self.save_button.setEnabled(False)
-            self.story_area_button.setEnabled(False)
-            self.dialogue_area_button.setEnabled(False)
+            self._update_area_availability()
             self._show_validation_message("Checking game pack before saving...")
             self.game_pack_runner.start(
                 self._apply_game_pack,
@@ -2084,13 +1752,15 @@ class SettingsDialog(QDialog):
         if not errors:
             return
         section, widget, _message = errors[0]
-        self.advanced_settings.setChecked(True)
-        if widget is self.narrator_reference:
-            self.advanced_narrator.setChecked(True)
         self.section_navigation.setCurrentIndex(section)
         self.show_settings_section(section)
+        if not self.advanced_settings.isHidden():
+            self.advanced_settings.setChecked(True)
         widget.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.settings_scroll.ensureWidgetVisible(widget, 0, 12)
+        # Switching sections updates the scroll range on the next layout pass.
+        QTimer.singleShot(
+            0, widget, lambda: self.settings_scroll.ensureWidgetVisible(widget, 0, 12)
+        )
 
     def _raw_settings(self) -> AppSettings:
         """Project draft controls; recorded shortcuts are applied on save."""
@@ -2107,10 +1777,6 @@ class SettingsDialog(QDialog):
         return AppSettings.from_mapping(
             {
                 **asdict(self.original_settings),
-                "screenshot_directory": self.screenshot_directory.text().strip(),
-                "ocr_diagnostics_directory": (
-                    self.ocr_diagnostics_directory.text().strip()
-                ),
                 "retain_uncertain_frames": self.retain_uncertain_frames.isChecked(),
                 "capture_mode": self.capture_mode.currentData(),
                 "game_window_title": self.game_window.selected_text().strip() or None,
@@ -2131,7 +1797,6 @@ class SettingsDialog(QDialog):
                     else "stable",
                 ),
                 "tts_language": optional_text(self.tts_language),
-                "tts_speaker_wav": optional_text(self.narrator_reference),
                 "game_pack": optional_text(self.game_pack),
                 "voice_manifest": optional_text(self.voice_manifest),
                 "story_index": optional_text(self.story_index),
@@ -2141,7 +1806,6 @@ class SettingsDialog(QDialog):
                 "generated_audio_manifest": optional_text(
                     self.generated_audio_manifest
                 ),
-                "narrator_speaker": optional_text(self.narrator_speaker),
                 "tts_profile": speech_model_profile(
                     live, self.tts_profile.currentText()
                 ),
@@ -2157,7 +1821,7 @@ class SettingsDialog(QDialog):
                 "warm_up_voices": self.warm_up_voices.isChecked(),
                 "launch_at_login": self.launch_at_login.isChecked(),
                 "keep_running_on_close": self.keep_running_on_close.isChecked(),
-                "xtts_terms_accepted": self.xtts_terms.isChecked(),
+                "xtts_terms_accepted": self.model_catalog.xtts_terms.isChecked(),
             }
         )
 
@@ -2215,7 +1879,7 @@ class SettingsDialog(QDialog):
         settings = self._raw_settings().updated(
             read_hotkey=hotkeys["Read once"], live_hotkey=hotkeys["Live reading"]
         )
-        return guard_auto_advance_settings(self._settings_with_game_pack(settings))
+        return self._settings_with_game_pack(settings)
 
     def hotkey_assignments(self) -> dict[str, str]:
         return {
@@ -2320,6 +1984,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.settings = load_app_settings(
                 self._settings_path,
                 default_capture_mode="window",
+                managed_output=True,
                 on_game_pack_error=self._startup_game_pack_errors.append,
                 on_snapshot=remember_settings_snapshot,
             )
@@ -2514,7 +2179,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._reported_speech_paused = False
         self._reported_diagnostic_failure: str | None = None
         self.correction_store = correction_store or OCRCorrectionStore.load()
-        self.hotkey_listener = None
+        self.hotkey_listener: MacOSHotkeys | keyboard.GlobalHotKeys | None = None
+        self._shortcut_labels = ("", "")
+        self._hotkeys_waiting_for_editor = False
         self.calibration_overlay: DialogRegionOverlay | None = None
         self.onboarding_wizard: OnboardingWizard | None = None
         self.diagnostics_dialog: DiagnosticsDialog | None = None
@@ -2572,22 +2239,27 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.menu: QMenu = QMenu(self.dashboard)
         self.status_action = QAction("Starting...", self)
         self.status_action.setEnabled(False)
-        self.dialog_action = QAction("No dialogue detected", self)
+        self.dialog_action = QAction("No text detected", self)
         self.dialog_action.setEnabled(False)
-        self.read_action = QAction("Read current dialogue", self)
+        self.read_action = QAction("Read current line", self)
         self.show_dashboard_action = QAction("Full controls", self)
         self.show_compact_action = QAction("Compact controls", self)
         self.live_action = QAction("Start reading", self)
         self.pause_action = QAction("Pause speech", self)
         self.sequence_resync_action = QAction("Set story position / resync...", self)
         self.sequence_expected_action = QAction("Use expected next line", self)
-        self.auto_advance_action = QAction("Auto advance dialogue", self)
+        self.auto_advance_action = QAction("Auto advance", self)
         self.auto_advance_action.setCheckable(True)
         self.auto_advance_action.setChecked(self.settings.auto_advance_enabled)
         self.auto_advance_reason_action = QAction(self)
         self.auto_advance_reason_action.setEnabled(False)
         self.calibrate_action = QAction("Calibrate dialogue region...", self)
+        self.story_reading_action = QAction(STORY_READING_LABEL, self)
+        self.story_reading_action.setCheckable(True)
+        self.story_reading_action.setChecked(self.settings.discover_text_layouts)
+        self.story_reading_action.setToolTip(STORY_READING_HINT)
         self.story_area_action = QAction("Set story area...", self)
+        self.story_area_action.setEnabled(self.settings.discover_text_layouts)
         self.diagnostics_action = QAction("Live diagnostics", self)
         self.readiness_action = QAction("Check readiness", self)
         self.settings_action = QAction("Settings...", self)
@@ -2616,6 +2288,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             (self.sequence_expected_action, "skip-forward"),
             (self.auto_advance_action, "skip-forward"),
             (self.calibrate_action, "scan"),
+            (self.story_reading_action, "scan"),
             (self.story_area_action, "scan"),
             (self.diagnostics_action, "scan"),
             (self.readiness_action, "circle-check"),
@@ -2676,6 +2349,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.setup_menu.addAction(self.pregeneration_action)
         self.setup_menu.addSeparator()
         self.setup_menu.addAction(self.calibrate_action)
+        self.setup_menu.addAction(self.story_reading_action)
         self.setup_menu.addAction(self.story_area_action)
         self.setup_menu.addAction(self.settings_action)
         self.setup_menu.addAction(self.profiles_action)
@@ -2721,6 +2395,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.auto_advance_action.toggled.connect(self.toggle_auto_advance)
         self.calibrate_action.triggered.connect(self.calibrate)
         self.story_area_action.triggered.connect(self.calibrate_story_area)
+        self.story_reading_action.triggered.connect(self._set_story_reading)
         self.diagnostics_action.triggered.connect(self.open_diagnostics)
         self.readiness_action.triggered.connect(self.open_readiness)
         self.settings_action.triggered.connect(self.open_settings)
@@ -2761,7 +2436,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.diagnostics_changed.connect(self.update_diagnostics_snapshot)
         self.signals.sequence_status_changed.connect(self.set_sequence_status)
         self.signals.diagnostics_failed.connect(self.set_diagnostics_error)
-        self.signals.hotkeys_requested.connect(self._refresh_hotkeys)
+        self.signals.hotkeys_requested.connect(self.schedule_hotkeys)
+        if sys.platform == "darwin":
+            self.application.focusChanged.connect(self._hotkey_editor_focus_changed)
         self.signals.read_requested.connect(
             self.read_once, Qt.ConnectionType.QueuedConnection
         )
@@ -2791,15 +2468,21 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.bind_command(
             self.dashboard.voice_libraries_button, self.assets_action
         )
+        self.capture_settings_action = QAction("Game, areas and OCR...", self)
+        set_action_icon(self.capture_settings_action, "scan")
+        self.capture_settings_action.triggered.connect(
+            lambda: self.open_settings(section="Capture and OCR")
+        )
         self.dashboard.game_setup_menu.addActions(
             (
+                self.capture_settings_action,
                 self.setup_action,
                 self.profiles_action,
                 self.cancel_configuration_action,
             )
         )
         self.dashboard.ocr_menu.addActions(
-            (self.calibrate_action, self.corrections_action, self.ocr_review_action)
+            (self.corrections_action, self.ocr_review_action)
         )
         self.dashboard.help_menu.addActions(
             (self.readiness_action, self.support_action)
@@ -3110,13 +2793,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _update_auto_advance_action(self) -> None:
         settings = self._runtime_settings()
-        allowed, enabled, reason = auto_advance_control_state(
+        allowed, _enabled, reason = auto_advance_control_state(
             settings.capture_mode,
             settings.live_sequence_mode,
             settings.auto_advance_enabled,
         )
         self.auto_advance_action.blockSignals(True)
-        self.auto_advance_action.setChecked(enabled)
+        self.auto_advance_action.setChecked(settings.auto_advance_enabled)
         self.auto_advance_action.blockSignals(False)
         availability_reason = (
             reason
@@ -3171,6 +2854,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             except OSError as error:
                 self.show_error(f"Unable to configure launch at login: {error}")
         self.set_status("")
+        if self.settings.onboarding_completed:
+            self.schedule_hotkeys()
         QTimer.singleShot(0, self, self._load_initial_library)
 
     def _load_initial_library(self) -> None:
@@ -3241,17 +2926,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else settings.updated(live_sequence_mode="off")
             )
         if (
-            settings.audio_source_policy != base.audio_source_policy
-            or settings.force_live_narrator != base.force_live_narrator
+            settings.force_live_narrator != base.force_live_narrator
             or settings.live_sequence_mode != base.live_sequence_mode
         ):
             # Preference edits change routing, not the selected preparation.
             prepared = prepared.updated(
-                audio_source_policy=(
-                    settings.audio_source_policy
-                    if settings.audio_source_policy != base.audio_source_policy
-                    else prepared.audio_source_policy
-                ),
                 force_live_narrator=(
                     settings.force_live_narrator
                     if settings.force_live_narrator != base.force_live_narrator
@@ -3283,7 +2962,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             generated_audio_manifest=prepared.generated_audio_manifest,
             live_speaker_corpus=prepared.live_speaker_corpus,
             live_sequence_mode=prepared.live_sequence_mode,
-            audio_source_policy=prepared.audio_source_policy,
             force_live_narrator=prepared.force_live_narrator,
         )
 
@@ -3589,7 +3267,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 story_area = None
             if story_area is None:
                 message += (
-                    " Reading uses the dialogue area. To include central story text, "
+                    " Reading uses the dialogue area. To read text outside it, "
                     "choose Set story area in Settings when ready."
                 )
         self.set_status(message)
@@ -3684,13 +3362,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if ready:
             if settings is not None and not start_live:
                 self._set_reading_status("Reading is ready. Select Start reading.")
-            self.schedule_hotkeys()
+            if self.hotkey_listener is None:
+                self.schedule_hotkeys()
             if start_live and not self.controller.is_live_running:
                 self.toggle_live(window_checked=True)
-
-    def _refresh_hotkeys(self) -> None:
-        if sys.platform != "darwin":
-            self.schedule_hotkeys()
 
     def schedule_hotkeys(self) -> None:
         QTimer.singleShot(250, self, self._start_hotkeys_safely)
@@ -3698,18 +3373,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _start_hotkeys_safely(self) -> None:
         if self._shutting_down:
             return
-        if sys.platform == "darwin":
-            self.support_log.add(
-                "warning",
-                macos_hotkey_limitation,
-            )
-            if not self._runtime_control_state().active:
-                self.set_status("Ready (macOS hotkeys disabled)")
-            return
         try:
             self.start_hotkeys()
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.show_error(f"Unable to register hotkeys: {error}")
+        else:
+            self._apply_runtime_control_state(self._runtime_control_state())
 
     def start_hotkeys(self) -> None:
         read_hotkey = get_hotkey(self.settings)
@@ -3720,12 +3389,23 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 "Live reading": live_hotkey,
             }
         )
-        listener = keyboard.GlobalHotKeys(
-            {
-                read_hotkey: self.signals.read_requested.emit,
-                live_hotkey: self.signals.live_requested.emit,
-            }
-        )
+        assignments = {
+            read_hotkey: self.signals.read_requested.emit,
+            live_hotkey: self.signals.live_requested.emit,
+        }
+        labels = (hotkey_display_text(read_hotkey), hotkey_display_text(live_hotkey))
+        previous = self.hotkey_listener
+        if sys.platform == "darwin":
+            if self._in_hotkey_editor(self.application.focusWidget()):
+                self._hotkeys_waiting_for_editor = True
+                return
+            if previous is not None:
+                previous.replace(assignments)
+                self._shortcut_labels = labels
+                return
+            listener = MacOSHotkeys(assignments, on_error=self.show_error)
+        else:
+            listener = keyboard.GlobalHotKeys(assignments)
         try:
             listener.start()
         except BaseException as error:
@@ -3735,10 +3415,35 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 primary_error=error,
             )
             raise
-        previous = self.hotkey_listener
         self.hotkey_listener = listener
+        self._shortcut_labels = labels
         if previous is not None:
             previous.stop()
+
+    @staticmethod
+    def _in_hotkey_editor(widget: QWidget | None) -> bool:
+        while widget is not None:
+            if isinstance(widget, HotkeyRecorder):
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    def _hotkey_editor_focus_changed(
+        self, old: QWidget | None, focused: QWidget | None
+    ) -> None:
+        if self._shutting_down:
+            return
+        editing = self._in_hotkey_editor(focused)
+        if editing == self._in_hotkey_editor(old):
+            return
+        if editing and self.hotkey_listener is not None:
+            # Exclusive global registrations otherwise swallow the keys being recorded.
+            self.hotkey_listener.replace({})
+            self._shortcut_labels = ("", "")
+            self._hotkeys_waiting_for_editor = True
+        elif not editing and self._hotkeys_waiting_for_editor:
+            self._hotkeys_waiting_for_editor = False
+            self._start_hotkeys_safely()
 
     def read_once(self) -> None:
         if (
@@ -3934,7 +3639,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if allow_scope_bootstrap:
                 self._identify_live_scope_then_start()
             else:
-                message = "Current line not found. Keep the dialogue visible and try Start again."
+                message = (
+                    "Current line not found. Keep the line visible and try Start again."
+                )
                 self.compact_controller.set_warning(message)
                 self.set_status(message)
             return False
@@ -4151,7 +3858,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     ),
                 }.get(
                     failure if isinstance(failure, str) else "",
-                    "Current line not found. Keep the dialogue visible and try Start again.",
+                    "Current line not found. Keep the line visible and try Start again.",
                 )
             )
         self.set_status(message)
@@ -4295,7 +4002,42 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def calibrate_story_area(self) -> None:
         self.calibrate(story_area=True)
 
+    def _set_story_reading(self, enabled: bool) -> None:
+        if (
+            enabled == self.settings.discover_text_layouts
+            or not self.story_reading_action.isEnabled()
+            or self._calibration_capture_pending
+            or self.calibration_overlay is not None
+        ):
+            self._sync_story_reading_controls(self.calibrate_action.isEnabled())
+            return
+        candidate = self.settings.updated(discover_text_layouts=enabled)
+        try:
+            self._save_settings_candidate(candidate)
+        except (OSError, ValueError) as error:
+            self._sync_story_reading_controls(self.calibrate_action.isEnabled())
+            self.show_error(f"Unable to save the story reading setting: {error}")
+            return
+        self.settings = candidate
+        self._sync_active_profile()
+        self._start_configuration_apply(
+            candidate, progress_status=None, success_status=None
+        )
+
+    def _sync_story_reading_controls(self, available: bool) -> None:
+        enabled = self.settings.discover_text_layouts
+        self.story_reading_action.setChecked(enabled)
+        self.story_reading_action.setEnabled(available)
+        self.story_area_action.setEnabled(available and enabled)
+        if self.diagnostics_dialog is not None:
+            self.diagnostics_dialog.set_story_reading_enabled(enabled)
+            self.diagnostics_dialog.set_capture_controls_available(available)
+        if self.readiness_dialog is not None:
+            self.readiness_dialog.set_story_reading_enabled(enabled)
+
     def calibrate(self, *, story_area: bool = False) -> None:
+        if story_area and not self.settings.discover_text_layouts:
+            return
         if self._calibration_capture_pending:
             return
         if self.calibration_overlay is not None:
@@ -4488,12 +4230,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 message = "Area selected. Save Settings to keep it."
             elif overlay.story_dialogue_region is None:
                 message = "Dialogue area saved"
-            elif self.settings.discover_text_layouts:
-                message = "Story area saved"
             else:
-                message = (
-                    "Story area saved; enable text discovery in Settings to use it"
-                )
+                message = "Story area saved"
             self.set_status(message)
             saved_to_runtime = (
                 overlay.saved_region is not None and self._settings_area_dialog is None
@@ -4600,12 +4338,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.diagnostics_dialog.story_area_requested.connect(
                 self.calibrate_story_area
             )
+            self.diagnostics_dialog.story_reading_changed.connect(
+                self._set_story_reading
+            )
             self.diagnostics_dialog.remediation_requested.connect(
                 self._run_diagnostics_remediation
             )
             self.diagnostics_dialog.closed.connect(
                 lambda dialog=self.diagnostics_dialog: self._diagnostics_closed(dialog)
             )
+        self._sync_story_reading_controls(self.calibrate_action.isEnabled())
         if self.diagnostics_dialog.refresh_in_flight:
             return
         snapshot = self.controller.get_latest_diagnostic()
@@ -4919,7 +4661,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return settings.updated(
             **{name: getattr(selected, name) for name in content_path_setting_names},
             live_sequence_mode=selected.live_sequence_mode,
-            audio_source_policy=selected.audio_source_policy,
             force_live_narrator=selected.force_live_narrator,
             speech_rate_percent=selected.speech_rate_percent,
         )
@@ -5261,7 +5002,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.settings,
             moss_runtime_action=self.moss_runtime_action,
             model_setup=self.model_setup,
-            voice_library=self.controller.voice_library,
             dialogue_region=dialogue_region,
             remembered_capture_areas=remembered_capture_areas(
                 self.settings, dialogue_region, story_region
@@ -5412,10 +5152,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             parent=self.dashboard,
         )
         self.pregeneration_dialog = dialog
+        if self.narrator_dialog is not None:
+            dialog.set_voice_editor_open(True)
         dialog.failures_panel.before_playback = partial(
             self._prepare_failure_playback, dialog
         )
         dialog.offlinePreferencesChanged.connect(self._save_offline_preferences)
+        dialog.preparedNarratorRequested.connect(
+            partial(self._restore_prepared_narration, dialog)
+        )
         dialog.finished.connect(self._pregeneration_finished)
         dialog.readingRequested.connect(self._read_prepared_story)
         dialog.preparationRequested.connect(self._remember_preparation_context)
@@ -5482,6 +5227,38 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.toggle_live()
             return
         self.prepare_reading(start_live=True, require_preparation=require_preparation)
+
+    def _restore_prepared_narration(
+        self, preparation: OfflineAudioPreparationDialog
+    ) -> None:
+        if (
+            preparation is not self.pregeneration_dialog
+            or self._shutting_down
+            or self._quit_requested
+            or self._controller_busy
+            or self.narrator_dialog is not None
+            or preparation.has_pending_work()
+            or not self._runtime_settings().force_live_narrator
+        ):
+            return
+        if self._needs_modal_stop():
+            self._stop_live_then(
+                partial(self._restore_prepared_narration, preparation),
+                "Stopping reading before switching to prepared narration...",
+            )
+            return
+        candidate = self.settings.updated(force_live_narrator=False)
+        try:
+            self._save_settings_candidate(candidate)
+        except OSError as error:
+            self.show_error(f"Unable to switch to prepared narration: {error}")
+            return
+        self.settings = candidate
+        self.dashboard.set_configuration(self._runtime_settings())
+        self._sync_active_profile()
+        self._start_configuration_apply(
+            candidate, progress_status=None, success_status=None
+        )
 
     def _remember_preparation_context(self) -> None:
         self._preparation_activation_settings = self.settings
@@ -5672,6 +5449,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.readiness_dialog.story_area_requested.connect(
                 self.calibrate_story_area
             )
+            self.readiness_dialog.story_reading_changed.connect(self._set_story_reading)
             self.readiness_dialog.voices_requested.connect(self.open_speaker_mapping)
             self.readiness_dialog.reading_requested.connect(
                 self._open_reading_from_readiness
@@ -5840,7 +5618,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if self.diagnostics_dialog is not None:
             self.diagnostics_dialog.set_calibration_pending(False)
-        self._set_modal_launchers_enabled(self._controller_ready)
+        self._set_modal_launchers_enabled(True)
         if error is not None:
             self._live_stop_failed(continuation, error, on_failure)
             return
@@ -5948,11 +5726,50 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self._controller_busy or self._shutting_down:
             self._resume_onboarding_after_voices()
             return
-        if self.narrator_dialog is not None:
+        if for_preparation and self.pregeneration_dialog is None:
+            return
+        if (editor := self.narrator_dialog) is not None:
+            if for_preparation and not self._narrator_offline:
+                if (
+                    not editor.can_change_context
+                    or self.unknown_speaker_mapping_in_progress is not None
+                    or self._resume_live_after_narrator
+                    or self._narrator_playback_pending is not None
+                    or self._onboarding_voice_wizard is not None
+                ):
+                    editor.show_story_context_blocked()
+                    self.show_dashboard()
+                    self.dashboard.show_voices()
+                    return
+
+                def reopen_for_stories(result: int) -> None:
+                    if result == QDialog.DialogCode.Rejected:
+                        QTimer.singleShot(
+                            0,
+                            self,
+                            partial(
+                                self.open_voice_previews,
+                                character=character,
+                                for_preparation=True,
+                            ),
+                        )
+
+                editor.finished.connect(reopen_for_stories)
+                editor.reject()
+                return
             if character is not None:
-                self.narrator_dialog.select_role(character)
+                if (
+                    for_preparation
+                    and character != editor.selected_role
+                    and not editor.can_change_context
+                ):
+                    editor.show_story_context_blocked()
+                    self.show_dashboard()
+                    self.dashboard.show_voices()
+                    return
+                editor.select_role(character)
                 if recovery:
-                    self.narrator_dialog.set_recovery_context(
+                    editor.set_recovery_context(
                         character, resume_live=bool(resume_live)
                     )
             if resume_live is not None:
@@ -6022,7 +5839,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if recovery:
             self.resume_live_after_unknown_mapping = resume_live
-        self._narrator_return_to_stories = (
+        self._narrator_return_to_stories = for_preparation or (
             self.dashboard.sections.currentWidget() is self.dashboard.stories_stack
         )
         self._narrator_preparation = self.pregeneration_dialog
@@ -6047,6 +5864,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             model_setup=self.model_setup,
         )
         if for_preparation and self.pregeneration_dialog is not None:
+            dialog.show_story_editor_scope()
             plan = self.pregeneration_dialog.voice_plan()
             content = self.pregeneration_dialog.current_content()
             if isinstance(content, GameContent):
@@ -6073,6 +5891,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if recovery and character is not None:
             dialog.set_recovery_context(character, resume_live=bool(resume_live))
         self.narrator_dialog = dialog
+        if self.pregeneration_dialog is not None:
+            self.pregeneration_dialog.set_voice_editor_open(True)
         dialog.voice_panel.before_playback = partial(
             self._prepare_narrator_playback, dialog
         )
@@ -6153,7 +5973,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         *,
         character: str | None = None,
     ) -> AppSettings | None:
-        self.open_voice_previews(character=character, for_preparation=True)
+        self.open_voice_previews(
+            character=character or "Narrator", for_preparation=True
+        )
         return None
 
     def _save_narrator_candidate(
@@ -6220,6 +6042,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         mapping_speaker = self.unknown_speaker_mapping_in_progress
         mapping_resolved = False
         self.narrator_dialog = None
+        if self.pregeneration_dialog is not None:
+            self.pregeneration_dialog.set_voice_editor_open(False)
         preparation = self._narrator_preparation
         self._narrator_preparation = None
         offline = self._narrator_offline
@@ -6939,7 +6763,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def set_dialog(self, character: str, text: str) -> None:
         if not text:
-            self.dialog_action.setText("No dialogue detected")
+            self.dialog_action.setText("No text detected")
             self.dialog_action.setToolTip("")
             return
         dialogue = f"{character}: {text}"
@@ -6991,6 +6815,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.diagnostics_action,
             self.readiness_action,
             self.settings_action,
+            self.capture_settings_action,
             self.profiles_action,
             self.corrections_action,
             self.ocr_review_action,
@@ -7019,7 +6844,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self._capture_setup_pending and not self.settings.onboarding_completed:
             enabled = False
             unavailable_reason = (
-                unavailable_reason or "Set the dialogue and story areas before reading."
+                unavailable_reason or "Set up the reading area before reading."
             )
         loaded = getattr(self.controller, "settings", None)
         if enabled and isinstance(loaded, AppSettings):
@@ -7061,7 +6886,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         indexed_current = isinstance(
             getattr(sequence_status, "indexed_current_event_id", None), str
         )
+        read_shortcut, live_shortcut = self._shortcut_labels
+        if (
+            sys.platform == "darwin"
+            and self.hotkey_listener is not None
+            and not self.hotkey_listener.active
+        ):
+            read_shortcut = live_shortcut = ""
         return RuntimeControlState(
+            read_shortcut=read_shortcut,
+            live_shortcut=live_shortcut,
             ready=bool(enabled),
             can_initialize=bool(
                 initialization_needed
@@ -7144,26 +6978,21 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.setEnabled(
                 self.pregeneration_dialog.has_pending_work()
-                or not (self._controller_busy or self.narrator_dialog is not None)
+                or not self._controller_busy
             )
         controls = (
-            (self.read_action, state.can_read, "read"),
-            (self.live_action, state.can_toggle_live, "live"),
-            (self.pause_action, state.can_pause, "pause"),
+            (self.read_action, state.can_read),
+            (self.live_action, state.can_toggle_live),
+            (self.pause_action, state.can_pause),
         )
-        for action, enabled, control in controls:
+        for action, enabled in controls:
             action.setEnabled(enabled)
-            action.setToolTip("" if enabled else state.reason_for(control))
         self.read_action.setText(state.read_label)
         self.pause_action.setText(state.pause_label)
         set_action_icon(
             self.pause_action,
             "play" if state.paused or state.output_interrupted else "pause",
         )
-        if state.can_pause:
-            self.pause_action.setToolTip(state.pause_description)
-        if state.can_read:
-            self.read_action.setToolTip(state.read_tooltip)
         self.live_action.setText(
             "Cancel start"
             if state.transition == "starting"
@@ -7184,6 +7013,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.sequence_resync_action.setEnabled(state.ready)
         self.dashboard.set_runtime_controls(state)
         self.compact_controller.set_runtime_controls(state)
+        self.read_action.setToolTip(self.dashboard.read_button.toolTip())
+        live_hint = (
+            self.live_action.text()
+            if state.can_toggle_live
+            else state.reason_for("live")
+        )
+        if state.can_toggle_live and state.live_shortcut:
+            live_hint = f"{live_hint} ({state.live_shortcut})"
+        self.live_action.setToolTip(live_hint)
+        self.pause_action.setToolTip(self.dashboard.pause_button.toolTip())
 
     def _preparation_blocks_voice_changes(self) -> bool:
         preparation = self.pregeneration_dialog
@@ -7281,7 +7120,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             or self.live_stop_runner.active
         )
         self.calibrate_action.setEnabled(capture_configuration_enabled)
-        self.story_area_action.setEnabled(capture_configuration_enabled)
+        self._sync_story_reading_controls(capture_configuration_enabled)
         self.settings_action.setEnabled(capture_configuration_enabled)
         current_sequence_status = getattr(
             self.controller,
@@ -7309,8 +7148,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.speaker_mapping_action.setEnabled(available)
         self.history_action.setEnabled(available)
         self.calibrate_action.setEnabled(available)
-        self.story_area_action.setEnabled(available)
+        self._sync_story_reading_controls(available)
         self.settings_action.setEnabled(available)
+        self.capture_settings_action.setEnabled(available)
         self.dashboard.settings_button.setEnabled(available)
 
     def _begin_controller_lifecycle(self, cancellation: Event | None = None) -> int:
@@ -7701,18 +7541,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         for name, value in vars(arguments).items()
         if name.startswith("release_smoke_test_")
     )
-    if not any(
-        (
-            arguments.game_content_import_worker,
-            arguments.source_audio_publisher_worker,
-            arguments.offline_generation_worker,
-            arguments.prepared_sequence_worker,
-            arguments.package_self_test,
-            release_smoke,
-        )
-    ):
-        configure_application_error_log(get_local_data_directory() / "errors.log")
-        configure_fatal_crash_log(get_local_data_directory() / "fatal-crashes.log")
     try:
         configure_bundled_dependencies()
     except Exception:
@@ -7725,37 +7553,91 @@ def main(argv: Sequence[str] | None = None) -> int:
         return worker_result
 
     with capture_unhandled_errors():
+        if data_folder_move_needed() or not data_folder_available():
+            configure_fatal_crash_log(relocation_crash_log())
+        else:
+            root = get_local_data_directory()
+            configure_application_error_log(root / "errors.log")
+            configure_fatal_crash_log(root / "fatal-crashes.log")
         enable_windows_dpi_awareness()
         application = QApplication.instance()
         if not isinstance(application, QApplication):
             application = QApplication([sys.argv[0], *qt_arguments])
         application.setApplicationName(application_name)
         application.setQuitOnLastWindowClosed(False)
-        from vntts.system_audio import initialize_audio_device_monitor
+        try:
+            with desktop_storage_lock():
+                return _run_desktop(application, arguments)
+        except AdvisoryLockBusyError:
+            QMessageBox.warning(None, application_name, "VNTTS is already running.")
+            return 1
 
-        initialize_audio_device_monitor()
-        tray_application = TrayApplication(application)
-        with (
-            cleanup_on_exit(
-                tray_application._finish_timeline_persistence,
-                description="Timeline snapshot persistence flush",
+
+def _move_data_at_startup() -> None:
+    if not data_folder_move_needed():
+        return
+    progress = QProgressDialog("Moving application data...", "", 0, 0)
+    progress.setCancelButton(None)
+    progress.setWindowTitle("Data folder")
+    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+    loop = QEventLoop()
+    runner = LatestTaskRunner(progress)
+    failure: Exception | None = None
+
+    def finished(_result: object, error: Exception | None) -> None:
+        nonlocal failure
+        failure = error
+        loop.quit()
+
+    runner.finished.connect(finished)
+    progress.show()
+    runner.start(apply_pending_data_folder_move)
+    loop.exec()
+    progress.close()
+    if failure is not None:
+        try:
+            cancel_data_folder_move()
+        except OSError:
+            logging.getLogger(__name__).exception(
+                "Unable to clear the data folder request"
+            )
+        QMessageBox.warning(None, "Could not move the data folder", str(failure))
+
+
+def _run_desktop(application: QApplication, arguments: argparse.Namespace) -> int:
+    _move_data_at_startup()
+    if not data_folder_available():
+        QMessageBox.warning(
+            None,
+            "Data folder unavailable",
+            "Reconnect the drive containing the VNTTS data folder and reopen the app.",
+        )
+        return 1
+    configure_application_error_log(get_local_data_directory() / "errors.log")
+    from vntts.system_audio import initialize_audio_device_monitor
+
+    initialize_audio_device_monitor()
+    tray_application = TrayApplication(application)
+    with (
+        cleanup_on_exit(
+            tray_application._finish_timeline_persistence,
+            description="Timeline snapshot persistence flush",
+        ),
+        cleanup_on_exit(
+            lambda: tray_application.generation_timelines.stop_acquisition(
+                timeout=0.25
             ),
-            cleanup_on_exit(
-                lambda: tray_application.generation_timelines.stop_acquisition(
-                    timeout=0.25
-                ),
-                description="Timeline acquisition stop",
-            ),
-            cleanup_on_exit(
-                tray_application.shutdown, description="Application shutdown"
-            ),
-        ):
-            if arguments.timeline_journal is not None:
-                tray_application.generation_timelines.start_acquisition(
-                    arguments.timeline_journal
-                )
-            tray_application.start()
-            return application.exec()
+            description="Timeline acquisition stop",
+        ),
+        cleanup_on_exit(tray_application.shutdown, description="Application shutdown"),
+    ):
+        if arguments.timeline_journal is not None:
+            tray_application.generation_timelines.start_acquisition(
+                arguments.timeline_journal
+            )
+        tray_application.start()
+        return application.exec()
 
 
 if __name__ == "__main__":

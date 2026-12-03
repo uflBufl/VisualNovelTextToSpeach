@@ -395,7 +395,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self._run_tasks(pool, 1)
             self.assertTrue(dialog.isVisible())
             self.assertTrue(dialog.cancel_button.isEnabled())
-            self.assertTrue(dialog.game_folder_button.isEnabled())
+            self.assertTrue(dialog.import_game_folder_action.isEnabled())
             dialog.cancel_button.click()
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
@@ -420,7 +420,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog.isVisible())
             self.assertTrue(dialog.has_pending_work())
             self.assertFalse(dialog.cancel_button.isEnabled())
-            self.assertFalse(dialog.game_folder_button.isEnabled())
+            self.assertFalse(dialog.import_game_folder_action.isEnabled())
             dialog._generation_finished(None, RuntimeError("cancelled"))
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
@@ -468,7 +468,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         question.assert_called_once()
                         self.assertTrue(dialog.isVisible())
                         self.assertTrue(dialog.cancel_button.isEnabled())
-                        self.assertTrue(dialog.game_folder_button.isEnabled())
+                        self.assertTrue(dialog.import_game_folder_action.isEnabled())
                 if not save_selection:
                     dialog.cancel_button.click()
                     finished.assert_called_once_with(QDialog.DialogCode.Rejected)
@@ -907,7 +907,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertIsNone(tray.pregeneration_dialog)
             tray.shutdown()
 
-    def test_empty_stories_offer_direct_import_without_empty_controls(self):
+    def test_empty_stories_open_source_menu_once_and_offer_import(self):
         with (
             TemporaryDirectory() as directory,
             patch("vntts.model_download_ui.ModelSetup.ready_models", return_value={}),
@@ -921,39 +921,45 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(Path(directory) / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
             dialog.resize(900, 690)
-            dialog.show()
-            self.application.processEvents()
-            self.assertTrue(dialog.selection_settings_toggle.isHidden())
-            self.assertTrue(dialog.continue_button.isHidden())
-            self.assertTrue(dialog.story_browser.isHidden())
-            self.assertTrue(dialog.source_controls.isHidden())
-            self.assertTrue(dialog.selection_details_toggle.isHidden())
-            self.assertTrue(dialog.import_button.isVisibleTo(dialog))
-            self.assertTrue(dialog.game_folder_button.isVisibleTo(dialog))
-            self.assertTrue(dialog.game_folder_button.isEnabled())
-            self.assertEqual(
-                dialog.selection_options_scroll.verticalScrollBar().value(), 0
-            )
+            with patch.object(
+                dialog.game_source_menu, "popup", wraps=dialog.game_source_menu.popup
+            ) as popup:
+                popup.assert_not_called()
+                dialog.show()
+                self.application.processEvents()
+                popup.assert_called_once()
+                self.assertTrue(dialog.game_source_menu.isVisible())
+                self.assertEqual(dialog.game_source_button.text(), "Choose game...")
+                self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+                self.assertTrue(dialog.source_summary.isHidden())
+                self.assertTrue(dialog.refresh_sources.isHidden())
+                self.assertTrue(dialog.selection_settings_toggle.isHidden())
+                self.assertTrue(dialog.continue_button.isHidden())
+                self.assertTrue(dialog.story_browser.isHidden())
+                self.assertTrue(dialog.selection_details_toggle.isHidden())
+                for action in (
+                    dialog.detect_game_action,
+                    dialog.import_game_folder_action,
+                    dialog.import_index_action,
+                ):
+                    self.assertIn(action, dialog.game_source_menu.actions())
+                    self.assertTrue(action.isEnabled())
+                    self.assertTrue(action.isVisible())
+                QTest.keyClick(dialog.game_source_menu, Qt.Key.Key_Escape)
+                self.assertFalse(dialog.game_source_menu.isVisible())
+                dialog.hide()
+                dialog.show()
+                self.application.processEvents()
+                popup.assert_called_once()
+                self.assertFalse(dialog.game_source_menu.isVisible())
             with patch(
                 "vntts.pregeneration_ui.QFileDialog.getOpenFileName",
                 return_value=("", ""),
             ) as choose_index:
-                dialog.browse_button.click()
+                dialog.import_index_action.trigger()
                 choose_index.assert_called_once()
-            imports_height = dialog.import_options.height()
-            self.assertLess(imports_height, dialog.fontMetrics().height() * 10)
-            row = dialog.engine_controls.layout()
-            caption = row.itemAt(0).widget()
-            picker = row.itemAt(1).widget()
-            self.assertLessEqual(
-                abs(caption.geometry().center().y() - picker.geometry().center().y()), 1
-            )
-            self.assertLess(
-                dialog.engine_controls.height(), dialog.fontMetrics().height() * 4
-            )
-            dialog.selection_settings_toggle.setChecked(False)
-            self.assertTrue(dialog.selection_settings.isVisibleTo(dialog))
             dialog.close()
 
     def test_import_over_existing_content_keeps_progress_and_cancel_visible(self):
@@ -997,15 +1003,29 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
+            self.assertEqual(
+                dialog.selection_settings_toggle.property("vnttsActionIcon"),
+                "chevron-right",
+            )
             dialog.selection_settings_toggle.setChecked(True)
             dialog.resize(900, 600)
-            dialog.show()
+            with patch.object(dialog.game_source_menu, "popup") as popup:
+                dialog.show()
+                self.application.processEvents()
+                popup.assert_not_called()
+            self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+            self.assertIn(content.display_name, dialog.game_source_button.text())
+            self.assertIn("2 stories", dialog.source_summary.text())
+            self.assertEqual(dialog.refresh_sources.text(), "")
+            self.assertTrue(dialog.refresh_sources.accessibleName())
+            dialog.selection_settings_toggle.setChecked(False)
+            self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+            self.assertTrue(dialog.refresh_sources.isVisibleTo(dialog))
+            dialog.selection_settings_toggle.setChecked(True)
             self.application.processEvents()
-            self.assertTrue(dialog.source.isHidden())
-            self.assertFalse(dialog.source_controls.isHidden())
-            self.assertIn(content.display_name, dialog.source_label.text())
             self.assertEqual(
-                dialog.selection_settings_toggle.arrowType(), Qt.ArrowType.DownArrow
+                dialog.selection_settings_toggle.property("vnttsActionIcon"),
+                "chevron-down",
             )
             initial_height = dialog.selection_options_scroll.height()
             dialog.resize(900, 950)
@@ -1014,11 +1034,18 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog.stories.isVisibleTo(dialog))
             other = replace(content, story_index_sha256="f" * 64, game="Other game")
             dialog._apply_discovery(ContentDiscovery((content, other)))
-            self.assertFalse(dialog.source.isHidden())
-            self.assertEqual(dialog.source.count(), 2)
+            self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+            self.assertEqual(
+                [
+                    action.data()
+                    for action in dialog.game_source_menu.actions()
+                    if action.data() is not None
+                ],
+                [content, other],
+            )
             dialog.close()
 
-    def test_story_refresh_preserves_expanded_import_scroll_and_focus(self):
+    def test_story_refresh_preserves_settings_scroll_and_focus(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             original = inspect_story_index(write_story_index(root / "content"))
@@ -1041,7 +1068,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.selection_settings_toggle.setChecked(True)
-            dialog.import_options_toggle.setChecked(True)
             dialog.resize(850, 600)
             dialog.show()
             dialog.stories.expandAll()
@@ -1068,7 +1094,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 dialog.selection_options_scroll.verticalScrollBar().value(),
                 options_position,
             )
-            self.assertTrue(dialog.import_options_toggle.isChecked())
+            self.assertTrue(dialog.selection_settings_toggle.isChecked())
             self.assertTrue(dialog.stories.hasFocus())
             dialog.close()
 
@@ -1246,11 +1272,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIn("Step 2", dialog.step.text())
             self.assertNotIn("Engine:", plain_label_text(dialog.narrator_status))
             self.assertNotIn("Model:", plain_label_text(dialog.narrator_status))
-            self.assertIn("MOSS", dialog._full_narrator_configuration())
-            dialog.copy_narrator_details.click()
             self.assertIn(
                 engine_model_label("moss-tts", "selected-model.gguf"),
-                self.application.clipboard().text(),
+                dialog.narrator_status.toolTip(),
             )
             self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
@@ -1396,9 +1420,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         dialog.show_all_voice_routes.setChecked(False)
         self.assertIn("Step 2", dialog.step.text())
         self.assertEqual(dialog.engine_choice.currentData(), "pocket-tts")
-        self.assertIn("Pocket TTS", dialog._full_narrator_configuration())
-        dialog.copy_narrator_details.click()
-        self.assertIn("Model:", self.application.clipboard().text())
+        self.assertIn("Pocket TTS", dialog.confirmed_narrator.toolTip())
         self.assertNotIn("Model:", dialog.voice_configuration.text())
         self.assertIn(
             "Voice or model changes may require new recordings",
@@ -1853,7 +1875,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(tray.settings.audio_source_policy, "prefer-generated")
             self.assertIsNone(tray.settings.game_pack)
             self.assertEqual(
-                tray._runtime_settings().audio_source_policy, "prefer-game-audio"
+                tray._runtime_settings().audio_source_policy, "prefer-generated"
             )
             self.assertEqual(
                 tray._runtime_settings().game_pack, str(dialog.pack_result().manifest)

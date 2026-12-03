@@ -78,9 +78,10 @@ entry points. The launch screen does not need copies of their controls.
 
 ## Prepared chapters and in-game controls
 
-- The ordinary Start action follows the visible scene. The existing playback
-  policy chooses original speech, matching recordings and permitted live
-  fallback. A previous chapter selection must not silently restrict a new
+- The ordinary Start action follows the visible scene and leaves confirmed
+  game-voiced lines to the game. For other lines, the audio source setting
+  selects prepared recordings with live fallback or live TTS only.
+  A previous chapter selection must not silently restrict a new
   screen-reading session. Preserve an explicitly configured manual mode.
 - In Stories, **Read this chapter** carries the selected chapter and its playback
   rules through setup, loading and return to the game. Show the chapter title

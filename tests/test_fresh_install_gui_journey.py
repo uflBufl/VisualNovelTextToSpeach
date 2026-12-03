@@ -394,8 +394,8 @@ def _first_process(root):
         with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
             tray.open_pregeneration()
 
-        dialog.import_button.click()
-        if dialog.source.isEnabled():
+        dialog.detect_game_action.trigger()
+        if dialog.game_source_button.isEnabled():
             raise AssertionError("Import controls stayed enabled during import")
         _run_next(pool, application)
         if dialog.stories.count() != 2:

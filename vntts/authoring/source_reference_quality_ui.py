@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -44,6 +43,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip
 
 QualityDecision = Literal["accept", "reject", "needs_sample"]
@@ -293,12 +293,7 @@ class SourceReferenceQualityDialog(CloseGuardedDialog):
         self.failures = QLabel()
         self.failures.setWordWrap(True)
         self.failures.setAccessibleName("Excluded generation diagnostics")
-        self.technical_toggle = QToolButton()
-        set_action_icon(self.technical_toggle, "file-text")
-        self.technical_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.technical_toggle.setCheckable(True)
+        self.technical_toggle = SectionButton("Diagnostics")
         self.technical_toggle.setChecked(False)
         self.technical_toggle.setAccessibleName("Show excluded technical diagnostics")
         self.technical_toggle.setToolTip(self.technical_toggle.accessibleName())

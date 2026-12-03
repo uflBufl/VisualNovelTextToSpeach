@@ -64,7 +64,7 @@ from vntts.ocr_worker import (
     configure_sparse_ocr,
     open_ocr_worker,
 )
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.playback import PlaybackOutcome, PreparedPlayback
 from vntts.playback import TypedPlaybackBackend as _TypedPlaybackBackend
 from vntts.playback_observer import playback_started_context
 from vntts.pocket_model import pocket_model_ready
@@ -324,7 +324,7 @@ class RuntimeLifecycleComponent:
         if not controller.settings.warm_up_voices:
             controller.status_handler("Reading is ready; voice warm-up skipped")
         logging.getLogger(__name__).info(
-            "Screenshots will be stored in %s", screenshot_directory
+            "Screenshot directory for saved diagnostics: %s", screenshot_directory
         )
         return True
 
@@ -561,9 +561,7 @@ class RuntimeLifecycleComponent:
                     ready = any(
                         not controller._has_manual_voice_override(line.speaker)
                         and (
-                            routed.will_use_source_audio_in_live_mode(
-                                line.speaker, line.text
-                            )
+                            routed.will_use_source_audio(line.speaker, line.text)
                             or routed.has_generated_line(line)
                         )
                         for line in ready_candidates
@@ -2071,7 +2069,7 @@ class DiagnosticsComponent:
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Speech backend returned an untyped playback outcome")
         raise_playback_failure(outcome)
-        if not guard() or outcome.status is not PlaybackStatus.COMPLETED:
+        if not guard() or not outcome.successful:
             raise RuntimeError("Audio playback did not complete. Read the line again.")
 
     @contextmanager

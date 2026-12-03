@@ -62,10 +62,14 @@ from vntts.pregeneration_contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
     is_terminal_line_failure,
 )
-from vntts.settings import audio_source_policies
+from vntts.settings import (
+    audio_source_policies,
+    default_audio_source_policy,
+    normalize_audio_source_policy,
+)
 from vntts.speech_backend_contract import SpeechBackend, SpeechBackendCapabilities
 from vntts.speech_backend_runtime import validate_speed, validate_volume
-from vntts.voices import is_unattributed_speaker, synthesis_character
+from vntts.voices import is_narrator, is_unattributed_speaker, synthesis_character
 
 if TYPE_CHECKING:
     from vntts.authoring.generation_manifest import RecordedVoice
@@ -115,8 +119,8 @@ class GeneratedAudioReference:
 class PreparedSourceAudioPassThrough:
     """A line whose original audio is already being played by the game."""
 
-    line_id: str
-    text_sha256: str
+    line_id: str | None
+    text_sha256: str | None
     source_audio_id: str | None = None
     completion_seconds: float | None = None
     completion_source: str | None = None
@@ -752,10 +756,11 @@ class GeneratedAudioFallbackBackend:
         audio_output: PlaybackAudioOutput | None = None,
         playback_latency: object = "low",
         clock: Callable[[], float] = monotonic,
-        audio_source_policy: str = "prefer-generated",
+        audio_source_policy: str = default_audio_source_policy,
     ) -> None:
+        audio_source_policy = normalize_audio_source_policy(audio_source_policy)
         self.live_backend = live_backend
-        self.library = library
+        self.library = None if audio_source_policy == "live-tts-only" else library
         self.line_resolver = line_resolver
         self.audio_output = resolve_audio_output(audio_output)
         self.playback_latency = playback_latency
@@ -763,7 +768,7 @@ class GeneratedAudioFallbackBackend:
         if audio_source_policy not in audio_source_policies:
             raise ValueError(f"Unknown audio source policy: {audio_source_policy}")
         self.audio_source_policy = audio_source_policy
-        prefix = "generated-audio" if library is not None else "story-audio"
+        prefix = "generated-audio" if self.library is not None else "story-audio"
         self.name = prefix if live_backend is None else f"{prefix}+{live_backend.name}"
         self.capabilities = (
             SpeechBackendCapabilities(False, False, True)
@@ -805,25 +810,17 @@ class GeneratedAudioFallbackBackend:
         )
 
     def will_use_source_audio(self, character: str, text: str) -> bool:
-        """Return whether live playback for this exact line stays in the game."""
-        if not self.live_mode_active:
-            return False
-        return self._will_use_source_audio(character, text)
-
-    def will_use_source_audio_in_live_mode(self, character: str, text: str) -> bool:
-        """Read the future live route without advancing story-match authority."""
-        current_match = getattr(self.line_resolver, "current_match", None)
-        try:
-            return self._will_use_source_audio(character, text)
-        finally:
-            if hasattr(self.line_resolver, "current_match"):
-                setattr(self.line_resolver, "current_match", current_match)
+        """Return whether reading this exact line stays in the game."""
+        line = self._resolve_without_advancing(character, text)
+        return line is not None and line.has_original_speech
 
     def has_resolved_route_in_live_mode(self, character: str, text: str) -> bool:
         """Return whether an exact line has a non-generic authorized live route."""
         current_match = getattr(self.line_resolver, "current_match", None)
         try:
-            line = self.line_resolver.resolve_exact(character, text)
+            line, _match_result = self._resolve_line(character, text)
+            if line is not None and line.has_original_speech:
+                return True
             if line is None or not line.line_id or not line.text_sha256:
                 if isinstance(self.line_resolver, ChapterVoicePreloader):
                     return (
@@ -836,8 +833,6 @@ class GeneratedAudioFallbackBackend:
                         is not None
                     )
                 return False
-            if line.has_original_speech:
-                return True
             if self.voice_override is not None and self.voice_override(character):
                 return False
             if self.library is None:
@@ -850,10 +845,7 @@ class GeneratedAudioFallbackBackend:
                 is not None
             ):
                 return True
-            if (
-                self.audio_source_policy in {"prefer-generated", "prefer-game-audio"}
-                and self.speed == 1.0
-            ):
+            if self.audio_source_policy == "prefer-generated" and self.speed == 1.0:
                 prepared, _state = self.library.find_with_preflight(
                     line.line_id,
                     line.text_sha256,
@@ -877,15 +869,6 @@ class GeneratedAudioFallbackBackend:
             if hasattr(self.line_resolver, "current_match"):
                 setattr(self.line_resolver, "current_match", current_match)
 
-    def _will_use_source_audio(self, character: str, text: str) -> bool:
-        line = self.line_resolver.resolve_exact(character, text)
-        return bool(
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and line.has_original_speech
-        )
-
     def needs_live_voice_for_observation(self, character: str, text: str) -> bool:
         """Probe prepared-only speech without reserving a route or moving its cursor."""
         if not isinstance(self.line_resolver, ChapterVoicePreloader):
@@ -895,23 +878,22 @@ class GeneratedAudioFallbackBackend:
         line, _result = resolver.resolve_exact_with_result(
             character, text, update_context=False
         )
+        if line is None:
+            line = resolver.resolve_unambiguous_original(character, text)
         overridden = self.voice_override is not None and self.voice_override(character)
+        if line is not None and line.has_original_speech:
+            return False
         if line is None or not line.line_id or not line.text_sha256:
             return not self._has_prepared_equivalent_observation(
                 resolver, character, text, overridden
             )
-        if self.live_mode_active and line.has_original_speech:
-            return False
         if self.library is None:
             return True
         if self.library.find_audio_event_omission(line.line_id, line.text_sha256):
             return False
         if overridden:
             return True
-        if (
-            self.audio_source_policy in {"prefer-generated", "prefer-game-audio"}
-            and self.speed == 1.0
-        ):
+        if self.audio_source_policy == "prefer-generated" and self.speed == 1.0:
             prepared, _state = self.library.find_with_preflight(
                 line.line_id, line.text_sha256
             )
@@ -930,13 +912,17 @@ class GeneratedAudioFallbackBackend:
     ) -> bool:
         if (
             self.library is None
-            or self.audio_source_policy not in {"prefer-generated", "prefer-game-audio"}
+            or self.audio_source_policy != "prefer-generated"
             or self.speed != 1.0
             or overridden
         ):
             return False
         for candidate in resolver.equivalent_speech_candidates(character, text):
-            if candidate.line_id and candidate.text_sha256:
+            if (
+                not candidate.has_original_speech
+                and candidate.line_id
+                and candidate.text_sha256
+            ):
                 prepared, _state = self.library.find_with_preflight(
                     candidate.line_id, candidate.text_sha256
                 )
@@ -986,7 +972,7 @@ class GeneratedAudioFallbackBackend:
         ordinary route builder remains authoritative once the line is queued.
         """
         if (
-            self.audio_source_policy not in {"prefer-generated", "prefer-game-audio"}
+            self.audio_source_policy != "prefer-generated"
             or self.speed != 1.0
             or (self.voice_override is not None and self.voice_override(line.speaker))
             or line.has_original_speech
@@ -1000,7 +986,7 @@ class GeneratedAudioFallbackBackend:
         """Keep ready speech independently of its canonical story location."""
         if (
             self.library is None
-            or self.audio_source_policy not in {"prefer-generated", "prefer-game-audio"}
+            or self.audio_source_policy != "prefer-generated"
             or self.speed != 1.0
             or (self.voice_override is not None and self.voice_override(character))
         ):
@@ -1032,6 +1018,7 @@ class GeneratedAudioFallbackBackend:
             line is not None
             and line.line_id
             and line.text_sha256
+            and not line.has_original_speech
             and self.library is not None
             and self.library.runtime_progress
         ):
@@ -1048,7 +1035,9 @@ class GeneratedAudioFallbackBackend:
             fallback_reasons.append(f"story-line-{match_result}")
         source_audio_completion = (
             float(line.source_audio_duration_seconds)
-            if line is not None and line.source_audio_duration_seconds is not None
+            if line is not None
+            and line.source_audio_duration_seconds is not None
+            and (not line.has_original_speech or line.has_full_source_audio)
             else None
         )
         source_audio_wait = (
@@ -1064,19 +1053,12 @@ class GeneratedAudioFallbackBackend:
         )
         source_audio_partial = bool(
             line is not None
-            and self.audio_source_policy == "prefer-game-audio"
             and line.source_audio_status == "available"
             and line.source_audio_authoritative
             and source_audio_completion is not None
             and line.source_audio_completeness == "partial"
         )
-        if (
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and self.live_mode_active
-            and line.has_full_source_audio
-        ):
+        if line is not None and line.has_original_speech:
             trace = AudioRouteTrace(
                 None,
                 "game",
@@ -1094,14 +1076,16 @@ class GeneratedAudioFallbackBackend:
                     source_audio_wait,
                     "first-text-observation+indexed-duration+postroll"
                     if source_audio_deadline is not None
-                    else "story-index+conservative-postroll",
+                    else "story-index+conservative-postroll"
+                    if source_audio_wait is not None
+                    else None,
                     source_audio_deadline,
                 ),
                 trace,
             )
         lead_seconds = (source_audio_wait or 0.0) if source_audio_partial else 0.0
         lead_deadline = source_audio_deadline if source_audio_partial else None
-        if self.audio_source_policy == "prefer-game-audio" and line is not None:
+        if line is not None and line.source_audio_status != "unknown":
             if source_audio_partial:
                 artifact_preflight_state = "source-audio-partial-cue"
             elif line.source_audio_status == "available":
@@ -1135,7 +1119,7 @@ class GeneratedAudioFallbackBackend:
         if (
             prepared_audio is not None
             and not voice_overridden
-            and self.audio_source_policy in {"prefer-generated", "prefer-game-audio"}
+            and self.audio_source_policy == "prefer-generated"
             and self.speed == 1.0
         ):
             reserved, artifact_preflight_state = prepared_audio.load()
@@ -1160,7 +1144,7 @@ class GeneratedAudioFallbackBackend:
             line is not None
             and line.line_id
             and line.text_sha256
-            and self.audio_source_policy in {"prefer-generated", "prefer-game-audio"}
+            and self.audio_source_policy == "prefer-generated"
             and self.library is not None
             and self.speed == 1.0
         ):
@@ -1194,10 +1178,7 @@ class GeneratedAudioFallbackBackend:
                     source_audio_lead_deadline=lead_deadline,
                 )
             fallback_reasons.append(artifact_preflight_state)
-        elif line is not None and self.audio_source_policy in {
-            "prefer-generated",
-            "prefer-game-audio",
-        }:
+        elif line is not None and self.audio_source_policy == "prefer-generated":
             if self.library is None:
                 artifact_preflight_state = "generated-audio-library-not-configured"
             elif self.speed != 1.0:
@@ -1367,52 +1348,64 @@ class GeneratedAudioFallbackBackend:
         voice_overridden: bool,
     ) -> tuple[ChapterDialogue | None, str]:
         if not resolve_unidentified and line_id is None:
-            # Admission owns identity: later discoveries cannot reclassify queued OCR.
-            return None, "unresolved-at-admission"
-        if line_id is not None:
+            # Only known game speech can bypass admission's synthesis identity.
+            line = self._resolve_without_advancing(character, text)
+            if line is None or not line.has_original_speech:
+                return None, "unresolved-at-admission"
+            match_result = "exact"
+        elif line_id is not None:
             line = self.line_resolver.line_for_id(line_id)
-            if line is None or (line.speaker, line.text) != (character, text):
+            if (
+                line is None
+                or line.text != text
+                or (
+                    line.speaker != character
+                    and not (line.has_original_speech and is_narrator(character))
+                )
+            ):
                 return None, "line-id-mismatch"
             match_result = "exact"
         else:
-            line, match_result = self._resolve_line(
-                character, text, voice_overridden and not self.live_mode_active
-            )
+            if voice_overridden:
+                line = self._resolve_without_advancing(character, text)
+                match_result = "exact" if line is not None else "skipped"
+            else:
+                line, match_result = self._resolve_line(character, text)
         if (
-            self.live_mode_active
-            and line is not None
+            line is not None
             and line.has_original_speech
             and not line.has_full_source_audio
+            and self.source_audio_resolver is not None
         ):
-            if self.source_audio_resolver is None:
-                raise RuntimeError("Original speech duration has not been prepared")
-            line = self.source_audio_resolver(line)
-            if not line.has_full_source_audio:
-                raise RuntimeError("Original speech duration could not be verified")
-        if (
-            voice_overridden
-            and line is not None
-            and not (self.live_mode_active and line.has_full_source_audio)
-        ):
-            return None, "manual-voice-override"
+            measured = self.source_audio_resolver(line)
+            if measured.has_full_source_audio:
+                line = measured
+        if voice_overridden and line is not None and not line.has_original_speech:
+            return None, "manual-voice-override" if line_id is not None else "skipped"
+        if voice_overridden and line is None and line_id is None:
+            return None, "skipped"
         return line, match_result
 
     def _resolve_line(
-        self, character: str, text: str, voice_overridden: bool
+        self, character: str, text: str
     ) -> tuple[ChapterDialogue | None, str]:
-        if voice_overridden:
-            return None, "skipped"
         if _has_result_resolver(self.line_resolver):
-            return self.line_resolver.resolve_exact_with_result(character, text)
-        line = self.line_resolver.resolve_exact(character, text)
-        return line, "exact" if line is not None else "no-match"
+            line, result = self.line_resolver.resolve_exact_with_result(character, text)
+        else:
+            line = self.line_resolver.resolve_exact(character, text)
+            result = "exact" if line is not None else "no-match"
+        if line is None and isinstance(self.line_resolver, ChapterVoicePreloader):
+            original = self.line_resolver.resolve_unambiguous_original(character, text)
+            if original is not None:
+                return original, "exact"
+        return line, result
 
     def _resolve_without_advancing(
         self, character: str, text: str
     ) -> ChapterDialogue | None:
         current_match = getattr(self.line_resolver, "current_match", None)
         try:
-            line, _result = self._resolve_line(character, text, False)
+            line, _result = self._resolve_line(character, text)
             return line
         finally:
             if hasattr(self.line_resolver, "current_match"):

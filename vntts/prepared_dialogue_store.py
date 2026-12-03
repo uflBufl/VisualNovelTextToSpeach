@@ -64,6 +64,7 @@ class PreparedDialogueStore(DialogueStore):
                     and line.source_audio_status == current.source_audio_status
                     and line.source_audio_authoritative
                     and line.source_audio_duration_seconds is not None
+                    and (not current.has_original_speech or line.has_full_source_audio)
                 ),
                 current,
             )
@@ -71,9 +72,9 @@ class PreparedDialogueStore(DialogueStore):
             return None
         if len({canonical_identity(line) for _game, line in candidates}) != 1:
             return None
-        return next(
-            (line for _game, line in candidates if line.has_full_source_audio),
-            candidates[0][1],
+        return max(
+            (line for _game, line in candidates),
+            key=lambda line: (line.has_original_speech, line.has_full_source_audio),
         )
 
     def _resolved(

@@ -317,15 +317,6 @@ class ConfigurationApplyMixin:
         if after_apply is not None:
             after_apply()
 
-    def _report_settings_failure(
-        self, message: str, restore_voice_bindings: Callable[[], None]
-    ) -> None:
-        try:
-            restore_voice_bindings()
-        except (OSError, ValueError) as error:
-            message += f"; restoring the previous voice selection also failed: {error}"
-        self.show_error(message)
-
     def _save_capture_selection(
         self,
         candidate: AppSettings,
@@ -351,7 +342,6 @@ class ConfigurationApplyMixin:
         updated_settings: AppSettings,
         original_settings: AppSettings,
         *,
-        restore_voice_bindings: Callable[[], None],
         areas: "CaptureAreaEdits | None" = None,
     ) -> tuple[AppSettings, Path] | None:
         launch_changed = (
@@ -361,10 +351,7 @@ class ConfigurationApplyMixin:
             try:
                 self._configure_macos_launch_at_login(updated_settings.launch_at_login)
             except OSError as error:
-                self._report_settings_failure(
-                    f"Unable to configure launch at login: {error}",
-                    restore_voice_bindings,
-                )
+                self.show_error(f"Unable to configure launch at login: {error}")
                 return None
         try:
             return self._save_capture_selection(updated_settings, areas)
@@ -380,7 +367,7 @@ class ConfigurationApplyMixin:
             message = f"Unable to save settings: {error}"
             if rollback_error is not None:
                 message += f"; launch-at-login rollback also failed: {rollback_error}"
-            self._report_settings_failure(message, restore_voice_bindings)
+            self.show_error(message)
             return None
 
     def open_settings(self, *, section: str | None = None) -> None:
@@ -429,16 +416,12 @@ class ConfigurationApplyMixin:
         try:
             updated_settings = user_preferences(dialog.settings())
         except (OSError, ValueError) as error:
-            self._report_settings_failure(
-                f"Unable to read settings: {error}",
-                dialog.restore_initial_voice_bindings,
-            )
+            self.show_error(f"Unable to read settings: {error}")
             return
         original_settings = self.settings
         saved = self._save_settings_with_login_rollback(
             updated_settings,
             original_settings,
-            restore_voice_bindings=dialog.restore_initial_voice_bindings,
             areas=areas,
         )
         if saved is None:

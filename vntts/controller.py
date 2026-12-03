@@ -1198,6 +1198,7 @@ class AppController:
             **configuration["tracker_options"],
             "complete_dialogue_only": (
                 self.settings.audio_source_policy != "live-tts-only"
+                or self.chapter_voice_preloader.has_original_speech
                 or self._live_sequence_audio_active()
                 or self.automatic_prepared_reading
             ),
@@ -1275,9 +1276,13 @@ class AppController:
         self._refresh_prepared_audio(force=True)
         has_original = self.chapter_voice_preloader.has_original_speech
         if policy == "live-tts-only" and not has_original:
-            self.status_handler(f"Audio policy: live TTS only ({live_name})")
+            logging.getLogger(__name__).info("Using live TTS only (%s)", live_name)
             return None
-        if not self.settings.story_index and not self.automatic_prepared_reading:
+        if (
+            not self.settings.story_index
+            and not self.automatic_prepared_reading
+            and not has_original
+        ):
             self.status_handler(
                 "Audio fallback disabled: configure a story index for stable line IDs"
             )
@@ -1300,26 +1305,16 @@ class AppController:
         generated_backend.prepare_live_dialogue = self._prepare_live_dialogue
         generated_backend.source_audio_resolver = self._prepare_original_speech
         generated_backend.progress_wait_status = self.status_handler
-        if policy == "live-tts-only":
-            self.status_handler(
-                f"Audio policy: original game audio, then live TTS ({live_name})"
-            )
-        elif policy == "prefer-game-audio":
-            suffix = (
-                ", then generated/live TTS"
-                if library is not None
-                else ", then live TTS"
-            )
-            self.status_handler(f"Audio policy: original game audio{suffix}")
-        elif library is not None:
-            self.status_handler(
-                f"Audio policy: {len(library.index.entries)} generated entries, "
-                "then live TTS"
-            )
+        logging.getLogger(__name__).info(
+            "Audio routing configured: policy=%s, backend=%s", policy, live_name
+        )
         return generated_backend
 
     def _prepare_original_speech(self, line: ChapterDialogue) -> ChapterDialogue:
-        from vntts.game_content_importer import GameContentImportCancelled
+        from vntts.game_content_importer import (
+            GameContentImportCancelled,
+            GameContentImportError,
+        )
 
         backend, settings, reader = self.speech_backend, self.settings, self.live_reader
         cancellation = (
@@ -1329,9 +1324,18 @@ class AppController:
         )
         catalog = self._reading_catalog_for(line)
         if catalog is not None:
-            measured = self.reading_content.prepare_original(
-                catalog, line, cancellation, self.status_handler
-            )
+            try:
+                measured = self.reading_content.prepare_original(
+                    catalog, line, cancellation, self.status_handler
+                )
+            except GameContentImportCancelled:
+                raise
+            except GameContentImportError:
+                logging.getLogger(__name__).warning(
+                    "Original speech timing unavailable; retaining game speech",
+                    exc_info=True,
+                )
+                measured = line
             if (
                 cancellation.is_set()
                 or self.speech_backend is not backend
@@ -1342,7 +1346,7 @@ class AppController:
                     "Reading source-audio analysis cancelled"
                 )
             return measured
-        raise RuntimeError("The imported catalog for original speech is unavailable")
+        return line
 
     def _prepare_live_dialogue(
         self, backend: SpeechBackend, character: str, text: str, line_id: str | None
@@ -4437,11 +4441,7 @@ class AppController:
             return False
         source_audio_check = getattr(
             self.speech_backend,
-            (
-                "will_use_source_audio_in_live_mode"
-                if live_preflight
-                else "will_use_source_audio"
-            ),
+            "will_use_source_audio",
             None,
         )
         return not (
@@ -4660,10 +4660,14 @@ class AppController:
                             **context,
                         )
         confidence = format_ocr_confidence(result.confidence, minimum_confidence)
+        areas = (
+            "the dialogue and Story areas"
+            if self.settings.discover_text_layouts
+            else "the dialogue area"
+        )
         self.status_handler(
             f"OCR uncertain: {confidence} (requires {minimum_confidence:g}%). "
-            "Waiting for readable text. Check the dialogue and Story areas "
-            "if the text moved."
+            f"Waiting for readable text. Check {areas} if the text moved."
         )
 
     def _resolve_voice_label(self, character: str) -> str:

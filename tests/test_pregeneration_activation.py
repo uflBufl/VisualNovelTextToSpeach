@@ -124,9 +124,7 @@ class OfflinePackActivatorTest(unittest.TestCase):
             activated = OfflinePackActivator(
                 save_state=lambda _settings, _pack: root / "settings.json"
             ).activate(AppSettings(force_live_narrator=True), pack, controller)
-            self.assertEqual(
-                activated.settings.audio_source_policy, "prefer-game-audio"
-            )
+            self.assertEqual(activated.settings.audio_source_policy, "prefer-generated")
             live = Mock()
             live.name = "unused-live"
             output = FakeAudioOutput()

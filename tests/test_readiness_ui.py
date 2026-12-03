@@ -17,6 +17,86 @@ from vntts.window_capture import WindowInfo  # noqa: E402
 
 
 class ReadinessDialogTest(unittest.TestCase):
+    def test_story_option_gates_stale_remediation_and_other_checks_hide_it(self):
+        pool = ManualThreadPool()
+        diagnostics = Mock()
+        diagnostics.run.return_value = (
+            DiagnosticResult("Story area", "warning", "Choose an area", "story-area"),
+            DiagnosticResult("OCR", "warning", "Review settings", "settings"),
+        )
+        dialog = ReadinessDialog(
+            AppSettings(discover_text_layouts=True), diagnostics, thread_pool=pool
+        )
+        changed = Mock()
+        selected = Mock()
+        dialog.story_reading_changed.connect(changed)
+        dialog.story_area_requested.connect(selected)
+        pool.run_next()
+        self.application.processEvents()
+        dialog.select_check("Story area")
+        self.assertFalse(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.story_reading.isChecked())
+        self.assertEqual(dialog.remediation_button.text(), "Set story area")
+        dialog.remediation_button.click()
+        selected.assert_called_once_with()
+
+        dialog.story_reading.click()
+        changed.assert_called_once_with(False)
+        self.assertFalse(dialog.settings.discover_text_layouts)
+        self.assertFalse(dialog.remediation_button.isEnabled())
+        dialog._run_selected_remediation()
+        selected.assert_called_once_with()
+        self.assertTrue(dialog.remediation_reason.isHidden())
+
+        dialog.set_story_reading_enabled(True)
+        changed.assert_called_once_with(False)
+        self.assertTrue(dialog.remediation_button.isEnabled())
+        dialog.select_check("OCR")
+        self.assertTrue(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.remediation_button.isEnabled())
+        self.assertEqual(dialog.remediation_button.text(), "Open Settings")
+        dialog.close()
+
+    def test_story_option_syncs_across_settings_refresh_and_suspend(self):
+        pool = ManualThreadPool()
+        diagnostics = Mock()
+        diagnostics.run.return_value = (
+            DiagnosticResult("Story area", "ok", "Dialogue only"),
+        )
+        dialog = ReadinessDialog(
+            AppSettings(discover_text_layouts=False), diagnostics, thread_pool=pool
+        )
+        changed = Mock()
+        dialog.story_reading_changed.connect(changed)
+        self.assertTrue(dialog.story_reading.isHidden())
+        pool.run_next()
+        self.application.processEvents()
+        self.assertFalse(dialog.story_reading.isHidden())
+        self.assertFalse(dialog.story_reading.isChecked())
+
+        dialog.update_settings(AppSettings(discover_text_layouts=True))
+        self.assertTrue(dialog.story_reading.isChecked())
+        self.assertTrue(dialog.story_reading.isHidden())
+        pool.run_next()
+        self.application.processEvents()
+        self.assertFalse(dialog.story_reading.isHidden())
+
+        dialog.suspend_checks()
+        self.assertTrue(dialog.story_reading.isHidden())
+        self.assertFalse(dialog.story_reading.isEnabled())
+        dialog.set_story_reading_enabled(False)
+        self.assertTrue(dialog.story_reading.isHidden())
+        dialog.show()
+        dialog.resume_checks(AppSettings(discover_text_layouts=False))
+        self.assertTrue(dialog.story_reading.isHidden())
+        pool.run_next()
+        self.application.processEvents()
+        self.assertFalse(dialog.story_reading.isHidden())
+        self.assertFalse(dialog.story_reading.isChecked())
+        self.assertTrue(dialog.story_reading.isEnabled())
+        changed.assert_not_called()
+        dialog.close()
+
     def test_each_refresh_checks_the_window_selected_when_queued(self):
         first, second = (WindowInfo(handle, "Game", 42) for handle in (10, 20))
         selected = Mock(side_effect=[first, second])
@@ -45,27 +125,6 @@ class ReadinessDialogTest(unittest.TestCase):
                 widget.close()
                 widget.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
-    def test_macos_hotkey_warning_points_to_controls_without_retry_or_fix(self):
-        with patch("vntts.onboarding.sys.platform", "darwin"):
-            result = OnboardingDiagnostics()._check_hotkeys(AppSettings())
-        diagnostics = Mock()
-        diagnostics.run.return_value = (result,)
-        pool = ManualThreadPool()
-        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
-        pool.run_next()
-        self.application.processEvents()
-        dialog.select_check("Hotkeys")
-
-        self.assertTrue(result.passed)
-        self.assertEqual(result.status, "warning")
-        self.assertIsNone(result.remediation)
-        self.assertIn(
-            "control window or compact controls", dialog.remediation_reason.text()
-        )
-        self.assertNotIn("run checks again", dialog.remediation_reason.text().lower())
-        self.assertTrue(dialog.remediation_button.isHidden())
-        dialog.close()
 
     def test_missing_audio_and_capture_workers_open_their_build_instructions(self):
         pool = ManualThreadPool()
@@ -99,10 +158,10 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertTrue(dialog.remediation_button.isHidden())
         dialog.close()
 
-    def test_invalid_non_macos_hotkey_still_offers_settings(self):
-        settings = AppSettings(read_hotkey="<ctrl>+<alt>+<delete>")
+    def test_invalid_hotkey_offers_settings(self):
+        settings = AppSettings(read_hotkey="<cmd>+q")
         with (
-            patch("vntts.onboarding.sys.platform", "win32"),
+            patch("vntts.onboarding.sys.platform", "darwin"),
             self.assertLogs("vntts.onboarding", level="ERROR"),
         ):
             result = OnboardingDiagnostics()._check_hotkeys(settings)
@@ -300,6 +359,44 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertFalse(dialog.refresh_button.isHidden())
         self.assertEqual(dialog.table.rowCount(), 2)
         dialog.deleteLater()
+
+    def test_selected_statuses_use_the_window_palette_and_remain_named(self):
+        pool = ManualThreadPool()
+        diagnostics = Mock()
+        diagnostics.run.return_value = (
+            DiagnosticResult("Capture", "error", "Select a window"),
+            DiagnosticResult("Voices", "warning", "Narrator fallback"),
+        )
+        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
+        pool.run_next()
+        self.application.processEvents()
+
+        for background, text, highlight, highlighted_text in (
+            ("#ffffff", "#202020", "#0065c0", "#ffffff"),
+            ("#202020", "#ffffff", "#85c5ff", "#101010"),
+        ):
+            with self.subTest(background=background):
+                palette = dialog.palette()
+                for role, color in (
+                    (QPalette.ColorRole.Base, background),
+                    (QPalette.ColorRole.Text, text),
+                    (QPalette.ColorRole.Highlight, highlight),
+                    (QPalette.ColorRole.HighlightedText, highlighted_text),
+                ):
+                    palette.setColor(role, QColor(color))
+                dialog.setPalette(palette)
+                self.application.processEvents()
+                for role in (
+                    QPalette.ColorRole.Highlight,
+                    QPalette.ColorRole.HighlightedText,
+                ):
+                    self.assertEqual(
+                        dialog.table.palette().color(role), palette.color(role)
+                    )
+                for row, status in enumerate(("ERROR", "WARNING")):
+                    dialog.table.selectRow(row)
+                    self.assertEqual(dialog.table.item(row, 0).text(), status)
+                    self.assertTrue(dialog._selected_text().startswith(status + " |"))
 
     def test_details_follow_selection_and_reset_when_checks_restart(self):
         pool = ManualThreadPool()

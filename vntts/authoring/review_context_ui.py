@@ -13,12 +13,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QScrollArea,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from vntts.action_icons import set_action_icon
+from vntts.section_button import SectionButton
 
 
 def review_form_layout(parent: QWidget | None = None) -> QFormLayout:
@@ -76,13 +75,7 @@ class ReviewDecisionContext(QGroupBox):
         self.synthesis = self._summary_label("Synthesis configuration")
         self.effect = self._summary_label("Decision consequence")
 
-        self.technical_toggle = QToolButton()
-        set_action_icon(self.technical_toggle, "file-text")
-        self.technical_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.technical_toggle.setText("Decision provenance")
-        self.technical_toggle.setCheckable(True)
+        self.technical_toggle = SectionButton("Decision provenance")
         self.technical_toggle.setChecked(False)
         self.technical_toggle.setAccessibleName("Show decision provenance")
         self.technical_toggle.setToolTip(self.technical_toggle.accessibleName())

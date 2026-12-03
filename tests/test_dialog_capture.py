@@ -1,6 +1,7 @@
+import io
 import json
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ from vntts.dialog_capture import (
     capture_dialog,
     capture_live_frame,
     format_runtime_error,
+    read_dialog,
     recognize_screenshot_result,
 )
 from vntts.native_capture import CaptureError
@@ -158,6 +160,46 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.source.close.assert_called_once()
         self.target.close()
         self.assertEqual(self.source.close.call_count, 2)
+
+    def test_one_time_read_keeps_capture_and_diagnostics_in_memory(self):
+        for text in ("Hello.", ""):
+            with self.subTest(text=text), TemporaryDirectory() as directory:
+                blocked = Path(directory) / "not-a-directory"
+                blocked.write_text("existing file")
+                voice_router, speech = Mock(), Mock()
+                snapshots = []
+                output = io.StringIO()
+                result = OCRResult("Ada", text, 98, "standard", 1)
+                with (
+                    patch(
+                        "vntts.dialog_capture.recognize_screenshot_result",
+                        return_value=result,
+                    ),
+                    patch.object(
+                        Image.Image, "save", side_effect=AssertionError("image saved")
+                    ),
+                    redirect_stdout(output),
+                ):
+                    read_dialog(
+                        voice_router,
+                        blocked / "screenshots",
+                        capture_target=self.target,
+                        speech_handler=speech,
+                        diagnostic_handler=snapshots.append,
+                        region=self.region,
+                    )
+                self.assertEqual(blocked.read_text(), "existing file")
+                self.assertEqual(list(Path(directory).iterdir()), [blocked])
+                self.assertEqual(snapshots[0].text, text)
+                self.assertEqual(snapshots[0].image.size, (200, 50))
+                self.assertEqual(snapshots[0].capture_provenance["window_id"], 100)
+                self.assertNotIn("Screenshot", output.getvalue())
+                self.assertNotIn("None", output.getvalue())
+                if text:
+                    speech.assert_called_once_with("Ada", text)
+                else:
+                    speech.assert_not_called()
+                voice_router.speak.assert_not_called()
 
     def test_standard_dialogue_skips_story_detection_and_resolves_the_line_once(self):
         raw = OCRResult("Ada", "Hello.", 98, "standard", 1)

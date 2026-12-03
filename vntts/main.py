@@ -3,6 +3,7 @@
 # Re-exports preserve the historical vntts.main import surface.
 # ruff: noqa: F401
 
+import sys
 from collections.abc import Callable
 
 from pynput import keyboard
@@ -41,6 +42,7 @@ from vntts.dialog_capture import (
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
 from vntts.hotkeys import HotkeyValidationError, validate_hotkey_assignments
+from vntts.macos_hotkeys import MacOSHotkeys
 from vntts.runtime_config import (
     get_hotkey,
     get_live_configuration,
@@ -65,16 +67,42 @@ def listen_for_hotkeys(
     print(
         f"Press {live_hotkey} to start reading or immediately stop reading and speech"
     )
-    listener = keyboard.GlobalHotKeys(
-        {
-            hotkey: on_activate,
-            live_hotkey: on_live_toggle,
-        }
-    )
+    assignments = {hotkey: on_activate, live_hotkey: on_live_toggle}
+    if sys.platform == "darwin":
+        _run_macos_event_loop(MacOSHotkeys(assignments))
+        return
+    listener = keyboard.GlobalHotKeys(assignments)
     with cleanup_on_exit(listener.stop, description="Hotkey listener cleanup"):
         listener.start()
         listener.wait()
         listener.join()
+
+
+def _run_macos_event_loop(listener: MacOSHotkeys) -> None:
+    from AppKit import (
+        NSApplication,
+        NSApplicationActivationPolicyProhibited,
+        NSEventMaskAny,
+    )
+    from Foundation import NSDate, NSDefaultRunLoopMode
+    from objc import autorelease_pool
+
+    application = NSApplication.sharedApplication()
+    application.setActivationPolicy_(NSApplicationActivationPolicyProhibited)
+    application.finishLaunching()
+    with cleanup_on_exit(listener.stop, description="Hotkey listener cleanup"):
+        listener.start()
+        while True:
+            with autorelease_pool():
+                # Return to Python regularly so terminal Ctrl+C can stop the listener.
+                event = application.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                    NSEventMaskAny,
+                    NSDate.dateWithTimeIntervalSinceNow_(0.1),
+                    NSDefaultRunLoopMode,
+                    True,
+                )
+                if event is not None:
+                    application.sendEvent_(event)
 
 
 def main(tts_factory: Callable[..., object] = TTSEngine) -> int:
@@ -129,7 +157,7 @@ def main(tts_factory: Callable[..., object] = TTSEngine) -> int:
             )
         except KeyboardInterrupt:
             return 130
-        except (OSError, RuntimeError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
             return cli_error(f"Unable to listen for hotkeys: {error}")
 
     return 0

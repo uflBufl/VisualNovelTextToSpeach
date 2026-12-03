@@ -897,7 +897,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                 return self.default_conditionals
             raise TTSConfigurationError(
                 "This Chatterbox model has no default narrator voice; configure "
-                "a narrator reference in TTS speaker WAV."
+                "a narrator recording in Voices."
             )
 
         cached = self.conditionals.get(voice.speaker)
@@ -2810,7 +2810,7 @@ class MossTTSVoiceRouterBackend:
             backend_name="MOSS-TTS",
             missing_message=(
                 "MOSS-TTS requires a narrator reference recording. Assign an "
-                "imported character voice to Narrator or configure TTS speaker WAV."
+                "recording to Narrator in Voices."
             ),
             error_type=TTSConfigurationError,
         )

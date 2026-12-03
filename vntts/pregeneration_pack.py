@@ -115,7 +115,7 @@ from vntts.source_audio_semantics import (
     source_audio_asr_needs_migration,
 )
 from vntts.support import record_background_operation
-from vntts.voices import load_voice_manifest
+from vntts.voices import is_narrator, load_voice_manifest
 
 JsonObject = dict[str, object]
 JsonRecords = list[JsonObject]
@@ -166,6 +166,7 @@ class StoryAudioCoverage:
     omitted: int = 0
     non_spoken: int = 0
     missing: int = 0
+    has_prepared_narrator: bool = False
 
 
 @dataclass(frozen=True)
@@ -475,6 +476,7 @@ class StoryAudioInspector:
         )
         saved_recordings: dict[str, list[tuple[Path, str]]] | None = None
         unpublished_recordings = False
+        has_prepared_narrator = False
         for line_id in selection.line_ids:
             _raise_if_cancelled(cancel_event)
             record = self._source_records.get(line_id)
@@ -510,9 +512,14 @@ class StoryAudioInspector:
                         f"Unable to inspect saved recordings: {error}"
                     ) from error
             counts[route] += 1
+            if route == "generated" and is_narrator(record.speaker):
+                has_prepared_narrator = True
         _raise_if_cancelled(cancel_event)
         return StoryAudioCoverage(
-            selection.title, None if unpublished_recordings else pack.manifest, **counts
+            selection.title,
+            None if unpublished_recordings else pack.manifest,
+            **counts,
+            has_prepared_narrator=has_prepared_narrator,
         )
 
 

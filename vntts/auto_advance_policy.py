@@ -1,7 +1,6 @@
 """Shared capture authority policy for auto-advance controls."""
 
 from vntts.macos import get_macos_permission_status
-from vntts.settings import AppSettings
 
 auto_advance_key_labels = {
     "space": "Space",
@@ -46,15 +45,9 @@ def auto_advance_control_state(
         )
     else:
         tooltip = ""
+    if not allowed:
+        tooltip = (
+            f"Auto advance is unavailable. {tooltip} "
+            f"Saved preference: {'on' if checked else 'off'}."
+        )
     return allowed, bool(checked and allowed), tooltip
-
-
-def guard_auto_advance_settings(settings: AppSettings) -> AppSettings:
-    """Clear impossible auto-advance state at settings publication boundaries."""
-    enabled = settings.auto_advance_enabled and auto_advance_allowed(
-        settings.capture_mode,
-        settings.live_sequence_mode,
-    )
-    if enabled == settings.auto_advance_enabled:
-        return settings
-    return settings.updated(auto_advance_enabled=enabled)

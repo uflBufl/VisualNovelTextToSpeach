@@ -157,7 +157,7 @@ class LiveReplayTest(unittest.TestCase):
         runner.corpus = SimpleNamespace(
             dialogue=(SimpleNamespace(character="Rhiannon"),)
         )
-        runner.audio_source_policy = "prefer-game-audio"
+        runner.audio_source_policy = "prefer-generated"
         resolver = object()
 
         library = SimpleNamespace(live_fallbacks={})
@@ -183,7 +183,7 @@ class LiveReplayTest(unittest.TestCase):
             live_backend,
             library,
             resolver,
-            audio_source_policy="prefer-game-audio",
+            audio_source_policy="prefer-generated",
             audio_output=audio_output,
         )
         router.set_live_mode_active.assert_called_once_with(True)

@@ -991,10 +991,12 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
 
     from vntts.app import SettingsDialog
     from vntts.settings import AppSettings
-    from vntts.voice_library import VoiceLibrary
 
     root = Path(
         resources.enter_context(temporary_directory(prefix="vntts-ui-catalog-"))
+    )
+    resources.enter_context(
+        patch("vntts.data_folder_ui.get_local_data_directory", return_value=root)
     )
     reference = root / "reference.wav"
     reference.touch()
@@ -1036,7 +1038,6 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
         dialog = SettingsDialog(
             settings,
             model_setup=setup,
-            voice_library=VoiceLibrary(root / "voice-library"),
         )
         section = {
             "models": 5,
@@ -1068,7 +1069,10 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     if state == "checkbox-focus":
         QTimer.singleShot(0, dialog.warm_up_voices.setFocus)
     if state == "validation-error":
-        dialog.narrator_reference.setText("/missing/voice-reference.wav")
+        dialog.speech_backend.setCurrentIndex(
+            dialog.speech_backend.findData("coqui-xtts")
+        )
+        dialog.model_catalog.xtts_terms.setChecked(False)
         dialog.save_button.click()
     if "validation-errors" in state or state == "validation-recovered":
         _settings_validation_story(dialog, root, state)
@@ -1078,32 +1082,18 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
 
 
 def _settings_validation_story(dialog: SettingsDialog, root: Path, state: str) -> None:
-    blocked = root / "not-a-directory"
-    blocked.touch()
-    dialog.screenshot_directory.setText(str(blocked))
     dialog.retain_uncertain_frames.setChecked(True)
-    dialog.ocr_diagnostics_directory.setText(str(blocked))
     dialog.game_window.setCurrentText("")
     dialog.speech_backend.setCurrentIndex(dialog.speech_backend.findData("coqui-xtts"))
-    dialog.xtts_terms.setChecked(False)
-    dialog.narrator_reference.setText(str(root / "missing-reference.wav"))
+    dialog.model_catalog.xtts_terms.setChecked(False)
     dialog.live_speaker_corpus.setText(str(root / "missing-corpus.json"))
     dialog.game_pack.setText(str(root / "missing-pack.json"))
     dialog.save_button.click()
     if state == "validation-recovered":
-        dialog.screenshot_directory.setText(
-            dialog.original_settings.screenshot_directory
-        )
-        dialog.ocr_diagnostics_directory.setText(
-            dialog.original_settings.ocr_diagnostics_directory
-        )
         dialog.game_window.setCurrentText(
             dialog.original_settings.game_window_title or ""
         )
-        dialog.xtts_terms.setChecked(True)
-        dialog.narrator_reference.setText(
-            dialog.original_settings.tts_speaker_wav or ""
-        )
+        dialog.model_catalog.xtts_terms.setChecked(True)
         dialog.live_speaker_corpus.clear()
         dialog.game_pack.clear()
 

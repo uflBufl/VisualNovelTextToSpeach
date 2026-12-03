@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QTextEdit,
-    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -32,6 +31,7 @@ from vntts import support
 from vntts.action_icons import set_action_icon
 from vntts.diagnostic_recording import MAX_DIAGNOSTIC_SECONDS
 from vntts.reading_diagnostics import DiagnosticSessionEntry
+from vntts.section_button import SectionButton
 from vntts.ui_text import copy_text_button, shortcut_tooltip
 
 
@@ -144,14 +144,8 @@ class SupportCenterDialog(QDialog):
         return actions
 
     def _create_reading_report(self) -> QHBoxLayout:
-        self.reading_report_toggle = QToolButton()
-        self.reading_report_toggle.setText("Reading report")
+        self.reading_report_toggle = SectionButton("Reading report")
         self.reading_report_toggle.setAccessibleName("Show current reading report")
-        self.reading_report_toggle.setCheckable(True)
-        self.reading_report_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.reading_report_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.reading_report_toggle.toggled.connect(self._set_reading_report_expanded)
         self.reading_report_view = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
         self.reading_report_view.setAccessibleName("Current reading report")
@@ -174,9 +168,6 @@ class SupportCenterDialog(QDialog):
         )
 
     def _set_reading_report_expanded(self, expanded: bool) -> None:
-        self.reading_report_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-        )
         self.reading_report_view.setVisible(expanded)
         self._refresh_reading_report()
 

@@ -32,6 +32,7 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
+from vntts.application_directories import resolve_data_reference
 from vntts.audio_store import (
     SharedAudioStore,
     _sync_directory,
@@ -966,7 +967,7 @@ def _voice_content_identity(registry: CharacterVoiceRegistry, character: str) ->
 
 
 def _load_story(job: PregenerationJob) -> StoryIndexDocument:
-    path = Path(job.story_index).expanduser().resolve()
+    path = resolve_data_reference(job.story_index)
     try:
         return load_verified_story_records(
             path, job.story_index_sha256, job.selected_line_ids
@@ -986,7 +987,7 @@ def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
         raise PregenerationQueueError(
             "Choose a narrator voice before generating offline audio"
         )
-    path = Path(plan.voice_manifest).expanduser().resolve()
+    path = resolve_data_reference(plan.voice_manifest)
     try:
         before = sha256_file(path)
         if before != plan.voice_manifest_sha256:

@@ -11,7 +11,6 @@ from vntts.cleanup import cleanup_on_exit
 from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.hotkeys import (
     HotkeyValidationError,
-    macos_hotkey_limitation,
     validate_hotkey_assignments,
 )
 from vntts.macos import get_macos_permission_status
@@ -134,7 +133,7 @@ class OnboardingDiagnostics:
             return DiagnosticResult(
                 "Story area",
                 "ok",
-                "Text layout discovery is disabled; only the Dialogue area is read.",
+                "Only the dialogue box is read.",
             )
         try:
             region = resolve_story_region(settings, self.profile_store_loader())
@@ -150,9 +149,8 @@ class OnboardingDiagnostics:
             return DiagnosticResult(
                 "Story area",
                 "warning",
-                "Text layout discovery is enabled, but no permitted Story area contains the Dialogue "
-                "area for the current capture target. Story phrases outside Dialogue area cannot be read. "
-                "Set Story area to include all story text; Dialogue-only reading remains available.",
+                "Set the story area to read text outside the dialogue box. "
+                "Until then, reading uses the dialogue area.",
                 "story-area",
             )
         return DiagnosticResult(
@@ -270,8 +268,6 @@ class OnboardingDiagnostics:
     def _check_hotkeys(
         self, settings: AppSettings, *, cancellation: Cancellation = None
     ) -> DiagnosticResult:
-        if sys.platform == "darwin":
-            return DiagnosticResult("Hotkeys", "warning", macos_hotkey_limitation)
         try:
             validate_hotkey_assignments(
                 {
@@ -526,25 +522,11 @@ class OnboardingDiagnostics:
                     "ok",
                     "Pocket's built-in Alba voice will narrate and cover unknown speakers",
                 )
-            if (
-                settings.speech_backend == "coqui-xtts"
-                and not settings.narrator_speaker
-            ):
-                check_runtime_cancelled(cancellation)
-                logging.getLogger(__name__).error(
-                    "Readiness XTTS narrator voice or voice pack is not configured"
-                )
-                return DiagnosticResult(
-                    "Character voices",
-                    "error",
-                    "XTTS requires a narrator speaker or a voice pack",
-                    "settings",
-                )
             return DiagnosticResult(
                 "Character voices",
                 "warning",
                 "No voice pack selected; unknown speakers will use the narrator",
-                "settings",
+                "voices",
             )
         try:
             registry = CharacterVoiceRegistry.from_file(settings.voice_manifest)

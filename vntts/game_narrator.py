@@ -12,6 +12,7 @@ from vntts.pregeneration_voices import (
     VoiceCandidate,
     VoiceGroup,
     VoicePlan,
+    imported_voice_candidates,
     validated_player_voice_candidates,
 )
 from vntts.reference_quality import analyze_reference_bytes
@@ -118,6 +119,15 @@ def narrator_preview_plan(
     return _preview_plan(
         settings, None if preset else manifest, identity, text, candidate
     )
+
+
+def imported_character_preview_plan(
+    settings: AppSettings, manifest: Path, donor_id: str, text: str
+) -> VoicePlan:
+    identity, candidates = imported_voice_candidates(manifest, donor_id)
+    if not candidates:
+        raise ValueError("No reference recordings are available for this character.")
+    return _preview_plan(settings, manifest, identity, text, candidates[0], candidates)
 
 
 def game_character_preview_plan(

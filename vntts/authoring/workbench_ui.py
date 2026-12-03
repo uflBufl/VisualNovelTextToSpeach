@@ -55,7 +55,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -97,6 +96,7 @@ from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.searchable_combo import SearchableComboBox
+from vntts.section_button import SectionButton
 from vntts.ui_text import copy_text, shortcut_tooltip
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -150,11 +150,7 @@ class DisclosureSection(QWidget):
 
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.header = QToolButton(self)
-        self.header.setText(str(title))
-        self.header.setCheckable(True)
-        self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.header.setArrowType(Qt.ArrowType.RightArrow)
+        self.header = SectionButton(title, self)
         self.header.setAccessibleName(f"{title} disclosure")
         self.header.setToolTip(self.header.accessibleName())
         self.header.setAccessibleDescription(
@@ -202,9 +198,6 @@ class DisclosureSection(QWidget):
         return self.header
 
     def _set_expanded(self, checked: bool, *, emit: bool = True) -> None:
-        self.header.setArrowType(
-            Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
-        )
         self.content.setVisible(checked)
         if emit:
             self.toggled.emit(checked)

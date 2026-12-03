@@ -25,6 +25,10 @@ from vntts_artifacts.story_index import (
     write_story_index_document,
 )
 
+from vntts.application_directories import (
+    relocated_data_reference,
+    resolve_data_reference,
+)
 from vntts.authoring.publication import rename_directory_no_replace, staged_directory
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_lowercase_sha256, sha256_file
@@ -118,11 +122,12 @@ def _origin(document: StoryIndexDocument) -> dict[str, object] | None:
     ):
         raise StoryIndexError("Selected story origin is invalid")
     path = origin.get("story_index")
-    if (
-        not isinstance(path, str)
-        or not Path(path).is_absolute()
-        or str(Path(path).resolve()) != path
-    ):
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise StoryIndexError(
+            "Selected story origin path must be canonical and absolute"
+        )
+    resolved = Path(path).resolve()
+    if str(resolved) != path and relocated_data_reference(Path(path)) != resolved:
         raise StoryIndexError(
             "Selected story origin path must be canonical and absolute"
         )
@@ -151,7 +156,9 @@ def selected_story_origin(document: StoryIndexDocument) -> tuple[Path, str] | No
     origin = _origin(document)
     if origin is None:
         return None
-    return Path(str(origin["story_index"])), str(origin["story_index_sha256"])
+    return resolve_data_reference(str(origin["story_index"])), str(
+        origin["story_index_sha256"]
+    )
 
 
 def _evidence_payload(source: Path) -> bytes | None:
@@ -419,7 +426,7 @@ def validate_selected_story_origin(document: StoryIndexDocument) -> None:
     origin = _origin(document)
     if origin is None:
         return
-    source = Path(str(origin["story_index"]))
+    source = resolve_data_reference(str(origin["story_index"]))
     expected_sha256 = str(origin["story_index_sha256"])
     evidence_sha256 = cast(str | None, origin["source_audio_semantic_evidence_sha256"])
     try:

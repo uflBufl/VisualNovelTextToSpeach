@@ -738,14 +738,14 @@ class UiCatalogTest(unittest.TestCase):
                         assert dialog.font().pointSize() == 22
                     if "validation-errors" in state:
                         summary = dialog.validation_summary
-                        assert len(dialog.validation_errors()) >= 6
+                        assert len(dialog.validation_errors()) >= 4
                         assert summary.isReadOnly() and summary.tabChangesFocus()
                         assert "Game pack: the selected file does not exist." in summary.toPlainText()
                         assert dialog.game_pack.text() not in summary.toPlainText()
                         assert summary.verticalScrollBar().maximum() > 0
-                        assert dialog.focusWidget() is dialog.screenshot_directory
+                        assert dialog.focusWidget() is dialog.game_window
                         viewport = dialog.settings_scroll.viewport()
-                        assert viewport.rect().contains(dialog.screenshot_directory.mapTo(viewport, dialog.screenshot_directory.rect().center()))
+                        assert viewport.rect().contains(dialog.game_window.mapTo(viewport, dialog.game_window.rect().center()))
                         if state.endswith("-end"):
                             assert summary.verticalScrollBar().value() == summary.verticalScrollBar().maximum()
                         else:

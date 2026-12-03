@@ -29,6 +29,7 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
+from vntts.application_directories import resolve_data_reference
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.publication import (
@@ -1082,7 +1083,7 @@ class VoicePlanStore:
             evidence = _variant_evidence(record)
             bound_source = _bound_source_for_record(record, queue_bindings)
             portrait_image, portrait_image_sha256 = _portrait_snapshot(
-                Path(job.story_index).expanduser().resolve().parent,
+                resolve_data_reference(job.story_index).parent,
                 evidence.portrait,
                 portrait_snapshots,
             )
@@ -1663,7 +1664,7 @@ def _group_voice_discoveries(
 
 
 def _load_bound_story(job: PregenerationJob) -> StoryIndexDocument:
-    path = Path(job.story_index).expanduser().resolve()
+    path = resolve_data_reference(job.story_index)
     try:
         document = load_verified_story_records(
             path, job.story_index_sha256, job.selected_line_ids
@@ -2153,8 +2154,8 @@ def _source_excerpt_transcripts(value: object) -> tuple[str, ...]:
 def _ranked_candidate(
     source_id: str,
     voice: CharacterVoice,
-    score: int,
-    recommendation: str,
+    score: int = 0,
+    recommendation: str = "Available character voice",
     *,
     variant: Mapping[str, object] | None = None,
     reference_facts: _VoiceReferenceFacts,
@@ -2202,6 +2203,45 @@ def _reference_duration_seconds(reference: Path) -> float | None:
             return audio.getnframes() / audio.getframerate()
     except EOFError, OSError, ValueError, wave.Error, ZeroDivisionError:
         return None
+
+
+def imported_voice_candidates(
+    manifest_path: Path, donor_id: str
+) -> tuple[str, tuple[VoiceCandidate, ...]]:
+    registry, digest, document = _load_registry(manifest_path)
+    assert digest is not None
+    player = document.get(PLAYER_VOICE_CANDIDATES_FIELD)
+    variants = player.get("variants") if isinstance(player, dict) else None
+    metadata = {}
+    if isinstance(variants, list):
+        for index, variant in enumerate(variants):
+            try:
+                _validate_player_voice_variant(variant, index)
+            except PregenerationVoiceError as error:
+                _record_rejected_player_voice_candidate(str(error))
+                continue
+            metadata[variant["voice_character"], variant["reference_sha256"]] = variant
+
+    facts = _VoiceReferenceFacts()
+    candidates = []
+    for voice in registry.unique_voices():
+        if voice.donor_id != donor_id:
+            continue
+        if not voice.references or not _usable_voice(voice):
+            continue
+        variant = None
+        if metadata and len(voice.references) == 1:
+            checksum, _duration = facts.reference(voice, voice.references[0])
+            variant = metadata.get((voice.character, checksum))
+        candidates.append(
+            _ranked_candidate(
+                f"character:{normalize_character_name(voice.character)}",
+                voice,
+                variant=variant,
+                reference_facts=facts,
+            )
+        )
+    return digest, tuple(candidates)
 
 
 def _voice_reference_stats(registry: CharacterVoiceRegistry) -> tuple[int, int]:

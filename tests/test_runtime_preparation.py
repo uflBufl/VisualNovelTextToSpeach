@@ -54,9 +54,9 @@ class RuntimePreparationTest(unittest.TestCase):
         process.communicate.return_value = (b"", b"")
         actions = Mock()
         with (
+            patch("psutil.Process") as identity,
             patch("vntts.runtime_preparation.sys.platform", "win32"),
             patch("vntts.runtime_preparation.RecorderJob") as job,
-            patch("vntts.runtime_preparation.psutil.Process") as identity,
             patch(
                 "vntts.runtime_preparation.launch_process", return_value=process
             ) as launch,

@@ -5,8 +5,10 @@ import re
 from dataclasses import asdict
 from pathlib import Path
 
-from vntts.application_directories import get_local_data_directory
-from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.application_directories import (
+    get_local_data_directory,
+    resolve_data_reference,
+)
 from vntts.game_pack import GamePackError, GamePackImport, import_game_pack
 from vntts.pregeneration_pack import OfflinePackResult
 from vntts.settings import (
@@ -23,7 +25,6 @@ from vntts.versioned_json import (
 def project_prepared_pack(
     settings: AppSettings, imported: GamePackImport
 ) -> AppSettings:
-    preloader = ChapterVoicePreloader.load_optional(imported.story_index)
     return imported.apply_to(settings).updated(
         live_sequence_mode=(
             "audio-manual"
@@ -32,11 +33,6 @@ def project_prepared_pack(
             else "audio-auto"
             if imported.live_sequence_plan is not None and settings.auto_advance_enabled
             else "off"
-        ),
-        audio_source_policy=(
-            "prefer-game-audio"
-            if preloader.has_full_source_audio
-            else "prefer-generated"
         ),
         force_live_narrator=False,
     )
@@ -102,7 +98,7 @@ class PreparedPlaybackStore:
                 or re.fullmatch(r"[a-f0-9]{64}", identity) is None
             ):
                 raise ValueError("Invalid prepared playback identity")
-            imported = import_game_pack(manifest)
+            imported = import_game_pack(resolve_data_reference(manifest))
             extension = imported.pack.extensions.get("vntts.self-service")
             if not isinstance(extension, dict) or extension.get("identity") != identity:
                 raise ValueError("Prepared playback identity changed")
@@ -111,12 +107,6 @@ class PreparedPlaybackStore:
             if not isinstance(routing, dict):
                 raise ValueError("Invalid prepared playback routing preferences")
             return projected.updated(
-                audio_source_policy=(
-                    settings.audio_source_policy
-                    if settings.audio_source_policy
-                    != routing.get("audio_source_policy")
-                    else projected.audio_source_policy
-                ),
                 force_live_narrator=(
                     settings.force_live_narrator
                     if settings.force_live_narrator
@@ -145,7 +135,6 @@ class PreparedPlaybackStore:
             "identity": pack.identity,
             "sources": _sources(settings),
             "routing": {
-                "audio_source_policy": settings.audio_source_policy,
                 "force_live_narrator": settings.force_live_narrator,
                 "live_sequence_mode": settings.live_sequence_mode,
             },

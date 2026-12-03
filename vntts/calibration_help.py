@@ -3,6 +3,9 @@
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
+STORY_READING_LABEL = "Read text outside the dialogue box"
+STORY_READING_HINT = "Look for story text only within the story area you select."
+
 
 class SelectionHelp(QFrame):
     def __init__(self, parent: QWidget, *, story: bool, macos: bool) -> None:

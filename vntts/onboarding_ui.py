@@ -19,10 +19,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCloseEvent,
-    QColor,
     QDesktopServices,
     QFont,
-    QPalette,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -55,7 +53,6 @@ from vntts.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_label,
     auto_advance_next_step,
-    guard_auto_advance_settings,
 )
 from vntts.calibration import (
     CaptureWindowVisibility,
@@ -64,6 +61,7 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
+from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import (
     GamePackError,
@@ -72,7 +70,6 @@ from vntts.game_pack import (
 )
 from vntts.game_window_picker import GameWindowPicker
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
-from vntts.hotkeys import macos_hotkey_limitation
 from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import ModelSetup
@@ -86,6 +83,7 @@ from vntts.onboarding import (
 )
 from vntts.playback_button import set_playback_button_state
 from vntts.release_backends import POCKET_18M_MODEL, speech_model_selection
+from vntts.section_button import SectionButton
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
@@ -240,12 +238,6 @@ class ConfigurationPage(QWizardPage):
     def _build_speech_widgets(self, settings: AppSettings) -> None:
         self.read_hotkey = HotkeyRecorder(settings.read_hotkey)
         self.live_hotkey = HotkeyRecorder(settings.live_hotkey)
-        self.macos_hotkey_notice = QLabel(macos_hotkey_limitation)
-        self.macos_hotkey_notice.setWordWrap(True)
-        self.macos_hotkey_notice.setVisible(sys.platform == "darwin")
-        if sys.platform == "darwin":
-            self.read_hotkey.setEnabled(False)
-            self.live_hotkey.setEnabled(False)
         self.tts_model = QLineEdit(settings.tts_model or default_onboarding_model)
         self.tts_model.setReadOnly(True)
         self.speech_backend = InstalledModelPicker(self)
@@ -389,11 +381,11 @@ class ConfigurationPage(QWizardPage):
             self.game_pack_layout,
         )
         advanced_form.addRow("", self.game_pack_help)
-        advanced_form.addRow("Read once hotkey", self.read_hotkey)
-        advanced_form.addRow("Live reading hotkey", self.live_hotkey)
-        if sys.platform == "darwin":
-            advanced_form.addRow("macOS controls", self.macos_hotkey_notice)
-        advanced_form.addRow("OCR language", self.ocr_language)
+        advanced_form.addRow("Read current line", self.read_hotkey)
+        advanced_form.addRow("Start / stop", self.live_hotkey)
+        (recommended_form if reading_setup else advanced_form).addRow(
+            "OCR language", self.ocr_language
+        )
         advanced_form.addRow("TTS language", self.tts_language)
         _add_composite_form_row(
             advanced_form,
@@ -427,9 +419,7 @@ class ConfigurationPage(QWizardPage):
     ) -> None:
         self.advanced_content = QWidget()
         self.advanced_content.setLayout(advanced_form)
-        self.advanced_toggle = QPushButton("Show advanced options")
-        set_action_icon(self.advanced_toggle, "settings")
-        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle = SectionButton("Advanced options")
         self.advanced_toggle.setAccessibleDescription(
             "Show or hide speech engine, language, voice and keyboard settings"
         )
@@ -579,9 +569,6 @@ class ConfigurationPage(QWizardPage):
         expanded = bool(expanded)
         self.advanced_toggle.blockSignals(True)
         self.advanced_toggle.setChecked(expanded)
-        self.advanced_toggle.setText(
-            "Hide advanced options" if expanded else "Show advanced options"
-        )
         self.advanced_toggle.blockSignals(False)
         self.advanced_content.setVisible(expanded)
 
@@ -691,10 +678,6 @@ class ConfigurationPage(QWizardPage):
             self.original_settings.live_sequence_mode,
             self.auto_advance.isChecked(),
         )
-        if self.auto_advance.isChecked() != enabled:
-            was_blocked = self.auto_advance.blockSignals(True)
-            self.auto_advance.setChecked(enabled)
-            self.auto_advance.blockSignals(was_blocked)
         self.auto_advance.setEnabled(allowed)
         guidance = reason if not allowed else ""
         if enabled:
@@ -822,6 +805,8 @@ class ConfigurationPage(QWizardPage):
                 self.game_window,
                 self._window_discovery_issue or "Select the game window to continue.",
             )
+        if not self.ocr_language.text().strip():
+            add(self.ocr_language, "OCR language: enter a Tesseract language code.")
         if self.reading_setup:
             return tuple(errors)
 
@@ -838,8 +823,6 @@ class ConfigurationPage(QWizardPage):
             and not self.tts_language.text().strip()
         ):
             add(self.tts_language, "TTS language: enter a language code.")
-        if not self.ocr_language.text().strip():
-            add(self.ocr_language, "OCR language: enter a Tesseract language code.")
         if backend == "coqui-xtts" and not self.terms.isChecked():
             add(self.terms, "XTTS license: accept the CPML terms.")
         narrator_reference = self.narrator_reference.text().strip()
@@ -967,6 +950,7 @@ class ConfigurationPage(QWizardPage):
                 .with_game_content(self._draft_game_content())
                 .updated(
                     capture_mode=self.capture_mode.currentData(),
+                    ocr_language=self.ocr_language.text().strip(),
                     auto_advance_enabled=self.auto_advance.isChecked(),
                     game_window_title=self.game_window.selected_text().strip() or None,
                     xtts_terms_accepted=self.terms.isChecked(),
@@ -1013,6 +997,10 @@ class ConfigurationPage(QWizardPage):
 
     def _preview_settings(self) -> AppSettings:
         settings = self._base_settings()
+        if hasattr(self, "flow"):
+            settings = settings.updated(
+                discover_text_layouts=self.flow.calibration_page.discover_text_layouts.isChecked()
+            )
         if capture_target_identity(
             settings.capture_mode, settings.game_window_title
         ) != capture_target_identity(
@@ -1022,7 +1010,7 @@ class ConfigurationPage(QWizardPage):
             settings = settings.updated(active_profile_id=None)
         if settings.game_pack and not self.reading_setup:
             settings = apply_game_pack(settings)
-        return guard_auto_advance_settings(settings)
+        return settings
 
     def settings(self) -> AppSettings:
         if self.reading_setup:
@@ -1064,10 +1052,6 @@ class DiagnosticsPage(QWizardPage):
         self.progress.hide()
         self.results = QListWidget()
         self.results.setAccessibleName("Setup diagnostic results")
-        results_palette = self.results.palette()
-        results_palette.setColor(QPalette.ColorRole.Highlight, QColor("#596575"))
-        results_palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-        self.results.setPalette(results_palette)
         self.results.setMaximumHeight(96)
         self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.results.hide()
@@ -1377,7 +1361,7 @@ class DiagnosticsPage(QWizardPage):
             "retry-capture": "Retry capture",
             "story-area": "Set Reading areas",
             "settings": "Open setup options",
-            "voices": "Open Settings > Models",
+            "voices": "Open Voices",
             "permissions": "Open macOS permissions",
         }
         remediation = result.remediation
@@ -1423,13 +1407,14 @@ class DiagnosticsPage(QWizardPage):
             return
         if result.remediation in {"settings", "voices"}:
             self.flow.show_page(self.flow.pages.index(self.flow.configuration_page))
-            self.flow.configuration_page._set_advanced_expanded(True)
             if result.remediation == "voices":
                 QTimer.singleShot(
                     0,
                     self.flow.configuration_page,
-                    self.flow.configuration_page.manage_assets,
+                    self.flow.configuration_page.choose_narrator,
                 )
+            else:
+                self.flow.configuration_page._set_advanced_expanded(True)
             return
         self.remediation_reason.setText(
             f"{result.message} Install the missing component using the "
@@ -1448,6 +1433,8 @@ class CalibrationPage(QWizardPage):
         capture_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         story_recognizer: StoryAreaRecognizer | None = None,
+        *,
+        discover_text_layouts: bool = True,
     ) -> None:
         super().__init__()
         self.capture_target_factory = capture_target_factory
@@ -1483,6 +1470,10 @@ class CalibrationPage(QWizardPage):
             "You can set this before a caption appears."
         )
         self.story_instructions.setWordWrap(True)
+        self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
+        self.discover_text_layouts.setToolTip(STORY_READING_HINT)
+        self.discover_text_layouts.setChecked(discover_text_layouts)
+        self.discover_text_layouts.toggled.connect(self._discovery_toggled)
         self.story_button = QPushButton("Set story area...")
         set_action_icon(self.story_button, "scan")
         self.story_button.clicked.connect(lambda: self.calibrate(story_area=True))
@@ -1490,15 +1481,14 @@ class CalibrationPage(QWizardPage):
         areas.setHorizontalSpacing(12)
         areas.setVerticalSpacing(10)
         areas.setColumnStretch(1, 1)
-        for row, (button, description) in enumerate(
-            (
-                (self.button, self.instructions),
-                (self.story_button, self.story_instructions),
-            )
+        for row, button, description in (
+            (0, self.button, self.instructions),
+            (2, self.story_button, self.story_instructions),
         ):
             button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             areas.addWidget(button, row, 0)
             areas.addWidget(description, row, 1)
+        areas.addWidget(self.discover_text_layouts, 1, 0, 1, 2)
         layout = QVBoxLayout(self)
         layout.addWidget(self.status_notice)
         layout.addLayout(areas)
@@ -1508,6 +1498,18 @@ class CalibrationPage(QWizardPage):
     def initializePage(self) -> None:
         self._refresh_areas()
 
+    def _discovery_toggled(self, enabled: bool) -> None:
+        if not enabled and self._capture_story_area:
+            self.cancel_calibration()
+        self.flow.draft_settings = self.flow.draft_settings.updated(
+            discover_text_layouts=enabled
+        )
+        self.flow.test_page.successful = False
+        if self.flow.diagnostics_page is not None:
+            self.flow.diagnostics_page.complete = False
+        self._refresh_areas()
+        self.completeChanged.emit()
+
     def _refresh_areas(self) -> None:
         self.button.setText(
             "Adjust dialogue area..." if self.calibrated else "Set dialogue area..."
@@ -1515,12 +1517,14 @@ class CalibrationPage(QWizardPage):
         self.story_button.setText(
             "Adjust story area..." if self.story_calibrated else "Set story area..."
         )
-        self.story_button.setEnabled(self.calibrated)
+        discovery_enabled = self.discover_text_layouts.isChecked()
+        self.story_button.setEnabled(discovery_enabled and self.calibrated)
+        self.story_instructions.setEnabled(discovery_enabled)
         self.status_notice.show_message(
             "Set the dialogue area first."
             if not self.calibrated
             else "Set the story area to continue."
-            if not self.story_calibrated
+            if discovery_enabled and not self.story_calibrated
             else ""
         )
 
@@ -1532,7 +1536,9 @@ class CalibrationPage(QWizardPage):
         ):
             return
         settings = self.flow.draft_settings
-        if story_area and not self.calibrated:
+        if story_area and (
+            not self.calibrated or not self.discover_text_layouts.isChecked()
+        ):
             self._refresh_areas()
             return
         self._capture_story_area = story_area
@@ -1763,9 +1769,14 @@ class CalibrationPage(QWizardPage):
         return (
             self.calibrated
             and self.capture_region is not None
-            and self.story_calibrated
-            and self.story_region is not None
-            and self.story_region.contains(self.capture_region)
+            and (
+                not self.discover_text_layouts.isChecked()
+                or (
+                    self.story_calibrated
+                    and self.story_region is not None
+                    and self.story_region.contains(self.capture_region)
+                )
+            )
         )
 
     def validatePage(self) -> bool:
@@ -1788,10 +1799,8 @@ class EndToEndTestPage(QWizardPage):
         instructions = QLabel(
             "Keep the line visible in the game and listen to the result."
             if speech_form is not None
-            else "Keep dialogue visible in the calibrated area. The test uses the selected "
-            "audio policy: a verified prepared recording, original game audio, or live "
-            "speech. The speech model is downloaded or loaded only if the detected "
-            "line needs live speech. Check that you hear the expected audio."
+            else "Keep the line visible in the selected area. The test uses your audio "
+            "source setting. Lines voiced by the game are skipped."
         )
         instructions.setWordWrap(True)
         self.button = QPushButton("Run OCR-to-speech test")
@@ -1976,7 +1985,6 @@ class OnboardingWizard(QDialog):
         self.remembered_capture_areas = remembered_capture_areas
         self.remembered_game_content = remembered_game_content
         self.start_live_after_save = bool(reading_setup and start_live)
-        settings = settings.updated(discover_text_layouts=True)
         self._initialize_state(settings, auto_discover_windows, reading_setup)
         self.initial_window = self.draft_window = initial_window
         self._build_pages(
@@ -2046,7 +2054,7 @@ class OnboardingWizard(QDialog):
         welcome.setTitle("Set up Visual Novel Text to Speech")
         welcome_text = QLabel(
             "This wizard selects the game, verifies OCR and audio, calibrates "
-            "the dialogue and Story areas, and runs a complete speech test.\n\n"
+            "the dialogue area and optional story area, and runs a complete speech test.\n\n"
             "After setup: Prepare offline audio -> choose stories and narrator -> "
             "generate and activate audio -> Start reading in the game. "
             "You can also read immediately with live TTS."
@@ -2069,7 +2077,10 @@ class OnboardingWizard(QDialog):
             else DiagnosticsPage(diagnostics or OnboardingDiagnostics())
         )
         self.calibration_page = CalibrationPage(
-            capture_target_factory, capture_region, story_region
+            capture_target_factory,
+            capture_region,
+            story_region,
+            discover_text_layouts=settings.discover_text_layouts,
         )
         self.test_page = EndToEndTestPage(
             self.configuration_page.speech_form if reading_setup else None,
@@ -2361,9 +2372,7 @@ class OnboardingWizard(QDialog):
     def accept(self) -> None:
         if not self.test_page.successful or not self.calibration_page.isComplete():
             return
-        self.completed_settings = self.draft_settings.updated(
-            onboarding_completed=True, discover_text_layouts=True
-        )
+        self.completed_settings = self.draft_settings.updated(onboarding_completed=True)
         super().accept()
 
     def reject(self) -> None:
@@ -2389,10 +2398,13 @@ class OnboardingWizard(QDialog):
         )
 
     def resume_after_editor(self, settings: AppSettings) -> None:
-        settings = settings.updated(discover_text_layouts=True)
         page = self.configuration_page
         before = page.original_settings
         draft_before = page.settings()
+        if settings.discover_text_layouts != before.discover_text_layouts:
+            self.calibration_page.discover_text_layouts.setChecked(
+                settings.discover_text_layouts
+            )
         if settings.live_model_choice != before.live_model_choice:
             page.live_model_choice = None
         target = capture_target_identity(
@@ -2433,6 +2445,8 @@ class OnboardingWizard(QDialog):
             page.game_window.setCurrentText(settings.game_window_title or "")
         if settings.auto_advance_enabled != before.auto_advance_enabled:
             page.auto_advance.setChecked(settings.auto_advance_enabled)
+        if settings.ocr_language != before.ocr_language:
+            page.ocr_language.setText(settings.ocr_language)
         if settings.xtts_terms_accepted != before.xtts_terms_accepted:
             page.terms.setChecked(settings.xtts_terms_accepted)
         page.original_settings = settings

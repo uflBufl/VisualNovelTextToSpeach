@@ -2,7 +2,7 @@ import logging
 from collections.abc import Callable
 from threading import Event
 
-from PySide6.QtCore import Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -31,11 +31,13 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.onboarding import (
     DiagnosticResult,
     OnboardingDiagnostics,
     is_diagnostic_results,
 )
+from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
 from vntts.ui_text import copy_text_button, make_text_copyable, shortcut_tooltip
 from vntts.window_capture import WindowInfo
@@ -43,6 +45,7 @@ from vntts.window_capture import WindowInfo
 
 class ReadinessDialog(QDialog):
     story_area_requested = Signal()
+    story_reading_changed = Signal(bool)
     reading_requested = Signal()
     settings_requested = Signal()
     permissions_requested = Signal()
@@ -61,17 +64,6 @@ class ReadinessDialog(QDialog):
         self.table.setAccessibleDescription(
             "Select a check to see its exact remediation action"
         )
-        table_palette = self.table.palette()
-        dark = table_palette.color(QPalette.ColorRole.Base).lightness() < 128
-        table_palette.setColor(
-            QPalette.ColorRole.Highlight,
-            QColor("#4a4f55" if dark else "#d5e0ea"),
-        )
-        table_palette.setColor(
-            QPalette.ColorRole.HighlightedText,
-            QColor("#ffffff" if dark else "#202020"),
-        )
-        self.table.setPalette(table_palette)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -119,7 +111,7 @@ class ReadinessDialog(QDialog):
         self.selected_details.setMaximumHeight(90)
         self.selected_details.setAccessibleName("Full details of the selected check")
         self.selected_details.hide()
-        self.details_toggle = QCheckBox("Full check details")
+        self.details_toggle = SectionButton("Full check details")
         self.details_toggle.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
@@ -145,6 +137,12 @@ class ReadinessDialog(QDialog):
         self.remediation_reason.setWordWrap(True)
         self.remediation_reason.setAccessibleName("Selected readiness action status")
         remediation.addWidget(self.remediation_reason, 1)
+        self.story_reading = QCheckBox(STORY_READING_LABEL)
+        self.story_reading.setToolTip(STORY_READING_HINT)
+        self.story_reading.setChecked(settings.discover_text_layouts)
+        self.story_reading.toggled.connect(self._story_reading_toggled)
+        self.story_reading.hide()
+        remediation.addWidget(self.story_reading)
         self.remediation_button = QPushButton("Fix selected issue")
         self.remediation_button.setAccessibleName("Fix selected readiness issue")
         self.remediation_button.clicked.connect(self._run_selected_remediation)
@@ -217,7 +215,24 @@ class ReadinessDialog(QDialog):
 
     def update_settings(self, settings: AppSettings) -> None:
         self.settings = settings
+        self.set_story_reading_enabled(settings.discover_text_layouts)
         self.refresh()
+
+    def set_story_reading_enabled(self, enabled: bool) -> None:
+        if (
+            self.settings.discover_text_layouts == enabled
+            and self.story_reading.isChecked() == enabled
+        ):
+            return
+        self.settings = self.settings.updated(discover_text_layouts=enabled)
+        with QSignalBlocker(self.story_reading):
+            self.story_reading.setChecked(enabled)
+        self._update_remediation()
+
+    def _story_reading_toggled(self, enabled: bool) -> None:
+        self.settings = self.settings.updated(discover_text_layouts=enabled)
+        self._update_remediation()
+        self.story_reading_changed.emit(enabled)
 
     def suspend_checks(self) -> None:
         self._suspended = True
@@ -225,6 +240,7 @@ class ReadinessDialog(QDialog):
 
     def resume_checks(self, settings: AppSettings) -> None:
         self.settings = settings
+        self.set_story_reading_enabled(settings.discover_text_layouts)
         if not self._suspended:
             return
         self._suspended = False
@@ -404,7 +420,16 @@ class ReadinessDialog(QDialog):
     def _update_remediation(self) -> None:
         self.selected_details.setPlainText(self._selected_text())
         result = self._selected_result()
-        has_result = not self._checks_running and result is not None
+        has_result = (
+            not self._checks_running and not self._suspended and result is not None
+        )
+        story_selected = (
+            has_result
+            and result is not None
+            and (result.name == "Story area" or result.remediation == "story-area")
+        )
+        self.story_reading.setVisible(story_selected)
+        self.story_reading.setEnabled(bool(story_selected))
         if not has_result:
             self.details_toggle.setChecked(False)
         self.details_toggle.setVisible(has_result)
@@ -417,7 +442,7 @@ class ReadinessDialog(QDialog):
         self.reading_button.setDefault(not self.reading_button.isHidden())
         self.remediation_button.hide()
         self.remediation_reason.hide()
-        if self._checks_running:
+        if self._checks_running or self._suspended:
             self.remediation_reason.setText(
                 "Wait for the readiness checks to finish before opening a fix."
             )
@@ -426,6 +451,8 @@ class ReadinessDialog(QDialog):
             self.remediation_reason.setText(
                 "Select a warning or error to see whether VNTTS can open its fix."
             )
+            return
+        if story_selected and not self.story_reading.isChecked():
             return
         if result.status == "ok":
             self.remediation_reason.setText(
@@ -499,7 +526,16 @@ class ReadinessDialog(QDialog):
 
     def _run_selected_remediation(self) -> None:
         result = self._selected_result()
-        if result is None or result.status == "ok":
+        if (
+            self._checks_running
+            or self._suspended
+            or result is None
+            or result.status == "ok"
+            or (
+                result.remediation == "story-area"
+                and not self.story_reading.isChecked()
+            )
+        ):
             return
         if result.remediation == "retry-capture":
             self.refresh()

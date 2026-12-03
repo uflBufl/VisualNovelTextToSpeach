@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -79,6 +78,7 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.runtime_preparation import check_runtime_cancelled
+from vntts.section_button import FlatButton
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.settings import AppSettings
 
@@ -1454,8 +1454,6 @@ class ModelDownloadPanel(QWidget):
 class ModelCatalogPanel(QWidget):
     """Installed speech models and explicit actions on each concrete model."""
 
-    xtts_terms_changed = Signal(bool)
-
     def __init__(
         self, setup: ModelSetup, parent: QWidget, *, settings: AppSettings | None = None
     ) -> None:
@@ -1536,19 +1534,17 @@ class ModelCatalogPanel(QWidget):
         self.grid.setVerticalSpacing(0)
         layout.addLayout(self.grid)
         self._headers: list[QWidget] = []
-        self.sort_buttons: dict[str, QToolButton] = {}
-        heading: QToolButton | QLabel
+        self.sort_buttons: dict[str, FlatButton] = {}
+        heading: FlatButton | QLabel
         for column, name in enumerate(
             ("Model", "Time for 1 min of audio", "Loaded memory", "Model files")
         ):
             if column in (1, 2):
                 key = "time" if column == 1 else "memory"
-                heading = QToolButton()
-                heading.setText(name)
-                heading.setAutoRaise(True)
-                heading.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                if key == "time":
-                    heading.setArrowType(Qt.ArrowType.UpArrow)
+                heading = FlatButton(name)
+                # Keep the direction indicator after the column label.
+                heading.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+                set_action_icon(heading, "chevrons-up-down")
                 heading.clicked.connect(
                     lambda _checked=False, key=key: self._sort_column(key)
                 )
@@ -1556,16 +1552,16 @@ class ModelCatalogPanel(QWidget):
             else:
                 heading = self._caption(name)
                 heading.setWordWrap(False)
-            font = heading.font()
+            font = self.font()
             font.setWeight(QFont.Weight.DemiBold)
             heading.setFont(font)
-            self.grid.addWidget(heading, 0, column, Qt.AlignmentFlag.AlignLeft)
+            self.grid.addWidget(
+                heading,
+                0,
+                column,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute,
+            )
             self._headers.append(heading)
-        sort_height = max(
-            button.sizeHint().height() for button in self.sort_buttons.values()
-        )
-        for button in self.sort_buttons.values():
-            button.setMinimumHeight(sort_height)
         self._group_headings = {}
         for name in ("Installed", "Available to download"):
             heading = QLabel(name)
@@ -1589,6 +1585,10 @@ class ModelCatalogPanel(QWidget):
             tuple[bool, str, bool, frozenset[str | tuple[str, str]]] | None
         ) = None
         self._local_headers: list[QLabel] = []
+        self.xtts_terms = QCheckBox("Accept non-commercial CPML terms", self)
+        self.xtts_terms.setChecked(bool(settings and settings.xtts_terms_accepted))
+        self.xtts_terms.setHidden(COQUI_BACKEND not in entries)
+        self.xtts_terms.toggled.connect(self.refresh)
         for row_key, (backend, label, model_name) in self._row_models.items():
             divider = QWidget()
             divider.setFixedHeight(1)
@@ -1605,34 +1605,40 @@ class ModelCatalogPanel(QWidget):
             font = title.font()
             font.setWeight(QFont.Weight.DemiBold)
             if font.pointSizeF() > 0:
-                font.setPointSizeF(font.pointSizeF() + 1)
+                font.setPointSizeF(font.pointSizeF() + 2)
             title.setFont(font)
             info.addWidget(title)
             if details.voice_notes:
-                info.addWidget(self._caption(details.voice_notes))
-            voices = details.built_in_voices
-            if voices == "None":
-                voices = "No built-in voices"
-            elif voices.endswith(" voices"):
-                voices = voices.removesuffix(" voices") + " built-in voices"
-            elif voices == "1 narrator":
-                voices = "1 built-in narrator"
-            else:
-                voices = f"Built-in voices: {voices}"
+                description = QLabel(details.voice_notes, wordWrap=True)
+                description.setTextFormat(Qt.TextFormat.PlainText)
+                info.addWidget(description)
             metadata = QWidget()
-            metadata_layout = QHBoxLayout(metadata)
-            metadata_layout.setContentsMargins(0, 0, 0, 0)
-            metadata_layout.setSpacing(12)
-            for field, text in (
-                ("Languages", details.languages),
-                ("Hardware", details.hardware),
-                ("Built-in voices", voices),
-            ):
-                value = self._caption(text)
+            metadata.setBackgroundRole(QPalette.ColorRole.Base)
+            metadata.setAutoFillBackground(True)
+            metadata_layout = QGridLayout(metadata)
+            metadata_layout.setContentsMargins(9, 6, 9, 6)
+            metadata_layout.setHorizontalSpacing(10)
+            metadata_layout.setVerticalSpacing(2)
+            fields = (
+                ("Languages", details.languages.removesuffix(" languages"), 2),
+                ("Hardware", details.hardware, 3),
+                ("Built-in voices", details.built_in_voices.removesuffix(" voices"), 2),
+            )
+            for column, (field, text, stretch) in enumerate(fields):
+                heading = self._caption(field)
+                caption_font = heading.font()
+                caption_font.setCapitalization(QFont.Capitalization.AllUppercase)
+                heading.setFont(caption_font)
+                heading.setForegroundRole(QPalette.ColorRole.Text)
+                value = QLabel(text, wordWrap=True)
+                value.setTextFormat(Qt.TextFormat.PlainText)
+                value.setForegroundRole(QPalette.ColorRole.Text)
                 value.setAccessibleDescription(f"{label}, {field}")
+                metadata_layout.setColumnStretch(column, stretch)
                 metadata_layout.addWidget(
-                    value, max(1, value.sizeHint().width()), Qt.AlignmentFlag.AlignTop
+                    heading, 0, column, Qt.AlignmentFlag.AlignBottom
                 )
+                metadata_layout.addWidget(value, 1, column, Qt.AlignmentFlag.AlignTop)
                 if (
                     field == "Built-in voices"
                     and details.built_in_voices == "None"
@@ -1680,13 +1686,7 @@ class ModelCatalogPanel(QWidget):
                 "memory": memory.loaded_gib if memory else None,
             }
 
-            if backend == COQUI_BACKEND and not hasattr(self, "xtts_terms"):
-                self.xtts_terms = QCheckBox("Accept non-commercial CPML terms")
-                self.xtts_terms.setChecked(
-                    bool(settings and settings.xtts_terms_accepted)
-                )
-                self.xtts_terms.toggled.connect(self.xtts_terms_changed)
-                self.xtts_terms.toggled.connect(lambda _checked: self.refresh())
+            if row_key == COQUI_BACKEND:
                 info.addWidget(self.xtts_terms)
             download = QPushButton("Download")
             set_action_icon(download, "download")
@@ -1825,15 +1825,10 @@ class ModelCatalogPanel(QWidget):
                 if metric_key == "time"
                 else ("highest first" if self._sort_descending else "lowest first")
             )
-            button.setArrowType(
-                (
-                    Qt.ArrowType.DownArrow
-                    if self._sort_descending
-                    else Qt.ArrowType.UpArrow
-                )
-                if active
-                else Qt.ArrowType.NoArrow
-            )
+            icon = "chevrons-up-down"
+            if active:
+                icon = "chevron-down" if self._sort_descending else "chevron-up"
+            set_action_icon(button, icon)
             button.setAccessibleName(f"Sort by {field}")
             button.setAccessibleDescription(
                 f"Currently sorted {direction}"
@@ -1948,10 +1943,6 @@ class ModelCatalogPanel(QWidget):
                 return
         self.setup.remove_backend(backend, model)
 
-    def set_xtts_terms(self, accepted: bool) -> None:
-        if hasattr(self, "xtts_terms"):
-            self.xtts_terms.setChecked(accepted)
-
     def _activity_changed(self) -> None:
         busy = (
             self.setup._operation in {"download", "remove"}
@@ -1983,23 +1974,20 @@ class ModelCatalogPanel(QWidget):
                 if backend in {*POCKET_MODELS, QWEN_BACKEND}
                 else configured_speech_removable(backend, model_name)
             )
-            notes = []
+            cloning_enabled = False
             if backend == POCKET_BACKEND:
                 choice = speech_model_choice(backend, model_name)
                 include, clone = self._pocket_options[choice]
                 cloning_ready = self.setup.is_ready_for_use(
                     POCKET_CLONING_CHOICES[choice]
                 )
-                if ready and cloning_ready:
-                    notes.append("Voice cloning enabled")
+                cloning_enabled = ready and cloning_ready
                 include.setVisible(not ready and not cloning_ready)
                 include.setEnabled(not busy)
                 clone.setVisible(ready and not cloning_ready)
                 clone.setEnabled(not busy)
-            if ready and not removable:
-                notes.append("External installation; remove files outside this app")
-            status.setText(". ".join(notes))
-            status.setVisible(bool(notes))
+            status.setText("Voice cloning enabled" if cloning_enabled else "")
+            status.setVisible(cloning_enabled)
             download.setVisible(not ready)
             accepted = backend != COQUI_BACKEND or self.xtts_terms.isChecked()
             download.setEnabled(not busy and accepted)

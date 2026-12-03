@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QPalette, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -16,8 +16,11 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
+from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.diagnostics import DiagnosticSnapshot
+from vntts.inline_notice import WARNING_ACCENT, notice_tint
 from vntts.qt_images import pixmap_from_pil
+from vntts.section_button import SectionButton
 from vntts.ui_text import copy_text_button, make_text_copyable
 
 
@@ -25,6 +28,7 @@ class DiagnosticsDialog(QDialog):
     refresh_requested = Signal()
     calibration_requested = Signal()
     story_area_requested = Signal()
+    story_reading_changed = Signal(bool)
     remediation_requested = Signal(str)
     closed = Signal()
 
@@ -36,6 +40,7 @@ class DiagnosticsDialog(QDialog):
         self.resize(700, 540)
         self.refresh_in_flight = False
         self.calibration_pending = False
+        self.capture_controls_available = True
         self.story_profile = False
         self.refresh_timeout_ms = refresh_timeout_ms
         self.refresh_generation = 0
@@ -96,6 +101,10 @@ class DiagnosticsDialog(QDialog):
         set_action_icon(self.story_area_button, "scan")
         self.story_area_button.setAccessibleName("Set or change the story text area")
         self.story_area_button.clicked.connect(self.story_area_requested.emit)
+        self.story_reading = QCheckBox(STORY_READING_LABEL)
+        self.story_reading.setToolTip(STORY_READING_HINT)
+        self.story_reading.setChecked(True)
+        self.story_reading.toggled.connect(self._story_reading_toggled)
 
     def _create_text_fields(self) -> None:
         self.speaker = QLabel("-")
@@ -133,7 +142,7 @@ class DiagnosticsDialog(QDialog):
 
         self.technical_panel = QWidget()
         self.technical_panel.hide()
-        self.technical_toggle = QCheckBox("Show OCR images and timing details")
+        self.technical_toggle = SectionButton("OCR images and timing details")
         self.technical_toggle.toggled.connect(self.technical_panel.setVisible)
         self.technical_toggle.toggled.connect(
             lambda: QTimer.singleShot(0, self, self._scale_preview)
@@ -142,10 +151,13 @@ class DiagnosticsDialog(QDialog):
     def _create_warning_controls(self) -> None:
         self.warning = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
         self.warning.setAccessibleName("Diagnostics warning")
-        palette = self.warning.palette()
-        palette.setColor(QPalette.ColorRole.Base, QColor("#fff1df"))
-        palette.setColor(QPalette.ColorRole.Text, QColor("#8a3b12"))
-        self.warning.setPalette(palette)
+        tint = notice_tint(WARNING_ACCENT).name(QColor.NameFormat.HexArgb)
+        self.warning.setStyleSheet(
+            "QPlainTextEdit { color: palette(window-text);"
+            f" background-color: {tint}; border: 1px solid transparent;"
+            f" border-left: 3px solid {WARNING_ACCENT.name()}; }}"
+            "QPlainTextEdit:focus { border-color: palette(highlight); }"
+        )
         self.warning.document().setDocumentMargin(8)
         self.warning.setFixedHeight(self.warning.fontMetrics().lineSpacing() * 3 + 20)
         self.warning.installEventFilter(self)
@@ -215,14 +227,18 @@ class DiagnosticsDialog(QDialog):
         capture_header.addWidget(QLabel("Captured image"))
         capture_header.addStretch()
         capture_header.addWidget(self.calibrate_button)
-        capture_header.addWidget(self.story_area_button)
         capture_header.addWidget(self.enlarge_button)
+        story_header = QHBoxLayout()
+        story_header.addWidget(self.story_reading)
+        story_header.addWidget(self.story_area_button)
+        story_header.addStretch()
         self._create_technical_details()
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(12, 12, 12, 12)
         body_layout.setSpacing(10)
         body_layout.addLayout(capture_header)
+        body_layout.addLayout(story_header)
         body_layout.addWidget(self.preview)
         body_layout.addLayout(summary)
         body_layout.addWidget(self.speaker_note)
@@ -294,10 +310,28 @@ class DiagnosticsDialog(QDialog):
         return preview
 
     def _update_action_state(self) -> None:
-        enabled = not self.calibration_pending and not self.refresh_in_flight
+        enabled = (
+            self.capture_controls_available
+            and not self.calibration_pending
+            and not self.refresh_in_flight
+        )
         self.calibrate_button.setEnabled(enabled)
-        self.story_area_button.setEnabled(enabled)
+        self.story_reading.setEnabled(enabled)
+        self.story_area_button.setEnabled(enabled and self.story_reading.isChecked())
         self.refresh_button.setEnabled(enabled)
+
+    def set_capture_controls_available(self, available: bool) -> None:
+        self.capture_controls_available = available
+        self._update_action_state()
+
+    def set_story_reading_enabled(self, enabled: bool) -> None:
+        with QSignalBlocker(self.story_reading):
+            self.story_reading.setChecked(enabled)
+        self._update_action_state()
+
+    def _story_reading_toggled(self, enabled: bool) -> None:
+        self._update_action_state()
+        self.story_reading_changed.emit(enabled)
 
     def set_calibration_pending(self, pending: bool) -> None:
         self.calibration_pending = pending
@@ -316,7 +350,11 @@ class DiagnosticsDialog(QDialog):
         QTimer.singleShot(0, self, self._scale_preview)
 
     def request_refresh(self) -> None:
-        if self.refresh_in_flight or self.calibration_pending:
+        if (
+            not self.capture_controls_available
+            or self.refresh_in_flight
+            or self.calibration_pending
+        ):
             return
         self.set_warning("")
         self.refresh_in_flight = True

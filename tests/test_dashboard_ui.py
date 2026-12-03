@@ -44,7 +44,7 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_runtime_controls(
             RuntimeControlState(ready=True, live=True, reading_notice=notice)
         )
-        dashboard.set_status("Speaking current dialogue")
+        dashboard.set_status("Reading current line")
         dashboard.set_runtime_controls(
             RuntimeControlState(
                 ready=True, live=True, speaking=True, reading_notice=notice
@@ -545,8 +545,9 @@ class ControlDashboardTest(unittest.TestCase):
             AppSettings(capture_mode="screen", auto_advance_enabled=True)
         )
         self.assertFalse(dashboard.auto_advance_check.isEnabled())
-        self.assertFalse(dashboard.auto_advance_check.isChecked())
+        self.assertTrue(dashboard.auto_advance_check.isChecked())
         self.assertIn("selected game window", dashboard.auto_advance_reason.text())
+        self.assertIn("Saved preference: on", dashboard.auto_advance_reason.text())
         self.assertIn("selected game window", dashboard.auto_advance_check.toolTip())
         self.assertEqual(requested, [False])
         dashboard.deleteLater()
@@ -838,7 +839,7 @@ class ControlDashboardTest(unittest.TestCase):
                 self.assertEqual(controls.live_button.toolTip(), "Start reading")
                 self.assertEqual(
                     controls.live_button.accessibleDescription(),
-                    "Primary action: start following dialogue in the game",
+                    "Primary action: start following text in the game",
                 )
         dashboard.deleteLater()
         compact.deleteLater()
@@ -958,7 +959,7 @@ class ControlDashboardTest(unittest.TestCase):
                 )
                 dashboard.check_dialogue_area_button.click()
         self.assertEqual(requests, [True, True])
-        self.assertIn("No dialogue text was recognized.", dashboard.reading_report())
+        self.assertIn("No text was recognized.", dashboard.reading_report())
         dashboard.set_recognition(None)
         self.assertTrue(dashboard.recognition_area.isHidden())
         self.assertNotIn("Last recognized on screen:", dashboard.reading_report())
@@ -988,7 +989,7 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_recognition("", uncertain=True)
         self.wait_for_recognition_timeout(dashboard)
         self.assertFalse(dashboard.recognition_area.isHidden())
-        self.assertIn("No dialogue text found", dashboard.recognition_note.text())
+        self.assertIn("No text found", dashboard.recognition_note.text())
         dashboard.set_sequence_status(
             LiveSequenceStatus(
                 "audio-manual",
@@ -1408,28 +1409,28 @@ class ControlDashboardTest(unittest.TestCase):
         for state, expected, dialogue_title in (
             (
                 RuntimeControlState(ready=True, live=True),
-                "Waiting for dialogue",
-                "Last detected dialogue",
+                "Waiting for text",
+                "Last detected line",
             ),
             (
                 RuntimeControlState(ready=True, live=True, speaking=True),
-                "Speaking current dialogue",
-                "Current dialogue",
+                "Reading current line",
+                "Current line",
             ),
             (
                 RuntimeControlState(ready=True, live=True, paused=True),
                 "Speech paused",
-                "Current dialogue",
+                "Current line",
             ),
             (
                 RuntimeControlState(ready=True, speaking=True),
-                "Speaking current dialogue",
-                "Current dialogue",
+                "Reading current line",
+                "Current line",
             ),
             (
                 RuntimeControlState(ready=True),
                 "Reading stopped",
-                "Last detected dialogue",
+                "Last detected line",
             ),
         ):
             dashboard.set_runtime_controls(state)
@@ -1447,7 +1448,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertIn("current speech", dashboard.live_button.accessibleDescription())
         self.assertTrue(dashboard.live_button.isDefault())
         dashboard.set_dialogue(None, None)
-        self.assertEqual(dashboard.dialogue_card.title(), "Current dialogue")
+        self.assertEqual(dashboard.dialogue_card.title(), "Current line")
         dashboard.deleteLater()
 
     def test_current_line_info_does_not_mislabel_recordings(self):
@@ -1504,7 +1505,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(
             {group.title() for group in dashboard.findChildren(QGroupBox)},
             {
-                "Current dialogue",
+                "Current line",
                 "",
             },
         )
@@ -2083,7 +2084,7 @@ class ControlDashboardTest(unittest.TestCase):
             (
                 RuntimeControlState(finding_current_line=True),
                 "Finding current line",
-                "Keep the dialogue visible",
+                "Keep the line visible",
             ),
             (RuntimeControlState(transition="starting"), "Starting", ""),
             (RuntimeControlState(transition="stopping"), "Stopping", ""),
@@ -2568,7 +2569,7 @@ class ControlDashboardTest(unittest.TestCase):
                 self.assertEqual(controls.live_button.toolTip(), "Start reading")
                 self.assertEqual(
                     controls.read_button.toolTip(),
-                    "Read the dialogue currently visible on screen once.",
+                    "Read the current line on screen once.",
                 )
                 self.assertTrue(controls.live_button.isEnabled())
                 self.assertTrue(controls.read_button.isEnabled())

@@ -10,6 +10,7 @@ from pynput import keyboard
 
 from vntts.hotkeys import default_hotkey as default_hotkey_for_key
 from vntts.live_tracking import TrackerProbe, TrackerResolver
+from vntts.macos_hotkeys import parse_macos_hotkey
 from vntts.numeric_values import optional_milliseconds_seconds
 from vntts.services.tts_engine import (
     TTSEngine,
@@ -95,7 +96,10 @@ def get_live_hotkey(settings: AppSettings | None = None) -> str:
 
 def validate_hotkey(hotkey: str, default: str, label: str) -> str:
     try:
-        keyboard.HotKey.parse(hotkey)
+        if sys.platform == "darwin":
+            parse_macos_hotkey(hotkey)
+        else:
+            keyboard.HotKey.parse(hotkey)
     except (TypeError, ValueError) as error:
         print(f"Invalid {label} {hotkey!r}: {error}. Using default {default!r}")
         return default

@@ -96,8 +96,12 @@ class ChapterDialogue:
 
     @property
     def has_original_speech(self) -> bool:
-        return self.has_full_source_audio or (
-            self.source_audio_main_story and self.source_audio_status == "available"
+        return self.source_audio_status == "available" and (
+            self.source_audio_main_story
+            or (
+                self.source_audio_authoritative
+                and self.source_audio_completeness == "full"
+            )
         )
 
     @property
@@ -458,6 +462,18 @@ class ChapterVoicePreloader:
         """Resolve an OCR line without fuzzy text substitution."""
         line, _result = self.resolve_exact_with_result(character, text)
         return line
+
+    def resolve_unambiguous_original(
+        self, character: object, text: object
+    ) -> ChapterDialogue | None:
+        """Suppress known game speech even when OCR has no speaker or stable ID."""
+        speaker = _normalize(character)
+        candidates = self.store.exact_rows(
+            text, speaker=None if speaker in {"", "narrator"} else speaker
+        )
+        if len(candidates) == 1 and candidates[0].has_original_speech:
+            return candidates[0]
+        return None
 
     def line_for_id(self, line_id: object) -> ChapterDialogue | None:
         return self.store.line_for_id(str(line_id))
@@ -1456,19 +1472,26 @@ class ChapterVoicePreloader:
         character: object,
         text: object,
         *,
-        minimum_characters: int = 10,
+        minimum_characters: int | None = None,
     ) -> bool:
         """Return whether OCR has one known line prefix but not its full text."""
         speaker_key = _normalize(character or "")
         if speaker_key == "narrator":
             speaker_key = ""
         prefix = _normalize(text)
-        if not prefix or len(prefix) < minimum_characters:
+        if not prefix or (
+            minimum_characters is not None and len(prefix) < minimum_characters
+        ):
+            return False
+        # Even a short first sentence can belong to a longer game-voiced line.
+        short_prefix = minimum_characters is None and len(prefix) < 10
+        if short_prefix and not self.has_original_speech:
             return False
         observed = prepare_text(text)
         candidates = self._prefix_candidates(speaker_key, observed)
         return (
             len(candidates) == 1
+            and (not short_prefix or candidates[0].has_original_speech)
             and not compare_text(
                 observed, self.matching_shape(candidates[0]), limit=0
             ).complete
@@ -1808,17 +1831,16 @@ def _validated_source_audio_line_ids(
 ) -> frozenset[str]:
     if document is None:
         return frozenset()
-    if (
-        document.metadata.get("source_audio_completion")
-        != VERIFIED_SOURCE_AUDIO_COMPLETION
-    ):
-        return frozenset()
     policy_line_ids = frozenset(
         record.line_id
         for record in document.records
         if has_full_main_story_source_audio(record.document)
     )
-    if "source_audio_semantics" not in document.metadata:
+    if (
+        document.metadata.get("source_audio_completion")
+        != VERIFIED_SOURCE_AUDIO_COMPLETION
+        or "source_audio_semantics" not in document.metadata
+    ):
         return policy_line_ids
     evidence_path = Path(path).expanduser().resolve().parent / (
         "source-audio-semantic-evidence.json"
@@ -1842,6 +1864,8 @@ def _source_audio_covers_full_line(
     completion_contract: str | None,
     semantic_authorized: bool,
 ) -> bool:
+    if has_full_main_story_source_audio(entry):
+        return True
     status, _source_id, _duration, completeness, _authoritative = (
         _source_audio_extension(
             entry,

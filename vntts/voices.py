@@ -117,6 +117,14 @@ class CharacterVoice:
     source_character: str | None = None
     reference_transcript: str | None = None
 
+    @property
+    def donor_name(self) -> str:
+        return voice_source_label(self.source_character or self.character)
+
+    @property
+    def donor_id(self) -> str:
+        return f"character:{normalize_character_name(self.donor_name)}"
+
     def __post_init__(self) -> None:
         references = self.references
         if not references and self.reference is not None:

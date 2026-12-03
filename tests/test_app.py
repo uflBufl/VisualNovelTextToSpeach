@@ -25,15 +25,16 @@ from PySide6.QtCore import (  # noqa: E402
     QThreadPool,
     QTimer,
 )
-from PySide6.QtGui import QAccessible, QAction, QFont, QKeySequence  # noqa: E402
+from PySide6.QtGui import QAction, QFont, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
+    QCheckBox,
     QDialog,
+    QGroupBox,
     QLabel,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
     QWidget,
 )
 from shiboken6 import isValid  # noqa: E402
@@ -46,7 +47,6 @@ from tests.pocket_model_fixtures import (
 )
 from tests.pregeneration_fixtures import (  # noqa: E402
     ambiguous_fixture,
-    clean_wav_bytes,
     fixture,
 )
 from tests.qt_task_fixtures import ManualThreadPool, destruction_threads  # noqa: E402
@@ -78,7 +78,7 @@ from vntts.generated_audio import (  # noqa: E402
     AudioRouteTrace,
     PreparedSourceAudioPassThrough,
 )
-from vntts.hotkeys import macos_hotkey_limitation  # noqa: E402
+from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.live_tracking import SpeechChunk  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
@@ -153,6 +153,7 @@ class TrayApplicationTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.mac_hotkeys = self.enterContext(patch("vntts.app.MacOSHotkeys"))
         self.fatal_capture = self.enterContext(
             patch("vntts.app.configure_fatal_crash_log")
         )
@@ -172,6 +173,18 @@ class TrayApplicationTest(unittest.TestCase):
         self.enterContext(
             patch(
                 "vntts.app.get_local_data_directory",
+                return_value=Path(settings_directory.name) / "data",
+            )
+        )
+        self.enterContext(
+            patch(
+                "vntts.data_folder_ui.get_local_data_directory",
+                return_value=Path(settings_directory.name) / "data",
+            )
+        )
+        self.enterContext(
+            patch(
+                "vntts.voices.get_local_data_directory",
                 return_value=Path(settings_directory.name) / "data",
             )
         )
@@ -318,7 +331,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         tray.signals.dialog_changed.emit("Narrator", "")
         self.application.processEvents()
-        self.assertEqual(tray.dialog_action.text(), "No dialogue detected")
+        self.assertEqual(tray.dialog_action.text(), "No text detected")
         self.assertEqual(tray.dashboard.speaker.text(), "Cornerstone")
         self.assertEqual(tray.dashboard.dialogue.toPlainText(), text)
 
@@ -1065,7 +1078,7 @@ class TrayApplicationTest(unittest.TestCase):
             runtime.unload.side_effect = lambda: setattr(runtime, "loaded", False)
             dialog = tray._create_settings_dialog()
             self.addCleanup(delete_dialog, dialog)
-            dialog.section_navigation.setCurrentText("Speech and voices")
+            dialog.section_navigation.setCurrentText("Speech")
             states = []
 
             def exercise():
@@ -1233,8 +1246,8 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=controller_factory,
         )
 
-        self.assertEqual(tray_application.read_action.text(), "Read current dialogue")
-        self.assertEqual(tray_application.dialog_action.text(), "No dialogue detected")
+        self.assertEqual(tray_application.read_action.text(), "Read current line")
+        self.assertEqual(tray_application.dialog_action.text(), "No text detected")
         self.assertEqual(tray_application.show_dashboard_action.text(), "Full controls")
         self.assertEqual(
             tray_application.show_compact_action.text(), "Compact controls"
@@ -1342,12 +1355,20 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIsNone(dashboard.menuWidget())
         self.assertEqual(
             dashboard.game_setup_menu.actions(),
-            [tray.setup_action, tray.profiles_action, tray.cancel_configuration_action],
+            [
+                tray.capture_settings_action,
+                tray.setup_action,
+                tray.profiles_action,
+                tray.cancel_configuration_action,
+            ],
         )
         self.assertEqual(
             dashboard.ocr_menu.actions(),
-            [tray.calibrate_action, tray.corrections_action, tray.ocr_review_action],
+            [tray.corrections_action, tray.ocr_review_action],
         )
+        with patch.object(tray, "open_settings") as open_settings:
+            tray.capture_settings_action.trigger()
+        open_settings.assert_called_once_with(section="Capture and OCR")
         self.assertEqual(
             dashboard.help_menu.actions(), [tray.readiness_action, tray.support_action]
         )
@@ -1743,7 +1764,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_dialog("Selone", "A detected line")
         tray.set_dialog("Narrator", "")
 
-        self.assertEqual(tray.dialog_action.text(), "No dialogue detected")
+        self.assertEqual(tray.dialog_action.text(), "No text detected")
         self.assertEqual(tray.compact_controller.speaker.toPlainText(), "")
         self.assertTrue(tray.compact_controller.speaker.isHidden())
         tray.shutdown()
@@ -2324,15 +2345,34 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.pregeneration_dialog = preparation
         tray.dashboard.embed_preparation(preparation)
-        tray.dashboard.show_stories()
         try:
+            tray.open_voice_previews(character="Sonetto")
+            live_editor = tray.narrator_dialog
+            self.assertIsNotNone(live_editor)
+            self.assertEqual(live_editor.settings_value.speech_backend, "pocket-tts")
+            tray.dashboard.show_stories()
+            live_editor._settings_dirty = True
+            preparation.game_narrator_button.click()
+            self.assertIs(tray.narrator_dialog, live_editor)
+            self.assertEqual(live_editor.selected_role, "Sonetto")
+            self.assertIn(
+                "from Stories", live_editor.story_context_warning.label.text()
+            )
+
             with patch.object(tray.model_setup, "request_ready") as prepare:
+                live_editor._settings_dirty = False
+                tray.dashboard.show_stories()
+                self.wait_until(lambda: live_editor.can_change_context)
                 preparation.game_narrator_button.click()
+                self.wait_until(lambda: tray.narrator_dialog not in (None, live_editor))
                 prepare.assert_not_called()
 
             editor = tray.narrator_dialog
             self.assertIsNotNone(editor)
+            self.assertIsNot(editor, live_editor)
+            self.assertEqual(editor.selected_role, "Narrator")
             self.assertEqual(editor.settings_value.speech_backend, "coqui-xtts")
+            self.assertIn("future reading and preparation", editor.save_scope.text())
             self.assertEqual(tray.settings.speech_backend, "pocket-tts")
             self.assertTrue(tray.settings.live_model_selected)
             editor.result_settings = editor.settings_value
@@ -2424,7 +2464,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
             factory.return_value.set_voice_context.assert_called_once_with(
                 None,
-                character=None,
+                character="Narrator",
                 roles=("Selone",),
                 story_titles=("Selected",),
             )
@@ -6001,22 +6041,23 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = SettingsDialog(AppSettings())
 
         self.assertTrue(dialog.settings_scroll.widgetResizable())
-        restart_note = next(
-            label
-            for label in dialog.findChildren(QLabel)
-            if "reload speech when saved" in label.text()
-        )
-        self.assertTrue(dialog.settings_scroll.widget().isAncestorOf(restart_note))
+        section_names = [region.accessibleName() for region in dialog.settings_regions]
         self.assertEqual(
-            [region.title() for region in dialog.settings_regions],
+            section_names,
             [
                 "Keyboard shortcuts",
                 "Capture and OCR",
-                "Speech and voices",
+                "Speech",
                 "Playback and automation",
                 "Application behavior",
                 "Models",
             ],
+        )
+        self.assertFalse(
+            any(
+                group.title() in section_names
+                for group in dialog.findChildren(QGroupBox)
+            )
         )
         available = dialog.screen().availableGeometry()
         self.assertLessEqual(dialog.width(), max(320, available.width() - 64))
@@ -6033,13 +6074,14 @@ class TrayApplicationTest(unittest.TestCase):
                 dialog.section_navigation.itemText(index)
                 for index in range(dialog.section_navigation.count())
             ],
-            [region.title() for region in dialog.settings_regions],
+            section_names,
         )
         dialog.show()
         dialog.section_navigation.setFocus()
         QTest.keyClick(dialog.section_navigation, Qt.Key.Key_End)
         self.application.processEvents()
         self.assertEqual(dialog.section_navigation.currentText(), "Models")
+        self.assertTrue(dialog.section_note.isVisibleTo(dialog))
         self.assertEqual(dialog.settings_scroll.verticalScrollBar().value(), 0)
         self.assertEqual(
             [region.isVisibleTo(dialog) for region in dialog.settings_regions],
@@ -6048,21 +6090,16 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.section_navigation.setCurrentIndex(2)
         self.assertTrue(dialog.speech_backend.isVisibleTo(dialog))
         self.assertEqual(
-            dialog.choose_narrator_button.sizePolicy().horizontalPolicy(),
-            QSizePolicy.Policy.Fixed,
-        )
-        self.assertEqual(
             dialog.speech_backend.toolTip(), dialog.speech_backend.currentText()
         )
-        dialog.audio_source_policy.setCurrentIndex(2)
+        dialog.audio_source_policy.setCurrentIndex(1)
         self.assertEqual(
             dialog.audio_source_policy.toolTip(),
             dialog.audio_source_policy.currentText(),
         )
         self.assertFalse(dialog.settings_regions[4].isVisibleTo(dialog))
-        self.assertTrue(restart_note.isVisibleTo(dialog))
+        self.assertTrue(dialog.section_note.isHidden())
         dialog.section_navigation.setCurrentIndex(1)
-        self.assertFalse(restart_note.isVisibleTo(dialog))
         self.assertFalse(dialog.refresh_windows_button.isEnabled())
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
         self.application.processEvents()
@@ -6097,7 +6134,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.ocr_language.text(), "jpn")
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
         dialog.advanced_settings.setChecked(False)
-        self.assertTrue(dialog.ocr_language.isHidden())
+        self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
         self.assertEqual(dialog.ocr_language.text(), "jpn")
         dialog.advanced_settings.setChecked(True)
         dialog.section_navigation.setCurrentIndex(2)
@@ -6118,9 +6155,6 @@ class TrayApplicationTest(unittest.TestCase):
     def test_settings_paths_share_browse_and_accessibility_contract(self):
         dialog = SettingsDialog(AppSettings())
         fields_and_buttons = (
-            (dialog.screenshot_directory, dialog.screenshot_browse_button),
-            (dialog.ocr_diagnostics_directory, dialog.diagnostics_browse_button),
-            (dialog.narrator_reference, dialog.narrator_reference_button),
             (dialog.game_pack, dialog.game_pack_button),
             (dialog.voice_manifest, dialog.voice_manifest_button),
             (dialog.story_index, dialog.story_index_button),
@@ -6152,19 +6186,15 @@ class TrayApplicationTest(unittest.TestCase):
     def test_settings_inline_validation_lists_all_errors_and_focuses_first(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
-            narrator = root / "narrator.wav"
-            narrator.touch()
             dialog = SettingsDialog(
                 AppSettings(screenshot_directory=str(root)),
-                voice_library=VoiceLibrary(root / "voices"),
             )
-            dialog.screenshot_directory.clear()
             dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
             dialog.game_window.setCurrentText("")
+            dialog.voice_manifest.setText(str(root / "missing-voices.json"))
             dialog.speech_backend.setCurrentIndex(
                 dialog.speech_backend.findData("moss-tts")
             )
-            dialog.narrator_reference.clear()
             dialog.show()
             self.application.processEvents()
 
@@ -6172,22 +6202,44 @@ class TrayApplicationTest(unittest.TestCase):
             self.application.processEvents()
 
             self.assertNotEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
-            self.assertIn(
-                "Screenshot directory", dialog.validation_summary.toPlainText()
-            )
+            self.assertIn("Voice manifest", dialog.validation_summary.toPlainText())
             self.assertIn("Capture source", dialog.validation_summary.toPlainText())
-            self.assertIn("Narrator voice", dialog.validation_summary.toPlainText())
             self.assertEqual(dialog.section_navigation.currentIndex(), 1)
-            self.assertTrue(dialog.screenshot_directory.hasFocus())
+            self.assertTrue(dialog.game_window.hasFocus())
 
-            dialog.screenshot_directory.setText(str(root))
+            dialog.voice_manifest.clear()
             dialog.game_window.setCurrentText("Reverse: 1999")
-            dialog.narrator_reference.setText(str(narrator))
             self.assertEqual(dialog.validation_summary.toPlainText(), "")
             self.assertTrue(dialog.validation_summary.isHidden())
             dialog.validate_and_accept()
             self.assertEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
             delete_dialog(dialog)
+
+    def test_settings_xtts_consent_is_saved_and_validated_in_models(self):
+        dialog = SettingsDialog(AppSettings(offline_speech_backend="coqui-xtts"))
+        consent = dialog.model_catalog.xtts_terms
+        self.assertEqual(
+            [box for box in dialog.findChildren(QCheckBox) if "CPML" in box.text()],
+            [consent],
+        )
+        dialog.show()
+        dialog.save_button.click()
+        self.application.processEvents()
+        self.assertEqual(dialog.section_navigation.currentText(), "Models")
+        self.assertIs(dialog.focusWidget(), consent)
+        viewport = dialog.settings_scroll.viewport()
+        self.assertTrue(
+            viewport.rect().contains(consent.mapTo(viewport, consent.rect().center()))
+        )
+        self.assertFalse(dialog.advanced_settings.isChecked())
+        consent.click()
+        self.assertFalse(dialog.validation_errors())
+        dialog.save_button.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        dialog.settings().save()
+        reopened = SettingsDialog(load_app_settings())
+        self.assertTrue(reopened.model_catalog.xtts_terms.isChecked())
+        self.assertFalse(reopened.validation_errors())
 
     def test_settings_invalid_game_pack_stays_open_with_focused_inline_error(self):
         with TemporaryDirectory() as temporary_directory:
@@ -6344,10 +6396,9 @@ class TrayApplicationTest(unittest.TestCase):
                         game_pack=str(pack),
                         voice_manifest=str(manifest),
                     ),
-                    voice_library=VoiceLibrary(root / "library"),
                 )
                 dialog.game_window.setCurrentText("Another window")
-                dialog.screenshot_directory.setText(str(root / "screenshots"))
+                dialog.ocr_language.setText("jpn")
                 self.assertFalse(dialog.game_pack_runner.active)
                 apply.assert_not_called()
                 discover.assert_not_called()
@@ -6517,15 +6568,98 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(saved.live_sequence_mode, "shadow")
             delete_dialog(dialog)
 
-    def test_settings_allow_nested_screenshot_directory_to_be_created(self):
+    def test_settings_show_read_only_data_folder_with_move_action(self):
         with TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory) / "missing" / "screenshots"
+            directory = Path(temporary_directory)
+            with patch(
+                "vntts.data_folder_ui.get_local_data_directory", return_value=directory
+            ):
+                dialog = SettingsDialog(AppSettings())
+            self.assertEqual(dialog.data_folder.path.text(), str(directory))
+            self.assertTrue(dialog.data_folder.path.isReadOnly())
+            self.assertTrue(dialog.data_folder.path.accessibleDescription())
+            self.assertTrue(dialog.data_folder.move_button.accessibleName())
+            self.assertTrue(dialog.data_folder.move_button.accessibleDescription())
+            self.assertFalse(hasattr(dialog, "screenshot_directory"))
+            self.assertFalse(hasattr(dialog, "ocr_diagnostics_directory"))
+            delete_dialog(dialog)
 
-            self.assertIsNone(
-                SettingsDialog._directory_validation_error(
-                    "Screenshot directory", str(directory)
-                )
-            )
+    def test_settings_data_folder_move_survives_cancel_and_can_be_undone(self):
+        with TemporaryDirectory() as temporary_directory:
+            destination = Path(temporary_directory) / "moved-data"
+            pending = None
+
+            def schedule(path):
+                nonlocal pending
+                pending = path
+
+            def undo():
+                nonlocal pending
+                pending = None
+
+            with (
+                patch(
+                    "vntts.data_folder_ui.get_pending_data_folder_move",
+                    side_effect=lambda: pending,
+                ),
+                patch(
+                    "vntts.data_folder_ui.request_data_folder_move",
+                    side_effect=schedule,
+                ) as request,
+                patch(
+                    "vntts.data_folder_ui.cancel_data_folder_move", side_effect=undo
+                ) as cancel,
+                patch(
+                    "vntts.data_folder_ui.QFileDialog.getExistingDirectory",
+                    return_value=str(destination),
+                ),
+            ):
+                dialog = SettingsDialog(AppSettings())
+                panel = dialog.data_folder
+                original_path = panel.path.text()
+                panel.move_button.click()
+                request.assert_called_once_with(destination)
+                self.assertIn(str(destination), panel.pending.text())
+                self.assertFalse(panel.undo_button.isHidden())
+                self.assertEqual(panel.path.text(), original_path)
+                dialog.reject()
+                delete_dialog(dialog)
+
+                reopened = SettingsDialog(AppSettings())
+                self.assertIn(str(destination), reopened.data_folder.pending.text())
+                reopened.data_folder.undo_button.click()
+                cancel.assert_called_once_with()
+                self.assertTrue(reopened.data_folder.pending.isHidden())
+                self.assertTrue(reopened.data_folder.undo_button.isHidden())
+                delete_dialog(reopened)
+
+    def test_settings_data_folder_invalid_destination_keeps_current_folder(self):
+        with TemporaryDirectory() as temporary_directory:
+            destination = Path(temporary_directory) / "not-empty"
+            with (
+                patch(
+                    "vntts.data_folder_ui.get_pending_data_folder_move",
+                    return_value=None,
+                ),
+                patch(
+                    "vntts.data_folder_ui.request_data_folder_move",
+                    side_effect=ValueError("Destination must be empty"),
+                ),
+                patch(
+                    "vntts.data_folder_ui.QFileDialog.getExistingDirectory",
+                    return_value=str(destination),
+                ),
+            ):
+                dialog = SettingsDialog(AppSettings())
+                panel = dialog.data_folder
+                original_path = panel.path.text()
+                panel.move_button.click()
+                self.assertIn("Destination must be empty", panel.message.text())
+                self.assertFalse(panel.message.isHidden())
+                self.assertTrue(panel.pending.isHidden())
+                self.assertTrue(panel.undo_button.isHidden())
+                self.assertEqual(panel.path.text(), original_path)
+                delete_dialog(dialog)
 
     def test_settings_distinguish_live_and_offline_engines(self):
         dialog = SettingsDialog(
@@ -6564,15 +6698,6 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(dialog.tts_language.isEnabled())
         dialog.tts_language.setText("ru")
         self.assertEqual(dialog.settings().tts_language, "ru")
-        for field in (
-            dialog.speech_backend,
-            dialog.tts_model,
-            dialog.tts_language,
-            dialog.narrator_reference,
-            dialog.voice_manifest,
-            dialog.narrator_speaker,
-        ):
-            self.assertIn("reload speech", field.accessibleDescription().casefold())
         delete_dialog(dialog)
 
     def test_settings_fit_scaled_fonts_with_navigation_and_validation_visible(self):
@@ -6698,7 +6823,6 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.speech_backend.currentData(), "chatterbox-nano")
         self.assertFalse(dialog.tts_model.isEnabled())
         self.assertFalse(dialog.tts_language.isEnabled())
-        self.assertFalse(dialog.narrator_speaker.isEnabled())
         self.assertFalse(dialog.tts_profile.isEnabled())
         self.assertFalse(dialog.speech_rate.isEnabled())
         self.assertEqual(dialog.settings().speech_backend, "chatterbox-nano")
@@ -6945,19 +7069,22 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(hasattr(dialog, "pocket_terms_label"))
         delete_dialog(dialog)
 
-    def test_settings_select_explicit_audio_source_policy(self):
-        dialog = SettingsDialog(AppSettings(audio_source_policy="prefer-game-audio"))
-
+    def test_settings_offer_prepared_audio_first_and_persist_live_only(self):
+        dialog = SettingsDialog(AppSettings())
+        combo = dialog.audio_source_policy
         self.assertEqual(
-            dialog.audio_source_policy.currentData(),
-            "prefer-game-audio",
+            [combo.itemText(i) for i in range(combo.count())],
+            ["Prepared audio, then live TTS", "Live TTS only"],
         )
-        dialog.audio_source_policy.setCurrentIndex(
-            dialog.audio_source_policy.findData("live-tts-only")
-        )
-
-        self.assertEqual(dialog.settings().audio_source_policy, "live-tts-only")
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertEqual(dialog.settings().audio_source_policy, "prefer-generated")
+        combo.setCurrentIndex(1)
+        saved = dialog.settings()
+        self.assertEqual(saved.audio_source_policy, "live-tts-only")
         delete_dialog(dialog)
+        restored = SettingsDialog(saved)
+        self.assertEqual(restored.audio_source_policy.currentIndex(), 1)
+        delete_dialog(restored)
 
     def test_settings_preserve_explicit_live_speaker_corpus(self):
         dialog = SettingsDialog(
@@ -7008,13 +7135,14 @@ class TrayApplicationTest(unittest.TestCase):
 
         self.assertEqual(dialog.live_sequence_mode.currentData(), "audio-manual")
         self.assertFalse(dialog.auto_advance.isEnabled())
-        self.assertFalse(dialog.auto_advance.isChecked())
+        self.assertTrue(dialog.auto_advance.isChecked())
         self.assertFalse(dialog.auto_advance_key.isEnabled())
         self.assertFalse(dialog.auto_advance_delay.isEnabled())
         self.assertIn("never sends advance keys", dialog.auto_advance.toolTip())
         self.assertFalse(dialog.auto_advance_reason.isHidden())
         self.assertIn("never sends advance keys", dialog.auto_advance_reason.text())
-        self.assertFalse(dialog.settings().auto_advance_enabled)
+        self.assertTrue(dialog.settings().auto_advance_enabled)
+        self.assertIn("Saved preference: on", dialog.auto_advance_reason.text())
         delete_dialog(dialog)
 
     def test_sequence_audio_auto_keeps_guarded_auto_advance_opt_in(self):
@@ -7057,330 +7185,111 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
         self.assertFalse(dialog.auto_advance.isEnabled())
-        self.assertFalse(dialog.auto_advance.isChecked())
+        self.assertTrue(dialog.auto_advance.isChecked())
         self.assertIn("selected game window", dialog.auto_advance.toolTip())
         self.assertFalse(dialog.auto_advance_reason.isHidden())
         self.assertIn("selected game window", dialog.auto_advance_reason.text())
-        self.assertFalse(dialog.settings().auto_advance_enabled)
+        self.assertTrue(dialog.settings().auto_advance_enabled)
+        dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
+        self.assertTrue(dialog.auto_advance.isChecked())
+        self.assertTrue(dialog.auto_advance.isEnabled())
+        self.assertTrue(dialog.auto_advance_key.isEnabled())
         delete_dialog(dialog)
 
-    def test_settings_capture_and_hotkey_edits_reuse_decoded_voice_library(self):
-        for live_backend, offline_backend in (
-            ("pocket-tts", "pocket-tts"),
-            ("moss-tts", "pocket-tts"),
-            ("qwen-tts", "pocket-tts"),
-            ("pocket-tts", "qwen-tts"),
-        ):
-            with (
-                self.subTest(live=live_backend, offline=offline_backend),
-                TemporaryDirectory() as directory,
-            ):
-                library = VoiceLibrary(Path(directory) / "voices")
-                library.select("Narrator", route="voice", source_id="preset:marius")
-                with patch.object(
-                    library, "_decode_index", wraps=library._decode_index
-                ) as decode:
-                    dialog = SettingsDialog(
-                        AppSettings(
-                            speech_backend=live_backend,
-                            offline_speech_backend=offline_backend,
-                        ),
-                        voice_library=library,
-                    )
-                    decode.reset_mock()
-                    dialog.capture_mode.setCurrentIndex(
-                        dialog.capture_mode.findData("window")
-                    )
-                    dialog.screenshot_directory.setText(str(Path(directory) / "shots"))
-                    dialog.read_hotkey.set_hotkey("<ctrl>+j")
-                    dialog.live_hotkey.set_hotkey("<ctrl>+k")
-                    decode.assert_not_called()
-                delete_dialog(dialog)
-
-    def test_settings_validation_refreshes_external_narrator_binding(self):
+    def test_settings_can_change_and_save_engines_without_assigned_voices(self):
         for live_backend, offline_backend in (
             ("moss-tts", "pocket-tts"),
             ("qwen-tts", "pocket-tts"),
+            ("pocket-tts", "moss-tts"),
             ("pocket-tts", "qwen-tts"),
+            ("coqui-xtts", "pocket-tts"),
         ):
-            for legacy_file in (False, True):
-                with (
-                    self.subTest(
-                        live=live_backend, offline=offline_backend, legacy=legacy_file
-                    ),
-                    TemporaryDirectory() as directory,
-                ):
-                    root = Path(directory)
-                    reference = root / "reference.wav"
-                    reference.write_bytes(clean_wav_bytes())
-                    library = VoiceLibrary(root / "voices")
-                    alternative = library.discover("Narrator", reference)
-                    peer = VoiceLibrary(library.path)
-                    rollback = peer.binding_rollback()
-                    dialog = SettingsDialog(
-                        AppSettings(
-                            speech_backend=live_backend,
-                            offline_speech_backend=offline_backend,
-                            tts_speaker_wav=str(root / "missing.wav")
-                            if legacy_file
-                            else None,
-                        ),
-                        voice_library=library,
-                    )
-                    target = (
-                        dialog.narrator_reference
-                        if legacy_file
-                        else dialog.choose_narrator_button
-                    )
-                    self.assertIn(
-                        target, [widget for _, widget, _ in dialog.validation_errors()]
-                    )
-                    original_label = dialog.narrator_voice.text()
-                    peer.select(
-                        "Narrator",
-                        route="voice",
-                        source_sha256=alternative.sha256,
-                        evidence={"selected_character": "Matilda"},
-                        rollback=rollback,
-                    )
-                    errors = dialog.update_validation_summary()
-                    self.assertNotIn(target, [widget for _, widget, _ in errors])
-                    self.assertEqual(dialog.narrator_voice.text(), "Matilda")
-                    self.assertTrue(peer.rollback_bindings(rollback))
-                    errors = dialog.update_validation_summary()
-                    self.assertIn(target, [widget for _, widget, _ in errors])
-                    self.assertEqual(dialog.narrator_voice.text(), original_label)
-                    delete_dialog(dialog)
-
-    def test_settings_validation_refreshes_picker_binding_without_settings_changes(
-        self,
-    ):
-        with TemporaryDirectory() as directory:
-            library = VoiceLibrary(Path(directory) / "voices")
-            original = AppSettings(speech_backend="moss-tts")
-            dialog = SettingsDialog(original, voice_library=library)
-            for source in ("matilda", "rhiannon"):
-                with patch("vntts.app.GameNarratorDialog") as picker:
-
-                    def choose():
-                        library.select(
-                            "Narrator",
-                            route="voice",
-                            source_id=f"character:{source}",
-                            rollback=picker.call_args.kwargs["voice_binding_rollback"],
-                        )
-                        return QDialog.DialogCode.Accepted
-
-                    picker.return_value.exec.side_effect = choose
-                    picker.return_value.result_settings = original
-                    dialog.choose_narrator()
-                self.assertEqual(dialog.narrator_voice.text(), source.title())
-                self.assertNotIn(
-                    dialog.choose_narrator_button,
-                    [widget for _, widget, _ in dialog.validation_errors()],
+            with self.subTest(live=live_backend, offline=offline_backend):
+                dialog = SettingsDialog(AppSettings(xtts_terms_accepted=True))
+                dialog.speech_backend.setCurrentIndex(
+                    dialog.speech_backend.findData(live_backend)
                 )
-            delete_dialog(dialog)
-
-    def test_settings_direct_validation_skips_unused_narrator_library(self):
-        with TemporaryDirectory() as directory:
-            library = VoiceLibrary(Path(directory) / "voices")
-            dialog = SettingsDialog(AppSettings(), voice_library=library)
-            library.select("Narrator", route="voice", source_id="preset:marius")
-            with patch.object(
-                library, "_decode_index", wraps=library._decode_index
-            ) as decode:
+                dialog.offline_speech_backend.setCurrentIndex(
+                    dialog.offline_speech_backend.findData(offline_backend)
+                )
                 self.assertEqual(dialog.validation_errors(), ())
-                decode.assert_not_called()
-            delete_dialog(dialog)
-
-    def test_settings_narrator_picker_stages_voice_and_preserves_other_edits(self):
-        original = AppSettings(speech_backend="moss-tts")
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        dialog = SettingsDialog(
-            original,
-            voice_library=VoiceLibrary(Path(directory.name) / "voices"),
-        )
-        dialog.output_volume.setValue(37)
-        dialog.section_navigation.setCurrentIndex(2)
-        self.assertTrue(dialog.narrator_reference.isHidden())
-        candidate = original.updated(
-            speech_backend="pocket-tts",
-            tts_model=None,
-            tts_profile="default",
-            voice_manifest="chosen-voices.json",
-        )
-        with (
-            patch("vntts.app.GameNarratorDialog") as picker,
-            patch.object(AppSettings, "save") as save,
-        ):
-            picker.return_value.exec.return_value = SettingsDialog.DialogCode.Accepted
-            picker.return_value.result_settings = candidate
-            dialog.choose_narrator_button.click()
-            passed_settings, parent = picker.call_args.args
-            self.assertEqual(passed_settings.output_volume_percent, 37)
-            self.assertIs(parent, dialog)
-            save.assert_not_called()
-        draft = dialog._raw_settings()
-        self.assertEqual(draft.voice_manifest, "chosen-voices.json")
-        self.assertEqual(draft.speech_backend, "pocket-tts")
-        self.assertIsNone(draft.tts_model)
-        self.assertEqual(draft.tts_profile, "default")
-        self.assertEqual(draft.output_volume_percent, 37)
-        self.assertIsNone(draft.tts_speaker_wav)
-        self.assertIn("Alba", dialog.narrator_voice.text())
-        self.assertFalse(
-            any(
-                widget is dialog.choose_narrator_button
-                for _, widget, _ in dialog.validation_errors()
-            )
-        )
-        candidate = candidate.updated(
-            speech_backend="moss-tts", tts_model="custom-moss", tts_profile="natural"
-        )
-        with patch("vntts.app.GameNarratorDialog") as picker:
-            picker.return_value.exec.return_value = SettingsDialog.DialogCode.Accepted
-            picker.return_value.result_settings = candidate
-            dialog.choose_narrator_button.click()
-        draft = dialog._raw_settings()
-        self.assertEqual(draft.speech_backend, "moss-tts")
-        self.assertEqual(draft.tts_model, "custom-moss")
-        self.assertEqual(draft.tts_profile, "natural")
-        self.assertEqual(draft.output_volume_percent, 37)
-        before = dialog._raw_settings()
-        with patch("vntts.app.GameNarratorDialog") as picker:
-            picker.return_value.exec.return_value = SettingsDialog.DialogCode.Rejected
-            dialog.choose_narrator_button.click()
-        self.assertEqual(dialog._raw_settings(), before)
-        dialog.reject()
-        delete_dialog(dialog)
-
-    def test_character_choice_keeps_manual_narrator_reference_in_settings(self):
-        with TemporaryDirectory() as directory:
-            reference = Path(directory) / "narrator.wav"
-            reference.touch()
-            original = AppSettings(tts_speaker_wav=str(reference))
-            candidate = original
-            dialog = SettingsDialog(original)
-            dialog.advanced_narrator.setChecked(True)
-            with patch("vntts.app.GameNarratorDialog") as picker:
-                picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
-                picker.return_value.result_settings = candidate
-                dialog.choose_narrator_button.click()
-            draft = dialog._raw_settings()
-            self.assertEqual(draft.tts_speaker_wav, str(reference))
-            self.assertTrue(dialog.advanced_narrator.isChecked())
-            delete_dialog(dialog)
-
-    def test_qwen_accepts_manual_narrator_without_transcript(self):
-        with TemporaryDirectory() as directory:
-            reference = Path(directory) / "narrator.wav"
-            reference.touch()
-            for live_backend, offline_backend in (
-                ("qwen-tts", "pocket-tts"),
-                ("pocket-tts", "qwen-tts"),
-            ):
-                dialog = SettingsDialog(
-                    AppSettings(
-                        speech_backend=live_backend,
-                        offline_speech_backend=offline_backend,
-                        tts_speaker_wav=str(reference),
-                    ),
-                    voice_library=VoiceLibrary(Path(directory) / "voices"),
-                )
-                self.assertFalse(
-                    any(
-                        widget is dialog.choose_narrator_button
-                        for _, widget, _ in dialog.validation_errors()
-                    )
-                )
+                dialog.save_button.click()
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                saved = dialog.settings()
+                self.assertEqual(saved.speech_backend, live_backend)
+                self.assertEqual(saved.offline_speech_backend, offline_backend)
+                self.assertIsNone(saved.tts_speaker)
+                self.assertIsNone(saved.tts_speaker_wav)
+                self.assertIsNone(saved.narrator_speaker)
+                for name in (
+                    "narrator_voice",
+                    "choose_narrator_button",
+                    "advanced_narrator",
+                    "narrator_reference",
+                    "narrator_speaker",
+                ):
+                    self.assertFalse(hasattr(dialog, name))
                 delete_dialog(dialog)
 
-    def test_offline_qwen_voice_picker_keeps_live_engine(self):
+    def test_settings_save_preserves_persisted_voice_fields(self):
         original = AppSettings(
-            speech_backend="pocket-tts", offline_speech_backend="qwen-tts"
+            speech_backend="moss-tts",
+            tts_speaker="saved-speaker",
+            tts_speaker_wav="missing-reference.wav",
+            narrator_speaker="Saved narrator",
+            force_live_narrator=True,
         )
         dialog = SettingsDialog(original)
-        with patch("vntts.app.GameNarratorDialog") as picker:
-            picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
-            picker.return_value.result_settings = original.updated(
-                speech_backend="qwen-tts"
-            )
-            dialog.choose_narrator()
-            self.assertTrue(picker.call_args.kwargs["use_offline_engine"])
-        self.assertEqual(dialog._raw_settings().speech_backend, "pocket-tts")
-        self.assertEqual(dialog._raw_settings().offline_speech_backend, "qwen-tts")
+        dialog.speech_backend.setCurrentIndex(
+            dialog.speech_backend.findData("pocket-tts")
+        )
+        dialog.output_volume.setValue(37)
+        self.assertEqual(dialog.validation_errors(), ())
+        dialog.save_button.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        saved = dialog.settings()
+        path = Path(os.environ["VNTTS_SETTINGS_FILE"])
+        saved.save(path)
+        persisted = load_app_settings(path, environment={})
+        self.assertEqual(persisted.speech_backend, "pocket-tts")
+        self.assertEqual(persisted.output_volume_percent, 37)
+        for name in (
+            "tts_speaker",
+            "tts_speaker_wav",
+            "narrator_speaker",
+            "force_live_narrator",
+        ):
+            self.assertEqual(getattr(persisted, name), getattr(original, name))
         delete_dialog(dialog)
 
-    def test_settings_cancel_restores_repeated_voice_choices_and_keeps_peer_changes(
-        self,
-    ):
+    def test_settings_save_and_cancel_preserve_external_voice_selections(self):
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(Path(directory) / "voices")
             library.select("Narrator", route="voice", source_id="preset:alba")
-            dialog = SettingsDialog(AppSettings(), voice_library=library)
-            dialog.show()
-            for source in ("preset:marius", "preset:jean"):
-                with patch("vntts.app.GameNarratorDialog") as picker:
-
-                    def choose():
-                        token = picker.call_args.kwargs["voice_binding_rollback"]
-                        library.select(
-                            "Narrator", route="voice", source_id=source, rollback=token
-                        )
-                        library.select(
-                            "Marcus", route="voice", source_id=source, rollback=token
-                        )
-                        return QDialog.DialogCode.Accepted
-
-                    picker.return_value.exec.side_effect = choose
-                    picker.return_value.result_settings = dialog.original_settings
-                    dialog.choose_narrator()
-            library.select("Marcus", route="voice", source_id="preset:cosette")
-            with patch("vntts.app.QMessageBox.warning") as warning:
-                dialog.reject()
-            self.assertFalse(dialog.isVisible())
-            self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
-            self.assertEqual(library.binding("Marcus").source_id, "preset:cosette")
-            self.assertIn("newer voice selection", warning.call_args.args[2].lower())
-            delete_dialog(dialog)
-
-    def test_settings_cancel_failure_keeps_dialog_open_for_retry(self):
-        with TemporaryDirectory() as directory:
-            library = VoiceLibrary(Path(directory) / "voices")
-            dialog = SettingsDialog(AppSettings(), voice_library=library)
-            library.select(
-                "Narrator",
-                route="voice",
-                source_id="preset:marius",
-                rollback=dialog._voice_binding_rollback,
-            )
-            dialog.show()
-            with patch.object(
-                library, "rollback_bindings", side_effect=OSError("disk full")
-            ):
-                dialog.reject()
-            self.assertTrue(dialog.isVisible())
-            self.assertIn("disk full", dialog.validation_summary.toPlainText())
-            self.assertEqual(library.binding("Narrator").source_id, "preset:marius")
-            dialog.reject()
-            self.assertFalse(dialog.isVisible())
-            self.assertIsNone(library.binding("Narrator"))
-            delete_dialog(dialog)
-
-    def test_settings_accepted_voice_choice_survives_dialog_cleanup(self):
-        with TemporaryDirectory() as directory:
-            library = VoiceLibrary(Path(directory) / "voices")
-            dialog = SettingsDialog(AppSettings(), voice_library=library)
-            library.select(
-                "Narrator",
-                route="voice",
-                source_id="preset:marius",
-                rollback=dialog._voice_binding_rollback,
-            )
-            dialog.accept()
-            delete_dialog(dialog)
-            self.assertEqual(library.binding("Narrator").source_id, "preset:marius")
+            library.select("Aderyn", route="narrator")
+            for save in (False, True):
+                with (
+                    self.subTest(save=save),
+                    patch(
+                        "vntts.voices.application_voice_library", return_value=library
+                    ) as load_library,
+                ):
+                    dialog = SettingsDialog(AppSettings())
+                    peer = VoiceLibrary(library.path)
+                    peer.select("Narrator", route="voice", source_id="preset:marius")
+                    dialog.output_volume.setValue(37)
+                    self.assertEqual(dialog.validation_errors(), ())
+                    if save:
+                        dialog.save_button.click()
+                        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                    else:
+                        dialog.reject()
+                    delete_dialog(dialog)
+                    load_library.assert_not_called()
+                    self.assertEqual(
+                        library.binding("Narrator").source_id, "preset:marius"
+                    )
+                    self.assertEqual(library.binding("Aderyn").route, "narrator")
 
     def test_settings_allow_offline_moss_language_and_explicit_speed_reset(self):
         dialog = SettingsDialog(
@@ -7540,54 +7449,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertFalse(summary.hasFocus())
         delete_dialog(dialog)
 
-    def test_settings_missing_moss_voice_targets_picker_and_file_is_optional(self):
-        empty_directory = TemporaryDirectory()
-        self.addCleanup(empty_directory.cleanup)
-        dialog = SettingsDialog(
-            AppSettings(speech_backend="moss-tts"),
-            voice_library=VoiceLibrary(Path(empty_directory.name) / "voices"),
-        )
-        self.assertTrue(
-            any(
-                widget is dialog.choose_narrator_button
-                for _, widget, _ in dialog.validation_errors()
-            )
-        )
-        dialog.advanced_narrator.setChecked(True)
-        self.assertFalse(dialog.narrator_reference.isHidden())
-        dialog.advanced_settings.setChecked(True)
-        dialog.advanced_settings.setChecked(False)
-        self.assertTrue(dialog.narrator_reference.isHidden())
-        dialog.advanced_settings.setChecked(True)
-        self.assertFalse(dialog.narrator_reference.isHidden())
-        with patch("vntts.app.QFileDialog.getOpenFileName", return_value=("", "")):
-            dialog.browse_narrator_reference()
-        dialog.narrator_reference.setText("custom.wav")
-        dialog.narrator_reference.textEdited.emit("custom.wav")
-        self.assertTrue(
-            any(
-                widget is dialog.narrator_reference
-                for _, widget, _ in dialog.validation_errors()
-            )
-        )
-        delete_dialog(dialog)
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        library = VoiceLibrary(Path(directory.name) / "voices")
-        library.select("Narrator", route="voice", source_id="character:rhiannon")
-        dialog = SettingsDialog(
-            AppSettings(speech_backend="moss-tts", tts_speaker_wav="custom.wav"),
-            voice_library=library,
-        )
-        self.assertFalse(
-            any(
-                widget is dialog.narrator_reference
-                for _, widget, _ in dialog.validation_errors()
-            )
-        )
-        delete_dialog(dialog)
-
-    def test_settings_offer_moss_with_model_language_and_reference(self):
+    def test_settings_offer_moss_with_model_language_and_profile(self):
         dialog = SettingsDialog(
             AppSettings(
                 speech_backend="moss-tts",
@@ -7598,7 +7460,6 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.speech_backend.currentData(), "moss-tts")
         self.assertTrue(dialog.tts_model.isEnabled())
         self.assertTrue(dialog.tts_language.isEnabled())
-        self.assertTrue(dialog.narrator_reference.isEnabled())
         self.assertTrue(dialog.tts_profile.isEnabled())
         self.assertIn("MOSS-TTS-Local-Transformer", dialog.tts_model.text())
         self.assertFalse(dialog.speech_rate.isEnabled())
@@ -7635,38 +7496,58 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(dialog.settings().launch_at_login)
         delete_dialog(dialog)
 
-    def test_macos_settings_explain_control_window_only_hotkeys(self):
+    def test_macos_settings_edit_shortcuts_without_permanent_notice(self):
         with patch("vntts.app.sys.platform", "darwin"):
             dialog = SettingsDialog(AppSettings())
 
-        self.assertFalse(dialog.macos_hotkey_notice.isHidden())
-        self.assertIn(
-            "Global hotkeys are unavailable", dialog.macos_hotkey_notice.text()
-        )
-        self.assertIn("macOS controls", dialog.macos_hotkey_notice.text())
-        self.assertIn("compact controls", dialog.macos_hotkey_notice.text())
-        notice = QAccessible.queryAccessibleInterface(dialog.macos_hotkey_notice)
-        self.assertIsNotNone(notice)
+        form = dialog.settings_regions[0].layout()
         self.assertEqual(
-            " ".join(notice.text(QAccessible.Text.Name).split()),
-            f"macOS controls {macos_hotkey_limitation}",
+            form.labelForField(dialog.read_hotkey).text(), "Read current line"
         )
-        self.assertIs(
-            dialog.settings_regions[0].layout().itemAt(0).widget(),
-            dialog.macos_hotkey_notice,
-        )
+        self.assertEqual(form.labelForField(dialog.live_hotkey).text(), "Start / stop")
+        self.assertEqual(form.rowCount(), 2)
         self.assertTrue(
-            all(not recorder.isEnabled() for recorder in dialog.hotkey_recorders)
+            all(recorder.isEnabled() for recorder in dialog.hotkey_recorders)
         )
+        dialog.read_hotkey.set_hotkey("<cmd>+<shift>+r")
+        dialog.live_hotkey.set_hotkey("<cmd>+<shift>+l")
+        self.assertEqual(dialog.settings().read_hotkey, "<cmd>+<shift>+r")
+        self.assertEqual(dialog.settings().live_hotkey, "<cmd>+<shift>+l")
+        delete_dialog(dialog)
+
+    def test_settings_field_labels_stay_on_one_line_and_align_left(self):
+        dialog = SettingsDialog(AppSettings())
+        dialog.advanced_settings.setChecked(True)
+        dialog.show()
+        for width, height in ((760, 600), (520, 420)):
+            dialog.resize(width, height)
+            for index, region in enumerate(dialog.settings_regions):
+                dialog.section_navigation.setCurrentIndex(index)
+                self.application.processEvents()
+                form = region.layout()
+                labels = []
+                for row in range(form.rowCount()):
+                    item = form.itemAt(row, form.ItemRole.LabelRole)
+                    if item is None or not isinstance(item.widget(), QLabel):
+                        continue
+                    label = item.widget()
+                    if not label.isVisibleTo(dialog) or not label.text():
+                        continue
+                    with self.subTest(width=width, section=index, label=label.text()):
+                        self.assertFalse(label.wordWrap())
+                        self.assertGreaterEqual(label.width(), label.sizeHint().width())
+                        labels.append(label)
+                if labels:
+                    self.assertEqual(len({label.x() for label in labels}), 1)
+                self.assertEqual(
+                    dialog.settings_scroll.horizontalScrollBar().maximum(), 0
+                )
         delete_dialog(dialog)
 
     def test_composite_settings_fields_have_accessible_labels(self):
         dialog = SettingsDialog(AppSettings())
         expected = {
-            "Screenshot directory": dialog.screenshot_directory,
             "Game window": dialog.game_window,
-            "Diagnostics directory": dialog.ocr_diagnostics_directory,
-            "Narrator reference": dialog.narrator_reference,
             "Game pack": dialog.game_pack,
             "Voice manifest": dialog.voice_manifest,
             "Story index": dialog.story_index,
@@ -7684,10 +7565,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(field.accessibleName())
             self.assertTrue(field.accessibleDescription())
         for button in (
-            dialog.screenshot_browse_button,
             dialog.refresh_windows_button,
-            dialog.diagnostics_browse_button,
-            dialog.narrator_reference_button,
             dialog.game_pack_button,
             dialog.voice_manifest_button,
             dialog.story_index_button,
@@ -7776,10 +7654,9 @@ class TrayApplicationTest(unittest.TestCase):
                 original,
                 controller_factory=Mock(return_value=controller),
             )
-            library = VoiceLibrary(root / "voices")
             for save in (False, True):
                 with self.subTest(save=save):
-                    dialog = SettingsDialog(original, voice_library=library)
+                    dialog = SettingsDialog(original)
 
                     def edit():
                         dialog.section_navigation.setCurrentIndex(1)
@@ -7804,7 +7681,7 @@ class TrayApplicationTest(unittest.TestCase):
                         tray.open_settings()
                         self.wait_until(lambda: not tray.configuration_runner.active)
                     persisted = load_app_settings(path)
-                    reopened = SettingsDialog(persisted, voice_library=library)
+                    reopened = SettingsDialog(persisted)
                     self.assertEqual(reopened.speech_rate.value(), 100 if save else 125)
                     self.assertEqual(reopened.output_volume.value(), 45 if save else 80)
                     self.assertEqual(
@@ -7819,22 +7696,22 @@ class TrayApplicationTest(unittest.TestCase):
     def test_settings_error_recovery_follows_fields_across_sections(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            reference = root / "reference.wav"
-            reference.touch()
             dialog = SettingsDialog(
                 AppSettings(screenshot_directory=str(root)),
-                voice_library=VoiceLibrary(root / "voices"),
             )
-            dialog.screenshot_directory.clear()
             dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
             dialog.game_window.setCurrentText("")
-            dialog.narrator_reference.setText(str(root / "missing.wav"))
+            dialog.voice_manifest.setText(str(root / "missing-voices.json"))
             dialog.show()
             for field, replacement, section in (
-                (dialog.screenshot_directory, str(root), 1),
                 (dialog.game_window, "Actual game", 1),
-                (dialog.narrator_reference, str(reference), 2),
+                (dialog.voice_manifest, "", 2),
+                (dialog.game_pack, "", 2),
             ):
+                if field is dialog.voice_manifest:
+                    field.setText(str(root / "missing-voices.json"))
+                if field is dialog.game_pack:
+                    field.setText(str(root / "missing.json"))
                 dialog.save_button.click()
                 self.application.processEvents()
                 self.assertEqual(dialog.section_navigation.currentIndex(), section)
@@ -7849,7 +7726,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
             delete_dialog(dialog)
 
-    def test_settings_failures_restore_voices_and_keep_original_error(self):
+    def test_settings_failures_keep_original_error_without_voice_rollback(self):
         for stage in ("draft", "login", "write"):
             with self.subTest(stage=stage):
                 original = AppSettings(launch_at_login=False)
@@ -7864,9 +7741,6 @@ class TrayApplicationTest(unittest.TestCase):
                 dialog.settings.return_value = original.updated(launch_at_login=True)
                 if stage == "draft":
                     dialog.settings.side_effect = ValueError("invalid candidate")
-                dialog.restore_initial_voice_bindings.side_effect = OSError(
-                    "voice rollback unavailable"
-                )
                 with (
                     patch.object(tray, "_create_settings_dialog", return_value=dialog),
                     patch.object(
@@ -7884,7 +7758,7 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray, "show_error") as error,
                 ):
                     tray.open_settings()
-                dialog.restore_initial_voice_bindings.assert_called_once_with()
+                dialog.restore_initial_voice_bindings.assert_not_called()
                 message = error.call_args.args[0]
                 self.assertIn(
                     {
@@ -7894,7 +7768,6 @@ class TrayApplicationTest(unittest.TestCase):
                     }[stage],
                     message,
                 )
-                self.assertIn("voice rollback unavailable", message)
                 self.assertIs(tray.settings, original)
                 controller.apply_settings.assert_not_called()
                 tray.shutdown()
@@ -8716,7 +8589,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         delete_dialog(dialog)
 
-    def test_incomplete_shortcuts_do_not_block_settings_previews(self):
+    def test_incomplete_shortcuts_preserve_settings_draft(self):
         original = AppSettings()
         dialog = SettingsDialog(original)
         dialog.live_hotkey.clear()
@@ -8724,12 +8597,9 @@ class TrayApplicationTest(unittest.TestCase):
         errors = dialog.update_validation_summary()
         self.assertEqual([widget for _, widget, _ in errors], [dialog.live_hotkey])
         self.assertIn("Live reading", dialog.validation_summary.toPlainText())
-        with patch("vntts.app.GameNarratorDialog") as picker:
-            picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
-            dialog.choose_narrator()
-            draft = picker.call_args.args[0]
-            self.assertEqual(draft.output_volume_percent, 37)
-            self.assertEqual(draft.live_hotkey, original.live_hotkey)
+        draft = dialog._raw_settings()
+        self.assertEqual(draft.output_volume_percent, 37)
+        self.assertEqual(draft.live_hotkey, original.live_hotkey)
         with self.assertRaisesRegex(ValueError, "press a shortcut"):
             dialog.settings()
         with TemporaryDirectory() as directory:
@@ -9761,11 +9631,11 @@ class TrayApplicationTest(unittest.TestCase):
                 )
 
                 self.assertFalse(tray_application.auto_advance_action.isEnabled())
-                self.assertFalse(tray_application.auto_advance_action.isChecked())
+                self.assertTrue(tray_application.auto_advance_action.isChecked())
                 self.assertFalse(
                     tray_application.dashboard.auto_advance_check.isEnabled()
                 )
-                self.assertFalse(
+                self.assertTrue(
                     tray_application.dashboard.auto_advance_check.isChecked()
                 )
                 self.assertTrue(tray_application.auto_advance_reason_action.isVisible())
@@ -9779,7 +9649,8 @@ class TrayApplicationTest(unittest.TestCase):
                     tray_application.toggle_auto_advance(True)
                 save.assert_not_called()
                 controller.set_auto_advance_enabled.assert_not_called()
-                self.assertFalse(tray_application.auto_advance_action.isChecked())
+                self.assertTrue(tray_application.auto_advance_action.isChecked())
+                self.assertTrue(tray_application.settings.auto_advance_enabled)
                 tray_application.shutdown()
 
     def test_failed_profile_asset_and_compact_writes_do_not_publish(self):
@@ -10324,6 +10195,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         try:
             with (
+                patch("vntts.app.sys.platform", "win32"),
                 patch("vntts.app.keyboard.GlobalHotKeys") as listener_factory,
                 patch.object(
                     tray,
@@ -10399,7 +10271,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
 
-        with patch("vntts.app.keyboard.GlobalHotKeys") as listener_factory:
+        with (
+            patch("vntts.app.sys.platform", "win32"),
+            patch("vntts.app.keyboard.GlobalHotKeys") as listener_factory,
+        ):
             tray_application.start_hotkeys()
 
         registered_hotkeys = listener_factory.call_args.args[0]
@@ -10462,7 +10337,10 @@ class TrayApplicationTest(unittest.TestCase):
         current.stop.side_effect = lambda: events.append("stop")
         tray.hotkey_listener = current
         try:
-            with patch("vntts.app.keyboard.GlobalHotKeys", return_value=candidate):
+            with (
+                patch("vntts.app.sys.platform", "win32"),
+                patch("vntts.app.keyboard.GlobalHotKeys", return_value=candidate),
+            ):
                 tray.start_hotkeys()
             self.assertEqual(events, ["start", "stop"])
             self.assertIs(tray.hotkey_listener, candidate)
@@ -10514,7 +10392,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.shutdown()
 
-    def test_hotkey_refresh_keeps_current_ui_and_registers_only_supported_platforms(
+    def test_hotkey_refresh_keeps_current_ui_across_platforms(
         self,
     ):
         tray = TrayApplication(
@@ -10535,7 +10413,7 @@ class TrayApplicationTest(unittest.TestCase):
                 patch.object(tray, "start_hotkeys") as start_hotkeys,
             ):
                 tray.signals.hotkeys_requested.emit()
-                self.assertEqual(start_hotkeys.call_count, int(platform != "darwin"))
+                start_hotkeys.assert_called_once_with()
                 self.assertTrue(tray.dashboard.isVisible())
                 self.assertFalse(tray.compact_controller.isVisible())
                 self.assertEqual(tray.status_action.text(), "Saved configuration.")
@@ -11380,48 +11258,71 @@ class TrayApplicationTest(unittest.TestCase):
         tray._refresh_speech_runtime()
         self.assertEqual(tray.dashboard.reading_state.text(), "Speaking: Mira")
 
-    def test_macos_skips_unstable_native_hotkey_listener(self):
-        for compact in (False, True):
-            with self.subTest(compact=compact):
-                controller = Mock()
-                controller.get_capture_geometry.return_value = None
-                tray_application = TrayApplication(
-                    self.application,
-                    AppSettings(compact_controls=compact),
-                    controller_factory=Mock(return_value=controller),
-                )
-                controls = (
-                    tray_application.compact_controller
-                    if compact
-                    else tray_application.dashboard
-                )
-                controls.show()
+    def test_macos_shortcuts_follow_registration_and_show_on_the_controls(self):
+        controller = Mock(is_live_running=False, is_one_shot_read_running=False)
+        controller.runtime_control_snapshot.return_value = {}
+        tray = TrayApplication(
+            self.application,
+            AppSettings(onboarding_completed=True),
+            controller_factory=Mock(return_value=controller),
+        )
+        with patch("vntts.app.sys.platform", "darwin"):
+            with patch.object(tray, "schedule_hotkeys") as schedule:
+                tray.start()
+                schedule.assert_called_once_with()
+            tray.set_ready(True)
+            listener = self.mac_hotkeys.return_value
+            listener.active = True
+            tray.start_hotkeys()
+            self.mac_hotkeys.assert_called_once()
+            combos = self.mac_hotkeys.call_args.args[0]
+            self.assertEqual(
+                set(combos), {tray.settings.read_hotkey, tray.settings.live_hotkey}
+            )
+            listener.start.assert_called_once_with()
 
-                with (
-                    patch("vntts.app.sys.platform", "darwin"),
-                    patch.object(tray_application, "start_hotkeys") as start_hotkeys,
+            def check_tooltips():
+                tray._apply_controller_action_state()
+                for kind, sequence in (
+                    ("read", tray._shortcut_labels[0]),
+                    ("live", tray._shortcut_labels[1]),
                 ):
-                    generation = tray_application._begin_controller_lifecycle()
-                    tray_application._initial_start_generation = generation
-                    tray_application._initial_start_finished(True, None)
-                    QTest.qWait(350)
-
-                start_hotkeys.assert_not_called()
-                self.assertEqual(
-                    tray_application.compact_controller.isVisible(), compact
-                )
-                self.assertEqual(tray_application.dashboard.isVisible(), not compact)
-                self.assertEqual(tray_application.settings.compact_controls, compact)
-                self.assertIn(
-                    "macOS hotkeys disabled", tray_application.status_action.text()
-                )
-                self.assertTrue(
-                    any(
-                        "Global hotkeys are unavailable" in entry["message"]
-                        for entry in tray_application.support_log.snapshot()
+                    self.assertTrue(sequence)
+                    tip = getattr(tray.dashboard, f"{kind}_button").toolTip()
+                    self.assertTrue(tip.endswith(f"({sequence})"), tip)
+                    self.assertEqual(tip, getattr(tray, f"{kind}_action").toolTip())
+                    self.assertEqual(
+                        tip,
+                        getattr(tray.compact_controller, f"{kind}_button").toolTip(),
                     )
-                )
-                tray_application.shutdown()
+
+            check_tooltips()
+            previous = tray._shortcut_labels
+            tray.settings = tray.settings.updated(read_hotkey="<cmd>+j")
+            with patch.object(
+                listener, "replace", side_effect=OSError("already in use")
+            ):
+                with self.assertRaises(OSError):
+                    tray.start_hotkeys()
+            self.assertEqual(tray._shortcut_labels, previous)
+            tray.start_hotkeys()
+            self.assertNotEqual(tray._shortcut_labels, previous)
+            check_tooltips()
+
+            editor = HotkeyRecorder(tray.settings.read_hotkey)
+            self.addCleanup(delete_dialog, editor)
+            tray._hotkey_editor_focus_changed(None, editor)
+            listener.replace.assert_called_with({})
+            tray._hotkey_editor_focus_changed(editor, None)
+            self.assertIn("<cmd>+j", listener.replace.call_args.args[0])
+            check_tooltips()
+            listener.active = False
+            tray._apply_controller_action_state()
+            self.assertNotIn(
+                tray._shortcut_labels[0], tray.dashboard.read_button.toolTip()
+            )
+        tray.shutdown()
+        listener.stop.assert_called_once_with()
 
     def test_story_area_setup_is_exposed_and_requires_confirmation_for_same_game(self):
         controller = Mock()
@@ -11471,6 +11372,50 @@ class TrayApplicationTest(unittest.TestCase):
             tray.open_diagnostics()
             tray.diagnostics_dialog.story_area_button.click()
             calibrate.assert_called_once_with()
+
+    def test_story_reading_toggle_syncs_diagnostics_and_tray_and_guards_calibration(
+        self,
+    ):
+        controller = Mock(is_live_running=True)
+        controller.get_latest_diagnostic.return_value = None
+        tray = TrayApplication(
+            self.application,
+            AppSettings(discover_text_layouts=False),
+            controller_factory=Mock(return_value=controller),
+        )
+        self.addCleanup(tray.shutdown)
+        with (
+            patch.object(tray, "refresh_diagnostics"),
+            patch("vntts.app.macos_permission_warnings", return_value=()),
+            patch.object(tray, "_stop_live_then") as stop,
+            patch.object(tray.configuration_runner, "start") as apply,
+        ):
+            tray.calibrate_story_area()
+            stop.assert_not_called()
+            self.assertFalse(tray.story_area_action.isEnabled())
+            tray.open_diagnostics()
+            checkbox = tray.diagnostics_dialog.story_reading
+            self.assertFalse(checkbox.isChecked())
+            self.assertFalse(tray.diagnostics_dialog.story_area_button.isEnabled())
+            checkbox.click()
+            self.assertTrue(tray.settings.discover_text_layouts)
+            self.assertTrue(tray._last_saved_settings.discover_text_layouts)
+            self.assertTrue(tray.story_reading_action.isChecked())
+            apply.assert_called_once()
+            tray._finish_controller_lifecycle()
+            self.assertTrue(tray.story_area_action.isEnabled())
+            self.assertTrue(tray.diagnostics_dialog.story_area_button.isEnabled())
+            with (
+                patch.object(
+                    tray, "_save_settings_candidate", side_effect=OSError("disk full")
+                ),
+                patch.object(tray, "show_error") as error,
+            ):
+                tray.story_reading_action.trigger()
+                error.assert_called_once()
+                self.assertTrue(checkbox.isChecked())
+                self.assertTrue(tray.story_reading_action.isChecked())
+                apply.assert_called_once()
 
     def test_story_area_missing_profile_reports_error_without_global_fallback(self):
         controller = Mock()
@@ -11546,10 +11491,7 @@ class TrayApplicationTest(unittest.TestCase):
                 ):
                     dialogue = DialogRegion(0.1, 0.7, 0.8, 0.25)
                     selected = DialogRegion(0.1, 0.1, 0.8, 0.9)
-                    settings = AppSettings(
-                        capture_mode="window",
-                        discover_text_layouts=not (story_area and outcome == "save"),
-                    )
+                    settings = AppSettings(capture_mode="window")
                     store = GameProfileStore(Path(directory) / "profiles.json")
                     profile = store.create("Game", settings, region=dialogue)
                     controller = Mock(is_live_running=False)
@@ -11626,10 +11568,6 @@ class TrayApplicationTest(unittest.TestCase):
                                 if story_area
                                 else "Dialogue area saved"
                             )
-                            if story_area and not settings.discover_text_layouts:
-                                expected += (
-                                    "; enable text discovery in Settings to use it"
-                                )
                         self.assertIsNone(tray.calibration_overlay)
                         self.assertFalse(tray._calibration_capture_pending)
                         self.assertEqual(tray.dashboard.status.text(), expected)
@@ -12764,9 +12702,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.set_ready(True)
-        self.assertEqual(
-            tray.dashboard.reading_state.text(), "Speaking current dialogue"
-        )
+        self.assertEqual(tray.dashboard.reading_state.text(), "Reading current line")
         self.assertEqual(tray.compact_controller.mode.text(), "Speaking")
         self.assertEqual(tray.live_action.text(), "Stop reading")
         self.assertFalse(tray.read_action.isEnabled())
@@ -13769,7 +13705,7 @@ class TrayApplicationTest(unittest.TestCase):
             path = root / "settings.json"
             AppSettings(
                 game_pack=str(external_pack),
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="live-tts-only",
                 force_live_narrator=True,
             ).save(path)
             saved = load_app_settings(path, environment={})
@@ -13812,7 +13748,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "generated_audio_manifest",
                 ):
                     self.assertEqual(document[name], getattr(saved, name), name)
-                self.assertEqual(document["audio_source_policy"], "prefer-game-audio")
+                self.assertEqual(document["audio_source_policy"], "live-tts-only")
                 self.assertTrue(document["force_live_narrator"])
                 tray.shutdown()
 
@@ -13865,6 +13801,45 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(tray.settings, original)
             self.assertEqual(playback.restore(original).game_pack, str(pack.manifest))
             tray.shutdown()
+
+    def test_prepared_narration_recovery_preserves_voice_and_active_pack(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, inputs, generated, _items = fixture(root / "source")
+            pack = OfflinePackPublisher().publish(job, inputs, generated)
+            profiles = GameProfileStore(root / "profiles.json")
+            original = AppSettings(
+                force_live_narrator=True,
+                tts_speaker_wav="existing-narrator.wav",
+                story_index=str(inputs.story_index),
+            )
+            profile = profiles.create("Game", original)
+            original = original.updated(active_profile_id=profile.id)
+            original.save()
+            playback = PreparedPlaybackStore(root / "playback.json")
+            playback.save(original.updated(force_live_narrator=False), pack)
+            tray = TrayApplication(
+                self.application,
+                original,
+                controller_factory=Mock(return_value=Mock(is_ready=False)),
+                profile_store=profiles,
+                playback_store=playback,
+            )
+            self.assertTrue(tray._runtime_settings().force_live_narrator)
+            preparation = Mock()
+            preparation.has_pending_work.return_value = False
+            tray.pregeneration_dialog = preparation
+            with patch.object(tray.configuration_runner, "start") as apply:
+                tray._restore_prepared_narration(preparation)
+                applied = apply.call_args.args[2]
+                self.assertFalse(applied.force_live_narrator)
+                self.assertEqual(applied.game_pack, str(pack.manifest))
+            stored = load_app_settings(tray._settings_path, environment={})
+            self.assertEqual(stored, original.updated(force_live_narrator=False))
+            self.assertFalse(profiles.get(profile.id).force_live_narrator)
+            self.assertFalse(playback.restore(stored).force_live_narrator)
+            self.assertEqual(playback.restore(stored).game_pack, str(pack.manifest))
+            tray.pregeneration_dialog = None
 
     def test_prepared_activation_and_later_saves_keep_source_preferences(self):
         with TemporaryDirectory() as directory:
@@ -13943,7 +13918,7 @@ class TrayApplicationTest(unittest.TestCase):
                     preparation.call_args.kwargs[
                         "playback_settings"
                     ].audio_source_policy,
-                    "prefer-generated",
+                    "live-tts-only",
                 )
                 self.assertEqual(
                     preparation.call_args.kwargs["base_pack"], str(pack.manifest)

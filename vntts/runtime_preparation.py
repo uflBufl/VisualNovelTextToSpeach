@@ -14,8 +14,6 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeAlias, runtime_checkable
 
-import psutil
-
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.subprocess_utils import terminate_running_process
@@ -141,6 +139,8 @@ def run_runtime_command(
             if runtime_use is not None:
                 runtime_use.launched(process)
             if job is not None:
+                import psutil
+
                 job.assign(process)
                 psutil.Process(process.pid).resume()
             pending_stderr = b""

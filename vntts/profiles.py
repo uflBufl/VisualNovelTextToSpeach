@@ -18,6 +18,7 @@ from vntts.settings import (
     get_config_directory,
     legacy_narrator_assignment_forces_live_tts,
     live_sequence_modes,
+    normalize_audio_source_policy,
     preference_values,
     user_preferences,
 )
@@ -57,6 +58,13 @@ class GameProfile:
     coordinate_space: str = CAPTURE_COORDINATE_SPACE
     discover_text_layouts: bool = False
     story_region: DialogRegion | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "audio_source_policy",
+            normalize_audio_source_policy(self.audio_source_policy),
+        )
 
     @property
     def needs_recalibration(self) -> bool:
@@ -495,6 +503,8 @@ def _optional_text(value: object) -> str | None:
 def _audio_source_policy(value: object, *, legacy: bool = False) -> str:
     if legacy and value == "live-tts-only":
         return default_audio_source_policy
+    if isinstance(value, str):
+        value = normalize_audio_source_policy(value)
     return (
         value
         if isinstance(value, str) and value in audio_source_policies

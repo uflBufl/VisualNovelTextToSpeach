@@ -66,21 +66,11 @@ class LegacyReasonReviewDialog(QDialog):
         self.acceptable = QCheckBox(
             "Sounds acceptable now (minor imperfections are okay)"
         )
-        checkbox_style = (
-            "QCheckBox { border: 1px solid transparent; }"
-            "QCheckBox:focus { border-color: palette(highlight); }"
-            "QCheckBox::indicator { width: 16px; height: 16px; }"
-            "QCheckBox::indicator:enabled { border: 2px solid palette(text); }"
-            "QCheckBox::indicator:enabled:checked { background: palette(highlight); }"
-            "QCheckBox::indicator:disabled { border: 1px solid palette(mid); }"
-        )
-        self.acceptable.setStyleSheet(checkbox_style)
         self.acceptable.toggled.connect(self._acceptable_changed)
         reasons = QVBoxLayout()
         self.reason_controls: dict[str, QCheckBox] = {}
         for reason, label in _REASON_LABELS.items():
             control = QCheckBox(label)
-            control.setStyleSheet(checkbox_style)
             control.toggled.connect(self._reasons_changed)
             reasons.addWidget(control)
             self.reason_controls[reason] = control

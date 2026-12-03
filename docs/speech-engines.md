@@ -1,7 +1,7 @@
 # Speech engines and voices
 
 Open **Settings > Models** to compare speech models, download one or remove
-its files. Installed models appear under **Speech and voices** for live reading
+its files. Installed models appear under **Speech** for live reading
 and under **Generate with** in **Stories** for preparing audio ahead of time.
 Restart when Settings requests it after a change to the live model or runtime.
 The current engine controls new speech. Prepared recordings keep their own
@@ -25,9 +25,11 @@ the local model can load without signing in again.
 - **Apple Silicon macOS** uses the isolated MLX engine. Download MOSS in
   **Settings > Models** to prepare the runtime, model and tokenizer.
   The default model files total about 7.3 GB. Select a narrator voice
-  reference. Use `VNTTS_MOSS_MODEL` for a compatible custom MLX model.
+  reference under **Voices > Edit voices...**. Use `VNTTS_MOSS_MODEL` for a
+  compatible custom MLX model.
 - **Windows x64** uses the OpenMOSS native runtime. Download MOSS in
-  **Settings > Models**, then select MOSS-TTS and a narrator reference.
+  **Settings > Models**, then select MOSS-TTS and a narrator reference under
+  **Voices > Edit voices...**.
   Keep about 9.1 GB for the two Q8 model files plus installation
   headroom. The Microsoft Visual C++ x64 runtime must be installed. VNTTS checks
   the native executable, verifies downloads and reuses them on later launches.
@@ -75,11 +77,15 @@ bundle.
 
 ## Assign a live voice
 
-Open **Narrator voice** to audition voices on the same text and assign one to
-Narrator or a character. You can enter a character name as it appears in OCR
+Open **Voices > Edit voices...** to audition voices on the same text and assign
+one to Narrator or a character. You can enter a character name as it appears in OCR
 even when it is absent from an imported manifest. The selected live fallback
 voice does not change already prepared recordings. See
 [Choose where speech comes from](playing.md#choose-where-speech-comes-from).
+
+To use a local recording, open **Voices > Voice libraries...**, choose **Add
+voice from audio...**, and save the library selection. Then choose the imported
+voice for Narrator under **Voices > Edit voices...**.
 
 Use short, clean, single-speaker references without overlapping speech or
 music. Available engines can differ in how they choose and condition on

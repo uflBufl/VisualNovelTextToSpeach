@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -81,6 +80,7 @@ from vntts.cli import print_json
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
+from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip
 
 
@@ -645,7 +645,7 @@ class CohortReviewBundleDialog(CloseGuardedDialog):
             "Choose one checksum-bound cohort from the current review bundle"
         )
         self.cohort_choice.currentIndexChanged.connect(self._show_current_cohort)
-        self.technical_details = QCheckBox("Show technical details")
+        self.technical_details = SectionButton("Technical details")
         self.technical_details.setAccessibleName("Show cohort technical details")
         self.technical_details.setAccessibleDescription(
             "Reveal technical sample columns and cohort authority details"
@@ -722,9 +722,6 @@ class CohortReviewBundleDialog(CloseGuardedDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
-        self.table.setStyleSheet(
-            "QTableWidget::item:selected { background: #4b5563; color: white; }"
-        )
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.setMinimumHeight(140)
@@ -862,13 +859,7 @@ class CohortReviewBundleDialog(CloseGuardedDialog):
         )
         defect_group.setAccessibleName("Selected sample speech defect reasons")
         defect_group.setLayout(defect_layout)
-        self.defect_toggle = QToolButton()
-        set_action_icon(self.defect_toggle, "list")
-        self.defect_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.defect_toggle.setText("Choose defect reason...")
-        self.defect_toggle.setCheckable(True)
+        self.defect_toggle = SectionButton("Defect reasons")
         self.defect_toggle.setAccessibleName("Show specific defect reasons")
         self.defect_toggle.setToolTip(self.defect_toggle.accessibleName())
         self.defect_toggle.toggled.connect(defect_group.setVisible)
@@ -993,9 +984,6 @@ class CohortReviewBundleDialog(CloseGuardedDialog):
             "QPushButton { min-height: 26px; padding: 3px 8px; }"
             "QPushButton#acceptCohort { font-weight: 700; }"
             "QPushButton#rejectCohort { font-weight: 700; }"
-            "QCheckBox::indicator:unchecked:enabled { border: 1px solid palette(text); }"
-            "QCheckBox::indicator:unchecked:disabled { border: 1px solid palette(mid); }"
-            "QCheckBox::indicator:unchecked:focus { border: 2px solid palette(highlight); }"
         )
 
     def changeEvent(self, event: QEvent) -> None:

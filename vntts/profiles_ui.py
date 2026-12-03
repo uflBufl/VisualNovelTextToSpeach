@@ -25,7 +25,7 @@ from vntts.ocr import CAPTURE_COORDINATE_SPACE, get_dialog_region, get_ocr_regio
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.profiles import GameProfile, GameProfileStore, resolve_story_region
 from vntts.searchable_combo import SearchableComboBox
-from vntts.settings import AppSettings
+from vntts.settings import AppSettings, audio_source_policy_labels
 from vntts.ui_text import copy_text_button, make_text_copyable, set_labeled_text
 
 logger = logging.getLogger(__name__)
@@ -396,7 +396,7 @@ class GameProfilesDialog(QDialog):
             self.summary.setTextFormat(Qt.TextFormat.PlainText)
             self.summary.setText(
                 "No profiles yet. Save your current game setup to reuse its "
-                "capture, audio and reading settings."
+                "capture target and areas, OCR language, content and audio routing."
             )
             self.summary.setToolTip("")
             return
@@ -407,17 +407,15 @@ class GameProfilesDialog(QDialog):
                 else "Window not selected - choose one in Settings"
             )
             if profile.capture_mode == "window"
-            else "Full screen"
+            else "Screen region"
         )
         capture += "; saved dialogue area"
         narrator_routing = (
             "Always live TTS" if profile.force_live_narrator else "Follows audio source"
         )
-        audio_source = {
-            "live-tts-only": "Live TTS only",
-            "prefer-generated": "Generated audio, then live TTS",
-            "prefer-game-audio": "Original game audio, then generated/live TTS",
-        }.get(profile.audio_source_policy, profile.audio_source_policy)
+        audio_source = audio_source_policy_labels.get(
+            profile.audio_source_policy, profile.audio_source_policy
+        )
         sequence = {
             "off": "Disabled",
             "shadow": "Diagnostics only",

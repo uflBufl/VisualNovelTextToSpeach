@@ -108,19 +108,80 @@ class PreparedPlaybackTest(unittest.TestCase):
             self.assertEqual(restored.output_volume_percent, 42)
             self.assertEqual(restored.game_pack, str(pack.manifest))
             changed_routing = preferences.updated(
-                audio_source_policy="prefer-game-audio",
+                audio_source_policy="live-tts-only",
                 force_live_narrator=True,
                 live_sequence_mode="audio-manual",
             )
             routed = store.restore(changed_routing)
             self.assertEqual(routed.game_pack, str(pack.manifest))
-            self.assertEqual(routed.audio_source_policy, "prefer-game-audio")
+            self.assertEqual(routed.audio_source_policy, "live-tts-only")
             self.assertTrue(routed.force_live_narrator)
             self.assertEqual(routed.live_sequence_mode, "audio-manual")
             other_pack = published_pack(root / "other-generated")
             store.save(other, other_pack)
             self.assertEqual(store.restore(preferences).game_pack, str(pack.manifest))
             self.assertEqual(store.restore(other).game_pack, str(other_pack.manifest))
+
+    def test_activation_and_restore_preserve_audio_source_preference(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack = published_pack(root / "generated")
+            store = PreparedPlaybackStore(root / "playback.json")
+            for policy in ("prefer-generated", "live-tts-only"):
+                for narrator in (False, True):
+                    with self.subTest(policy=policy, narrator=narrator):
+                        preferences = AppSettings(
+                            audio_source_policy=policy,
+                            force_live_narrator=narrator,
+                        )
+                        activated = (
+                            OfflinePackActivator(save_state=store.save)
+                            .activate(preferences, pack, Mock(is_ready=False))
+                            .settings
+                        )
+                        self.assertEqual(activated.audio_source_policy, policy)
+                        self.assertFalse(activated.force_live_narrator)
+                        self.assertEqual(store.restore(preferences), activated)
+                        changed = preferences.updated(
+                            audio_source_policy=(
+                                "live-tts-only"
+                                if policy == "prefer-generated"
+                                else "prefer-generated"
+                            ),
+                            force_live_narrator=not narrator,
+                        )
+                        restored = store.restore(changed)
+                        self.assertEqual(
+                            restored.audio_source_policy, changed.audio_source_policy
+                        )
+                        self.assertEqual(
+                            restored.force_live_narrator, changed.force_live_narrator
+                        )
+                        self.assertEqual(restored.game_pack, str(pack.manifest))
+
+    def test_legacy_saved_routing_does_not_override_current_audio_source_preference(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack = published_pack(root / "generated")
+            store = PreparedPlaybackStore(root / "playback.json")
+            preferences = AppSettings(force_live_narrator=True)
+            store.save(preferences, pack)
+            document = json.loads(store.path.read_bytes())
+            document["profiles"][""]["routing"]["audio_source_policy"] = (
+                "prefer-game-audio"
+            )
+            document["profiles"][""]["routing"]["force_live_narrator"] = False
+            store.path.write_text(json.dumps(document), encoding="utf-8")
+            restored = store.restore(preferences)
+            self.assertEqual(restored.audio_source_policy, "prefer-generated")
+            self.assertTrue(restored.force_live_narrator)
+            self.assertEqual(restored.game_pack, str(pack.manifest))
+            live = store.restore(
+                preferences.updated(audio_source_policy="live-tts-only")
+            )
+            self.assertEqual(live.audio_source_policy, "live-tts-only")
 
     def test_corrupt_or_changed_state_is_logged_without_changing_preferences(self):
         with TemporaryDirectory() as temporary:

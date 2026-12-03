@@ -1846,6 +1846,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
             absent = inspect_story_audio(content, selection.selection_id, store)
             self.assertIsNone(absent.manifest)
             self.assertEqual(absent.missing, 3)
+            self.assertFalse(absent.has_prepared_narrator)
             pack = OfflinePackPublisher().publish(job, inputs, result)
             coverage = inspect_story_audio(content, selection.selection_id, store)
             self.assertEqual(coverage.manifest.resolve(), pack.manifest)
@@ -1853,6 +1854,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 (coverage.generated, coverage.live, coverage.omitted, coverage.missing),
                 (1, 1, 1, 0),
             )
+            self.assertTrue(coverage.has_prepared_narrator)
             single_line = replace(
                 content,
                 selections=(

@@ -27,6 +27,7 @@ from vntts.pregeneration_failures import (
 )
 from vntts.pregeneration_queue import PregenerationInput
 from vntts.qt_audio import QtPcmPlayer
+from vntts.section_button import SectionButton
 
 
 class PreparationFailuresPanel(QWidget):
@@ -62,8 +63,7 @@ class PreparationFailuresPanel(QWidget):
         body.addLayout(controls)
 
     def _create_technical_details(self, body: QVBoxLayout) -> None:
-        self.details = QPushButton("Technical details")
-        self.details.setCheckable(True)
+        self.details = SectionButton("Technical details")
         self.details.toggled.connect(self._show_details)
         body.addWidget(self.details, alignment=Qt.AlignmentFlag.AlignLeft)
         self.technical = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
@@ -93,8 +93,7 @@ class PreparationFailuresPanel(QWidget):
         self.inspector.finished.connect(self._inspected)
         self.loader = LatestTaskRunner(self, thread_pool=thread_pool)
         self.loader.finished.connect(self._audio_loaded)
-        self.toggle = QPushButton("Show preparation problems")
-        self.toggle.setCheckable(True)
+        self.toggle = SectionButton("Preparation problems")
         self.toggle.toggled.connect(self._expanded)
         self.body = QWidget()
         body = QVBoxLayout(self.body)
@@ -225,9 +224,6 @@ class PreparationFailuresPanel(QWidget):
 
     def _expanded(self, expanded: bool) -> None:
         self.body.setVisible(expanded)
-        self.toggle.setText(
-            "Hide preparation problems" if expanded else "Show preparation problems"
-        )
         if expanded:
             self.refresh()
         else:

@@ -1960,14 +1960,14 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 "Unable to prepare current voice preview (Rhiannon): "
                 + "current detail " * 200,
             )
-            panel._set_status(messages[0])
+            panel._set_status(messages[0], error=True)
             panel._set_playback_status(messages[1], current_voice=True, error=True)
             self.application.processEvents()
             fields = (panel.status, panel.current_status)
             heights = tuple(field.height() for field in fields)
             self.assertFalse(panel.messages.isHidden())
             for field, message in zip(fields, messages, strict=True):
-                self.assertIs(field.parentWidget(), panel.messages)
+                self.assertTrue(panel.messages.isAncestorOf(field))
                 self.assertTrue(field.isReadOnly())
                 self.assertGreater(field.verticalScrollBar().maximum(), 0)
                 field.selectAll()
@@ -1981,9 +1981,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.application.processEvents()
             for field, message, height in zip(fields, messages, heights, strict=True):
                 self.assertGreater(field.height(), height)
-                self.assertLessEqual(
-                    field.height(), field.fontMetrics().lineSpacing() * 2 + 12
-                )
+                self.assertGreater(field.verticalScrollBar().maximum(), 0)
                 self.assertEqual(field.toPlainText(), message)
             panel._set_status("")
             self.assertTrue(panel.status.isHidden())

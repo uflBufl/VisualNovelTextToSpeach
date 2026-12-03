@@ -176,7 +176,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                         )
 
     def test_diagnostic_request_preserves_reading_and_mode_barriers(self):
-        for barrier in ("pause", "stop", "disabled", "audio-manual"):
+        for barrier in ("pause", "stop", "disabled", "audio-manual", "screen"):
             with self.subTest(barrier=barrier):
                 with self.ordinary() as (controller, harness, _, keys, _):
                     reader = harness.reader
@@ -187,6 +187,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                     else:
                         controller.settings = controller.settings.updated(
                             auto_advance_enabled=barrier != "disabled",
+                            capture_mode="screen" if barrier == "screen" else "window",
                             live_sequence_mode="audio-manual"
                             if barrier == "audio-manual"
                             else "off",

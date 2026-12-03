@@ -38,6 +38,7 @@ from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
 from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
+from vntts.settings import AppSettings  # noqa: E402
 from vntts.speech_catalog import (  # noqa: E402
     SpeechModelDetails,
     SpeechModelMemory,
@@ -884,10 +885,23 @@ class ModelDownloadUITest(unittest.TestCase):
                                     value.geometry().right(),
                                     value.parentWidget().width(),
                                 )
-                                self.assertLessEqual(
-                                    value.parentWidget().height(),
-                                    2 * value.fontMetrics().lineSpacing(),
+                                self.assertGreaterEqual(
+                                    value.height(), value.heightForWidth(value.width())
                                 )
+                                specs = value.parentWidget().layout()
+                                _, column, _, _ = specs.getItemPosition(
+                                    specs.indexOf(value)
+                                )
+                                heading = specs.itemAtPosition(0, column).widget()
+                                self.assertEqual(
+                                    value.accessibleDescription().rsplit(", ", 1)[-1],
+                                    heading.text(),
+                                )
+                                self.assertGreaterEqual(
+                                    heading.height(),
+                                    heading.heightForWidth(heading.width()),
+                                )
+                                self.assertLess(heading.geometry().bottom(), value.y())
                         for value in cells[3].findChildren(QLabel):
                             self.assertGreater(value.width(), 0)
                     heights = {
@@ -895,9 +909,7 @@ class ModelDownloadUITest(unittest.TestCase):
                     }
                     self.assertEqual(len(heights), 1)
                     self.assertTrue(
-                        all(
-                            button.autoRaise() for button in panel.sort_buttons.values()
-                        )
+                        all(button.isFlat() for button in panel.sort_buttons.values())
                     )
                     with patch.object(
                         panel.grid, "removeWidget", wraps=panel.grid.removeWidget
@@ -919,8 +931,9 @@ class ModelDownloadUITest(unittest.TestCase):
                     labels = {
                         label.text(): label for label in panel.findChildren(QLabel)
                     }
-                    self.assertIn("26 built-in voices", labels)
-                    self.assertIn("No built-in voices", labels)
+                    self.assertIn("Built-in voices", labels)
+                    self.assertIn("26", labels)
+                    self.assertIn("None", labels)
                     self.assertIn("8.5 s", labels)
                     self.assertIn("Benchmark input", labels["8.5 s"].toolTip())
                     self.assertIn("after loading", labels["~0.7 GiB RAM"].toolTip())
@@ -1012,7 +1025,7 @@ class ModelDownloadUITest(unittest.TestCase):
             panel.sort_buttons["time"].click()
             self.assertEqual(panel.sort_choice.currentData(), ("time", True))
             self.assertEqual(
-                panel.sort_buttons["time"].arrowType(), Qt.ArrowType.DownArrow
+                panel.sort_buttons["time"].property("vnttsActionIcon"), "chevron-down"
             )
             self.assertEqual(
                 panel._ordered_keys,
@@ -1165,7 +1178,7 @@ class ModelDownloadUITest(unittest.TestCase):
             panel = ModelCatalogPanel(setup, owner)
             status, download, remove = panel.rows[COQUI_BACKEND]
             self.assertFalse(download.isEnabled())
-            panel.set_xtts_terms(True)
+            panel.xtts_terms.click()
             self.assertTrue(download.isEnabled())
             ready.return_value = removable.return_value = True
             setup.models_changed.emit()
@@ -1195,13 +1208,13 @@ class ModelDownloadUITest(unittest.TestCase):
             patch.object(setup, "open_pocket_cloning") as clone,
         ):
             # Earlier profiles could retain an XTTS model name after switching to Pocket.
-            settings = SimpleNamespace(
+            settings = AppSettings(
                 offline_speech_backend=POCKET_BACKEND, offline_tts_model="old-xtts"
             )
             panel = ModelCatalogPanel(setup, owner, settings=settings)
             include, cloning_button = panel._pocket_options[POCKET_BACKEND]
             self.assertEqual(list(panel.rows), [POCKET_BACKEND])
-            status, action, _remove = panel.rows[POCKET_BACKEND]
+            status, action, remove = panel.rows[POCKET_BACKEND]
             self.assertFalse(include.isHidden())
             action.click()
             download.assert_called_once_with(POCKET_BACKEND, None)
@@ -1221,12 +1234,13 @@ class ModelDownloadUITest(unittest.TestCase):
             clone.assert_called_once_with(panel, panel.refresh, None)
             # Cancelling sign-in leaves the installed presets usable.
             panel.refresh()
-            self.assertIn("External installation", status.text())
+            self.assertTrue(status.isHidden())
+            self.assertTrue(remove.isHidden())
             installed.add(POCKET_CLONING)
             setup.pocket_cloning_installed.emit("pocket-tts")
             self.assertTrue(cloning_button.isHidden())
-            self.assertIn("Voice cloning enabled", status.text())
-            self.assertIn("External installation", status.text())
+            self.assertFalse(status.isHidden())
+            self.assertEqual(status.text(), "Voice cloning enabled")
 
     def test_18m_row_prepares_only_its_own_presets_or_cloning(self):
         setup = self.make_setup()

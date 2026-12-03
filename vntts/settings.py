@@ -48,8 +48,8 @@ def preference_values(values: Mapping[str, object]) -> dict[str, object]:
 def _is_managed_preparation_path(value: object) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
-    root = Path(os.path.abspath(get_local_data_directory() / "pregeneration"))
-    return Path(os.path.abspath(Path(value).expanduser())).is_relative_to(root)
+    root = (get_local_data_directory() / "pregeneration").resolve()
+    return Path(value).expanduser().resolve().is_relative_to(root)
 
 
 def content_path_import_error(value: str, original_value: str | None) -> str | None:
@@ -128,12 +128,18 @@ def reconcile_capture_target(
     return candidate, changed
 
 
-audio_source_policies = {
-    "live-tts-only",
-    "prefer-generated",
-    "prefer-game-audio",
+audio_source_policy_labels = {
+    "prefer-generated": "Prepared audio, then live TTS",
+    "live-tts-only": "Live TTS only",
 }
+audio_source_policies = tuple(audio_source_policy_labels)
 default_audio_source_policy = "prefer-generated"
+
+
+def normalize_audio_source_policy(value: str) -> str:
+    return "prefer-generated" if value == "prefer-game-audio" else value
+
+
 speech_backends = frozenset(
     {
         "coqui-xtts",
@@ -352,6 +358,11 @@ class AppSettings:
     active_profile_id: str | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "audio_source_policy",
+            normalize_audio_source_policy(self.audio_source_policy),
+        )
         if not self.offline_speech_backend:
             object.__setattr__(self, "offline_speech_backend", self.speech_backend)
             object.__setattr__(self, "offline_tts_model", self.tts_model)
@@ -511,6 +522,9 @@ class AppSettings:
         else:
             report("Invalid 'capture_mode' setting; using its default")
 
+        parsed["audio_source_policy"] = normalize_audio_source_policy(
+            str(parsed["audio_source_policy"])
+        )
         for name, choices in (
             ("auto_advance_key", {"space", "enter", "right", "down"}),
             ("audio_source_policy", audio_source_policies),
@@ -741,6 +755,7 @@ def load_app_settings(
     on_fallback: Callable[[], None] | None = None,
     on_snapshot: Callable[[AppSettings, bytes | None], None] | None = None,
     default_capture_mode: str = "screen",
+    managed_output: bool = False,
 ) -> AppSettings:
     environment = os.environ if environment is None else environment
     report: WarningHandler = (
@@ -780,7 +795,6 @@ def load_app_settings(
         allow_unversioned=True,
         on_revision=remember_revision,
     )
-
     # Reuse admission only for projections from this one decoded settings snapshot.
     admitted_packs: dict[Path, GamePackImport] = {}
     settings = apply_app_settings_overrides(
@@ -799,6 +813,12 @@ def load_app_settings(
             _admitted_packs=admitted_packs,
         )
         on_snapshot(persisted, revision)
+    if managed_output:
+        root = get_local_data_directory()
+        settings = settings.updated(
+            screenshot_directory=str(root / "screenshots"),
+            ocr_diagnostics_directory=str(root / "ocr-diagnostics"),
+        )
     return settings
 
 

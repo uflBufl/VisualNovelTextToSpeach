@@ -2,7 +2,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool
-from PySide6.QtGui import QCloseEvent, QColor, QPalette, QPixmap
+from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -91,12 +91,6 @@ class OCRReviewDialog(CloseGuardedDialog):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.sample_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        selection_palette = self.sample_list.palette()
-        selection_palette.setColor(QPalette.ColorRole.Highlight, QColor("#596575"))
-        selection_palette.setColor(
-            QPalette.ColorRole.HighlightedText, QColor("#ffffff")
-        )
-        self.sample_list.setPalette(selection_palette)
         self.sample_list.currentRowChanged.connect(self.show_sample)
         self.progress = QLabel("0 lines to review")
         self.progress.setAccessibleName("OCR review progress")

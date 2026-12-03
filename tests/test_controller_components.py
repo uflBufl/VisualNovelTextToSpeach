@@ -32,7 +32,7 @@ from vntts.window_capture import (
 
 
 class ControllerComponentsTest(unittest.TestCase):
-    def test_start_keeps_screenshot_directory_in_diagnostics(self):
+    def test_start_identifies_screenshot_directory_as_saved_diagnostics(self):
         for warm_up in (False, True):
             with self.subTest(warm_up=warm_up):
                 statuses = []
@@ -79,7 +79,10 @@ class ControllerComponentsTest(unittest.TestCase):
                     else "Reading is ready; voice warm-up skipped",
                 )
                 self.assertFalse(any(str(directory) in status for status in statuses))
-                self.assertIn(str(directory), "\n".join(logs.output))
+                self.assertIn(
+                    f"Screenshot directory for saved diagnostics: {directory}",
+                    "\n".join(logs.output),
+                )
 
     def test_start_preserves_native_moss_install_required_for_the_models_dialog(self):
         error = MossCppInstallRequired(4096, 8192, 16384)
@@ -325,9 +328,7 @@ class ControllerComponentsTest(unittest.TestCase):
         routed = Mock(spec=GeneratedAudioFallbackBackend)
         routed.library = SimpleNamespace(index=SimpleNamespace(entries=[object()]))
         routed.has_generated_line.side_effect = AssertionError("Recording read")
-        routed.will_use_source_audio_in_live_mode.side_effect = AssertionError(
-            "Story scan"
-        )
+        routed.will_use_source_audio.side_effect = AssertionError("Story scan")
         backend = Mock(deferred_startup=True)
         controller = SimpleNamespace(
             tts=backend,
@@ -353,9 +354,7 @@ class ControllerComponentsTest(unittest.TestCase):
             index=SimpleNamespace(entries=[SimpleNamespace(line_id="narrator")])
         )
         routed.has_generated_line.side_effect = AssertionError("Recording read")
-        routed.will_use_source_audio_in_live_mode.side_effect = AssertionError(
-            "Story scan"
-        )
+        routed.will_use_source_audio.side_effect = AssertionError("Story scan")
         backend = Mock(deferred_startup=True)
         lines = {
             "narrator": SimpleNamespace(speaker="Narrator"),
