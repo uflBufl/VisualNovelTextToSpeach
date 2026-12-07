@@ -26,7 +26,10 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         steps = {s.get("name"): s for s in job["steps"]}
         primary = steps["Run Windows unit tests"]
         collector = steps["Report Windows unit test failure"]
-        self.assertEqual(collector["if"], "failure()")
+        artifact = steps["Preserve safe Windows unit test report"]
+        failure_after_tests = f"failure() && steps.{primary['id']}.outcome == 'failure'"
+        self.assertEqual(collector["if"], failure_after_tests)
+        self.assertEqual(artifact["if"], failure_after_tests)
         self.assertNotIn("continue-on-error", primary)
         self.command = (
             "uv run --frozen python scripts/run_ci_unittests.py discover -s tests"

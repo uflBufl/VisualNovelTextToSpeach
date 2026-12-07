@@ -1637,7 +1637,12 @@ class VoiceAssignmentComponent:
         if router is None:
             return None
         registry = router.registry
-        projected = registry_with_voice_library(registry, snapshot)
+        projected = registry_with_voice_library(
+            registry,
+            snapshot,
+            backend=controller.settings.speech_backend,
+            model_name=controller.settings.effective_tts_model,
+        )
         for key, name in registry.assignment_names.items():
             if key not in projected.assignments:
                 # A cleared binding must not reveal an older implicit game voice.
@@ -1694,7 +1699,14 @@ class VoiceAssignmentComponent:
             for alias, role in library.person_aliases().items()
             if normalize_character_name(role) in canonical_keys
         )
-        projected = registry_with_voice_library(registry, library, role=canonical)
+        settings = self.controller.settings
+        projected = registry_with_voice_library(
+            registry,
+            library,
+            role=canonical,
+            backend=settings.speech_backend,
+            model_name=settings.effective_tts_model,
+        )
         registry.voices = projected.voices
         registry.voice_names = projected.voice_names
         for role in roles:

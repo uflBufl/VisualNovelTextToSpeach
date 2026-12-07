@@ -160,6 +160,7 @@ jobs:
         run: uv run --frozen python -c "from vntts.game_audio_decoder import ensure_game_decoder; ensure_game_decoder(progress=print)"
 
       - name: Run Windows unit tests
+        id: windows_unit_tests
         shell: pwsh
         env:
           VNTTS_TEST_REPORT: ${{ runner.temp }}/windows-unit-test-report.txt
@@ -180,7 +181,7 @@ jobs:
           exit $testStatus
 
       - name: Report Windows unit test failure
-        if: failure()
+        if: failure() && steps.windows_unit_tests.outcome == 'failure'
         shell: pwsh
         run: |
           $stage = 'read-log'
@@ -282,7 +283,7 @@ jobs:
           }
 
       - name: Preserve safe Windows unit test report
-        if: failure()
+        if: failure() && steps.windows_unit_tests.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
           name: windows-unit-test-report

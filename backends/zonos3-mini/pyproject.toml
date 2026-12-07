@@ -17,7 +17,7 @@ package = false
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # The MLX English generation path uses its GGUF codec and speaker encoder.
 # The upstream model also declares its CUDA, forced-alignment and editing stacks.
-exclude-dependencies = ["descript-audio-codec", "fusealign-hub", "kernels", "pyicu-wheels", "torchaudio"]
+exclude-dependencies = ["descript-audio-codec", "fusealign-hub", "kernels", "pyicu-wheels", "torchaudio", "transformers"]
 
 [tool.uv.sources]
 zonos3 = { url = "https://github.com/Zyphra/ZONOS3-Mini/archive/a50e14117d99181ba7f28047b451ba03ba1a09a9.tar.gz", subdirectory = "model" }

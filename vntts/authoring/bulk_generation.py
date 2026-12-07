@@ -760,6 +760,7 @@ def _assert_missing_voice_overrides_match_manifest(
     character_overrides: Mapping[str, str],
     narrator_character: str | None,
     provider: str,
+    model: str,
 ) -> None:
     if not character_overrides:
         return
@@ -772,8 +773,12 @@ def _assert_missing_voice_overrides_match_manifest(
         )
     entries = _fallback_manifest_entries(manifest_control)
     indexed = _voice_manifest_entries_by_name(entries)
-    _assert_fallback_roles_are_unconfigured(character_overrides, indexed, provider)
-    _assert_fallback_narrator_has_reference(narrator_character, provider, indexed)
+    _assert_fallback_roles_are_unconfigured(
+        character_overrides, indexed, provider, model
+    )
+    _assert_fallback_narrator_has_reference(
+        narrator_character, provider, indexed, model
+    )
 
 
 def _fallback_manifest_entries(
@@ -818,13 +823,14 @@ def _assert_fallback_roles_are_unconfigured(
     character_overrides: Mapping[str, str],
     indexed: Mapping[str, VoiceManifestEntry],
     provider: str,
+    model: str,
 ) -> None:
     for requested in character_overrides:
         entry = indexed.get(requested)
         if entry is not None and generation_voice_configured(
-            provider, entry.speaker, entry.references
+            provider, entry.speaker, entry.references, model_name=model
         ):
-            configured = "references" if entry.references else "Pocket preset"
+            configured = "references" if entry.references else "built-in preset"
             raise BulkGenerationError(
                 f"Narrator fallback role {requested!r} still has configured {configured}"
             )
@@ -834,10 +840,11 @@ def _assert_fallback_narrator_has_reference(
     narrator_character: str | None,
     provider: str,
     indexed: Mapping[str, VoiceManifestEntry],
+    model: str,
 ) -> None:
     narrator = indexed.get(normalize_character_name(narrator_character))
     if narrator is None or not generation_voice_configured(
-        provider, narrator.speaker, narrator.references
+        provider, narrator.speaker, narrator.references, model_name=model
     ):
         raise BulkGenerationError(
             f"Narrator character {narrator_character!r} has no configured reference"
@@ -2566,10 +2573,13 @@ def run_bulk_generation(
     evidence_directory = inputs.evidence_directory
     controls = _snapshot_control_files(control_files or {})
     recorded_voices = snapshot_recorded_voices(
-        controls, narrator_character=narrator_character
+        controls,
+        narrator_character=narrator_character,
+        backend=provider,
+        model_name=model,
     )
     _assert_missing_voice_overrides_match_manifest(
-        controls, character_overrides, narrator_character, provider
+        controls, character_overrides, narrator_character, provider, model
     )
     control_records = [_stored_control(value) for value in controls]
     synthesis_configuration = {

@@ -5,12 +5,15 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import vntts.preparation_catalog as catalog_module
+from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.story_fixtures import write_story_index
+from vntts.audio_store import SharedAudioStore
 from vntts.pregeneration_setup import (
     PregenerationJobStore,
     PregenerationSetupError,
@@ -24,6 +27,46 @@ from vntts.versioned_json import write_versioned_json
 
 
 class PreparationCatalogTest(unittest.TestCase):
+    def test_preview_cache_does_not_block_first_story_job(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jobs = PregenerationJobStore(root / "jobs")
+            store = SharedAudioStore(jobs.root / "audio-store")
+            source = root / "preview.wav"
+            audio = clean_wav_bytes()
+            source.write_bytes(audio)
+            key = f"wav-{sha256(audio).hexdigest()}"
+            preview = store.put(key, source)
+            content = inspect_story_index(write_story_index(root / "content"))
+
+            self.assertIsNone(jobs.selection_for_content(content))
+            self.assertFalse(jobs.catalog.path.exists())
+            selected = (content.selections[0].selection_id,)
+            jobs.save_selection(content, selected)
+            self.assertEqual(
+                jobs.create_or_resume(content, selected).selected_story_ids, selected
+            )
+            self.assertEqual(preview.read_bytes(), audio)
+
+            jobs.catalog.path.unlink()
+            with self.assertRaisesRegex(
+                PregenerationSetupError, "Previously initialized"
+            ):
+                jobs.create_or_resume(content, selected)
+
+    def test_synthesis_bindings_without_catalog_still_require_recovery(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jobs = PregenerationJobStore(root / "jobs")
+            source = root / "prepared.wav"
+            source.write_bytes(clean_wav_bytes())
+            store = SharedAudioStore(jobs.root / "audio-store")
+            store.put("prepared-synthesis-key", source)
+
+            with self.assertRaisesRegex(PreparationCatalogError, "restore its catalog"):
+                jobs.catalog.jobs()
+            self.assertFalse(jobs.catalog.path.exists())
+
     def test_nonempty_jobs_without_catalog_require_manual_recreation(self):
         with TemporaryDirectory() as temporary:
             catalog = PreparationCatalog(Path(temporary) / "jobs", owned_root=True)

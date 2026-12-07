@@ -1045,6 +1045,85 @@ class VoicePlanStoreTest(unittest.TestCase):
                 self.assertEqual(group.source_speaker, "marius")
                 self.assertEqual(group.reference_sha256s, ())
 
+    def test_saved_xtts_presets_keep_identity_through_planning_and_staging(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:Ana Florence")
+            library.select("Rhiannon", route="voice", source_id="preset:Daisy Studious")
+            settings = AppSettings(speech_backend="coqui-xtts")
+            plan = VoicePlanStore(jobs, voice_library=library).create(job, settings)
+            narrator = next(
+                group for group in plan.groups if group.character == "Narrator"
+            )
+            character = next(
+                group for group in plan.groups if group.character == "Rhiannon"
+            )
+            self.assertEqual(narrator.source_id, "preset:Ana Florence")
+            self.assertEqual(character.source_id, "preset:Daisy Studious")
+            self.assertEqual(character.source_speaker, "Daisy Studious")
+            self.assertEqual(character.reference_sha256s, ())
+            prepared = PregenerationInputStore(jobs).materialize(job, plan)
+            voices = json.loads(prepared.voice_manifest.read_text())["voices"]
+            self.assertEqual(
+                {voice["speaker"] for voice in voices},
+                {"Ana Florence", "Daisy Studious"},
+            )
+            self.assertTrue(all(not voice["references"] for voice in voices))
+
+    def test_xtts_narrator_requires_an_explicit_compatible_preset(self):
+        from vntts.pregeneration_voices import pregeneration_narrator_source_id
+        from vntts.voices import default_voice_choice_id
+
+        settings = AppSettings(speech_backend="coqui-xtts")
+        self.assertEqual(
+            pregeneration_narrator_source_id(settings), default_voice_choice_id
+        )
+        self.assertEqual(
+            pregeneration_narrator_source_id(
+                settings.updated(narrator_speaker="Ana Florence")
+            ),
+            "preset:Ana Florence",
+        )
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(Path(directory) / "library")
+            for backend, model, source in (
+                ("coqui-xtts", None, "preset:alba"),
+                (
+                    "coqui-xtts",
+                    "tts_models/multilingual/multi-dataset/xtts_v1.1",
+                    "preset:Ana Florence",
+                ),
+                ("pocket-tts", None, "preset:Ana Florence"),
+            ):
+                with self.subTest(backend=backend, model=model):
+                    library.select("Narrator", route="voice", source_id=source)
+                    chosen = AppSettings(speech_backend=backend, tts_model=model)
+                    resolved = pregeneration_narrator_source_id(
+                        chosen, voice_library=library
+                    )
+                    self.assertNotEqual(resolved, source)
+
+    def test_xtts_model_switch_does_not_restore_an_incompatible_narrator_assignment(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:Ana Florence")
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job, AppSettings(speech_backend="coqui-xtts", tts_model="custom-model")
+            )
+            self.assertTrue(
+                all(group.narrator_candidate is None for group in plan.groups)
+            )
+            from vntts.pregeneration_queue import PregenerationQueueError
+
+            with self.assertRaises(PregenerationQueueError):
+                PregenerationInputStore(jobs).materialize(job, plan)
+
     def test_unknown_saved_pocket_preset_uses_default_narrator(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

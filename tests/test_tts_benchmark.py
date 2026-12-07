@@ -341,7 +341,32 @@ class TTSBenchmarkTest(unittest.TestCase):
             allow_download=True,
         )
         route.assert_called_once_with(engine, registry, force_reference_audio=True)
-        wrap.assert_called_once_with(router)
+        wrap.assert_called_once_with(
+            router, model_name="tts_models/multilingual/multi-dataset/xtts_v2"
+        )
+
+    def test_xtts_builtin_narrator_is_not_used_as_a_reference_path(self):
+        registry = CharacterVoiceRegistry()
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.tts_benchmark.TTSEngine") as create,
+            patch("vntts.tts_benchmark.CharacterVoiceRouter") as route,
+            patch("vntts.tts_benchmark.XTTSVoiceRouterBackend"),
+        ):
+            create_backend(
+                "coqui-xtts",
+                registry,
+                directory,
+                terms_accepted=True,
+                narrator_reference="Ana Florence",
+                allow_download=False,
+            )
+        route.assert_called_once_with(
+            create.return_value,
+            registry,
+            force_reference_audio=True,
+            narrator_speaker="Ana Florence",
+        )
 
     def test_cli_reports_missing_manifest_to_stderr(self):
         errors = StringIO()

@@ -892,6 +892,18 @@ class CharacterVoiceRouterTest(unittest.TestCase):
             )
             tts.has_speaker.assert_not_called()
 
+    def test_offline_comparison_routes_xtts_speakers_without_a_reference(self):
+        tts = Mock()
+        tts.has_speaker.return_value = True
+        registry = CharacterVoiceRegistry()
+        registry.set_assignment("Rhiannon", "preset:Ana Florence")
+        CharacterVoiceRouter(tts, registry, force_reference_audio=True).speak(
+            "Rhiannon", "Hello."
+        )
+        tts.speak.assert_called_once_with(
+            "Hello.", speaker="Ana Florence", speaker_wav=None
+        )
+
     def test_warm_up_synthesizes_narrator_and_every_character_without_playback(self):
         with TemporaryDirectory() as temporary_directory:
             reference = Path(temporary_directory) / "marcus.wav"

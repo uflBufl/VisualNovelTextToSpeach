@@ -294,7 +294,12 @@ def initialize_voice_registry(
 
     if settings is not None and voice_library is not None:
         try:
-            registry = registry_with_voice_library(registry, voice_library)
+            registry = registry_with_voice_library(
+                registry,
+                voice_library,
+                backend=settings.speech_backend,
+                model_name=settings.effective_tts_model,
+            )
         except (OSError, VoiceLibraryError, VoiceManifestError) as error:
             if error_handler is None:
                 print(

@@ -25,7 +25,10 @@ from vntts.pregeneration_audition import (  # noqa: E402
     VoiceAuditionReference,
     preview_identity,
 )
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.pregeneration_audition_ui import (  # noqa: E402
+    ReferenceColumn,
+    VoiceAuditionPanel,
+)
 from vntts.preview_content_advisor import PreviewContentAdvisor  # noqa: E402
 
 
@@ -140,11 +143,10 @@ class VoiceReferenceUITest(unittest.TestCase):
         ).row()
 
     @staticmethod
-    def reference_cell(fixture, row, column):
-        value = fixture.panel.reference_model.index(row, column).data(
-            Qt.ItemDataRole.DisplayRole
+    def reference_status(fixture, row):
+        return fixture.panel.reference_model.item(row, ReferenceColumn.STATUS).data(
+            Qt.ItemDataRole.AccessibleTextRole
         )
-        return str(value or "")
 
     def test_opening_keeps_existing_choice_without_synthesizing_a_preview(self):
         with TemporaryDirectory() as directory:
@@ -173,7 +175,7 @@ class VoiceReferenceUITest(unittest.TestCase):
             self.drain(f)
             self.assertEqual(self.selected_reference_row(f), 0)
             self.assertTrue(f.panel.a_use.isEnabled())
-            self.assertEqual(self.reference_cell(f, 0, 0), "1 - Rhiannon - Ready")
+            self.assertEqual(self.reference_status(f, 0), "Preview ready")
             labels = {label.accessibleName() for label in f.panel.findChildren(QLabel)}
             self.assertNotIn("Generated speech content check", labels)
             buttons = {button.text() for button in f.panel.findChildren(QPushButton)}
@@ -220,7 +222,7 @@ class VoiceReferenceUITest(unittest.TestCase):
             f = self.fixture(Path(directory))
             f.ready.update(f.previews)
             f.panel.start(f.plan, group_id=f.plan.groups[0].group_id)
-            self.assertIn("Ready", self.reference_cell(f, 0, 0))
+            self.assertEqual(self.reference_status(f, 0), "Preview ready")
             self.assertEqual(f.panel.a_play.text(), "Preview")
             f.panel.a_play.click()
             f.service.generate.assert_not_called()
@@ -278,15 +280,14 @@ class VoiceReferenceUITest(unittest.TestCase):
             f.panel.start(plan, group_id=group.group_id)
             self.select_reference(f, 4)
             f.service.prefetch.assert_not_called()
-            self.assertNotIn("Queued", self.reference_cell(f, 4, 0))
-            self.assertNotIn("Not prepared", self.reference_cell(f, 7, 0))
+            self.assertEqual(self.reference_status(f, 4), "")
+            self.assertEqual(self.reference_status(f, 7), "")
             f.ready.update(
                 (candidate.source_id, f.previews[candidate.source_id])
                 for candidate in candidates
             )
             self.drain(f)
-            self.assertIn("Ready", self.reference_cell(f, 7, 0))
-            self.assertNotIn("Content not checked", self.reference_cell(f, 7, 0))
+            self.assertEqual(self.reference_status(f, 7), "Preview ready")
             self.assertEqual(self.selected_reference_row(f), 4)
 
     def test_hover_and_scroll_do_not_generate_or_change_selection(self):
@@ -473,8 +474,7 @@ class VoiceReferenceUITest(unittest.TestCase):
             self.drain(f)
             requests = f.service.restore_cached.call_args.args[1]
             self.assertEqual(len(requests), len(candidates))
-            self.assertIn("Ready", self.reference_cell(f, 7, 0))
-            self.assertNotIn("Content not checked", self.reference_cell(f, 7, 0))
+            self.assertEqual(self.reference_status(f, 7), "Preview ready")
             f.service.generate.assert_not_called()
             f.player.play_bytes.assert_not_called()
             f.decisions.remember_many.assert_not_called()

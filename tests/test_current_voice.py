@@ -218,6 +218,7 @@ class CurrentVoiceTests(unittest.TestCase):
         registry.set_assignment("Ada", "preset:alba")
         registry.set_assignment("Removed alias", "preset:alba")
         controller = SimpleNamespace(
+            settings=self.settings,
             voice_router=SimpleNamespace(
                 registry=registry,
                 audio_cache={"old": object()},
@@ -305,6 +306,36 @@ class CurrentVoiceTests(unittest.TestCase):
         changed = CurrentVoiceSnapshot.capture(self.library, settings, snapshot)
         self.assertFalse(changed.matches(entry))
         self.assertTrue(changed.matches(recording("Ada", (), speaker="marius")))
+
+    def test_xtts_preset_recording_requires_its_exact_backend_and_model(self):
+        from vntts.coqui_models import DEFAULT_XTTS
+
+        self.library.select("Ada", route="voice", source_id="preset:Ana Florence")
+        snapshot = CurrentVoiceSnapshot.capture(self.library, self.settings)
+        entry = recording("Ada", (), speaker="Ana Florence")
+        for backend, model, expected in (
+            ("coqui-xtts", DEFAULT_XTTS, True),
+            ("coqui-xtts", "tts_models/multilingual/multi-dataset/xtts_v1.1", False),
+            ("pocket-tts", "pocket-tts", False),
+        ):
+            with self.subTest(backend=backend, model=model):
+                entry["provider"] = backend
+                entry["model"] = model
+                entry["vntts.recorded_voice"].update(provider=backend, model=model)
+                self.assertEqual(snapshot.matches(entry), expected)
+
+    def test_xtts_implicit_narrator_has_no_arbitrary_default(self):
+        settings = self.settings.updated(speech_backend="coqui-xtts")
+        self.assertIsNone(
+            CurrentVoiceSnapshot.capture(self.library, settings).identity("Narrator")
+        )
+        settings = settings.updated(narrator_speaker="Ana Florence")
+        self.assertEqual(
+            CurrentVoiceSnapshot.capture(self.library, settings)
+            .identity("Narrator")
+            .speaker,
+            "Ana Florence",
+        )
 
     def test_offline_controls_are_independent_of_live_engine_preferences(self):
         reference = self.bind("Ada", b"\0\0" * 10)

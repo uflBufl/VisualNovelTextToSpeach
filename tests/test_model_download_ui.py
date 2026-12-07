@@ -888,20 +888,10 @@ class ModelDownloadUITest(unittest.TestCase):
                                 self.assertGreaterEqual(
                                     value.height(), value.heightForWidth(value.width())
                                 )
-                                specs = value.parentWidget().layout()
-                                _, column, _, _ = specs.getItemPosition(
-                                    specs.indexOf(value)
+                                self.assertFalse(
+                                    value.parentWidget().autoFillBackground()
                                 )
-                                heading = specs.itemAtPosition(0, column).widget()
-                                self.assertEqual(
-                                    value.accessibleDescription().rsplit(", ", 1)[-1],
-                                    heading.text(),
-                                )
-                                self.assertGreaterEqual(
-                                    heading.height(),
-                                    heading.heightForWidth(heading.width()),
-                                )
-                                self.assertLess(heading.geometry().bottom(), value.y())
+                                self.assertEqual(value.y(), 0)
                         for value in cells[3].findChildren(QLabel):
                             self.assertGreater(value.width(), 0)
                     heights = {
@@ -931,9 +921,10 @@ class ModelDownloadUITest(unittest.TestCase):
                     labels = {
                         label.text(): label for label in panel.findChildren(QLabel)
                     }
-                    self.assertIn("Built-in voices", labels)
-                    self.assertIn("26", labels)
-                    self.assertIn("None", labels)
+                    self.assertIn("26 built-in voices", labels)
+                    self.assertIn("No built-in voices", labels)
+                    self.assertNotIn("Built-in voices", labels)
+                    self.assertNotIn("Hardware", labels)
                     self.assertIn("8.5 s", labels)
                     self.assertIn("Benchmark input", labels["8.5 s"].toolTip())
                     self.assertIn("after loading", labels["~0.7 GiB RAM"].toolTip())
@@ -1084,14 +1075,33 @@ class ModelDownloadUITest(unittest.TestCase):
                 for key in panel._ordered_keys
             ]
             self.assertEqual(positions, sorted(positions))
+            available_heading = panel._group_headings["Available to download"]
+            self.assertTrue(available_heading.autoFillBackground())
+            self.assertEqual(
+                available_heading.backgroundRole(), QPalette.ColorRole.Base
+            )
+            self.assertEqual(
+                available_heading.foregroundRole(), QPalette.ColorRole.Text
+            )
+            gap_row = panel.grid.getItemPosition(panel.grid.indexOf(panel._group_gap))[
+                0
+            ]
+            available_row = panel.grid.getItemPosition(
+                panel.grid.indexOf(available_heading)
+            )[0]
+            self.assertLess(positions[len(installed) - 1], gap_row)
+            self.assertLess(gap_row, available_row)
+            self.assertLess(available_row, positions[len(installed)])
             installed.clear()
             setup.models_changed.emit()
             self.assertTrue(panel._group_headings["Installed"].isHidden())
             self.assertFalse(panel._group_headings["Available to download"].isHidden())
+            self.assertTrue(panel._group_gap.isHidden())
             installed.update(entries)
             setup.models_changed.emit()
             self.assertFalse(panel._group_headings["Installed"].isHidden())
             self.assertTrue(panel._group_headings["Available to download"].isHidden())
+            self.assertTrue(panel._group_gap.isHidden())
 
     def test_catalogue_keeps_incomplete_removable_models_available_for_repair(self):
         setup = self.make_setup()

@@ -129,7 +129,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.assertEqual(dialog.engine_choice.currentIndex(), -1)
             self.assertFalse(dialog._generation_engine_available())
             self.assertEqual(dialog.settings, settings)
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             self.assertIn(
                 "A speech model is required", plain_label_text(dialog.summary)
             )
@@ -140,12 +140,11 @@ class ReadyModelConsumersTest(unittest.TestCase):
             setup.models["qwen-tts"] = "Qwen3-TTS"
             setup.models_changed.emit()
             self.assertEqual(dialog.engine_choice.currentData(), "qwen-tts")
-            self.assertFalse(dialog.narrator_status.isHidden())
+            self.assertFalse(dialog.engine_choice.isHidden())
             setup.models.pop("qwen-tts")
             dialog.engine_choice.showPopup()
             dialog.engine_choice.hidePopup()
             self.assertEqual(dialog.engine_choice.currentIndex(), -1)
-            self.assertTrue(dialog.narrator_status.isHidden())
             self.assertEqual(dialog.settings, settings)
             changed.assert_not_called()
             dialog._generation_input = Mock()
@@ -179,7 +178,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             reference = root / "reference.wav"
             reference.write_bytes(b"selected reference")
             dialog.settings = dialog.settings.updated(tts_speaker_wav=str(reference))
-            dialog._refresh_narrator_status()
+            dialog._update_pocket_setup_visibility()
             self.assertFalse(dialog.pocket_setup.isHidden())
             dialog.pocket_setup.button.click()
             setup.open_catalog.assert_called_once_with()

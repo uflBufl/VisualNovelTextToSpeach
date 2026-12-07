@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import unittest
 import wave
@@ -28,6 +29,57 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
     def setUp(self):
         manifest._audio_quality_cache.clear()
         manifest._speech_quality_cache.clear()
+
+    def test_xtts_preset_attribution_is_bound_to_the_generating_model(self):
+        from vntts.coqui_models import DEFAULT_XTTS
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "voices.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "voices": [
+                            {
+                                "character": "Ada",
+                                "speaker": "Ana Florence",
+                                "references": [],
+                            }
+                        ],
+                    }
+                )
+            )
+            controls = [
+                {
+                    "role": "voice_manifest",
+                    "kind": "file",
+                    "path": path,
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                }
+            ]
+            self.assertEqual(
+                manifest.snapshot_recorded_voices(
+                    controls, backend="coqui-xtts", model_name=DEFAULT_XTTS
+                ),
+                {
+                    "ada": {
+                        "source_character": "Ada",
+                        "speaker": "Ana Florence",
+                        "reference_sha256s": [],
+                    }
+                },
+            )
+            for backend, model in (
+                ("pocket-tts", "pocket-tts"),
+                ("coqui-xtts", "custom-model"),
+            ):
+                with self.subTest(backend=backend, model=model):
+                    self.assertEqual(
+                        manifest.snapshot_recorded_voices(
+                            controls, backend=backend, model_name=model
+                        ),
+                        {},
+                    )
 
     def test_repeated_quality_checks_hash_each_capture_but_reuse_only_derived_metrics(
         self,

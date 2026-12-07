@@ -23,7 +23,10 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.authoring.pcm_playback import PcmClip, PlaybackSnapshot  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionReference  # noqa: E402
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.pregeneration_audition_ui import (  # noqa: E402
+    ReferenceColumn,
+    VoiceAuditionPanel,
+)
 from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 
 
@@ -528,9 +531,8 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.assertNotIn("Voice:", self.panel.a_reason.text())
         self.assertNotIn("Original spoken text:", self.panel.a_reason.text())
         for row in range(self.panel.reference_model.rowCount()):
-            label = self.panel.reference_model.item(row, 0).text()
-            self.assertNotIn("Not prepared", label)
-            self.assertNotIn("Content not checked", label)
+            label = self.panel.reference_model.item(row, ReferenceColumn.NUMBER).text()
+            self.assertEqual(label, str(row + 1))
         self.panel._set_status("Unable to play original reference: file missing")
         self.assertFalse(self.panel.status.isHidden())
         self.panel.start(self.plan, group_id=self.group.group_id)

@@ -185,12 +185,20 @@ def _reference_metrics(
     )
 
 
+def duration_rejection_reason(duration_seconds: float) -> str | None:
+    if duration_seconds < 1.0:
+        return "duration-under-1-second"
+    if duration_seconds > 30.0:
+        return "duration-over-30-seconds"
+    return None
+
+
 def _rejection_reasons(metrics: ReferenceMetrics) -> list[str]:
-    return [
+    duration_reason = duration_rejection_reason(metrics.duration_seconds)
+    reasons = [duration_reason] if duration_reason else []
+    reasons.extend(
         reason
         for rejected, reason in (
-            (metrics.duration_seconds < 1.0, "duration-under-1-second"),
-            (metrics.duration_seconds > 30.0, "duration-over-30-seconds"),
             (
                 metrics.peak < 0.02 or metrics.rms < 0.005,
                 "signal-too-quiet",
@@ -201,7 +209,8 @@ def _rejection_reasons(metrics: ReferenceMetrics) -> list[str]:
             (metrics.dc_offset > 0.02, "excessive-dc-offset"),
         )
         if rejected
-    ]
+    )
+    return reasons
 
 
 def rank_reference_quality(references: Sequence[ReferenceQualityReport]) -> list[int]:

@@ -215,6 +215,22 @@ class ApplicationErrorLoggingTest(unittest.TestCase):
             self.assertIn("Bundled OCR DLL failed", text)
             self.assertIn("ImportError", text)
 
+    def test_early_log_setup_failure_preserves_bundled_dependency_failure(self):
+        from vntts import app
+
+        failure = ImportError("Bundled OCR DLL failed")
+        with (
+            patch("vntts.app.get_local_data_directory", return_value=Path("unused")),
+            patch("vntts.app.configure_bundled_dependencies", side_effect=failure),
+            patch(
+                "vntts.app.configure_application_error_log",
+                side_effect=PermissionError("Log directory unavailable"),
+            ),
+            self.assertRaises(ImportError) as caught,
+        ):
+            app.main([])
+        self.assertIs(caught.exception, failure)
+
 
 if __name__ == "__main__":
     unittest.main()

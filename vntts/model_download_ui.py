@@ -1491,7 +1491,7 @@ class ModelCatalogPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
         try:
             system_ram_gib = psutil.virtual_memory().total / 1024**3
         except OSError, psutil.Error:
@@ -1506,7 +1506,7 @@ class ModelCatalogPanel(QWidget):
         if len(hardware) == 1:
             provenance = self._caption(f"Generation time measured on {hardware[0]}")
             provenance.setToolTip(
-                "Time to synthesize one minute of audio with the model and voices already loaded. Hover over a time for the benchmark input."
+                "Time to synthesize one minute of audio with the model and voices already loaded."
             )
             layout.addWidget(provenance)
 
@@ -1530,14 +1530,14 @@ class ModelCatalogPanel(QWidget):
         self.sort_choice.currentIndexChanged.connect(self._sort_selected)
 
         self.grid = QGridLayout()
-        self.grid.setHorizontalSpacing(14)
+        self.grid.setHorizontalSpacing(10)
         self.grid.setVerticalSpacing(0)
         layout.addLayout(self.grid)
         self._headers: list[QWidget] = []
         self.sort_buttons: dict[str, FlatButton] = {}
         heading: FlatButton | QLabel
         for column, name in enumerate(
-            ("Model", "Time for 1 min of audio", "Loaded memory", "Model files")
+            ("Model", "Time for 1 min", "Loaded memory", "Model files")
         ):
             if column in (1, 2):
                 key = "time" if column == 1 else "memory"
@@ -1565,15 +1565,16 @@ class ModelCatalogPanel(QWidget):
         self._group_headings = {}
         for name in ("Installed", "Available to download"):
             heading = QLabel(name)
-            heading.setContentsMargins(0, 16, 0, 8)
+            heading.setContentsMargins(8, 5, 8, 5)
+            heading.setBackgroundRole(QPalette.ColorRole.Base)
+            heading.setForegroundRole(QPalette.ColorRole.Text)
+            heading.setAutoFillBackground(True)
             font = heading.font()
             font.setWeight(QFont.Weight.DemiBold)
             heading.setFont(font)
             self._group_headings[name] = heading
-        self._group_divider = QWidget()
-        self._group_divider.setFixedHeight(1)
-        self._group_divider.setAutoFillBackground(True)
-        self._group_divider.setBackgroundRole(QPalette.ColorRole.Mid)
+        self._group_gap = QWidget()
+        self._group_gap.setFixedHeight(12)
         self._cells = {}
         self._dividers = {}
         self._sort_values = {}
@@ -1598,14 +1599,12 @@ class ModelCatalogPanel(QWidget):
             details = speech_model_details(backend, model_name)
             identity = QWidget()
             info = QVBoxLayout(identity)
-            info.setContentsMargins(0, 12, 0, 12)
-            info.setSpacing(5)
+            info.setContentsMargins(0, 7, 0, 7)
+            info.setSpacing(3)
             title = QLabel(label, wordWrap=True)
             title.setTextFormat(Qt.TextFormat.PlainText)
             font = title.font()
             font.setWeight(QFont.Weight.DemiBold)
-            if font.pointSizeF() > 0:
-                font.setPointSizeF(font.pointSizeF() + 2)
             title.setFont(font)
             info.addWidget(title)
             if details.voice_notes:
@@ -1613,32 +1612,31 @@ class ModelCatalogPanel(QWidget):
                 description.setTextFormat(Qt.TextFormat.PlainText)
                 info.addWidget(description)
             metadata = QWidget()
-            metadata.setBackgroundRole(QPalette.ColorRole.Base)
-            metadata.setAutoFillBackground(True)
-            metadata_layout = QGridLayout(metadata)
-            metadata_layout.setContentsMargins(9, 6, 9, 6)
-            metadata_layout.setHorizontalSpacing(10)
-            metadata_layout.setVerticalSpacing(2)
+            metadata_layout = QHBoxLayout(metadata)
+            metadata_layout.setContentsMargins(0, 0, 0, 0)
+            metadata_layout.setSpacing(10)
+            voices = details.built_in_voices
+            if voices == "None":
+                voices = "No built-in voices"
+            elif voices.endswith(" voices"):
+                voices = voices.removesuffix(" voices") + " built-in voices"
+            elif voices == "1 narrator":
+                voices = "1 built-in narrator"
+            else:
+                voices = "Built-in voices unknown"
             fields = (
-                ("Languages", details.languages.removesuffix(" languages"), 2),
-                ("Hardware", details.hardware, 3),
-                ("Built-in voices", details.built_in_voices.removesuffix(" voices"), 2),
+                ("Languages", details.languages),
+                ("Hardware", details.hardware),
+                ("Built-in voices", voices),
             )
-            for column, (field, text, stretch) in enumerate(fields):
-                heading = self._caption(field)
-                caption_font = heading.font()
-                caption_font.setCapitalization(QFont.Capitalization.AllUppercase)
-                heading.setFont(caption_font)
-                heading.setForegroundRole(QPalette.ColorRole.Text)
-                value = QLabel(text, wordWrap=True)
-                value.setTextFormat(Qt.TextFormat.PlainText)
-                value.setForegroundRole(QPalette.ColorRole.Text)
+            for field, text in fields:
+                value = self._caption(text)
                 value.setAccessibleDescription(f"{label}, {field}")
-                metadata_layout.setColumnStretch(column, stretch)
+                # Wrapping labels may have an ignored width after make_text_copyable.
+                width = value.fontMetrics().horizontalAdvance(text)
                 metadata_layout.addWidget(
-                    heading, 0, column, Qt.AlignmentFlag.AlignBottom
+                    value, max(1, width), Qt.AlignmentFlag.AlignTop
                 )
-                metadata_layout.addWidget(value, 1, column, Qt.AlignmentFlag.AlignTop)
                 if (
                     field == "Built-in voices"
                     and details.built_in_voices == "None"
@@ -1726,8 +1724,8 @@ class ModelCatalogPanel(QWidget):
             )
             files = QWidget()
             actions = QVBoxLayout(files)
-            actions.setContentsMargins(0, 12, 0, 12)
-            actions.setSpacing(4)
+            actions.setContentsMargins(0, 7, 0, 7)
+            actions.setSpacing(2)
             actions.addWidget(download)
             actions.addWidget(remove)
             size = self._caption(
@@ -1763,7 +1761,7 @@ class ModelCatalogPanel(QWidget):
     def _metric(self, model: str, field: str, value: str) -> tuple[QWidget, QLabel]:
         cell = QWidget()
         layout = QVBoxLayout(cell)
-        layout.setContentsMargins(0, 12, 0, 12)
+        layout.setContentsMargins(0, 7, 0, 7)
         layout.setSpacing(2)
         heading = self._caption(field)
         self._local_headers.append(heading)
@@ -1845,13 +1843,13 @@ class ModelCatalogPanel(QWidget):
         # Reuse the widgets so sorting and installation changes preserve focus/options.
         for widget in (
             *self._group_headings.values(),
-            self._group_divider,
+            self._group_gap,
             *self._dividers.values(),
             *(cell for cells in self._cells.values() for cell in cells),
         ):
             self.grid.removeWidget(widget)
         self._ordered_keys = []
-        self._group_divider.hide()
+        self._group_gap.hide()
         row = 1
         for name, installed in (("Installed", True), ("Available to download", False)):
             keys = [key for key in self.rows if (key in self._installed) == installed]
@@ -1872,8 +1870,8 @@ class ModelCatalogPanel(QWidget):
 
             keys.sort(key=sort_value)
             if self._ordered_keys:
-                self._group_divider.show()
-                self.grid.addWidget(self._group_divider, row, 0, 1, 4)
+                self._group_gap.show()
+                self.grid.addWidget(self._group_gap, row, 0, 1, 4)
                 row += 1
             self._ordered_keys.extend(keys)
             self.grid.addWidget(heading, row, 0, 1, 4)
@@ -1885,16 +1883,16 @@ class ModelCatalogPanel(QWidget):
                 identity, time, memory, files = self._cells[key]
                 identity_layout = identity.layout()
                 assert identity_layout is not None
-                identity_layout.setContentsMargins(0, 12, 0, 4 if compact else 12)
+                identity_layout.setContentsMargins(0, 7, 0, 3 if compact else 7)
                 for cell in (time, memory):
                     cell_layout = cell.layout()
                     assert cell_layout is not None
                     cell_layout.setContentsMargins(
-                        0, 2 if compact else 12, 0, 4 if compact else 12
+                        0, 2 if compact else 7, 0, 3 if compact else 7
                     )
                 files_layout = files.layout()
                 assert isinstance(files_layout, QBoxLayout)
-                files_layout.setContentsMargins(0, 2 if compact else 12, 0, 12)
+                files_layout.setContentsMargins(0, 2 if compact else 7, 0, 7)
                 files_layout.setDirection(
                     QBoxLayout.Direction.LeftToRight
                     if compact

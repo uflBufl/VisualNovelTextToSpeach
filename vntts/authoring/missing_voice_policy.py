@@ -14,7 +14,7 @@ from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
-    pocket_tts_preset_voices,
+    built_in_speakers,
     synthesis_character_for_line,
 )
 
@@ -111,11 +111,14 @@ class MissingVoicePolicy:
 
 
 def generation_voice_configured(
-    backend: str | None, speaker: str, references: Sequence[object]
+    backend: str | None,
+    speaker: str,
+    references: Sequence[object],
+    *,
+    model_name: str | None = None,
 ) -> bool:
     return bool(references) or (
-        backend == "pocket-tts"
-        and speaker in pocket_tts_preset_voices
+        speaker in built_in_speakers(backend or "", model_name)
         or backend == "zonos3-mini"
         and speaker == ZONOS_AUTO_SPEAKER
     )
@@ -125,10 +128,14 @@ def generation_voice_ready(
     voice: CharacterVoice | None,
     backend: str | None,
     reference_available: Callable[[Path], bool] = Path.is_file,
+    *,
+    model_name: str | None = None,
 ) -> bool:
     return (
         voice is not None
-        and generation_voice_configured(backend, voice.speaker, voice.references)
+        and generation_voice_configured(
+            backend, voice.speaker, voice.references, model_name=model_name
+        )
         and all(reference_available(path) for path in voice.references)
     )
 
@@ -140,11 +147,15 @@ def narrator_fallback_overrides(
     policy: MissingVoicePolicy,
     backend: str,
     reference_available: Callable[[Path], bool] = Path.is_file,
+    *,
+    model_name: str | None = None,
 ) -> dict[str, str]:
     if not (
         backend == "zonos3-mini"
         and narrator_voice is None
-        or generation_voice_ready(narrator_voice, backend, reference_available)
+        or generation_voice_ready(
+            narrator_voice, backend, reference_available, model_name=model_name
+        )
     ):
         return {}
     requested_characters = dict.fromkeys(
@@ -157,7 +168,7 @@ def narrator_fallback_overrides(
             continue
         voice = registry.resolve(requested)
         if voice is None or not generation_voice_configured(
-            backend, voice.speaker, voice.references
+            backend, voice.speaker, voice.references, model_name=model_name
         ):
             overrides[requested] = "Narrator"
     return overrides

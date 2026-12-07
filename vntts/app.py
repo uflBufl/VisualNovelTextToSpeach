@@ -7544,6 +7544,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         configure_bundled_dependencies()
     except Exception:
+        try:
+            configure_application_error_log(get_local_data_directory() / "errors.log")
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Unable to configure application error log"
+            )
         logging.getLogger(__name__).exception(
             "Unable to configure bundled dependencies"
         )

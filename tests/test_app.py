@@ -4,6 +4,7 @@ import unittest
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -2345,6 +2346,12 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.pregeneration_dialog = preparation
         tray.dashboard.embed_preparation(preparation)
+        plan, _group, _manifest = ambiguous_fixture(
+            tray._settings_path.parent / "story-voice-context"
+        )
+        preparation._show_voice_confirmation(
+            replace(plan, synthesis_backend="coqui-xtts")
+        )
         try:
             tray.open_voice_previews(character="Sonetto")
             live_editor = tray.narrator_dialog
@@ -2352,7 +2359,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(live_editor.settings_value.speech_backend, "pocket-tts")
             tray.dashboard.show_stories()
             live_editor._settings_dirty = True
-            preparation.game_narrator_button.click()
+            self.assertTrue(
+                preparation.edit_confirmed_narrator.isVisibleTo(preparation)
+            )
+            preparation.edit_confirmed_narrator.click()
             self.assertIs(tray.narrator_dialog, live_editor)
             self.assertEqual(live_editor.selected_role, "Sonetto")
             self.assertIn(
@@ -2363,7 +2373,7 @@ class TrayApplicationTest(unittest.TestCase):
                 live_editor._settings_dirty = False
                 tray.dashboard.show_stories()
                 self.wait_until(lambda: live_editor.can_change_context)
-                preparation.game_narrator_button.click()
+                preparation.edit_confirmed_narrator.click()
                 self.wait_until(lambda: tray.narrator_dialog not in (None, live_editor))
                 prepare.assert_not_called()
 

@@ -33,7 +33,8 @@ SHARD_TIMEOUTS = {
         "qt-assets": 60,
         "qt-ocr": 60,
         "qt-pregeneration": 180,
-        "qt-catalog": 300,
+        # Each catalog packet also renders its mapped neighboring surfaces.
+        "qt-catalog": 900,
         "remainder": 900,
     },
     "Windows": {
@@ -42,7 +43,7 @@ SHARD_TIMEOUTS = {
         "qt-assets": 60,
         "qt-ocr": 60,
         "qt-pregeneration": 300,
-        "qt-catalog": 300,
+        "qt-catalog": 900,
         "remainder-1": 900,
         "remainder": 900,
     },

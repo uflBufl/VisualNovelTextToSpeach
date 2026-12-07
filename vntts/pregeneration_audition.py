@@ -83,6 +83,7 @@ from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
+    built_in_speakers,
     default_voice_choice_id,
     read_voice_reference_bytes,
 )
@@ -1041,6 +1042,12 @@ def _load_candidate_registry(
     preflight_cache: BoundedCache[str, bool] | None = None,
     cancellation: _Cancellation | None = None,
 ) -> CharacterVoiceRegistry:
+    if candidate.source_id.startswith("preset:") and candidate.source_id.removeprefix(
+        "preset:"
+    ) not in built_in_speakers(plan.synthesis_backend, plan.synthesis_model):
+        raise VoiceAuditionError(
+            "This built-in voice is unavailable with the selected model."
+        )
     registry, _reference = _load_candidate(
         plan,
         candidate,
@@ -1318,7 +1325,7 @@ def _native_moss_preview(plan: VoicePlan) -> bool:
 
 
 def _preview_seed(plan: VoicePlan, failed_attempts: int) -> int | None:
-    if plan.synthesis_backend == "pocket-tts":
+    if not supports_generation_seed(plan.synthesis_backend):
         return None
     if plan.synthesis_backend != "moss-tts" or failed_attempts == 0:
         return 0

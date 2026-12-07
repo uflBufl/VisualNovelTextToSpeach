@@ -13,6 +13,7 @@ from vntts.authoring.missing_voice_policy import (
     NARRATOR_ROLES,
     MissingVoicePolicy,
     MissingVoicePolicyError,
+    generation_voice_configured,
     narrator_fallback_overrides,
 )
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
@@ -99,6 +100,26 @@ class MissingVoicePolicyTest(unittest.TestCase):
                 ),
                 {"Built-in": "Narrator", "Unknown": "Narrator"},
             )
+
+    def test_builtin_readiness_accepts_only_the_matching_backend_and_model(self):
+        from vntts.coqui_models import DEFAULT_XTTS
+
+        for backend, model, speaker, expected in (
+            ("coqui-xtts", DEFAULT_XTTS, "Ana Florence", True),
+            ("coqui-xtts", "custom-model", "Ana Florence", False),
+            ("coqui-xtts", DEFAULT_XTTS, "alba", False),
+            ("pocket-tts", "pocket-tts", "Ana Florence", False),
+        ):
+            with self.subTest(backend=backend, model=model, speaker=speaker):
+                self.assertEqual(
+                    generation_voice_configured(backend, speaker, (), model_name=model),
+                    expected,
+                )
+                self.assertTrue(
+                    generation_voice_configured(
+                        backend, speaker, ("reference.wav",), model_name=model
+                    )
+                )
 
     def test_malformed_or_ambiguous_documents_fail_closed(self):
         with self.assertRaises(MissingVoicePolicyError):

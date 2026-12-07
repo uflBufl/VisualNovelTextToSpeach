@@ -142,6 +142,7 @@ def plan_generation_queue(
     unknown_action: str | None = None,
     delivery_policy: str | None = None,
     backend: str | None = None,
+    model_name: str | None = None,
     partial_source_audio_only: bool = False,
     generated_at: str | None = None,
 ) -> GenerationQueuePlan:
@@ -195,7 +196,9 @@ def plan_generation_queue(
     def voice_ready(entry: VoiceManifestEntry) -> bool:
         paths = reference_paths[entry]
         return (
-            generation_voice_configured(backend, entry.speaker, paths)
+            generation_voice_configured(
+                backend, entry.speaker, paths, model_name=model_name
+            )
             and all(path.is_file() for path in paths)
             and all(valid_reference(path) for path in paths)
         )
@@ -417,6 +420,7 @@ def inspect_generation_queue(
     unknown_action: str | None = None,
     delivery_policy: str | None = None,
     backend: str | None = None,
+    model_name: str | None = None,
     partial_source_audio_only: bool = False,
     generated_at: str | None = None,
 ) -> GenerationQueuePlan:
@@ -456,6 +460,7 @@ def inspect_generation_queue(
         unknown_action=unknown_action,
         delivery_policy=delivery_policy,
         backend=backend,
+        model_name=model_name,
         partial_source_audio_only=partial_source_audio_only,
         generated_at=generated_at,
     )

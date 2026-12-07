@@ -8,13 +8,14 @@ from unittest.mock import ANY, Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer  # noqa: E402
-from PySide6.QtGui import QKeySequence, QPixmap  # noqa: E402
+from PySide6.QtCore import QEvent, Qt, QThreadPool, QTimer  # noqa: E402
+from PySide6.QtGui import QHelpEvent, QKeySequence, QPixmap, QTextDocument  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QLabel,
     QMessageBox,
+    QToolTip,
 )
 from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 
@@ -36,6 +37,7 @@ from vntts.pregeneration_audition import (  # noqa: E402
 )
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator  # noqa: E402
 from vntts.pregeneration_audition_ui import (  # noqa: E402
+    ReferenceColumn,
     VoiceAuditionPanel,
     VoiceAuditionUIError,
 )
@@ -64,7 +66,9 @@ def select_reference(panel, offset):
 
 
 def reference_text(panel):
-    return panel.reference_model.index(panel._candidate_offset, 0).data()
+    return panel.reference_model.index(
+        panel._candidate_offset, ReferenceColumn.NUMBER
+    ).data()
 
 
 def with_second_candidate(plan, group):
@@ -142,13 +146,20 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
             self.assertEqual(panel.reference_source_names, ("Rhiannon",))
             self.assertEqual(
-                [panel.reference_model.item(index, 0).text() for index in range(3)],
+                [
+                    panel.reference_model.item(index, ReferenceColumn.NUMBER).text()
+                    for index in range(3)
+                ],
                 ["1", "2", "3"],
             )
-            self.assertLess(panel.reference_table.columnWidth(0), 150)
-            self.assertIn(
-                "Source: Rhiannon", panel.reference_model.item(0, 0).toolTip()
+            self.assertLess(
+                panel.reference_table.columnWidth(ReferenceColumn.STATUS), 40
             )
+            self.assertTrue(
+                panel.reference_table.isColumnHidden(ReferenceColumn.SOURCE)
+            )
+            panel.reference_search.setText("Rhiannon")
+            self.assertEqual(panel.reference_proxy.rowCount(), 3)
 
     def test_mixed_reference_owners_include_speaker_unknown_and_narrator(self):
         with TemporaryDirectory() as directory:
@@ -190,18 +201,20 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             owners = ("Rhiannon", "Speaker name", "Unknown source", "Centurion")
             self.assertEqual(panel.reference_source_names, owners)
             self.assertEqual(
-                [panel.reference_model.item(index, 0).text() for index in range(4)],
                 [
-                    "1 - Rhiannon",
-                    "2 - Speaker name",
-                    "3 - Unknown source",
+                    panel.reference_model.item(index, ReferenceColumn.SOURCE).text()
+                    for index in range(4)
+                ],
+                [
+                    "Rhiannon",
+                    "Speaker name",
+                    "Unknown source",
                     "Narrator fallback - Centurion",
                 ],
             )
-            for index, owner in enumerate(owners):
-                self.assertIn(
-                    f"Source: {owner}", panel.reference_model.item(index, 0).toolTip()
-                )
+            self.assertFalse(
+                panel.reference_table.isColumnHidden(ReferenceColumn.SOURCE)
+            )
             panel.reference_search.setText("Speaker name")
             self.assertEqual(panel.reference_proxy.rowCount(), 1)
             panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 0))
@@ -218,7 +231,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     source_id=f"reference:{index}",
                     source_excerpts=(f"Full reference sentence {index:03d}",),
                     source_titles=(f"Title {index:03d}",),
-                    reference_duration_seconds=index / 10,
+                    reference_duration_seconds=1 + index / 100,
                 )
                 for index in range(500)
             )
@@ -244,7 +257,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertFalse(panel.reference_table.currentIndex().isValid())
             panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 0))
             self.assertEqual(panel._current_entry()[0].source_id, "reference:499")
-            self.assertEqual(panel.a_reason.text(), "Full reference sentence 499")
+            self.assertEqual(
+                panel.a_reason.text(), "Game subtitle\nFull reference sentence 499"
+            )
             panel.reference_search.setText("not present")
             self.assertEqual(panel.reference_proxy.rowCount(), 0)
             self.assertEqual(panel._current_entry()[0].source_id, "reference:499")
@@ -255,7 +270,58 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 ).row(),
                 499,
             )
-            self.assertEqual(panel.reference_model.index(499, 2).data(), "49.9 s")
+            self.assertEqual(
+                panel.reference_model.index(499, ReferenceColumn.LENGTH).data(),
+                "6.0 s",
+            )
+
+    def test_reference_browser_hides_clips_rejected_by_duration(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            base = group.candidate_inventory[0]
+            too_long = replace(
+                base, source_id="reference:long", reference_duration_seconds=34.45
+            )
+            too_short = replace(
+                base, source_id="reference:short", reference_duration_seconds=0.9
+            )
+            eligible = replace(
+                base, source_id="reference:eligible", reference_duration_seconds=18.13
+            )
+            multiple = replace(
+                too_long,
+                source_id="reference:multiple",
+                reference_sha256s=(*too_long.reference_sha256s, "2" * 64),
+            )
+            candidates = (too_long, too_short, eligible, multiple)
+            group = replace(
+                group,
+                source_id=too_long.source_id,
+                candidates=candidates,
+                candidate_inventory=candidates,
+                narrator_candidate=None,
+            )
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+            self.assertEqual(panel.reference_model.rowCount(), 2)
+            self.assertEqual(panel.current_selection[2], eligible.source_id)
+            self.assertTrue(panel.a_use.isEnabled())
+            self.assertTrue(panel.status.isHidden())
+
+            group = replace(
+                group, candidates=(too_long,), candidate_inventory=(too_long,)
+            )
+            panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+            self.assertEqual(panel.reference_model.rowCount(), 0)
+            self.assertIsNone(panel.current_selection)
+            self.assertTrue(panel.reference_browser.isHidden())
+            self.assertTrue(panel.a_play.isHidden())
+            self.assertFalse(panel.a_use.isEnabled())
+            self.assertIn("No usable recordings", panel.status.toPlainText())
 
     def test_sorted_filtered_selection_and_preview_keep_source_identity(self):
         with TemporaryDirectory() as directory:
@@ -286,7 +352,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.deleteLater)
             self.addCleanup(panel.shutdown)
             panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
-            panel.reference_table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+            panel.reference_table.sortByColumn(
+                ReferenceColumn.LENGTH, Qt.SortOrder.DescendingOrder
+            )
             first = panel.reference_proxy.index(0, 0)
             self.assertEqual(first.data(Qt.ItemDataRole.UserRole), "reference:1")
             panel.reference_table.entered.emit(first)
@@ -845,12 +913,21 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.deleteLater)
             self.addCleanup(panel.shutdown)
             panel.start(plan, group_id=plan.groups[0].group_id)
+            first_status = panel.reference_model.item(0, ReferenceColumn.STATUS)
+            second_status = panel.reference_model.item(1, ReferenceColumn.STATUS)
+            self.assertTrue(first_status.icon().isNull())
+            self.assertEqual(first_status.toolTip(), "")
             panel.play_a()
+            self.assertEqual(first_status.toolTip(), "Preparing preview")
+            self.assertFalse(first_status.icon().isNull())
             first = panel._preview_request
             select_reference(panel, 1)
             panel.play_a()
             superseded = panel._queued_preview_request
-            panel._refresh_runtime()
+            self.assertEqual(second_status.toolTip(), "Preview queued")
+            self.assertFalse(second_status.icon().isNull())
+            self.assertTrue(first_status.icon().isNull())
+            self.assertEqual(reference_text(panel), "2")
             self.assertEqual(panel.a_play.property("playbackState"), "preparing")
             self.assertTrue(panel.status.isHidden())
             select_reference(panel, 0)
@@ -862,6 +939,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.application.processEvents()
             player.play_bytes.assert_not_called()
             self.assertIs(panel._preview_request, latest)
+            self.assertEqual(first_status.toolTip(), "Preparing preview")
+            self.assertTrue(second_status.icon().isNull())
             self.assertEqual(len(pool.tasks), 1)
             pool.tasks.pop().run()
             self.application.processEvents()
@@ -873,6 +952,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 service.generate.call_args.args[2], group.candidates[0].source_id
             )
             player.play_bytes.assert_called_once()
+            self.assertEqual(first_status.toolTip(), "Preview ready")
+            self.assertEqual(reference_text(panel), "1")
 
     def test_cancel_and_reopen_releases_shared_session_ready_pins(self):
         with TemporaryDirectory() as directory:
@@ -1176,7 +1257,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertFalse(panel.portrait_image.isVisible())
             panel.cancel()
 
-    def test_original_reference_transcript_is_visible_without_source_id(self):
+    def test_game_subtitle_is_identified_without_showing_internal_source_id(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             plan, group, _manifest = ambiguous_fixture(root)
@@ -1201,17 +1282,82 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.deleteLater)
             panel.start(plan, group_id=group.group_id)
 
-            tooltip = panel.reference_model.index(panel._candidate_offset, 0).data(
-                Qt.ItemDataRole.ToolTipRole
-            )
-            self.assertIn("Good morning", tooltip)
-            self.assertIn("Playable line", tooltip)
-            self.assertIn("Morning", tooltip)
+            for query in ("Good morning", "Playable line", "Morning", "Game subtitle"):
+                panel.reference_search.setText(query)
+                self.assertTrue(panel.reference_table.currentIndex().isValid())
+            panel.reference_search.clear()
             self.assertNotIn("abcdef123456", reference_text(panel))
             self.assertNotIn("abcdef123456", panel.a_reason.text())
-            self.assertEqual(panel.a_reason.text(), "Good morning, traveller.")
+            self.assertEqual(
+                panel.a_reason.text(), "Game subtitle\nGood morning, traveller."
+            )
+            self.assertEqual(
+                panel.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT).text(),
+                "Game subtitle",
+            )
             self.assertNotIn("Greeting:", panel.a_reason.text())
             panel.cancel()
+
+    def test_reference_tooltip_wraps_only_clipped_transcript(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            base = group.candidate_inventory[0]
+            long_text = "A <literal> phrase & another sentence. " * 12 + "End."
+            candidates = tuple(
+                replace(
+                    base,
+                    source_id=f"reference:{index}",
+                    reference_transcript=text,
+                    source_excerpts=(),
+                    reference_duration_seconds=12.3,
+                )
+                for index, text in enumerate((long_text, "Hello.", ""))
+            )
+            group = replace(
+                group,
+                source_id=candidates[0].source_id,
+                candidates=candidates,
+                candidate_inventory=candidates,
+                narrator_candidate=None,
+            )
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+            panel.show()
+            QApplication.processEvents()
+            table = panel.reference_table
+            viewport = table.viewport()
+
+            def hover(row):
+                cell = table.visualRect(
+                    panel.reference_proxy.index(row, ReferenceColumn.LENGTH)
+                )
+                point = cell.center()
+                QApplication.sendEvent(
+                    viewport,
+                    QHelpEvent(QEvent.Type.ToolTip, point, viewport.mapToGlobal(point)),
+                )
+
+            self.addCleanup(QToolTip.hideText)
+            hover(0)
+            tooltip = next(
+                widget
+                for widget in QApplication.topLevelWidgets()
+                if widget.objectName() == "qtooltip_label" and widget.isVisible()
+            )
+            self.assertLess(tooltip.width(), 450)
+            self.assertGreater(tooltip.height(), 2 * tooltip.fontMetrics().height())
+            document = QTextDocument()
+            document.setHtml(QToolTip.text())
+            self.assertEqual(document.toPlainText().strip(), long_text)
+
+            with patch.object(QToolTip, "showText") as show:
+                hover(1)
+                hover(2)
+                show.assert_not_called()
 
     def test_full_preview_text_is_literal_copyable_and_updates_with_phrase(self):
         with TemporaryDirectory() as directory:
@@ -1314,14 +1460,13 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.deleteLater)
             panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
 
-            self.assertIn(
-                "Hobby",
-                panel.reference_model.index(1, 0).data(Qt.ItemDataRole.ToolTipRole),
-            )
-            self.assertIn(
-                "Other story line",
-                panel.reference_model.index(2, 0).data(Qt.ItemDataRole.ToolTipRole),
-            )
+            for query, source_row in (("Hobby", 1), ("Other story line", 2)):
+                panel.reference_search.setText(query)
+                self.assertEqual(panel.reference_proxy.rowCount(), 1)
+                match = panel.reference_proxy.index(0, 0)
+                self.assertEqual(
+                    panel.reference_proxy.mapToSource(match).row(), source_row
+                )
             panel.cancel()
 
     def test_unlinked_game_bank_reference_is_labelled_without_a_transcript(self):
@@ -1347,12 +1492,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.deleteLater)
             panel.start(plan, group_id=group.group_id)
 
-            self.assertIn(
-                "Unlinked game-bank audio",
-                panel.reference_model.index(panel._candidate_offset, 0).data(
-                    Qt.ItemDataRole.ToolTipRole
-                ),
-            )
+            panel.reference_search.setText("Unlinked game-bank audio")
+            self.assertTrue(panel.reference_table.currentIndex().isValid())
             self.assertIn("Transcript unavailable", panel.a_reason.text())
             panel.cancel()
 
@@ -1653,11 +1794,11 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(panel.a_use.text(), "Save")
             self.assertEqual(panel.reference_model.rowCount(), 2)
             self.assertTrue(reference_text(panel).startswith("1"))
-            self.assertIn(
+            self.assertEqual(
+                panel.reference_model.index(
+                    panel._candidate_offset, ReferenceColumn.TEXT
+                ).data(),
                 "No transcript",
-                panel.reference_model.index(panel._candidate_offset, 0).data(
-                    Qt.ItemDataRole.ToolTipRole
-                ),
             )
             alternative = unresolved.candidate_inventory[1]
             select_reference(panel, 1)
@@ -1913,8 +2054,12 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertIn(
                 "Listen to the original reference", panel.status.toPlainText()
             )
-            self.assertIn("Preparation failed", reference_text(panel))
-            self.assertNotIn("Preparing", reference_text(panel))
+            status = panel.reference_model.item(
+                panel._candidate_offset, ReferenceColumn.STATUS
+            )
+            self.assertEqual(status.toolTip(), "Preview failed")
+            self.assertFalse(status.icon().isNull())
+            self.assertEqual(reference_text(panel), "1")
             self.assertIn("engine unavailable", panel.status.toPlainText())
             self.assertTrue(panel.a_original.isEnabled())
             panel.a_original.click()
@@ -2304,7 +2449,13 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.addCleanup(panel.shutdown)
             panel.start(plan, group_id=group.group_id)
             select_reference(panel, panel.reference_model.rowCount() - 1)
-            self.assertTrue(reference_text(panel).startswith("Narrator fallback"))
+            self.assertTrue(
+                panel.reference_model.item(
+                    panel._candidate_offset, ReferenceColumn.SOURCE
+                )
+                .text()
+                .startswith("Narrator fallback")
+            )
             self.assertFalse(panel.a_original.isEnabled())
             panel.preview_text.clear()
             self.assertFalse(panel.a_play.isEnabled())
@@ -2473,7 +2624,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             )
             dialog._show_voice_confirmation(plan)
             dialog.narrator_choice.setCurrentIndex(1)
-            self.assertNotIn("Marius", dialog.narrator_status.text())
+            self.assertNotIn("Marius", dialog.confirmed_narrator.text())
             dialog.content_scroll.show()
 
             dialog.back_to_story_selection.click()
@@ -2491,7 +2642,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertIsNone(dialog._prepared_voice_manifest)
             self.assertIsNone(dialog._prepared_voice_job)
             self.assertIsNone(dialog.generation_input())
-            self.assertIn("Marius", dialog.narrator_status.text())
+            self.assertEqual(
+                dialog.voice_library.binding("Narrator").source_id, "preset:marius"
+            )
 
     def test_cancelled_shared_editor_keeps_voice_confirmation_and_choices(self):
         with TemporaryDirectory() as temporary_directory:
@@ -2682,7 +2835,6 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 selected_story_ids=(),
             )
             dialog._show_voice_confirmation(plan)
-            dialog.show_all_voice_routes.setChecked(True)
             self.assertEqual(dialog.voice_routes.count(), 2)
             self.assertIn(
                 "Optional voice review: 1 assignment",

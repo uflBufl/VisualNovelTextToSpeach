@@ -96,7 +96,7 @@ from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
-    pocket_tts_preset_voices,
+    built_in_speakers,
     read_voice_reference_bytes,
     synthesis_character_for_line,
 )
@@ -272,6 +272,7 @@ class PregenerationInputStore:
                     story_path,
                     voice_path,
                     backend=plan.synthesis_backend,
+                    model_name=plan.synthesis_model,
                     unknown_action="resolve_audio",
                     generated_at=job.created_at,
                 )
@@ -1090,7 +1091,7 @@ def _voice_choice(
             f"The selected voice for {group.character} is no longer available"
         ) from error
     if voice is None or not voice.references:
-        embedded = _pocket_embedded_voice(group, plan)
+        embedded = _embedded_voice(group, plan)
         if embedded is None:
             raise PregenerationQueueError(
                 f"The selected voice for {group.character} has no usable reference"
@@ -1206,18 +1207,17 @@ def _write_effective_voices(
     return entries
 
 
-def _pocket_embedded_voice(group: VoiceGroup, plan: VoicePlan) -> str | None:
-    if plan.synthesis_backend != "pocket-tts":
-        return None
-    candidates = [
-        group.source_speaker,
-        group.source_id.removeprefix("preset:")
-        if group.source_id.startswith("preset:")
-        else None,
-    ]
-    return next(
-        (value for value in candidates if value in pocket_tts_preset_voices), None
+def _embedded_voice(group: VoiceGroup, plan: VoicePlan) -> str | None:
+    speakers = built_in_speakers(plan.synthesis_backend, plan.synthesis_model)
+    source_id = (
+        group.narrator_candidate.source_id
+        if group.route == "narrator" and group.narrator_candidate is not None
+        else group.source_id
     )
+    if source_id.startswith("preset:"):
+        speaker = source_id.removeprefix("preset:")
+        return speaker if speaker in speakers else None
+    return group.source_speaker if group.source_speaker in speakers else None
 
 
 def _generation_queue_routes(

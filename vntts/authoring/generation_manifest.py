@@ -31,7 +31,7 @@ from vntts.authoring.speech_quality import (
 from vntts.document_identity import canonical_document_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
-from vntts.voices import pocket_tts_preset_voices
+from vntts.voices import built_in_speakers
 
 
 class GeneratedAudioUnavailableError(BulkGenerationError):
@@ -94,6 +94,8 @@ def snapshot_recorded_voices(
     controls: Sequence[GenerationControlSnapshot],
     *,
     narrator_character: str | None = None,
+    backend: str,
+    model_name: str,
 ) -> dict[str, RecordedVoice]:
     """Keep display identities from the same immutable inputs used for synthesis."""
     manifest = next(
@@ -126,7 +128,9 @@ def snapshot_recorded_voices(
             digest = references.get(reference) if reference is not None else None
             if reference is not None and digest is None:
                 continue
-            if reference is None and voice.speaker not in pocket_tts_preset_voices:
+            if reference is None and voice.speaker not in built_in_speakers(
+                backend, model_name
+            ):
                 continue
             source = raw.get("vntts.source_character", voice.character)
             if not isinstance(source, str) or not source.strip():

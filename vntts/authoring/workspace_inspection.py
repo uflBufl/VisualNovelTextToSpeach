@@ -1921,12 +1921,17 @@ def _voice_readiness(
         if isinstance(run_config, dict)
         else None
     )
+    model = (
+        _optional_text(run_config.get("model"))
+        if isinstance(run_config, dict)
+        else None
+    )
     policy = _workspace_missing_voice_policy(workspace)
     narrator_voice = registry.resolve(narrator)
     narrator_ready = (
         backend == "zonos3-mini"
         and narrator_voice is None
-        or generation_voice_ready(narrator_voice, backend)
+        or generation_voice_ready(narrator_voice, backend, model_name=model)
     )
     missing = set()
     for item in spoken:
@@ -1944,7 +1949,7 @@ def _voice_readiness(
                 missing.add(item.queue_id)
             continue
         voice = registry.resolve(character)
-        if generation_voice_ready(voice, backend):
+        if generation_voice_ready(voice, backend, model_name=model):
             continue
         if (
             override is None
@@ -1953,7 +1958,7 @@ def _voice_readiness(
             and (
                 voice is None
                 or not generation_voice_configured(
-                    backend, voice.speaker, voice.references
+                    backend, voice.speaker, voice.references, model_name=model
                 )
             )
         ):

@@ -1,5 +1,69 @@
 from dataclasses import dataclass
 
+DEFAULT_XTTS = "tts_models/multilingual/multi-dataset/xtts_v2"
+
+# Speaker keys in speakers_xtts.pth at the pinned XTTS-v2 revision.
+XTTS_V2_SPEAKERS = (
+    "Aaron Dreschner",
+    "Abrahan Mack",
+    "Adde Michal",
+    "Alexandra Hisakawa",
+    "Alison Dietlinde",
+    "Alma María",
+    "Ana Florence",
+    "Andrew Chipper",
+    "Annmarie Nele",
+    "Asya Anara",
+    "Badr Odhiambo",
+    "Baldur Sanjin",
+    "Barbora MacLean",
+    "Brenda Stern",
+    "Camilla Holmström",
+    "Chandra MacFarland",
+    "Claribel Dervla",
+    "Craig Gutsy",
+    "Daisy Studious",
+    "Damien Black",
+    "Damjan Chapman",
+    "Dionisio Schuyler",
+    "Eugenio Mataracı",
+    "Ferran Simen",
+    "Filip Traverse",
+    "Gilberto Mathias",
+    "Gitta Nikolina",
+    "Gracie Wise",
+    "Henriette Usha",
+    "Ige Behringer",
+    "Ilkin Urbano",
+    "Kazuhiko Atallah",
+    "Kumar Dahl",
+    "Lidiya Szekeres",
+    "Lilya Stainthorpe",
+    "Ludvig Milivoj",
+    "Luis Moray",
+    "Maja Ruoho",
+    "Marcos Rudaski",
+    "Narelle Moon",
+    "Nova Hogarth",
+    "Rosemary Okafor",
+    "Royston Min",
+    "Sofia Hellen",
+    "Suad Qasim",
+    "Szofi Granger",
+    "Tammie Ema",
+    "Tammy Grit",
+    "Tanja Adelina",
+    "Torcull Diarmuid",
+    "Uta Obando",
+    "Viktor Eka",
+    "Viktor Menelaos",
+    "Vjollca Johnnie",
+    "Wulf Carlevaro",
+    "Xavier Hayasaka",
+    "Zacharie Aimilios",
+    "Zofija Kendrick",
+)
+
 
 @dataclass(frozen=True)
 class CoquiModelSource:
@@ -12,7 +76,7 @@ class CoquiModelSource:
 # Repositories follow https://github.com/idiap/coqui-ai-TTS/blob/v0.28.0/TTS/.models.json.
 # Pin files from https://huggingface.co/api/models/{repo_id}?blobs=true for offline validation.
 COQUI_MODEL_SOURCES: dict[str, CoquiModelSource] = {
-    "tts_models/multilingual/multi-dataset/xtts_v2": CoquiModelSource(
+    DEFAULT_XTTS: CoquiModelSource(
         repo_id="tts-hub/XTTS-v2",
         revision="345b56f6fbe25cca7103f7f34e471b8fe8e4945f",
         files=("config.json", "model.pth", "vocab.json", "speakers_xtts.pth"),

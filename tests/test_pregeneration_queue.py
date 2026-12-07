@@ -2324,6 +2324,54 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 ("Hotelier", "Rhiannon"),
             )
 
+    def test_xtts_preset_queue_generates_recorded_speaker_attribution(self):
+        from vntts.coqui_models import DEFAULT_XTTS
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_content(root / "content"))
+            jobs = PregenerationJobStore(root / "jobs")
+            job = jobs.create_or_resume(content, ("selected",))
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:Ana Florence")
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job, AppSettings(speech_backend="coqui-xtts")
+            )
+            prepared = PregenerationInputStore(jobs).materialize(job, plan)
+            renderer = SyntheticRenderer()
+            renderer.name = "coqui-xtts"
+            renderer.model_name = DEFAULT_XTTS
+            run_bulk_generation(
+                prepared.queue,
+                prepared.output_directory,
+                renderer,
+                provider="coqui-xtts",
+                model=DEFAULT_XTTS,
+                retries=0,
+                control_files={"voice_manifest": prepared.voice_manifest},
+                narrator_character="Narrator",
+                synthesis_character_overrides={
+                    role: "Narrator" for role in prepared.narrator_fallback_roles
+                },
+                missing_voice_policy=MissingVoicePolicy(
+                    NARRATOR_ROLES, prepared.narrator_fallback_roles
+                ),
+            )
+            state = load_generation_state(
+                generation_state_path(prepared.output_directory)
+            )
+            generated = [
+                item
+                for item in state["items"].values()
+                if item["status"] == "generated"
+            ]
+            self.assertTrue(generated)
+            for item in generated:
+                self.assertEqual(
+                    item["vntts.recorded_voice"]["speaker"], "Ana Florence"
+                )
+                self.assertEqual(item["vntts.recorded_voice"]["reference_sha256s"], [])
+
     def test_public_pocket_selected_narrator_never_stages_reference_audio(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

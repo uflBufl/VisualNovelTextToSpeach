@@ -10,7 +10,11 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from vntts.audio_store import _sync_directory, _sync_regular_file
+from vntts.audio_store import (
+    SharedAudioStore,
+    _sync_directory,
+    _sync_regular_file,
+)
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 
 _APPLICATION_ID = 0x564E5043
@@ -154,27 +158,36 @@ class PreparationCatalog:
         return self.path.with_name(f".{self.path.name}.guard")
 
     def _check_missing_catalog(self) -> None:
-        if (
-            self.owned_root
-            and not self.path.exists()
-            and self.path.parent.is_dir()
-            and any(
-                path != self.initialization_lock
-                and not path.name.startswith(".preparation-")
-                for path in self.path.parent.iterdir()
-            )
-        ):
-            if self.required_marker.exists():
-                raise PreparationCatalogError(
-                    "Previously initialized preparation catalog is missing; restore "
-                    "preparation.sqlite3 from its verified backup. Back up the complete "
-                    "preparation directory before starting with an empty directory."
-                )
+        if not self.owned_root or self.path.exists() or not self.path.parent.is_dir():
+            return
+        if self.required_marker.exists():
             raise PreparationCatalogError(
-                "Preparation catalog is missing from an existing jobs directory; "
-                "restore its catalog or back up the complete preparation directory, "
-                "including generated audio, before starting with an empty directory."
+                "Previously initialized preparation catalog is missing; restore "
+                "preparation.sqlite3 from its verified backup. Back up the complete "
+                "preparation directory before starting with an empty directory."
             )
+        entries = [
+            path
+            for path in self.path.parent.iterdir()
+            if path != self.initialization_lock
+            and not path.name.startswith(".preparation-")
+        ]
+        if not entries:
+            return
+        previews = self.path.parent / "audio-store"
+        if (
+            entries == [previews]
+            and previews.is_dir()
+            and not previews.is_symlink()
+            and not previews.is_junction()
+            and SharedAudioStore(previews).contains_only_preview_audio()
+        ):
+            return
+        raise PreparationCatalogError(
+            "Preparation catalog is missing from an existing jobs directory; "
+            "restore its catalog or back up the complete preparation directory, "
+            "including generated audio, before starting with an empty directory."
+        )
 
     def _initialize(self) -> None:
         temporary = None

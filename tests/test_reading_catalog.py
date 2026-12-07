@@ -289,7 +289,9 @@ class ReadingCatalogTests(unittest.TestCase):
         timing.assert_called_once()
         live.prepare_playback.assert_called_once_with("Narrator", self.unvoiced)
 
-    def test_failed_original_analysis_never_falls_through_to_live_synthesis(self):
+    def test_failed_original_analysis_preserves_game_speech_without_live_synthesis(
+        self,
+    ):
         controller, backend, live = self.controller()
         original = controller.chapter_voice_preloader.line_for_id(
             "reverse1999:100630:7"
@@ -298,11 +300,15 @@ class ReadingCatalogTests(unittest.TestCase):
             controller.reading_content,
             "prepare_original",
             side_effect=GameContentImportError("decoder unavailable"),
-        ):
-            with self.assertRaisesRegex(GameContentImportError, "decoder unavailable"):
-                backend.prepare_route(
-                    original.speaker, original.text, line_id=original.line_id
-                )
+        ) as timing:
+            route = backend.prepare_route(
+                original.speaker, original.text, line_id=original.line_id
+            )
+        self.assertIsInstance(route, SourceAudioRoute)
+        self.assertEqual(route.prepared.line_id, original.line_id)
+        self.assertIsNone(route.prepared.completion_seconds)
+        self.assertIsNone(route.prepared.completion_deadline)
+        timing.assert_called_once()
         live.prepare_playback.assert_not_called()
 
     def test_live_only_policy_still_preserves_untimed_main_story_originals(self):

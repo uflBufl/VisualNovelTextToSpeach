@@ -288,6 +288,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                     _ready_spoken_item(
                         item,
                         backend="pocket-tts",
+                        model_name=None,
                         registry=CharacterVoiceRegistry(),
                         narrator_reference=narrator,
                         projection_ids=("projected",),

@@ -308,6 +308,18 @@ class SharedAudioStore:
         objects = self._directory("objects")
         return objects.exists() and next(objects.iterdir(), None) is not None
 
+    def contains_only_preview_audio(self) -> bool:
+        """A Voices audition can publish waveforms before the first Stories job."""
+        with self._catalog() as connection:
+            return (
+                connection is None
+                or connection.execute(
+                    "SELECT 1 FROM bindings WHERE synthesis_key != ('wav-' || audio_sha256) "
+                    "UNION ALL SELECT 1 FROM unavailable_keys LIMIT 1"
+                ).fetchone()
+                is None
+            )
+
     def _binding_digest(self, key: str) -> str | None:
         self._validate_key(key)
         with self._catalog() as connection:

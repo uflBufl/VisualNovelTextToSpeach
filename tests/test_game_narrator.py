@@ -33,12 +33,15 @@ from tests.voice_manifest_fixtures import (
 )
 from vntts.game_narrator import (
     bind_voice_library_selection,
+    game_character_preview_plan,
+    imported_character_preview_plan,
     load_original_reference,
     narrator_preview_plan,
 )
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.inline_notice import ERROR_ACCENT
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
+from vntts.pregeneration_audition_ui import ReferenceColumn
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
@@ -169,16 +172,23 @@ class GameNarratorTest(unittest.TestCase):
             self.pool.run_next()
         self.fail("Voice editor did not become idle")
 
-    def editor(self, *, settings=None, wait_for_initial_role=True):
-        self.backend.name = (settings or self.settings).speech_backend
+    def editor(
+        self, *, settings=None, wait_for_initial_role=True, use_offline_engine=False
+    ):
+        settings = settings or self.settings
+        self.backend.name = (
+            settings.offline_speech_backend
+            if use_offline_engine
+            else settings.speech_backend
+        )
         dialog = GameNarratorDialog(
-            settings or self.settings,
+            settings,
             importer=self.importer,
             preview_service=self.service,
             thread_pool=self.pool,
             player=self.player,
             voice_library=self.library,
-            use_offline_engine=False,
+            use_offline_engine=use_offline_engine,
         )
         self.addCleanup(self.close_editor, dialog)
         if wait_for_initial_role:
@@ -534,8 +544,52 @@ class GameNarratorTest(unittest.TestCase):
                 self.assertEqual(dialog.voice_panel.a_use.isEnabled(), changed)
                 self.assertEqual(dialog._settings_dirty, changed)
 
+    def test_builtin_source_follows_effective_preview_backend(self):
+        self.library.select("Narrator", route="voice", source_id="preset:alba")
+        saved = self.library.binding("Narrator")
+        settings = self.settings.updated(offline_speech_backend="pocket-tts")
+        dialog = self.editor(settings=settings)
+        self.assertEqual(dialog.source.findData("preset"), -1)
+        self.assertNotEqual(dialog.source.currentData(), "preset")
+        self.assertIn("unavailable", dialog.voice_panel.current_reason.text())
+        self.assertEqual(self.library.binding("Narrator"), saved)
+
+        pocket = self.editor(settings=settings, use_offline_engine=True)
+        self.assertGreaterEqual(pocket.source.findData("preset"), 0)
+        self.select(pocket, "preset", source="preset:alba")
+        self.assertEqual(pocket.presets.currentData(), "preset:alba")
+        self.assertEqual(self.library.binding("Narrator"), saved)
+
+    def test_xtts_builtin_voice_previews_saves_and_reopens_in_stories(self):
+        settings = self.settings.updated(
+            offline_speech_backend="coqui-xtts", xtts_terms_accepted=True
+        )
+        dialog = self.editor(settings=settings, use_offline_engine=True)
+        source = "preset:Chandra MacFarland"
+        self.assertEqual(dialog.presets.findData("preset:alba"), -1)
+        self.select(dialog, "preset", source=source)
+        self.assertEqual(dialog.presets.currentText(), "Chandra MacFarland")
+        self.assertFalse(dialog.voice_panel.a_original.isEnabled())
+        self.listen(dialog)
+        self.assertEqual(self.backend.requests[-1].voice, "Chandra MacFarland")
+        self.assertIsNone(self.backend.requests[-1].seed)
+        self.save(dialog)
+        saved = self.library.binding("Narrator")
+        self.assertEqual(saved.source_id, source)
+        self.assertEqual(saved.source_sha256s, ())
+
+        live = self.editor(settings=settings)
+        self.assertEqual(live.source.findData("preset"), -1)
+        self.assertEqual(self.library.binding("Narrator"), saved)
+        again = self.editor(settings=settings, use_offline_engine=True)
+        self.assertEqual(again.presets.currentData(), source)
+        self.assertFalse(again.voice_panel.a_use.isEnabled())
+
     def test_reference_browser_and_comparison_share_existing_preview_controls(self):
-        dialog = self.editor()
+        self.library.select("Narrator", route="voice", source_id="preset:marius")
+        dialog = self.editor(
+            settings=self.settings.updated(speech_backend="pocket-tts")
+        )
         self.select(dialog, "catalog", source="character:centurion")
         panel = dialog.voice_panel
         self.assertIs(panel.phrase_box.parentWidget(), dialog.controls)
@@ -547,6 +601,20 @@ class GameNarratorTest(unittest.TestCase):
         panel.preview_text.setPlainText(phrase)
         self.select(dialog, "preset", source="preset:alba")
         self.assertEqual(panel.preview_text.toPlainText(), phrase)
+        with patch.object(
+            self.service, "generate", wraps=self.service.generate
+        ) as generate:
+            panel.current_play.click()
+            self.drain()
+            panel.a_play.click()
+            self.drain()
+        self.assertEqual(
+            [call.args[2] for call in generate.call_args_list],
+            ["preset:marius", "preset:alba"],
+        )
+        self.assertEqual(
+            [request.text for request in self.backend.requests], [phrase, phrase]
+        )
         self.select(dialog, "catalog", source="character:centurion")
         dialog.show()
         self.application.processEvents()
@@ -624,6 +692,106 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.role_search.text(), "")
         self.assertTrue(dialog.source_toggle.isHidden())
         self.assertFalse(dialog.source_controls.isHidden())
+
+    def test_story_narrator_is_a_role_but_not_a_game_voice_donor(self):
+        plan, group, manifest = ambiguous_fixture(self.root / "narrator-donor")
+        narrator = replace(
+            group, group_id="narrator", character="Narrator", routing_role="Narrator"
+        )
+        self.importer.prepare_voice_roles.return_value = manifest
+        self.importer.narrator_characters.return_value = (
+            "Everecho",
+            "Narrator",
+            "???",
+            "...",
+        )
+        dialog = self.editor(wait_for_initial_role=False)
+        self.importer.reset_mock()
+        dialog.set_voice_context(replace(plan, groups=(group, narrator)), "Narrator")
+        self.drain()
+
+        self.importer.narrator_characters.assert_called_once()
+        self.assertEqual(dialog.selected_role, "Narrator")
+        self.assertEqual(dialog.source.currentData(), "game")
+        self.assertEqual(dialog.characters.findText("Narrator"), -1)
+        self.assertEqual(dialog.characters.findText("???"), -1)
+        self.assertEqual(dialog.characters.findText("..."), -1)
+        self.assertNotEqual(dialog.characters.findText(group.character), -1)
+        self.assertNotEqual(dialog.characters.findText("Everecho"), -1)
+        self.assertEqual(dialog.characters.currentIndex(), -1)
+        self.importer.prepare_voice_roles.assert_not_called()
+
+        dialog.show()
+        self.application.processEvents()
+        with patch(
+            "vntts.game_narrator_ui.game_character_preview_plan", return_value=plan
+        ):
+            dialog.characters.showPopup()
+            QTest.keyClicks(dialog.characters.lineEdit(), "ever")
+            self.application.processEvents()
+            self.assertEqual(dialog.characters.currentIndex(), -1)
+            self.assertFalse(
+                dialog.characters.view().isRowHidden(
+                    dialog.characters.findText("Everecho")
+                )
+            )
+            self.importer.prepare_voice_roles.assert_not_called()
+            QTest.keyClick(dialog.characters.lineEdit(), Qt.Key.Key_Return)
+            self.drain()
+
+        self.importer.prepare_voice_roles.assert_called_once()
+        self.assertEqual(
+            self.importer.prepare_voice_roles.call_args.args[0], ("Everecho",)
+        )
+        self.assertFalse(dialog.voice_panel.isHidden())
+
+    def test_named_story_role_loads_more_game_donors_when_source_is_opened(self):
+        plan, group, manifest = ambiguous_fixture(self.root / "named-donors")
+        self.importer.prepare_voice_roles.return_value = manifest
+        self.importer.narrator_characters.return_value = ("Everecho", "Narrator", "???")
+        dialog = self.editor(wait_for_initial_role=False)
+        self.importer.reset_mock()
+        dialog.set_voice_context(plan, group.character)
+        self.drain()
+
+        self.importer.narrator_characters.assert_not_called()
+        self.assertEqual(dialog.characters.currentText(), group.character)
+        self.assertFalse(dialog.voice_panel.isHidden())
+        self.importer.prepare_voice_roles.assert_not_called()
+
+        dialog.source_toggle.click()
+        self.drain()
+        self.importer.narrator_characters.assert_called_once()
+        self.assertEqual(dialog.characters.currentText(), group.character)
+        self.assertNotEqual(dialog.characters.findText("Everecho"), -1)
+        self.assertEqual(dialog.characters.findText("Narrator"), -1)
+        self.assertEqual(dialog.characters.findText("???"), -1)
+        self.assertFalse(dialog.voice_panel.isHidden())
+        self.importer.prepare_voice_roles.assert_not_called()
+
+        with patch(
+            "vntts.game_narrator_ui.game_character_preview_plan", return_value=plan
+        ):
+            dialog.characters.setCurrentIndex(dialog.characters.findText("Everecho"))
+            self.drain()
+        self.importer.prepare_voice_roles.assert_called_once()
+        self.assertEqual(
+            self.importer.prepare_voice_roles.call_args.args[0], ("Everecho",)
+        )
+
+    def test_narrator_only_story_ignores_virtual_donors_returned_by_discovery(self):
+        plan, group, _manifest = ambiguous_fixture(self.root / "narrator-only-donors")
+        narrator = replace(group, character="Narrator", routing_role="Narrator")
+        dialog = self.editor(wait_for_initial_role=False)
+        self.importer.reset_mock()
+        self.importer.narrator_characters.return_value = ("Narrator", "???")
+
+        dialog.set_voice_context(replace(plan, groups=(narrator,)), "Narrator")
+        self.drain()
+
+        self.importer.narrator_characters.assert_called_once()
+        self.assertEqual(dialog.characters.count(), 0)
+        self.importer.prepare_voice_roles.assert_not_called()
 
     def test_reference_ownership_stays_visible_when_source_controls_are_collapsed(
         self,
@@ -807,7 +975,9 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor()
         dialog.set_voice_context(plan, character=group.character)
         self.drain()
-        self.assertEqual(dialog.voice_panel.a_reason.text(), old_text)
+        self.assertEqual(
+            dialog.voice_panel.a_reason.text(), f"Game subtitle\n{old_text}"
+        )
         self.listen(dialog, original=True)
         self.save(dialog)
         binding = self.library.binding(group.character)
@@ -823,9 +993,52 @@ class GameNarratorTest(unittest.TestCase):
         panel = reopened.voice_panel
         self.assertIn("Rhiannon", panel.current_voice_label.text())
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
-        self.assertEqual(panel.current_reason.text(), old_text)
+        self.assertEqual(panel.current_reason.text(), f"Game subtitle\n{old_text}")
         self.assertEqual(panel.a_reason.text(), new_text)
         self.assertIsNone(panel._current_voice[2].reference_transcript)
+
+    def test_game_voice_defaults_to_an_eligible_main_voice_recording(self):
+        manifest = write_player_candidate_manifest(
+            self.root / "game-preview",
+            "a" * 64,
+            quality_scores=(100, 80, 100),
+            admission_policy="audio-only",
+        )
+        document = json.loads(manifest.read_text())
+        variants = document["vntts.player.voice_candidates"]["variants"]
+        for index, (variant, voice, duration) in enumerate(
+            zip(variants, document["voices"], (1.66, 18.129, 5.513), strict=True)
+        ):
+            path = manifest.parent / voice["references"][0]
+            path.write_bytes(clean_wav_bytes(seconds=duration))
+            voice["vntts.source_character"] = "Rhiannon"
+            variant["reference_sha256"] = sha256_file(path)
+            variant["duration_seconds"] = duration
+            if index:
+                line_id = f"playable-voice:3146:main:{index}"
+                variant["source_bank"] = "hero3146_mainvoc.bnk"
+                variant["source_line_ids"] = [line_id]
+                variant["source_excerpts"][0]["line_id"] = line_id
+        manifest.write_text(json.dumps(document))
+
+        plan = game_character_preview_plan(
+            self.settings, manifest, "Rhiannon", "Preview."
+        )
+
+        self.assertIsNotNone(plan)
+        group = plan.groups[0]
+        self.assertEqual(group.source_id, "character:playercandidaterhiannon3")
+        imported = imported_character_preview_plan(
+            self.settings, manifest, "character:rhiannon", "Preview."
+        )
+        self.assertEqual(imported.groups[0].source_id, group.source_id)
+        self.assertEqual(
+            tuple(
+                candidate.reference_duration_seconds
+                for candidate in group.candidate_inventory
+            ),
+            (1.66, 18.129, 5.513),
+        )
 
     def test_current_reference_stays_visible_while_candidate_loads_or_is_unavailable(
         self,
@@ -1063,7 +1276,10 @@ class GameNarratorTest(unittest.TestCase):
         rows = dialog.voice_panel.reference_model
         self.assertEqual(
             {
-                (rows.item(i, 1).text(), rows.item(i, 2).text())
+                (
+                    rows.item(i, ReferenceColumn.TEXT).text(),
+                    rows.item(i, ReferenceColumn.LENGTH).text(),
+                )
                 for i in range(rows.rowCount())
             },
             {("Original line 1.", "4.0 s"), ("No transcript", "5.0 s")},
@@ -1791,7 +2007,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(self.library.binding("Narrator"), before)
         self.assertEqual(self.backend.requests, [])
 
-    def test_unaccepted_xtts_and_unsupported_builtin_show_engine_guidance(self):
+    def test_unaccepted_xtts_shows_engine_guidance(self):
         dialog = self.editor(
             settings=self.settings.updated(
                 speech_backend="coqui-xtts", xtts_terms_accepted=False
@@ -1800,8 +2016,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "catalog", source="character:rhiannon")
         self.assertIn("XTTS", dialog.status.text())
         self.assertFalse(dialog.voice_panel.a_play.isEnabled())
-        self.select(dialog, "preset")
-        self.assertIn("Pocket", dialog.status.text())
+        self.assertEqual(dialog.source.findData("preset"), -1)
         self.assertEqual(self.backend.requests, [])
 
     def test_editor_rollback_preserves_previous_accepted_editor_save(self):

@@ -69,7 +69,6 @@ from vntts.prepared_sequence_status import (  # noqa: E402
 )
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.source_audio_progress import SourceAudioProgress  # noqa: E402
-from vntts.speech_presentation import engine_model_label  # noqa: E402
 from vntts.ui_text import plain_label_text  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding  # noqa: E402
@@ -886,7 +885,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 patch("vntts.app.check_audio_runtime"),
             ):
                 tray.open_pregeneration()
-                dialog.select_all_button.click()
+                dialog.story_selection_header.checkbox.click()
                 dialog.continue_button.click()
                 self.assertTrue(dialog.has_pending_work())
                 tray.dashboard.show_reading()
@@ -935,7 +934,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
                 self.assertTrue(dialog.source_summary.isHidden())
                 self.assertTrue(dialog.refresh_sources.isHidden())
-                self.assertTrue(dialog.selection_settings_toggle.isHidden())
+                self.assertTrue(dialog.engine_controls.isVisibleTo(dialog))
+                self.assertIn("Add model", dialog.models_button.text())
                 self.assertTrue(dialog.continue_button.isHidden())
                 self.assertTrue(dialog.story_browser.isHidden())
                 self.assertTrue(dialog.selection_details_toggle.isHidden())
@@ -1003,11 +1003,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            self.assertEqual(
-                dialog.selection_settings_toggle.property("vnttsActionIcon"),
-                "chevron-right",
-            )
-            dialog.selection_settings_toggle.setChecked(True)
+            dialog.story_selection_header.checkbox.click()
+            dialog.selection_details_toggle.setChecked(True)
             dialog.resize(900, 600)
             with patch.object(dialog.game_source_menu, "popup") as popup:
                 dialog.show()
@@ -1018,15 +1015,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIn("2 stories", dialog.source_summary.text())
             self.assertEqual(dialog.refresh_sources.text(), "")
             self.assertTrue(dialog.refresh_sources.accessibleName())
-            dialog.selection_settings_toggle.setChecked(False)
+            dialog.selection_details_toggle.setChecked(False)
             self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
             self.assertTrue(dialog.refresh_sources.isVisibleTo(dialog))
-            dialog.selection_settings_toggle.setChecked(True)
+            self.assertTrue(dialog.engine_controls.isVisibleTo(dialog))
+            dialog.selection_details_toggle.setChecked(True)
             self.application.processEvents()
-            self.assertEqual(
-                dialog.selection_settings_toggle.property("vnttsActionIcon"),
-                "chevron-down",
-            )
             initial_height = dialog.selection_options_scroll.height()
             dialog.resize(900, 950)
             self.application.processEvents()
@@ -1067,7 +1061,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.selection_settings_toggle.setChecked(True)
+            dialog.coverage_runner.thread_pool = ManualThreadPool()
+            dialog.story_selection_header.checkbox.click()
+            dialog.selection_details_toggle.setChecked(True)
             dialog.resize(850, 600)
             dialog.show()
             dialog.stories.expandAll()
@@ -1083,6 +1079,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             options_position = (
                 dialog.selection_options_scroll.verticalScrollBar().value()
             )
+            self.assertGreater(options_position, 0)
             dialog.refresh()
             self.application.processEvents()
             self.assertEqual(
@@ -1094,44 +1091,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 dialog.selection_options_scroll.verticalScrollBar().value(),
                 options_position,
             )
-            self.assertTrue(dialog.selection_settings_toggle.isChecked())
+            self.assertTrue(dialog.selection_details_toggle.isChecked())
             self.assertTrue(dialog.stories.hasFocus())
             dialog.close()
-
-    def test_pregeneration_shows_and_applies_narrator_choice(self):
-        with TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            content = inspect_story_index(write_story_index(root / "content"))
-            selected = AppSettings()
-
-            def choose_narrator(*_args):
-                self._voice_library.select(
-                    "Narrator", route="voice", source_id="preset:marius"
-                )
-                return selected
-
-            chooser = Mock(side_effect=choose_narrator)
-            dialog = OfflineAudioPreparationDialog(
-                AppSettings(),
-                discovery=lambda: ContentDiscovery((content,)),
-                job_store=PregenerationJobStore(root / "jobs"),
-                game_narrator_chooser=chooser,
-            )
-
-            dialog.selection_settings_toggle.setChecked(True)
-            self.assertTrue(dialog.game_narrator_button.isVisibleTo(dialog))
-            self.assertIn("Alba", plain_label_text(dialog.narrator_status))
-            dialog.game_narrator_button.click()
-
-            chooser.assert_called_once_with(AppSettings(), dialog)
-            self.assertIs(dialog.settings, selected)
-            self.assertIn("Marius", plain_label_text(dialog.narrator_status))
-            self.assertFalse(dialog.engine_controls.isHidden())
-            self.assertTrue(dialog.pocket_setup.isHidden())
-            chooser.side_effect = None
-            chooser.return_value = None
-            dialog.game_narrator_button.click()
-            self.assertIs(dialog.settings, selected)
 
     def test_missing_moss_narrator_is_requested_before_input_preparation(self):
         with TemporaryDirectory() as directory:
@@ -1185,7 +1147,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.assertFalse(dialog.inspect_character_voice.isEnabled())
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             for _ in range(2):
                 pool.tasks.pop(0).run()
@@ -1203,7 +1165,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 ),
             )
             dialog._voice_plan = plan
-            dialog.show_all_voice_routes.setChecked(True)
             dialog._render_voice_routes(plan)
             for row in range(dialog.voice_routes.count()):
                 if (
@@ -1247,7 +1208,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             dialog, pool, selected = self._shared_voice_replan_dialog(root)
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             stories = dialog.selected_story_ids()
             dialog.continue_button.click()
             self._run_tasks(pool)
@@ -1270,13 +1231,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog._awaiting_voice_confirmation)
             self.assertTrue(dialog.voice_confirmation.isHidden())
             self.assertIn("Step 2", dialog.step.text())
-            self.assertNotIn("Engine:", plain_label_text(dialog.narrator_status))
-            self.assertNotIn("Model:", plain_label_text(dialog.narrator_status))
-            self.assertIn(
-                engine_model_label("moss-tts", "selected-model.gguf"),
-                dialog.narrator_status.toolTip(),
-            )
             self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
+            self.assertEqual(
+                dialog.engine_choice.currentText(), "MOSS selected-model.gguf"
+            )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
 
             dialog.continue_button.click()
@@ -1315,7 +1273,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
             self.assertEqual(settings.speech_backend, "pocket-tts")
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             self.assertIn("Stories:", plain_label_text(dialog.story_context))
             dialog._set_import_controls(False)
             dialog.selection_panel.hide()
@@ -1332,7 +1290,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog.progress_configuration.isVisibleTo(dialog))
             self.assertFalse(dialog.story_context.isVisibleTo(dialog))
             self.assertFalse(dialog.engine_choice.isEnabled())
-            self.assertFalse(dialog.game_narrator_button.isEnabled())
             self.assertIn("Centurion", plain_label_text(dialog.progress_configuration))
             self.assertIn("Model:", plain_label_text(dialog.progress_configuration))
             self.assertIn("Source:", plain_label_text(dialog.story_context))
@@ -1369,7 +1326,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 discovery=lambda: ContentDiscovery((content,)),
                 job_store=PregenerationJobStore(root / "jobs"),
             )
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             dialog._set_discovery_loading(False)
             self.assertFalse(dialog.continue_button.isEnabled())
             dialog._save_selection()
@@ -1381,7 +1338,11 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.engine_choice.setCurrentIndex(
                 dialog.engine_choice.findData("pocket-tts")
             )
-            dialog.select_all_button.click()
+            if (
+                dialog.story_selection_header.checkbox.checkState()
+                != Qt.CheckState.Checked
+            ):
+                dialog.story_selection_header.checkbox.click()
             self.assertTrue(dialog.continue_button.isEnabled())
             dialog.reject()
             dialog.deleteLater()
@@ -1389,7 +1350,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
     def _assert_initial_voice_confirmation(self, dialog, portraits):
         self.assertTrue(dialog._awaiting_voice_confirmation)
         self.assertEqual(dialog.work_summary.text(), dialog.summary.text())
-        self.assertFalse(dialog.show_all_voice_routes.isChecked())
         self.assertTrue(
             all(
                 not dialog.voice_routes.item(index)
@@ -1402,13 +1362,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.voice_routes.count(),
             sum(group.character != "Narrator" for group in dialog._voice_plan.groups),
         )
-        dialog.show_all_voice_routes.setChecked(True)
-        self.assertLessEqual(
-            dialog.voice_routes.count(), len(dialog._voice_plan.groups) - 1
-        )
         for index in range(dialog.voice_routes.count()):
             item = dialog.voice_routes.item(index)
-            self.assertTrue(item.icon().isNull())
+            if not item.isHidden():
+                self.assertTrue(item.icon().isNull())
         (portraits / "10.png").unlink()
         dialog._render_voice_routes(dialog._voice_plan)
         self.assertTrue(
@@ -1417,7 +1374,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 for index in range(dialog.voice_routes.count())
             )
         )
-        dialog.show_all_voice_routes.setChecked(False)
         self.assertIn("Step 2", dialog.step.text())
         self.assertEqual(dialog.engine_choice.currentData(), "pocket-tts")
         self.assertIn("Pocket TTS", dialog.confirmed_narrator.toolTip())
@@ -1452,7 +1408,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1494,9 +1450,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.narrator_choice.setCurrentIndex(
                 dialog.narrator_choice.findData("character:centurion")
             )
-            self.assertIn(
-                "Narrator: Centurion", plain_label_text(dialog.narrator_status)
-            )
+            self.assertEqual("Centurion", dialog.narrator_choice.currentText())
             dialog.continue_button.click()
             self.assertTrue(pool.tasks)
             pool.tasks.pop(0).run()
@@ -1554,7 +1508,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
                 preview_player=player,
             )
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1588,7 +1542,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
                 thread_pool=pool,
             )
-            dialog.select_all_button.click()
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1728,7 +1682,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             thread_pool=pool,
         )
         visible_text = [dialog.summary.text(), dialog.resume_status.text()]
-        dialog.select_all_button.click()
+        if dialog.story_selection_header.checkbox.checkState() != Qt.CheckState.Checked:
+            dialog.story_selection_header.checkbox.click()
         dialog.continue_button.click()
         for _step in range(12):
             if dialog.pack_result() is not None:
@@ -2034,7 +1989,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            first.select_all_button.click()
+            first.story_selection_header.checkbox.click()
             first.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -2123,7 +2078,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            first.select_all_button.click()
+            first.story_selection_header.checkbox.click()
             first.continue_button.click()
             for _step in range(8):
                 if first.progress_phase.text() == "Generation paused":

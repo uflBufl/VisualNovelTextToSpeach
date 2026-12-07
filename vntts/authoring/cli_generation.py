@@ -518,7 +518,10 @@ def _narrator_reference(
 ) -> Path | str | None:
     narrator_voice = registry.resolve(arguments.narrator_character)
     if narrator_voice is not None and generation_voice_ready(
-        narrator_voice, arguments.backend, reference_checksums.__contains__
+        narrator_voice,
+        arguments.backend,
+        reference_checksums.__contains__,
+        model_name=arguments.model,
     ):
         if not narrator_voice.references:
             return (
@@ -545,6 +548,7 @@ def _ready_spoken_item(
     item: VoiceGenerationQueueItem,
     *,
     backend: str,
+    model_name: str | None,
     registry: CharacterVoiceRegistry,
     narrator_reference: Path | str | None,
     projection_ids: tuple[object, ...],
@@ -562,7 +566,7 @@ def _ready_spoken_item(
     if character == "Narrator":
         return narrator_reference is not None or backend == "zonos3-mini"
     return generation_voice_ready(
-        registry.resolve(character), backend, reference_available
+        registry.resolve(character), backend, reference_available, model_name=model_name
     )
 
 
@@ -643,6 +647,7 @@ def _run_bulk_generation(
                 item_filter=lambda item: _ready_spoken_item(
                     item,
                     backend=arguments.backend,
+                    model_name=arguments.model,
                     registry=registry,
                     narrator_reference=narrator_reference,
                     projection_ids=projection_ids,
@@ -742,6 +747,7 @@ def run_generation(
         missing_policy,
         arguments.backend,
         reference_checksums.__contains__,
+        model_name=arguments.model,
     )
     return _run_bulk_generation(
         arguments,

@@ -15,7 +15,8 @@ from durable_file import atomic_write_json
 
 from vntts.application_directories import get_local_data_directory
 from vntts.asset_integrity import AssetError, asset_manifest_name
-from vntts.coqui_models import COQUI_MODEL_SOURCES
+from vntts.coqui_models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
+from vntts.coqui_models import DEFAULT_XTTS as DEFAULT_XTTS
 from vntts.huggingface_assets import (
     AssetProgress,
     inspect_snapshot,
@@ -37,7 +38,6 @@ if TYPE_CHECKING:
 
     from vntts.settings import AppSettings
 
-DEFAULT_XTTS = "tts_models/multilingual/multi-dataset/xtts_v2"
 DEFAULT_MOSS = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
 CHATTERBOX_REPO = "ResembleAI/chatterbox-nano"
 # LFS digest at the pinned revision; validate before the SDK unpickles this file.
@@ -215,7 +215,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             "17 languages",
             hardware,
             "~1.9 GB",
-            "58 voices",  # Speaker entries in the pinned speakers_xtts.pth.
+            f"{len(XTTS_V2_SPEAKERS)} voices",
             "Included",
             voice_notes="Transfers emotion and speaking style from the recording.",
             memory=SpeechModelMemory(2.1, "RAM (CPU)", startup_peak_gib=3.7),

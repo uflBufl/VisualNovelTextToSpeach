@@ -629,24 +629,6 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertIn("Starting", self.row_status(self.other))
         self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
 
-    def test_filtering_out_preparing_row_suppresses_stale_audio_and_status(self):
-        self.group = replace(self.group, source_character=self.group.character)
-        self.plan = replace(self.plan, groups=(self.group, self.other))
-        self.dialog._voice_plan = self.plan
-        self.dialog._show_voice_confirmation(self.plan)
-        self.row_button(self.group).click()
-        cancellation = self.dialog.summary_voice_preview.cancellation
-
-        self.dialog.show_all_voice_routes.setChecked(True)
-        self.run_tasks()
-
-        self.assertTrue(cancellation.is_set())
-        self.assertEqual(self.dialog.voice_routes.count(), 1)
-        self.assertEqual(self.row_button(self.other).text(), "Play")
-        self.assertEqual(self.row_status(self.other), "")
-        self.assertNotIn("Preparing", self.dialog.voice_confirmation_status.text())
-        self.player.play_bytes.assert_not_called()
-
     def test_replacing_plan_cancels_old_result_and_uses_updated_assignment(self):
         self.row_button(self.group).click()
         cancellation = self.dialog.summary_voice_preview.cancellation
@@ -780,8 +762,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.select(self.other)
         self.dialog.narrator_choice.setCurrentIndex(0)
         self.assertFalse(self.dialog.play_summary_narrator.isEnabled())
-        self.assertIn(
-            "Choose a supported narrator", self.dialog.play_summary_narrator.toolTip()
+        self.assertEqual(
+            self.dialog.play_summary_narrator.toolTip(),
+            "Choose a narrator voice in Voices.",
         )
 
         self.row_button(self.other).click()

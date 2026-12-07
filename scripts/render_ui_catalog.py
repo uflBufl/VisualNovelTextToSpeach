@@ -726,8 +726,6 @@ def _voice_overview_story(
                 *plan.groups[1:],
             ),
         )
-    if state == "empty-filter":
-        plan = replace(plan, groups=(replace(first, character="Centurion"),))
     dialog._voice_plan = plan
     dialog._show_voice_confirmation(plan)
     if state in {"draft", "missing"}:
@@ -742,8 +740,6 @@ def _voice_overview_story(
         )
         dialog.narrator_choice.setCurrentIndex(dialog.narrator_choice.count() - 1)
         dialog.voice_routes.setCurrentRow(dialog.voice_routes.count() - 1)
-    if state == "empty-filter":
-        dialog.show_all_voice_routes.setChecked(True)
     if state.endswith("details"):
         dialog.preparation_details_toggle.setChecked(True)
         dialog.more_voice_actions_toggle.setChecked(True)
@@ -1334,7 +1330,6 @@ def _voice_audition_story(
     editor.source.setCurrentIndex(editor.source.findData("game"))
     editor._source_changed()
     assert editor.source.currentData() == "game", editor.status.text()
-    assert editor.voice_panel.current_selection is not None, editor.status.text()
     editor.setFont(dialog.font())
     editor.resize(dialog.size())
     dialog.deleteLater()
@@ -1342,6 +1337,11 @@ def _voice_audition_story(
     QApplication.processEvents()
     panel = editor.voice_panel
     assert editor.source.currentData() == "game", editor.status.text()
+    if editor.selected_role == "Narrator":
+        assert editor.characters.count() and editor.characters.currentIndex() == -1
+        assert panel.isHidden()
+        return editor
+    assert panel.current_selection is not None, editor.status.text()
     assert panel._candidate_entries, editor.status.text()
     alternate_phrase = panel.current_group().alternate_sample_text
     assert alternate_phrase is not None
@@ -3086,13 +3086,19 @@ def _render_stories(
             if compact_long_values
             else role
         )
+        donor = story._voice_plan.groups[0]
         first = replace(
-            story._voice_plan.groups[0],
+            donor,
             character=selected_role,
             routing_role=selected_role,
             speakers=(selected_role,),
         )
-        story._voice_plan = replace(story._voice_plan, groups=(first,))
+        groups = (
+            (replace(first, group_id="narrator"), donor)
+            if selected_role == "Narrator"
+            else (first,)
+        )
+        story._voice_plan = replace(story._voice_plan, groups=groups)
         editor = _voice_audition_story(
             "compact"
             if compact_long_values
@@ -3189,7 +3195,7 @@ def _render_stories(
         if state == "loading":
             return dialog
 
-        dialog.select_all_button.click()
+        dialog.story_selection_header.checkbox.click()
         dialog._unsaved_story_selections.clear()
         if state == "selection":
             dialog._story_job_statuses["chapter-8"] = "ready"
@@ -4122,9 +4128,6 @@ def _render_stories(
         ),
         "offline-preparation.voice-overview-review": lambda: _voice_overview_story(
             offline_preparation("confirmation"), "review"
-        ),
-        "offline-preparation.voice-overview-empty-filter": lambda: (
-            _voice_overview_story(offline_preparation("confirmation"), "empty-filter")
         ),
         "offline-preparation.voice-overview-compact-draft": lambda: (
             _voice_overview_story(offline_preparation("confirmation"), "compact-draft")

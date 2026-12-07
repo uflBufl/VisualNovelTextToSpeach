@@ -789,6 +789,29 @@ class XTTSBackendTest(unittest.TestCase):
         )
         voice_router.play.assert_not_called()
 
+    def test_reusing_xtts_backend_replaces_the_rendering_registry(self):
+        backend, voice_router = self.create_backend()
+        registry = CharacterVoiceRegistry(
+            (CharacterVoice("Ana Florence", "Ana Florence"),)
+        )
+        backend.registry = registry
+        self.assertIs(voice_router.registry, registry)
+
+    def test_xtts_render_removes_only_the_final_synthesizer_padding(self):
+        backend, voice_router = self.create_backend()
+        speech = np.array([0.25, 0.0, -0.5], dtype=np.float32)
+        padding = np.zeros(backend.trailing_padding_samples, dtype=np.float32)
+        audio = np.concatenate((speech, padding, speech, padding))
+        voice_router.prepare_playback.return_value = PreparedPlayback(
+            audio, 12.0, None, "fresh-generation", "live:coqui-xtts"
+        )
+        result = backend.render(
+            SynthesisRequest(voice="Narrator", text="Yes.")
+        ).collect()
+        np.testing.assert_array_equal(
+            result.pcm[:, 0], np.concatenate((speech, padding, speech))
+        )
+
     def test_named_profile_is_passed_as_explicit_synthesis_options(self):
         backend, voice_router = self.create_backend()
 

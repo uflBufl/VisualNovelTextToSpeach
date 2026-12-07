@@ -393,7 +393,6 @@
         {"id": "offline-preparation.voice-overview-draft", "title": "Narrator change pending", "state": "The local narrator choice changes while reference metadata waits for Apply voice changes"},
         {"id": "offline-preparation.voice-overview-missing", "title": "Narrator required", "state": "A missing narrator prevents generation while retaining character choices"},
         {"id": "offline-preparation.voice-overview-review", "title": "Optional voice review", "state": "Ambiguous matching uses the selected narrator until the user chooses another voice"},
-        {"id": "offline-preparation.voice-overview-empty-filter", "title": "No substitutions in filter", "state": "The optional substitution filter contains no matching rows"},
         {"id": "offline-preparation.voice-overview-compact-draft", "title": "Compact draft", "state": "Native 620 by 440 doubled text: draft; scroll to actions when requested"},
         {"id": "offline-preparation.voice-overview-compact-missing", "title": "Compact missing", "state": "Native 620 by 440 doubled text: missing; scroll to actions when requested"},
         {"id": "offline-preparation.voice-overview-compact-review", "title": "Compact review", "state": "Native 620 by 440 doubled text: review; scroll to actions when requested"},

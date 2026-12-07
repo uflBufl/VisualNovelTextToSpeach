@@ -396,6 +396,8 @@ class XTTSVoiceRouterBackend:
 
     name = "coqui-xtts"
     generation_profile = "configured"
+    # Coqui 0.28's synthesizer appends this many zeros after its final sentence.
+    trailing_padding_samples = 10_000
     capabilities = SpeechBackendCapabilities(
         voice_cloning=True,
         streaming=False,
@@ -403,10 +405,14 @@ class XTTSVoiceRouterBackend:
     )
 
     def __init__(
-        self, voice_router: _XTTSVoiceRouter, *, clock: Clock = monotonic
+        self,
+        voice_router: _XTTSVoiceRouter,
+        *,
+        model_name: str | None = None,
+        clock: Clock = monotonic,
     ) -> None:
         self.voice_router = voice_router
-        self.registry = voice_router.registry
+        self.model_name = model_name
         self.clock = clock
         sample_rate = getattr(voice_router.tts, "sample_rate", 24_000)
         self.sample_rate = (
@@ -417,6 +423,14 @@ class XTTSVoiceRouterBackend:
         )
         self.last_synthesis_ms: float | None = None
         self.last_first_audio_ms: float | None = None
+
+    @property
+    def registry(self) -> CharacterVoiceRegistry:
+        return self.voice_router.registry
+
+    @registry.setter
+    def registry(self, registry: CharacterVoiceRegistry) -> None:
+        self.voice_router.registry = registry
 
     def prepare(self, character: str, text: str) -> object:
         return prepare_playback_payload(self, character, text)
@@ -483,6 +497,9 @@ class XTTSVoiceRouterBackend:
             if not cancelled
             else np.empty((0, 1), dtype=np.float32)
         )
+        padding = self.trailing_padding_samples
+        if len(pcm) > padding and not np.any(pcm[-padding:]):
+            pcm = pcm[:-padding]
         cache_source = str(prepared.cache_source or "fresh-generation")
         first_chunk_ms = prepared.synthesis_ms
         self.last_synthesis_ms = first_chunk_ms

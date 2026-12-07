@@ -158,6 +158,7 @@ from vntts.speech_presentation import (
     engine_model_label,
     speech_configuration_label,
     speech_configuration_rows,
+    speech_model_label,
 )
 from vntts.story_voice_preview_ui import StoryVoicePreview
 from vntts.support import record_background_operation, record_game_import
@@ -168,17 +169,23 @@ from vntts.ui_text import (
     set_labeled_text,
 )
 from vntts.voice_candidate_cache import prune_obsolete_voice_candidate_caches
-from vntts.voice_library import VoiceBindingRollback, VoiceLibrary, VoiceLibraryError
+from vntts.voice_library import (
+    VoiceBindingRollback,
+    VoiceLibrary,
+    VoiceLibraryError,
+    VoiceLibraryReadSnapshot,
+)
 from vntts.voices import (
     CharacterVoiceRegistry,
     VoiceChoice,
     application_voice_library,
+    built_in_speaker_label,
+    built_in_speakers,
     compatible_voice_binding,
     default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
     normalize_character_name,
-    pocket_tts_preset_voices,
     remember_voice_binding,
     voice_binding_label,
     voice_binding_matches_references,
@@ -222,6 +229,46 @@ def _prepare_runtime_sequence(
         logging.getLogger(__name__).info("Story order is unavailable: %s", error)
         return PreparedSequenceResult(reason=error.reason)
     return PreparedSequenceResult(plan=Path(plan.path))
+
+
+class _StorySelectionCheckbox(QCheckBox):
+    def nextCheckState(self) -> None:
+        self.setCheckState(
+            Qt.CheckState.Unchecked
+            if self.checkState() == Qt.CheckState.Checked
+            else Qt.CheckState.Checked
+        )
+
+
+class _StorySelectionHeader(QHeaderView):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.checkbox = _StorySelectionCheckbox("Story", self.viewport())
+        self.checkbox.setTristate(True)
+        self.checkbox.setAccessibleName("Select all shown stories")
+        self.checkbox.setToolTip(
+            "Select or clear every story matching the search and status filter. "
+            "Hidden selections stay selected."
+        )
+        self.sectionResized.connect(self._position_checkbox)
+        self.sectionMoved.connect(self._position_checkbox)
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setHeight(max(size.height(), self.checkbox.sizeHint().height()))
+        return size
+
+    def _position_checkbox(self, *_args: object) -> None:
+        self.checkbox.setGeometry(
+            self.sectionViewportPosition(0) + 6,
+            0,
+            max(0, self.sectionSize(0) - 12),
+            self.height(),
+        )
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._position_checkbox()
 
 
 class _StoryTree(QTreeWidget):
@@ -296,9 +343,16 @@ class _StoryTree(QTreeWidget):
 
 
 class _VoiceRouteList(QListWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self._row_resize_timer = QTimer(self)
+        self._row_resize_timer.setSingleShot(True)
+        self._row_resize_timer.timeout.connect(self.resize_rows)
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.LayoutRequest:
-            self.resize_rows()
+            # A batch of cards can post one request per row in the same event turn.
+            self._row_resize_timer.start()
         if event.type() in (
             QEvent.Type.MouseButtonPress,
             QEvent.Type.MouseButtonDblClick,
@@ -325,6 +379,7 @@ class _VoiceRouteList(QListWidget):
             self.resize_rows()
 
     def resize_rows(self) -> None:
+        self._row_resize_timer.stop()
         width = self.viewport().width()
         ordinary_height = self.fontMetrics().height()
         for row in range(self.count()):
@@ -347,7 +402,9 @@ class _VoiceRouteList(QListWidget):
                 ordinary_height = max(
                     ordinary_height, row_floor + margins.top() + margins.bottom()
                 )
-                item.setSizeHint(QSize(width, height))
+                hint = QSize(width, height)
+                if hint != item.sizeHint():
+                    item.setSizeHint(hint)
         self.setMinimumHeight(4 * ordinary_height + 2 * self.frameWidth())
 
 
@@ -397,6 +454,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self._playback_settings = playback_settings
         self.voice_library = voice_library or application_voice_library()
+        self._voice_routes_library: VoiceLibraryReadSnapshot | None = None
         self.automatic_activation = automatic_activation
         self.job_store = job_store or PregenerationJobStore()
         self._background_discovery = discovery is None
@@ -427,14 +485,14 @@ class OfflineAudioPreparationDialog(QDialog):
         self._initialize_state()
         self.readingLineObserved.connect(self._reading_line_observed)
         self._configure_window()
-        narrator_row = self._build_voice_controls(game_narrator_chooser)
+        model_controls = self._build_model_controls()
         self._build_source_controls()
         story_filters, selection_actions = self._build_story_selection_controls()
         self._build_progress_panel()
         self._build_voice_confirmation(game_narrator_chooser)
         self._build_discovery_panel()
         self._build_buttons()
-        self._build_layout(narrator_row, story_filters, selection_actions)
+        self._build_layout(model_controls, story_filters, selection_actions)
         self._finish_setup()
         self.model_setup.models_changed.connect(self._models_changed)
 
@@ -537,6 +595,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._story_selection_drafts: dict[str, set[str]] = {}
         self._story_groups: dict[str, QTreeWidgetItem] = {}
         self._story_group_expansion: dict[tuple[str, str], bool] = {}
+        self._story_filter_key: tuple[str | None, str, str | None] | None = None
+        self._filtered_story_group_expansion: dict[str, bool] = {}
         self._unsaved_story_selections: dict[
             str, tuple[GameContent, tuple[str, ...]]
         ] = {}
@@ -577,49 +637,30 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_context.setAccessibleName("Selected stories")
         self.story_context.hide()
 
-    def _build_voice_controls(
-        self, game_narrator_chooser: Callable[..., AppSettings | None] | None
-    ) -> QHBoxLayout:
+    def _build_model_controls(self) -> QWidget:
         self.engine_choice = InstalledModelPicker()
         self.engine_choice.opening.connect(
             lambda: self._models_changed(only_if_selection_changed=True)
         )
-        self.engine_choice.setAccessibleName("Offline generation engine")
+        self.engine_choice.setAccessibleName("Speech model for Stories")
         self._refresh_engine_choices()
         self.engine_choice.currentIndexChanged.connect(self._engine_changed)
-        self.engine_controls = QWidget()
-        engine_row = QHBoxLayout(self.engine_controls)
-        engine_row.setContentsMargins(0, 0, 0, 0)
-        engine_row.addWidget(
-            QLabel("Generate with"), alignment=Qt.AlignmentFlag.AlignVCenter
-        )
         self.models_button = QPushButton()
         self.models_button.clicked.connect(self.model_setup.open_catalog)
-        engine_row.addWidget(
-            ModelPickerRow(self.engine_choice, self.models_button),
-            alignment=Qt.AlignmentFlag.AlignVCenter,
-        )
-        engine_row.addStretch()
-        self.engine_controls.show()
+        self.engine_controls = ModelPickerRow(self.engine_choice, self.models_button)
 
-        self.narrator_status = QLabel()
-        self.narrator_status.setAccessibleName("Selected narrator voice")
-        self.narrator_status.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        controls = QWidget()
+        layout = QVBoxLayout(controls)
+        layout.setContentsMargins(0, 0, 0, 0)
+        fields = QFormLayout()
+        fields.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-        narrator_row = QHBoxLayout()
-        narrator_row.addWidget(self.narrator_status, 1)
-        self.game_narrator_button = QPushButton("Change narrator...")
-        set_action_icon(self.game_narrator_button, "settings")
-        self.game_narrator_button.setAccessibleName("Edit narrator voice")
-        self.game_narrator_button.setToolTip("Edit narrator voice settings.")
-        self.game_narrator_button.setAccessibleDescription(
-            "Choose a narrator voice; the generation engine is selected above"
-        )
-        self.game_narrator_button.setVisible(game_narrator_chooser is not None)
-        self.game_narrator_button.clicked.connect(self._choose_game_narrator)
-        narrator_row.addWidget(self.game_narrator_button)
-        self._refresh_narrator_status()
+        fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        model_label = QLabel("Speech model")
+        model_label.setBuddy(self.engine_controls)
+        fields.addRow(model_label, self.engine_controls)
+        layout.addLayout(fields)
 
         self.pocket_setup = PocketSetupControl(
             self, model_setup=self.model_setup, catalog_only=True
@@ -627,7 +668,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self.pocket_setup.readyChanged.connect(self._pocket_ready_changed)
         self._update_pocket_setup_visibility()
 
-        return narrator_row
+        layout.addWidget(self.pocket_setup)
+        return controls
 
     def _build_source_controls(self) -> None:
         self._offer_game_source: bool | None = None
@@ -701,7 +743,10 @@ class OfflineAudioPreparationDialog(QDialog):
         self.source_status.setWordWrap(True)
         self.source_status.setAccessibleName("Game content status")
         self.stories = _StoryTree()
-        self.stories.setHeaderLabels(("Story", "Audio status"))
+        self.story_selection_header = _StorySelectionHeader(self.stories)
+        self.stories.setHeader(self.story_selection_header)
+        self.stories.setHeaderLabels(("", "Audio status"))
+        self.story_selection_header.checkbox.clicked.connect(self._set_all_checked)
         self.stories.header().setStretchLastSection(False)
         self.stories.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.stories.header().setSectionResizeMode(
@@ -758,25 +803,22 @@ class OfflineAudioPreparationDialog(QDialog):
         self.expand_stories_button = QPushButton("Expand all")
         set_action_icon(self.expand_stories_button, "expand")
         self.expand_stories_button.setToolTip("Show every story and stage")
-        self.expand_stories_button.clicked.connect(self.stories.expandAll)
+        self.expand_stories_button.clicked.connect(self._toggle_story_expansion)
         story_filters.addWidget(self.expand_stories_button)
-        self.collapse_stories_button = QPushButton("Collapse all")
-        set_action_icon(self.collapse_stories_button, "shrink")
-        self.collapse_stories_button.setToolTip("Show only story types")
-        self.collapse_stories_button.clicked.connect(self.stories.collapseAll)
-        story_filters.addWidget(self.collapse_stories_button)
         self.story_filter_status = QLabel()
         self.story_filter_status.setAccessibleName("Shown and selected story counts")
         return story_filters
 
     def _build_story_selection_actions(self) -> QHBoxLayout:
         selection_actions = QHBoxLayout()
-        self.select_all_button = QPushButton("Select all")
-        set_action_icon(self.select_all_button, "check")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        self.select_none_button = QPushButton("Select none")
-        set_action_icon(self.select_none_button, "x")
-        self.select_none_button.clicked.connect(lambda: self._set_all_checked(False))
+        self.clear_story_selection_button = QPushButton("Clear selection")
+        set_action_icon(self.clear_story_selection_button, "x")
+        self.clear_story_selection_button.setToolTip(
+            "Clear every selected story, including stories hidden by filters"
+        )
+        self.clear_story_selection_button.clicked.connect(
+            lambda: self._set_all_checked(False, include_hidden=True)
+        )
         self.change_voices = QCheckBox("Rematch character voices for selected stories")
         self.change_voices.setToolTip(
             "Replace saved character choices with automatic voice matching. "
@@ -787,8 +829,8 @@ class OfflineAudioPreparationDialog(QDialog):
             "Clear saved non-narrator choices for characters in the selected stories "
             "and run automatic voice matching again"
         )
-        selection_actions.addWidget(self.select_all_button)
-        selection_actions.addWidget(self.select_none_button)
+        selection_actions.addWidget(self.story_filter_status)
+        selection_actions.addWidget(self.clear_story_selection_button)
         selection_actions.addStretch()
         return selection_actions
 
@@ -1022,19 +1064,23 @@ class OfflineAudioPreparationDialog(QDialog):
     def _build_voice_confirmation(
         self, game_narrator_chooser: Callable[..., AppSettings | None] | None
     ) -> None:
-        self.voice_confirmation = QGroupBox("Voices for selected stories")
+        self.voice_confirmation = QWidget()
         self.voice_confirmation.installEventFilter(self.summary_voice_preview)
         self.voice_confirmation.setVisible(False)
         self.voice_configuration = QLabel()
         self.voice_configuration.setWordWrap(True)
-        self.confirmed_narrator = QLabel()
-        self.confirmed_narrator.setTextFormat(Qt.TextFormat.PlainText)
+        self.confirmed_narrator = QLabel(
+            wordWrap=True, textFormat=Qt.TextFormat.PlainText
+        )
         self.confirmed_narrator.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         self.confirmed_narrator.setAccessibleName("Narrator for prepared audio")
-        self.edit_confirmed_narrator = QPushButton("Change...")
+        self.edit_confirmed_narrator = QPushButton("Change…")
         self.edit_confirmed_narrator.setAccessibleName("Change narrator voice")
+        self.edit_confirmed_narrator.setToolTip(
+            "Choose the narrator voice for Stories."
+        )
         set_action_icon(self.edit_confirmed_narrator, "settings")
         self.play_summary_narrator = QPushButton("Play")
         set_action_icon(self.play_summary_narrator, "play")
@@ -1102,7 +1148,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.play_narrator_reference.clicked.connect(self._play_narrator_reference)
         narrator_choice_row = QHBoxLayout()
-        narrator_choice_row.addWidget(QLabel("Narrator"))
+        narrator_choice_row.setContentsMargins(0, 0, 0, 0)
         narrator_choice_row.addWidget(self.narrator_choice, 1)
         narrator_choice_row.addWidget(self.play_narrator_reference)
         self.narrator_controls = QWidget()
@@ -1129,7 +1175,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voice_routes.currentItemChanged.connect(self._show_voice_route_details)
         self.voice_route_summary = QLabel()
         self.voice_route_summary.setWordWrap(True)
-        self.voice_routes_empty = QLabel()
+        self.voice_routes_empty = QLabel(
+            "No character voices need to be chosen for these stories."
+        )
         self.voice_routes_empty.setWordWrap(True)
         self.voice_routes_empty.setAccessibleName("Character voice list status")
         self.voice_routes_empty.hide()
@@ -1163,13 +1211,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.back_to_story_selection.setAccessibleName("Back to stories")
         self.back_to_story_selection.setToolTip("Back to story selection.")
         self.back_to_story_selection.clicked.connect(self._return_to_story_selection)
-        self.show_all_voice_routes = QCheckBox("Substitutions only")
-        self.show_all_voice_routes.setToolTip(
-            "Show substitute voices and suggested reviews only."
-        )
-        self.show_all_voice_routes.toggled.connect(
-            lambda: self._render_voice_routes(self._voice_plan)
-        )
 
     def _build_voice_route_header(self) -> None:
         self.voice_routes_header = QWidget()
@@ -1215,15 +1256,20 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _layout_voice_confirmation(self) -> None:
         confirmation_layout = QVBoxLayout(self.voice_confirmation)
-        narrator_row = QHBoxLayout()
+        self.narrator_panel = QGroupBox("Narrator")
+        narrator_row = QHBoxLayout(self.narrator_panel)
         narrator_row.addWidget(self.confirmed_narrator, 1)
+        narrator_row.addWidget(self.narrator_controls, 1)
         narrator_row.addWidget(self.play_summary_narrator)
         narrator_row.addWidget(self.edit_confirmed_narrator)
-        confirmation_layout.addLayout(narrator_row)
+        confirmation_layout.addWidget(self.narrator_panel)
         confirmation_layout.addWidget(self.change_summary)
-        confirmation_layout.addWidget(self.narrator_controls)
+        characters = QLabel("Character voices")
+        heading = characters.font()
+        heading.setBold(True)
+        characters.setFont(heading)
+        confirmation_layout.addWidget(characters)
         confirmation_layout.addWidget(self.voice_route_summary)
-        confirmation_layout.addWidget(self.show_all_voice_routes)
         confirmation_layout.addWidget(self.voice_routes_header)
         confirmation_layout.addWidget(self.voice_routes, 1)
         confirmation_layout.addWidget(self.voice_routes_empty)
@@ -1260,7 +1306,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _update_confirmation_options(self) -> None:
         details_open = self.preparation_details_toggle.isChecked()
         actions_open = (
-            bool(self.voice_routes.count())
+            self.voice_routes.currentItem() is not None
             and self.more_voice_actions_toggle.isChecked()
         )
         self.preparation_details.setVisible(details_open)
@@ -1325,17 +1371,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.clicked.connect(self._continue_requested)
         self.cancel_button.clicked.connect(self._cancel_or_reject)
 
-    def _build_selection_options(self, narrator_row: QHBoxLayout) -> None:
-        self.selection_settings = QWidget()
-        settings_layout = QVBoxLayout(self.selection_settings)
-        settings_layout.setContentsMargins(8, 8, 8, 8)
-        settings_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        settings_layout.addWidget(self.engine_controls)
-        settings_layout.addLayout(narrator_row)
-        settings_layout.addWidget(self.pocket_setup)
-        settings_layout.addWidget(self.change_voices)
-
-        self.selection_details = QGroupBox("Preparation details")
+    def _build_selection_options(self) -> None:
+        self.selection_details = QWidget()
         details_layout = QVBoxLayout(self.selection_details)
         details_layout.setContentsMargins(8, 8, 8, 8)
         details_layout.addWidget(self.selection_status)
@@ -1347,67 +1384,39 @@ class OfflineAudioPreparationDialog(QDialog):
         details_layout.addWidget(
             self.use_prepared_narrator, alignment=Qt.AlignmentFlag.AlignLeft
         )
+        details_layout.addWidget(self.change_voices)
         selection_content = QWidget()
         options_layout = QVBoxLayout(selection_content)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        options_layout.addWidget(self.selection_settings)
         options_layout.addWidget(self.selection_details)
         options_layout.addStretch()
         self.selection_options_scroll = QScrollArea()
         self.selection_options_scroll.setWidgetResizable(True)
         self.selection_options_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.selection_options_scroll.setWidget(selection_content)
-        self.selection_settings_toggle.toggled.connect(self._update_selection_options)
         self.selection_details_toggle.toggled.connect(self._update_selection_options)
         self._update_selection_options()
-        self._refresh_narrator_status()
 
     def _build_layout(
         self,
-        narrator_row: QHBoxLayout,
+        model_controls: QWidget,
         story_filters: QHBoxLayout,
         selection_actions: QHBoxLayout,
     ) -> None:
-        self.selection_settings_toggle = SectionButton("Voice settings")
         self.selection_details_toggle = SectionButton("Preparation details")
-        self.selection_configuration = QWidget()
-        self.selection_configuration.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        configuration_layout = QGridLayout(self.selection_configuration)
-        configuration_layout.setContentsMargins(0, 0, 0, 0)
-        configuration_layout.setHorizontalSpacing(14)
-        configuration_layout.setVerticalSpacing(2)
-        self.selection_configuration_values: list[QLabel] = []
-        for column, caption in enumerate(("Narrator", "Engine", "Model")):
-            heading = QLabel(caption)
-            heading_font = heading.font()
-            heading_font.setBold(True)
-            heading.setFont(heading_font)
-            configuration_layout.addWidget(heading, 0, column)
-            value = QLabel()
-            value.setTextFormat(Qt.TextFormat.PlainText)
-            value.setWordWrap(True)
-            value.setAccessibleName(caption)
-            configuration_layout.addWidget(value, 1, column, Qt.AlignmentFlag.AlignTop)
-            configuration_layout.setColumnStretch(
-                column, 2 if caption == "Model" else 1
-            )
-            self.selection_configuration_values.append(value)
         options_row = QHBoxLayout()
-        options_row.addWidget(self.selection_settings_toggle)
         options_row.addWidget(self.selection_details_toggle)
         options_row.addStretch()
 
-        self._build_selection_options(narrator_row)
+        self._build_selection_options()
         self.selection_panel = QWidget()
         selection_layout = QVBoxLayout(self.selection_panel)
         selection_layout.setContentsMargins(0, 0, 0, 0)
         selection_layout.setSpacing(4)
         selection_layout.addWidget(self.source_controls)
         selection_layout.addWidget(self.source_status)
+        selection_layout.addWidget(model_controls)
         selection_layout.addLayout(options_row)
-        selection_layout.addWidget(self.selection_configuration)
         self.story_browser = QWidget()
         story_browser = self.story_browser
         story_browser.setSizePolicy(
@@ -1417,7 +1426,6 @@ class OfflineAudioPreparationDialog(QDialog):
         story_layout.setContentsMargins(0, 0, 0, 0)
         story_layout.setSpacing(4)
         story_layout.addLayout(story_filters)
-        story_layout.addWidget(self.story_filter_status)
         story_layout.addWidget(self.stories, 1)
         story_layout.addLayout(selection_actions)
         self.selection_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -1462,9 +1470,6 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _update_selection_options(self) -> None:
         was_visible = not self.selection_options_scroll.isHidden()
-        settings_were_open = not self.selection_settings.isHidden()
-        self.selection_settings_toggle.setVisible(bool(self._content))
-        settings_open = not self._content or self.selection_settings_toggle.isChecked()
         details_applicable = bool(
             self.selected_story_ids()
             or self.stories.current_story_item() is not None
@@ -1472,18 +1477,10 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.selection_details_toggle.setVisible(details_applicable)
         details_open = details_applicable and self.selection_details_toggle.isChecked()
-        self.selection_settings.setVisible(settings_open)
         self.selection_details.setVisible(details_open)
-        self.selection_configuration.setVisible(
-            not settings_open and self.engine_choice.currentData() is not None
-        )
-        self.selection_options_scroll.setVisible(settings_open or details_open)
-        self.selection_options_scroll.setMinimumHeight(5 * self.fontMetrics().height())
-        if (
-            (settings_open or details_open)
-            and (not was_visible or settings_open != settings_were_open)
-            and hasattr(self, "selection_splitter")
-        ):
+        self.selection_options_scroll.setVisible(details_open)
+        self.selection_options_scroll.setMinimumHeight(3 * self.fontMetrics().height())
+        if details_open and not was_visible and hasattr(self, "selection_splitter"):
             QTimer.singleShot(0, self, self._fit_selection_options)
 
     def _selection_splitter_moved(self, _position: int, _index: int) -> None:
@@ -1526,6 +1523,16 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _configure_text_accessibility(self) -> None:
         make_text_copyable(self)
+        self.story_filter_status.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+        )
+        self.setTabOrder(self.story_search, self.story_filter)
+        self.setTabOrder(self.story_filter, self.expand_stories_button)
+        self.setTabOrder(
+            self.expand_stories_button, self.story_selection_header.checkbox
+        )
+        self.setTabOrder(self.story_selection_header.checkbox, self.stories)
+        self.setTabOrder(self.stories, self.clear_story_selection_button)
         self.voice_route_details.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setTabOrder(self.voice_routes, self.voice_route_details)
         self.setTabOrder(self.voice_route_details, self.back_to_story_selection)
@@ -1743,25 +1750,25 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _update_voice_route_actions(self) -> None:
         role = self._selected_routing_role()
-        unchanged = not self._voice_plan_needs_update()
-        ready = role is not None and unchanged and not self.has_pending_work()
+        library = self._read_voice_routes_library()
+        unchanged = not self._voice_plan_needs_update(library=library)
+        available = unchanged and not self.has_pending_work()
+        ready = role is not None and available
         can_change = ready and not self._voice_editor_open
         self.inspect_character_voice.setEnabled(ready)
         for button in self._summary_preview_rows.values():
-            button.setEnabled(
-                unchanged
-                and not self.has_pending_work()
-                and not self._voice_editor_open
-            )
+            button.setEnabled(available and not self._voice_editor_open)
         if role and normalize_character_name(role) == "narrator":
             role = None
-        linked = bool(role and self.voice_library.linked_variant_key(role))
-        aliases = self._linked_person_aliases(role)
+        linked = bool(role and library.linked_variant_key(role))
+        aliases = self._linked_person_aliases(role, library=library)
         self.link_identity.setEnabled(
             can_change and bool(role) and not linked and not aliases
         )
         self.unlink_identity.setEnabled(can_change and (linked or bool(aliases)))
-        suggestions = self._suggested_person_links(role) if not linked else ()
+        suggestions = (
+            self._suggested_person_links(role, library=library) if not linked else ()
+        )
         if suggestions:
             matches = ", ".join(
                 f"{target} ({len(suggestion.shared_portraits)} matching portraits, "
@@ -1783,19 +1790,33 @@ class OfflineAudioPreparationDialog(QDialog):
             "More actions (possible same person)" if suggestions else "More actions"
         )
 
-    def _linked_person_aliases(self, role: str | None) -> tuple[str, ...]:
+    def _read_voice_routes_library(self) -> VoiceLibraryReadSnapshot:
+        self._voice_routes_library = self.voice_library.read_snapshot(
+            self._voice_routes_library
+        )
+        return self._voice_routes_library
+
+    def _linked_person_aliases(
+        self, role: str | None, *, library: VoiceLibrary | None = None
+    ) -> tuple[str, ...]:
+        if role is None:
+            return ()
+        role_key = normalize_character_name(role)
+        aliases = (library or self.voice_library).person_aliases()
         return tuple(
             sorted(
                 alias
-                for alias, canonical in self.voice_library.person_aliases().items()
-                if role is not None
-                and normalize_character_name(canonical)
-                == normalize_character_name(role)
+                for alias, canonical in aliases.items()
+                if normalize_character_name(canonical) == role_key
             )
         )
 
     def _suggested_person_links(
-        self, role: str | None, *, plan: VoicePlan | None = None
+        self,
+        role: str | None,
+        *,
+        plan: VoicePlan | None = None,
+        library: VoiceLibrary | None = None,
     ) -> tuple[tuple[str, PersonLinkSuggestion], ...]:
         plan = plan or self._voice_plan
         if role is None or plan is None or not plan.person_link_suggestions:
@@ -1812,11 +1833,10 @@ class OfflineAudioPreparationDialog(QDialog):
             if key == normalize_character_name(suggestion.left_role)
             or key == normalize_character_name(suggestion.right_role)
         )
-        if not relevant or self.voice_library.linked_variant_key(role):
+        library = library or self.voice_library
+        if not relevant or library.linked_variant_key(role):
             return ()
-        canonical_key = normalize_character_name(
-            self.voice_library.canonical_role(role)
-        )
+        canonical_key = normalize_character_name(library.canonical_role(role))
         matches: dict[str, tuple[str, PersonLinkSuggestion]] = {}
         for suggestion in relevant:
             left = normalize_character_name(suggestion.left_role)
@@ -1830,7 +1850,7 @@ class OfflineAudioPreparationDialog(QDialog):
             )
             if target is None:
                 continue
-            target = self.voice_library.canonical_role(target)
+            target = library.canonical_role(target)
             target_key = normalize_character_name(target)
             if target_key == canonical_key:
                 continue
@@ -1985,7 +2005,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._generation_input = None
         self.failures_panel.set_input(None)
         self._changes_rows = ()
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         self.voice_confirmation.hide()
         self._set_progress_visible(False)
         self.content_scroll.hide()
@@ -2028,7 +2048,7 @@ class OfflineAudioPreparationDialog(QDialog):
             and selected.xtts_terms_accepted == previous.xtts_terms_accepted
         ):
             self.settings = settings
-            self._refresh_narrator_status()
+            self._update_pocket_setup_visibility()
             return
         return_to_confirmation = (
             self._awaiting_voice_confirmation and self._job is not None
@@ -2060,7 +2080,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setText("Continue")
         set_action_icon(self.continue_button, "chevron-right")
         self.cancel_button.setText("Cancel")
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         self._selection_changed()
         if return_to_confirmation:
             self._save_selection()
@@ -2075,9 +2095,8 @@ class OfflineAudioPreparationDialog(QDialog):
             offline_tts_model=model,
             offline_tts_profile="default" if backend == "pocket-tts" else "stable",
         )
-        self._update_pocket_setup_visibility()
         self._voice_plan = None
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         self._selection_changed()
         self.offlinePreferencesChanged.emit(self.settings)
 
@@ -2090,12 +2109,22 @@ class OfflineAudioPreparationDialog(QDialog):
         )
 
     def _refresh_engine_choices(self) -> None:
-        self.engine_choice.set_models(
-            self.model_setup.ready_models(
-                resolve_pregeneration_settings(self.settings)
-            ),
-            self.settings.offline_model_choice,
-        )
+        settings = resolve_pregeneration_settings(self.settings)
+        ready = dict(self.model_setup.ready_models(settings))
+        for backend, engine in (("moss-tts", "MOSS"), ("coqui-xtts", "XTTS")):
+            if backend in ready:
+                model = (
+                    settings.effective_tts_model
+                    if backend == settings.speech_backend
+                    else None
+                )
+                name = speech_model_label(backend, model)
+                ready[backend] = (
+                    name
+                    if name.startswith((engine, "OpenMOSS"))
+                    else f"{engine} {name}"
+                )
+        self.engine_choice.set_models(ready, self.settings.offline_model_choice)
 
     def _models_changed(self, *, only_if_selection_changed: bool = False) -> None:
         previous = self.engine_choice.currentData()
@@ -2104,7 +2133,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if only_if_selection_changed and selected == previous:
             return
         self.pocket_setup.refresh()
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         if not self.has_pending_work():
             self._selection_changed()
 
@@ -2120,7 +2149,7 @@ class OfflineAudioPreparationDialog(QDialog):
             if self._awaiting_voice_confirmation
             else None
         )
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         if self._awaiting_voice_confirmation and self._voice_plan is not None:
             self._show_voice_confirmation(self._voice_plan)
             if not self._awaiting_voice_confirmation:
@@ -2135,33 +2164,6 @@ class OfflineAudioPreparationDialog(QDialog):
                 )
         else:
             self._voice_plan = None
-
-    def _refresh_narrator_status(self) -> None:
-        selected = self.engine_choice.currentData() is not None
-        self.narrator_status.setVisible(selected)
-        self.game_narrator_button.setVisible(
-            selected and self.game_narrator_chooser is not None
-        )
-        if hasattr(self, "selection_configuration"):
-            self.selection_configuration.setVisible(
-                selected and not self.selection_settings_toggle.isChecked()
-            )
-        settings, narrator = self._narrator_configuration_values()
-        set_labeled_text(
-            self.narrator_status,
-            speech_configuration_rows(settings, narrator=narrator)[:1],
-        )
-        self.narrator_status.setToolTip(self._full_narrator_configuration())
-        if hasattr(self, "selection_configuration"):
-            for label, (_, value) in zip(
-                self.selection_configuration_values,
-                speech_configuration_rows(settings, narrator=narrator),
-                strict=True,
-            ):
-                label.setText(value)
-            self.selection_configuration.setToolTip(self._full_narrator_configuration())
-        if hasattr(self, "pocket_setup"):
-            self._update_pocket_setup_visibility()
 
     def _update_pocket_setup_visibility(self) -> None:
         settings = resolve_pregeneration_settings(self.settings)
@@ -2214,7 +2216,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _update_confirmed_narrator(self) -> None:
         settings, narrator = self._narrator_configuration_values()
         self.confirmed_narrator.setText(
-            "Narrator: " + speech_configuration_rows(settings, narrator=narrator)[0][1]
+            speech_configuration_rows(settings, narrator=narrator)[0][1]
         )
         self.confirmed_narrator.setToolTip(self._full_narrator_configuration())
         self.voice_engine_details.setText(
@@ -2249,11 +2251,11 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _voice_choices(self, plan: VoicePlan) -> tuple[VoiceChoice, ...]:
         choices: list[VoiceChoice] = []
-        backend = (
-            plan.synthesis_backend
-            if isinstance(plan.synthesis_backend, str)
-            else resolve_pregeneration_settings(self.settings).speech_backend
-        )
+        if isinstance(plan.synthesis_backend, str):
+            backend, model = plan.synthesis_backend, plan.synthesis_model
+        else:
+            settings = resolve_pregeneration_settings(self.settings)
+            backend, model = settings.speech_backend, settings.effective_tts_model
         if backend == "zonos3-mini":
             choices.append(
                 VoiceChoice(
@@ -2262,17 +2264,14 @@ class OfflineAudioPreparationDialog(QDialog):
                     "ZONOS3-Mini generates a voice without a reference recording",
                 )
             )
-        if backend == "pocket-tts":
-            choices.extend(
-                VoiceChoice(
-                    f"preset:{name}",
-                    name.replace("_", " ").title(),
-                    "Pocket TTS built-in voice",
-                )
-                for name in pocket_tts_preset_voices
+        choices.extend(
+            VoiceChoice(
+                f"preset:{name}", built_in_speaker_label(name), "Built-in voice"
             )
+            for name in built_in_speakers(backend, model)
+        )
         if isinstance(plan.voice_manifest, (str, bytes)) and (
-            backend != "pocket-tts" or pocket_model_ready(plan.synthesis_model)
+            backend != "pocket-tts" or pocket_model_ready(model)
         ):
             registry = CharacterVoiceRegistry.from_file(plan.voice_manifest)
             choices.extend(registry.choices())
@@ -2324,7 +2323,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._awaiting_voice_confirmation = True
         self.content_scroll.hide()
         self.continue_button.show()
-        self.game_narrator_button.setEnabled(True)
         self.pocket_setup.setEnabled(True)
         self.selection_panel.hide()
         self._set_progress_visible(False)
@@ -2416,34 +2414,22 @@ class OfflineAudioPreparationDialog(QDialog):
         selected_character = (
             previous.data(int(Qt.ItemDataRole.UserRole) + 1) if previous else None
         )
-        self.voice_routes.clear()
-        if plan is None:
-            return
+        with QSignalBlocker(self.voice_routes):
+            self.voice_routes.clear()
+        plan_groups = plan.groups if plan is not None else ()
         groups = tuple(
             group
-            for group in (plan.groups if isinstance(plan.groups, (tuple, list)) else ())
+            for group in (plan_groups if isinstance(plan_groups, (tuple, list)) else ())
             if normalize_character_name(group.character) != "narrator"
         )
+        library = self._read_voice_routes_library()
         suggested_roles = {
             normalize_character_name(group.routing_role or group.character)
             for group in groups
             if self._suggested_person_links(
-                group.routing_role or group.character, plan=plan
+                group.routing_role or group.character, plan=plan, library=library
             )
         }
-        exceptions = [
-            group
-            for group in groups
-            if (
-                group.route != "voice"
-                or normalize_character_name(group.routing_role or group.character)
-                in suggested_roles
-                or normalize_character_name(group.character)
-                != normalize_character_name(
-                    group.source_character or group.source_speaker or ""
-                )
-            )
-        ]
         needs_review = sum(group.route == "needs-audition" for group in groups)
         self.voice_route_summary.setText(
             f"Optional voice review: {needs_review} assignment{'s' if needs_review != 1 else ''}. "
@@ -2455,8 +2441,6 @@ class OfflineAudioPreparationDialog(QDialog):
         summary_font = self.voice_route_summary.font()
         summary_font.setBold(bool(needs_review))
         self.voice_route_summary.setFont(summary_font)
-        self.show_all_voice_routes.setVisible(bool(groups))
-        visible = exceptions if self.show_all_voice_routes.isChecked() else groups
         show_portraits = bool(groups) and all(
             group.portrait_image and group.portrait_image_sha256 for group in groups
         )
@@ -2466,22 +2450,9 @@ class OfflineAudioPreparationDialog(QDialog):
             8,
             0,
         )
-        self.voice_routes.setVisible(bool(visible))
-        self.voice_routes_header.setVisible(bool(visible))
-        self.voice_routes_empty.setText(
-            "No substitutions or suggestions. Turn off Substitutions only to see all characters."
-            if groups
-            else "No character voices need to be chosen for these stories."
-        )
-        self.voice_routes_empty.setVisible(not visible)
-        self.inspect_character_voice.setVisible(bool(visible))
-        self.more_voice_actions_toggle.setVisible(bool(visible))
-        self.more_voice_actions.setVisible(
-            bool(visible) and self.more_voice_actions_toggle.isChecked()
-        )
-        labels = self._voice_selection_labels(visible)
+        labels = self._voice_selection_labels(groups, library=library)
         for group in sorted(
-            visible,
+            groups,
             key=lambda value: (
                 value.route != "needs-audition",
                 -len(value.line_ids),
@@ -2489,22 +2460,31 @@ class OfflineAudioPreparationDialog(QDialog):
                 value.group_id,
             ),
         ):
+            suggested_link = (
+                normalize_character_name(group.routing_role or group.character)
+                in suggested_roles
+            )
             item = self._voice_route_item(
                 group,
                 status=labels[group.group_id],
                 show_portraits=show_portraits,
-                suggested_link=normalize_character_name(
-                    group.routing_role or group.character
-                )
-                in suggested_roles,
+                suggested_link=suggested_link,
+                library=library,
             )
             self.voice_routes.addItem(item)
             self._set_voice_route_card(item)
             if item.data(int(Qt.ItemDataRole.UserRole) + 1) == selected_character:
-                self.voice_routes.setCurrentItem(item)
-        if self.voice_routes.currentItem() is None and self.voice_routes.count():
-            self.voice_routes.setCurrentRow(0)
+                with QSignalBlocker(self.voice_routes):
+                    self.voice_routes.setCurrentItem(item)
         self.voice_routes.resize_rows()
+        if groups and self.voice_routes.currentItem() is None:
+            with QSignalBlocker(self.voice_routes):
+                self.voice_routes.setCurrentRow(0)
+        self.voice_routes.setVisible(bool(groups))
+        self.voice_routes_header.setVisible(bool(groups))
+        self.voice_routes_empty.setVisible(not groups)
+        self.inspect_character_voice.setVisible(bool(groups))
+        self.more_voice_actions_toggle.setVisible(bool(groups))
         self._show_voice_route_details(self.voice_routes.currentItem())
         self._update_voice_route_actions()
         self._update_confirmation_options()
@@ -2516,6 +2496,7 @@ class OfflineAudioPreparationDialog(QDialog):
         status: str,
         show_portraits: bool,
         suggested_link: bool,
+        library: VoiceLibrary,
     ) -> QListWidgetItem:
         routing_role = group.routing_role or group.character
         display_role = (
@@ -2560,7 +2541,9 @@ class OfflineAudioPreparationDialog(QDialog):
             if group.route in {"narrator", "needs-audition"} and narrator_missing
             else _voice_resolution_label(group.resolution)
         )
-        reference = self._voice_reference_details(group, candidate, explanation)
+        reference = self._voice_reference_details(
+            group, candidate, explanation, library
+        )
         reference_details = (
             f"{display_role}: {reference}" if reference else display_role
         )
@@ -2605,14 +2588,18 @@ class OfflineAudioPreparationDialog(QDialog):
         return item
 
     def _voice_reference_details(
-        self, group: VoiceGroup, candidate: VoiceCandidate | None, explanation: str
+        self,
+        group: VoiceGroup,
+        candidate: VoiceCandidate | None,
+        explanation: str,
+        library: VoiceLibrary,
     ) -> str:
         if group.route in {"narrator", "needs-audition"}:
             if self.narrator_choice.currentData() is None:
                 return ""
             if self.narrator_choice.currentData() != pregeneration_narrator_source_id(
                 resolve_pregeneration_settings(self.settings),
-                voice_library=self.voice_library,
+                voice_library=library,
             ):
                 return ""
             candidate = group.narrator_candidate
@@ -2633,12 +2620,15 @@ class OfflineAudioPreparationDialog(QDialog):
             else explanation
         )
 
-    def _voice_selection_labels(self, groups: Sequence[VoiceGroup]) -> dict[str, str]:
-        library = (
-            self.voice_library.read_snapshot()
-            if any(group.resolution.startswith("saved-") for group in groups)
-            else self.voice_library
-        )
+    def _voice_selection_labels(
+        self, groups: Sequence[VoiceGroup], *, library: VoiceLibrary | None = None
+    ) -> dict[str, str]:
+        if library is None:
+            library = (
+                self._read_voice_routes_library()
+                if any(group.resolution.startswith("saved-") for group in groups)
+                else self.voice_library
+            )
         return {
             group.group_id: self._voice_selection_label(group, library)
             for group in groups
@@ -2746,7 +2736,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._stop_summary_preview()
         source_id = self.narrator_choice.currentData()
         self.narrator_choice.setToolTip(self.narrator_choice.currentText())
-        self._refresh_narrator_status()
         self._update_confirmed_narrator()
         self._stop_narrator_reference()
         self.play_narrator_reference.setEnabled(
@@ -2794,7 +2783,6 @@ class OfflineAudioPreparationDialog(QDialog):
         can_change = not self.preparing_inputs and not self._voice_editor_open
         self.continue_button.setEnabled(ready and can_change)
         self.narrator_choice.setEnabled(can_change)
-        self.game_narrator_button.setEnabled(not self.preparing_inputs)
         self.pocket_setup.setEnabled(can_change)
         self.back_to_story_selection.setEnabled(not self.preparing_inputs)
         self.edit_confirmed_narrator.setEnabled(not self.preparing_inputs)
@@ -2813,7 +2801,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.play_summary_narrator.setToolTip(
             "Play the narrator preview shown here."
             if can_preview
-            else "Choose a supported narrator reference or Pocket built-in voice in Voices."
+            else "Choose a narrator voice in Voices."
         )
         self._update_voice_route_actions()
         self.voice_confirmation_status.setText(
@@ -2845,14 +2833,14 @@ class OfflineAudioPreparationDialog(QDialog):
             rows += (("Story pack", "Activation switches to a different story pack."),)
         return rows
 
-    def _voice_plan_needs_update(self) -> bool:
+    def _voice_plan_needs_update(self, *, library: VoiceLibrary | None = None) -> bool:
         source_id = self.narrator_choice.currentData()
         return (
             source_id is not None
             and source_id
             != pregeneration_narrator_source_id(
                 resolve_pregeneration_settings(self.settings),
-                voice_library=self.voice_library,
+                voice_library=library or self.voice_library,
             )
         ) or (
             self._voice_plan is not None
@@ -2956,6 +2944,15 @@ class OfflineAudioPreparationDialog(QDialog):
                     else CharacterVoiceRegistry()
                 )
                 try:
+                    if source_id.startswith("preset:") and source_id.removeprefix(
+                        "preset:"
+                    ) not in built_in_speakers(
+                        self._voice_plan.synthesis_backend,
+                        self._voice_plan.synthesis_model,
+                    ):
+                        raise ValueError(
+                            "This built-in voice is unavailable with the selected model."
+                        )
                     remember_voice_binding(
                         self.voice_library,
                         registry,
@@ -2972,7 +2969,7 @@ class OfflineAudioPreparationDialog(QDialog):
                     )
                     return
                 self._provisional_binding_rollback = rollback
-                self._refresh_narrator_status()
+                self._update_pocket_setup_visibility()
             self._awaiting_voice_confirmation = False
             self.pocket_setup.setEnabled(False)
             self.voice_confirmation.hide()
@@ -3190,7 +3187,6 @@ class OfflineAudioPreparationDialog(QDialog):
         if loading:
             self.phaseChanged.emit("Finding installed stories")
         self.voice_confirmation.hide()
-        self.game_narrator_button.setEnabled(not loading)
         self.pocket_setup.setEnabled(not loading)
         self.discovery_panel.setVisible(loading)
         self.selection_panel.setVisible(not loading)
@@ -4107,9 +4103,7 @@ class OfflineAudioPreparationDialog(QDialog):
             content is not None or not self.source_status.isHidden()
         )
         self.story_browser.setVisible(content is not None)
-        if content is None:
-            self.selection_settings_toggle.setChecked(True)
-        elif not refresh:
+        if content is not None and not refresh:
             self.source_status.hide()
         if restoring_selection:
             self.stories.reveal_checked_story()
@@ -4916,6 +4910,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._selection_changed()
 
     def _story_group_expansion_changed(self, item: QTreeWidgetItem) -> None:
+        self._update_story_expansion_toggle()
         content = self.current_content()
         if content is None:
             return
@@ -4926,9 +4921,15 @@ class OfflineAudioPreparationDialog(QDialog):
         expansion_key = (
             f"story:{kind}:{parent_id}" if isinstance(parent_id, str) else kind
         )
-        self._story_group_expansion[(content.story_index_sha256, expansion_key)] = (
-            item.isExpanded()
-        )
+        if (
+            self.story_search.text().strip()
+            or self.story_filter.currentData() is not None
+        ):
+            self._filtered_story_group_expansion[expansion_key] = item.isExpanded()
+        else:
+            self._story_group_expansion[(content.story_index_sha256, expansion_key)] = (
+                item.isExpanded()
+            )
         current = self.stories.current_story_item()
         if (
             not item.isExpanded()
@@ -4937,12 +4938,42 @@ class OfflineAudioPreparationDialog(QDialog):
         ):
             self.stories.setCurrentItem(item)
 
-    def _set_all_checked(self, checked: bool) -> None:
+    def _story_expansion_groups(self) -> list[QTreeWidgetItem]:
+        groups = []
+        for category in self._story_groups.values():
+            if category.isHidden():
+                continue
+            groups.append(category)
+            for row in range(category.childCount()):
+                child = category.child(row)
+                assert child is not None
+                if child.childCount() and not child.isHidden():
+                    groups.append(child)
+        return groups
+
+    def _update_story_expansion_toggle(self) -> None:
+        groups = self._story_expansion_groups()
+        expanded = bool(groups) and all(group.isExpanded() for group in groups)
+        self.expand_stories_button.setEnabled(bool(groups) and self.stories.isEnabled())
+        self.expand_stories_button.setText("Collapse all" if expanded else "Expand all")
+        set_action_icon(self.expand_stories_button, "shrink" if expanded else "expand")
+        self.expand_stories_button.setToolTip(
+            "Show only story types" if expanded else "Show every story and stage"
+        )
+
+    def _toggle_story_expansion(self) -> None:
+        groups = self._story_expansion_groups()
+        expanded = bool(groups) and all(group.isExpanded() for group in groups)
+        for group in groups:
+            group.setExpanded(not expanded)
+        self._update_story_expansion_toggle()
+
+    def _set_all_checked(self, checked: bool, *, include_hidden: bool = False) -> None:
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         with QSignalBlocker(self.stories):
             for row in range(self.stories.count()):
                 item = self.stories.item(row)
-                if not item.isHidden():
+                if include_hidden or not item.isHidden():
                     item.setCheckState(0, state)
         self._selection_changed()
 
@@ -4951,6 +4982,10 @@ class OfflineAudioPreparationDialog(QDialog):
         status = self.story_filter.currentData()
         filtered = bool(query) or status is not None
         content = self.current_content()
+        filter_key = (content.story_index_sha256 if content else None, query, status)
+        if filter_key != self._story_filter_key:
+            self._filtered_story_group_expansion.clear()
+            self._story_filter_key = filter_key
         shown = selected = hidden_selected = 0
         current_was_hidden = False
 
@@ -4975,7 +5010,11 @@ class OfflineAudioPreparationDialog(QDialog):
                 if content is not None
                 else True
             )
-            item.setExpanded(True if filtered and matches else expanded)
+            item.setExpanded(
+                self._filtered_story_group_expansion.get(expansion_key, True)
+                if filtered and matches
+                else expanded
+            )
             item.setCheckState(
                 0,
                 Qt.CheckState.Checked
@@ -5041,8 +5080,21 @@ class OfflineAudioPreparationDialog(QDialog):
                 else ""
             )
         )
-        self.select_all_button.setText("Select matches" if filtered else "Select all")
-        self.select_none_button.setText("Clear matches" if filtered else "Select none")
+        shown_selected = selected - hidden_selected
+        self.story_selection_header.checkbox.setCheckState(
+            Qt.CheckState.Checked
+            if shown and shown_selected == shown
+            else Qt.CheckState.PartiallyChecked
+            if shown_selected
+            else Qt.CheckState.Unchecked
+        )
+        self.story_selection_header.checkbox.setEnabled(
+            bool(shown) and self.stories.isEnabled()
+        )
+        self.clear_story_selection_button.setEnabled(
+            bool(selected) and self.stories.isEnabled()
+        )
+        self._update_story_expansion_toggle()
 
     def _selection_changed(self, _item: object | None = None) -> None:
         self.continue_button.show()
@@ -5172,7 +5224,6 @@ class OfflineAudioPreparationDialog(QDialog):
             and saved_manifest is None
             and not self._generation_engine_available()
         ):
-            self.selection_settings_toggle.setChecked(True)
             set_labeled_text(
                 self.summary,
                 (
@@ -5724,7 +5775,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if error is None:
             return False
         self._awaiting_voice_confirmation = False
-        self._refresh_narrator_status()
+        self._update_pocket_setup_visibility()
         self.cancel_button.setText("Cancel")
         self.cancel_button.setEnabled(True)
         self._set_progress_visible(False)
@@ -5758,7 +5809,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 return VoiceLibraryError(
                     "Voice bindings changed concurrently; rollback was skipped"
                 )
-            self._refresh_narrator_status()
+            self._update_pocket_setup_visibility()
         except Exception as error:
             return error
         return None
@@ -6259,17 +6310,23 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.story_search.setEnabled(enabled)
         self.story_filter.setEnabled(enabled)
-        self.expand_stories_button.setEnabled(enabled)
-        self.collapse_stories_button.setEnabled(enabled)
-        self.select_all_button.setEnabled(enabled)
-        self.select_none_button.setEnabled(enabled)
+        self._update_story_expansion_toggle()
+        self.story_selection_header.checkbox.setEnabled(
+            enabled
+            and any(
+                not self.stories.item(row).isHidden()
+                for row in range(self.stories.count())
+            )
+        )
+        self.clear_story_selection_button.setEnabled(
+            enabled and bool(self.selected_story_ids())
+        )
         self.change_voices.setEnabled(can_change)
         self.prepare_again.setEnabled(
             can_change
             and bool(self.selected_story_ids())
             and self._generation_engine_available()
         )
-        self.game_narrator_button.setEnabled(enabled)
         self.pocket_setup.setEnabled(can_change)
         self.continue_button.setEnabled(
             can_change

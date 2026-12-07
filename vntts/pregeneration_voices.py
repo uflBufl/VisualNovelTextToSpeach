@@ -77,11 +77,11 @@ from vntts.voice_library import (
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
+    built_in_speakers,
     compatible_voice_binding,
     default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
-    pocket_tts_preset_voices,
     read_voice_reference_bytes,
     reference_admission_policy,
     registry_with_voice_library,
@@ -281,17 +281,15 @@ def pregeneration_narrator_source_id(
     )
     if source_id is not None:
         return source_id
-    if settings.speech_backend != "pocket-tts":
-        return str(default_voice_choice_id)
-    speaker = next(
-        (
-            value
-            for value in (settings.narrator_speaker, settings.tts_speaker, "alba")
-            if value in pocket_tts_preset_voices
-        ),
-        "alba",
+    speakers = built_in_speakers(settings.speech_backend, settings.effective_tts_model)
+    candidates: tuple[str | None, ...] = (
+        settings.narrator_speaker,
+        settings.tts_speaker,
     )
-    return f"preset:{speaker}"
+    if settings.speech_backend == "pocket-tts":
+        candidates += ("alba",)
+    speaker = next((value for value in candidates if value in speakers), None)
+    return f"preset:{speaker}" if speaker else str(default_voice_choice_id)
 
 
 @dataclass(frozen=True)
@@ -1827,6 +1825,12 @@ def _candidate_for(
     if source_id == default_voice_choice_id:
         return None
     if source_id:
+        if source_id.startswith("preset:") and source_id.removeprefix(
+            "preset:"
+        ) not in built_in_speakers(
+            settings.speech_backend, settings.effective_tts_model
+        ):
+            return None
         candidate = _candidate_from_source(source_id, registry)
         if (
             settings.speech_backend == "zonos3-mini"
@@ -1843,7 +1847,8 @@ def _candidate_for(
     if (
         settings.speech_backend == "pocket-tts"
         and not voice.references
-        and voice.speaker not in pocket_tts_preset_voices
+        and voice.speaker
+        not in built_in_speakers(settings.speech_backend, settings.effective_tts_model)
     ):
         return None
     return f"character:{normalize_character_name(voice.character)}", voice
@@ -1894,6 +1899,12 @@ def _candidate_inventory(
         recommendation: str,
         variant: Mapping[str, object] | None = None,
     ) -> None:
+        if source_id.startswith("preset:") and source_id.removeprefix(
+            "preset:"
+        ) not in built_in_speakers(
+            settings.speech_backend, settings.effective_tts_model
+        ):
+            return
         voice = _candidate_from_source(source_id, registry)
         if (
             voice is None
@@ -2013,8 +2024,8 @@ def _narrator_candidate(
             "Configured narrator voice",
             reference_facts=reference_facts,
         )
-    if settings.speech_backend != "pocket-tts":
-        voice = registry.resolve("Narrator")
+    if not built_in_speakers(settings.speech_backend, settings.effective_tts_model):
+        voice = registry.resolve("Narrator", use_assignment=False)
         if voice is None or not _usable_voice(voice):
             return None
         if settings.speech_backend == "zonos3-mini" and not voice.references:
@@ -2057,10 +2068,12 @@ def _effective_assignment_source(
             binding = None
         source_id = voice_binding_source_id(binding) if binding is not None else None
         if (
-            settings.speech_backend == "pocket-tts"
-            and source_id is not None
+            source_id is not None
             and source_id.startswith("preset:")
-            and source_id.removeprefix("preset:") not in pocket_tts_preset_voices
+            and source_id.removeprefix("preset:")
+            not in built_in_speakers(
+                settings.speech_backend, settings.effective_tts_model
+            )
         ):
             return None
         if (

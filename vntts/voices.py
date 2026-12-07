@@ -23,6 +23,7 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.application_directories import get_local_data_directory
 from vntts.cleanup import cleanup_on_exit, temporary_directory
+from vntts.coqui_models import DEFAULT_XTTS, XTTS_V2_SPEAKERS
 from vntts.document_identity import file_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import open_regular_candidate, read_regular_text
@@ -66,6 +67,20 @@ pocket_tts_preset_voices = (
     "stuart_bell",
     "vera",
 )
+
+
+def built_in_speakers(backend: str, model_name: str | None = None) -> tuple[str, ...]:
+    if backend == "pocket-tts":
+        return pocket_tts_preset_voices
+    if backend == "coqui-xtts" and model_name in {None, DEFAULT_XTTS}:
+        return XTTS_V2_SPEAKERS
+    return ()
+
+
+def built_in_speaker_label(speaker: str) -> str:
+    if speaker in XTTS_V2_SPEAKERS:
+        return speaker
+    return speaker.replace("_", " ").title()
 
 
 def reference_admission_policy(speech_backend: str) -> str:
@@ -339,7 +354,7 @@ def voice_binding_label(binding: VoiceBinding | None) -> str | None:
         return "Backend default live voice"
     source_id = binding.source_id
     if isinstance(source_id, str) and source_id.startswith("preset:"):
-        return source_id.removeprefix("preset:").replace("_", " ").title()
+        return built_in_speaker_label(source_id.removeprefix("preset:"))
     evidence = binding.provenance.get("evidence")
     if isinstance(evidence, dict):
         source = evidence.get("source_character") or evidence.get("selected_character")
@@ -571,6 +586,8 @@ def registry_with_voice_library(
     library: VoiceLibrary,
     *,
     role: str | None = None,
+    backend: str | None = None,
+    model_name: str | None = None,
 ) -> CharacterVoiceRegistry:
     """Project authoritative bindings into the in-memory routing registry."""
     if not isinstance(library, VoiceLibraryReadSnapshot):
@@ -608,6 +625,16 @@ def registry_with_voice_library(
     voices = list(registry.unique_voices())
     _project_library_voices(library, archives, voices)
     sources = _project_library_voices(library, bindings, voices)
+    if backend is not None:
+        available = built_in_speakers(backend, model_name)
+        # Custom Coqui models validate their named speakers against the loaded runtime.
+        if backend != "coqui-xtts" or available:
+            sources = {
+                key: source
+                for key, source in sources.items()
+                if not source.startswith("preset:")
+                or source.removeprefix("preset:") in available
+            }
     projected = CharacterVoiceRegistry(voices)
     narrator_source = sources.get(("narrator", None))
     for binding in bindings:
@@ -948,9 +975,9 @@ class CharacterVoiceRouter:
             yield {"speaker": self.narrator_speaker}
             return
 
-        needs_reference = self.force_reference_audio or not self.tts.has_speaker(
-            voice.speaker
-        )
+        needs_reference = (
+            self.force_reference_audio and bool(voice.references)
+        ) or not self.tts.has_speaker(voice.speaker)
         if not needs_reference:
             yield {"speaker": voice.speaker, "speaker_wav": None}
             return

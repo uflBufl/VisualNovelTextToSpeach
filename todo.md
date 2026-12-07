@@ -29,19 +29,17 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Active - Remaining CI qualification
 
-- [ ] On Linux, qualify early ONNX telemetry suppression through ordinary
-      startup and spawned OCR workers with a real model: inference and normal
-      process exit must work without user flags.
-
-- [ ] Qualify the refactored capture, cancellation and voice paths on hosted
-      Windows/Linux, and Reading on hosted Linux after local gates pass.
+- [ ] On the next hosted CI run, verify the dependency gates, then qualify the
+      refactored capture, cancellation and voice paths on Windows/Linux and
+      Reading on Linux. Check the Windows Pocket TTS and Chatterbox Nano smoke
+      results, which failed on the previous hosted run.
 
 ## Native capture - remaining macOS qualification
 
 - [ ] On suitable macOS hardware, check monitor/Retina changes, mixed DPI,
-      multiple monitors, SDR/HDR and other fullscreen implementations. Check
-      minimize/restore and explicit display capture independently; unsupported
-      configurations must fail explicitly without a desktop fallback.
+      multiple monitors, SDR/HDR, other fullscreen implementations, and explicit
+      display capture independently. Unsupported configurations must fail
+      explicitly without a desktop fallback.
 - [ ] If the ScreenCaptureKit application-connection interruption recurs, retain
       its NSError domain/code and verify the one-retry recovery against the same
       request deadline and fresh epoch. The original interruption is not yet
@@ -216,10 +214,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 - [ ] Compare the October 6 qt-app-2 native GC SIGSEGV in `test_settings_and_assets_apply_without_blocking_qt_events` with the existing owner-deletion investigation. Stack enters QAction disconnectNotify/QMenu destruction while player-session configuration runs. The exact original 43-test prefix passed in three fresh processes and under GC thresholds (50, 5, 5); the confirmed menu/action native ownership repair passes its separate lifetime regression, but is not a proven crash fix. Next gate: reproduce/bisect the preceding-owner sequence with faulthandler before further lifecycle changes.
 
 - [ ] A macOS changed-test run intermittently terminated with `shiboken6` `mainThreadDeletionHandler` SIGSEGV during pure-Python `test_player_session` after UI tests. The exact final 10-test sequence passed 10 times, the full onboarding/person/player sequence passed five times, and a later 2734-test selector passed. Reproduce and bisect an earlier Qt owner in the remainder shard with faulthandler before changing cleanup; record the full failing order and native stack if it recurs, then add the minimized reproduction to tracked tests. Gate: a narrowed failing sequence and a deterministic cleanup check.
-
-## Investigate calibration OCR test startup after full discovery
-
-- [ ] Reproduce/bisect the full remainder prefix preceding `tests.test_calibration.DialogRegionOverlayTest.test_cancelled_review_releases_stalled_ocr_subprocess`: one October 6 full run timed out before the fixture start marker, while the isolated case and all17 calibration tests passed. Record the current full-discovery order and capture worker/Qt/subprocess state before changing timeout or cancellation; the historical private log is not a prerequisite.
 
 ## Active - Continue cleanup ownership expansion
 

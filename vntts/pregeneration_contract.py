@@ -44,8 +44,8 @@ def is_terminal_line_failure(provider: object, kind: object) -> bool:
 
 
 def supports_generation_seed(provider: object) -> bool:
-    """Pocket owns its sampling and does not accept a requested seed."""
-    return provider != "pocket-tts"
+    """Return whether this provider accepts an explicit synthesis seed."""
+    return provider not in ("pocket-tts", "coqui-xtts")
 
 
 def use_automatic_live_fallback(action: str, provider: object, kind: object) -> bool:

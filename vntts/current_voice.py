@@ -19,7 +19,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary, VoiceLibraryReadSnapshot
 from vntts.voices import (
-    pocket_tts_preset_voices,
+    built_in_speakers,
     synthesis_character_for_line,
     voice_binding_original_references,
 )
@@ -127,25 +127,31 @@ class CurrentVoiceSnapshot:
                 speaker = binding.source_id.removeprefix("preset:")
                 identity = (
                     CurrentVoiceIdentity((), speaker)
-                    if speaker in pocket_tts_preset_voices
+                    if speaker
+                    in (
+                        *built_in_speakers("pocket-tts"),
+                        *built_in_speakers("coqui-xtts"),
+                    )
                     else None
                 )
             else:
                 identity = None
         elif binding is None and key == "narrator":
-            speaker = next(
-                (
-                    value
-                    for value in (
-                        self.settings.narrator_speaker,
-                        self.settings.tts_speaker,
-                        "alba",
-                    )
-                    if value in pocket_tts_preset_voices
-                ),
-                "alba",
+            speakers = built_in_speakers(
+                self.settings.speech_backend, self.settings.effective_tts_model
             )
-            identity = CurrentVoiceIdentity((), speaker)
+            candidates: tuple[str | None, ...] = (
+                self.settings.narrator_speaker,
+                self.settings.tts_speaker,
+            )
+            if self.settings.speech_backend == "pocket-tts":
+                candidates += ("alba",)
+            default_speaker = next(
+                (value for value in candidates if value in speakers), None
+            )
+            identity = (
+                CurrentVoiceIdentity((), default_speaker) if default_speaker else None
+            )
         else:
             identity = None
         self._identities[key] = identity
@@ -186,6 +192,12 @@ class CurrentVoiceSnapshot:
             current.original_reference_sha256s,
         ):
             return False
-        if not current.reference_sha256s and recorded["speaker"] != current.speaker:
-            return False
+        if not current.reference_sha256s:
+            if recorded["speaker"] != current.speaker:
+                return False
+            backend, model = document.get("provider"), document.get("model")
+            if not isinstance(backend, str) or not isinstance(model, str):
+                return False
+            if current.speaker not in built_in_speakers(backend, model):
+                return False
         return True

@@ -2453,7 +2453,7 @@ def _workspace_generation_provenance(
     narrator = _required_text(workspace.get("narrator_character"), "Narrator character")
     narrator_voice = registry.resolve(narrator)
     synthesis_character_overrides = narrator_fallback_overrides(
-        queue, registry, narrator_voice, missing_voice_policy, backend
+        queue, registry, narrator_voice, missing_voice_policy, backend, model_name=model
     )
     controls = _workspace_generation_controls(
         directory,

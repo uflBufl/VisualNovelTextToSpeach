@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from enum import IntEnum
 from hashlib import sha256
+from html import escape
 from math import ceil
 from pathlib import Path
 from threading import Event
@@ -15,7 +17,9 @@ from PySide6.QtCore import (
     QEvent,
     QModelIndex,
     QObject,
+    QPersistentModelIndex,
     QSignalBlocker,
+    QSize,
     QSizeF,
     QSortFilterProxyModel,
     Qt,
@@ -25,6 +29,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QFont,
+    QHelpEvent,
     QIcon,
     QPixmap,
     QStandardItem,
@@ -43,8 +48,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -72,6 +80,7 @@ from vntts.pregeneration_voices import (
     is_playable_main_voice_source,
 )
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
+from vntts.reference_quality import duration_rejection_reason
 from vntts.voices import default_voice_choice_id, voice_source_label
 
 
@@ -218,6 +227,66 @@ def _candidate_name(candidate: VoiceCandidate) -> str:
         or candidate.source_speaker.strip()
         or "Unknown source"
     )
+
+
+def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
+    if candidate.reference_transcript:
+        return candidate.reference_transcript
+    subtitle = "\n".join(candidate.source_excerpts)
+    return f"Game subtitle\n{subtitle}" if identify_source and subtitle else subtitle
+
+
+_REFERENCE_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+class ReferenceColumn(IntEnum):
+    STATUS = 0
+    NUMBER = 1
+    SOURCE = 2
+    TEXT = 3
+    LENGTH = 4
+
+
+_PREVIEW_STATUS = {
+    "Queued": ("clock", "Preview queued"),
+    "Preparing": ("refresh-cw", "Preparing preview"),
+    "Ready": ("check", "Preview ready"),
+    "Preparation failed": ("x", "Preview failed"),
+}
+
+
+class _ReferenceTextDelegate(QStyledItemDelegate):
+    def helpEvent(
+        self,
+        event: QHelpEvent,
+        view: QAbstractItemView,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        if (
+            event.type() != QEvent.Type.ToolTip
+            or index.column() == ReferenceColumn.STATUS
+            and index.data(Qt.ItemDataRole.ToolTipRole)
+        ):
+            return super().helpEvent(event, view, option, index)
+        text_index = index.sibling(index.row(), ReferenceColumn.TEXT)
+        text = text_index.data(Qt.ItemDataRole.ToolTipRole)
+        cell = view.visualRect(text_index)
+        size = self.sizeHint(option, text_index)
+        if not text or (
+            size.width() <= cell.width() and size.height() <= cell.height()
+        ):
+            QToolTip.hideText()
+            return True
+
+        transcript = escape(text).replace("\n", "<br>")
+        QToolTip.showText(
+            event.globalPos(),
+            f'<table width="400" cellspacing="0"><tr><td>{transcript}</td></tr></table>',
+            view.viewport(),
+            view.visualRect(index),
+        )
+        return True
 
 
 class VoiceAuditionPanel(QGroupBox):
@@ -534,8 +603,7 @@ class VoiceAuditionPanel(QGroupBox):
                 with QSignalBlocker(self.preview_text):
                     self.preview_text.setPlainText(self._sample_text)
             self.current_reason.setText(
-                candidate.reference_transcript
-                or "\n".join(candidate.source_excerpts)
+                _reference_text(candidate, identify_source=True)
                 or (
                     "Transcript unavailable. Use Original to listen to the recording."
                     if candidate.reference_sha256s
@@ -650,14 +718,27 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_search = QLineEdit()
         self.reference_search.setPlaceholderText("Search references")
         self.reference_search.setAccessibleName("Search voice references")
-        self._current_reference_icon = action_icon("check")
+        self._reference_status_icons = {
+            name: action_icon(name)
+            for name in ("clock", "refresh-cw", "check", "x", "save")
+        }
         layout.addWidget(self.reference_search)
-        self.reference_model = QStandardItemModel(0, 3, self)
-        self.reference_model.setHorizontalHeaderLabels(("Ref", "Text", "Length"))
+        self.reference_model = QStandardItemModel(0, len(ReferenceColumn), self)
+        self.reference_model.setHorizontalHeaderLabels(
+            ("", "Ref", "Source", "Text", "Length")
+        )
+        status_header = self.reference_model.horizontalHeaderItem(
+            ReferenceColumn.STATUS
+        )
+        status_header.setToolTip("Preview status")
+        status_header.setData("Preview status", Qt.ItemDataRole.AccessibleTextRole)
+        self.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT).setToolTip(
+            "Game subtitles show the script and can differ from the recording."
+        )
         self.reference_proxy = QSortFilterProxyModel(self)
         self.reference_proxy.setSourceModel(self.reference_model)
-        self.reference_proxy.setFilterKeyColumn(-1)
-        self.reference_proxy.setFilterRole(Qt.ItemDataRole.ToolTipRole)
+        self.reference_proxy.setFilterKeyColumn(ReferenceColumn.NUMBER)
+        self.reference_proxy.setFilterRole(_REFERENCE_SEARCH_ROLE)
         self.reference_proxy.setFilterCaseSensitivity(
             Qt.CaseSensitivity.CaseInsensitive
         )
@@ -665,6 +746,10 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_table = QTableView()
         self.reference_table.setAccessibleName("Voice references")
         self.reference_table.setModel(self.reference_proxy)
+        self.reference_table.setIconSize(QSize(14, 14))
+        self.reference_table.setItemDelegate(
+            _ReferenceTextDelegate(self.reference_table)
+        )
         self.reference_table.setMinimumHeight(200)
         self.reference_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -678,10 +763,23 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_table.setWordWrap(False)
         self.reference_table.verticalHeader().hide()
         header = self.reference_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(0, 60)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(
+            ReferenceColumn.STATUS, QHeaderView.ResizeMode.Fixed
+        )
+        header.resizeSection(ReferenceColumn.STATUS, 28)
+        header.setSectionResizeMode(
+            ReferenceColumn.NUMBER, QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setSectionResizeMode(
+            ReferenceColumn.SOURCE, QHeaderView.ResizeMode.Interactive
+        )
+        header.resizeSection(ReferenceColumn.SOURCE, 190)
+        header.setSectionResizeMode(
+            ReferenceColumn.TEXT, QHeaderView.ResizeMode.Stretch
+        )
+        header.setSectionResizeMode(
+            ReferenceColumn.LENGTH, QHeaderView.ResizeMode.ResizeToContents
+        )
         self.reference_table.setSortingEnabled(True)
         self.reference_table.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
         self.reference_table.selectionModel().currentChanged.connect(
@@ -861,6 +959,7 @@ class VoiceAuditionPanel(QGroupBox):
                 "Stopping the previous preview; the selected sample will play next."
             )
             self._set_playing_source(self._playing_source)
+            self._refresh_runtime()
             return
         self._launch_preview_request(request)
 
@@ -885,6 +984,7 @@ class VoiceAuditionPanel(QGroupBox):
             **arguments,
         )
         self._set_playing_source(self._playing_source)
+        self._refresh_runtime()
 
     def refresh_save_action(self) -> None:
         selection_can_be_saved = (
@@ -982,15 +1082,41 @@ class VoiceAuditionPanel(QGroupBox):
                 ),
             )
         )
-        self._candidate_entries = tuple(entries)
+        # A multi-file candidate's displayed duration is the sum of its clips.
+        self._candidate_entries = tuple(
+            entry
+            for entry in entries
+            if (
+                len(entry[0].reference_sha256s) != 1
+                or entry[0].reference_duration_seconds is None
+                or not duration_rejection_reason(entry[0].reference_duration_seconds)
+            )
+        )
         if (
-            previous_source != self._current_entry()[0].source_id
+            self._candidate_entries
+            and previous_source != self._current_entry()[0].source_id
             and self._sample_text in self._game_phrases
         ):
             self._sample_text = None
-        self.reference_browser.setVisible(bool(entries))
+        self.reference_browser.setVisible(bool(self._candidate_entries))
         self._populate_reference_choices()
         self._show_preview_text(group)
+        if not self._candidate_entries:
+            for widget in (
+                self.reference_browser,
+                self.a_box,
+                self.candidate_voice_label,
+                self.a_original,
+                self.a_play,
+                self.a_use,
+            ):
+                widget.hide()
+            self.refresh_save_action()
+            self._set_status(
+                "No usable recordings for this voice. Choose another voice."
+            )
+            self.selectionChanged.emit()
+            return
         self._restore_cached_previews()
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self._show_current_candidate()
@@ -1005,33 +1131,21 @@ class VoiceAuditionPanel(QGroupBox):
             )
         )
 
-    def _reference_label(self, index: int, *, mixed_sources: bool) -> str:
-        candidate, _choice, narrator = self._candidate_entries[index]
-        if narrator:
-            return f"Narrator fallback - {_candidate_name(candidate)}"
-        return (
-            f"{index + 1} - {_candidate_name(candidate)}"
-            if mixed_sources
-            else str(index + 1)
-        )
-
     def _populate_reference_choices(self) -> None:
-        mixed_sources = len(self.reference_source_names) > 1
-        self.reference_table.horizontalHeader().resizeSection(
-            0,
-            220
-            if mixed_sources or any(entry[2] for entry in self._candidate_entries)
-            else 60,
+        self.reference_table.setColumnHidden(
+            ReferenceColumn.SOURCE,
+            len(self.reference_source_names) <= 1
+            and not any(entry[2] for entry in self._candidate_entries),
         )
         with QSignalBlocker(self.reference_table.selectionModel()):
             self.reference_model.removeRows(0, self.reference_model.rowCount())
-            for index, (candidate, _choice, _narrator) in enumerate(
+            for index, (candidate, _choice, narrator) in enumerate(
                 self._candidate_entries
             ):
-                label = self._reference_label(index, mixed_sources=mixed_sources)
-                text = candidate.reference_transcript or "\n".join(
-                    candidate.source_excerpts
-                )
+                source = _candidate_name(candidate)
+                if narrator:
+                    source = f"Narrator fallback - {source}"
+                text = _reference_text(candidate, identify_source=False)
                 duration = (
                     f"{candidate.reference_duration_seconds:.1f} s"
                     if candidate.reference_duration_seconds is not None
@@ -1039,22 +1153,29 @@ class VoiceAuditionPanel(QGroupBox):
                 )
                 self.reference_model.appendRow(
                     [
-                        QStandardItem(label),
+                        QStandardItem(),
+                        QStandardItem(str(index + 1)),
+                        QStandardItem(source),
                         QStandardItem(text or "No transcript"),
                         QStandardItem(duration),
                     ]
                 )
-                self.reference_model.item(index, 0).setData(
+                self.reference_model.item(index, ReferenceColumn.NUMBER).setData(
                     index, Qt.ItemDataRole.UserRole + 1
                 )
-                self.reference_model.item(index, 2).setData(
+                self.reference_model.item(index, ReferenceColumn.SOURCE).setData(
+                    source.casefold(), Qt.ItemDataRole.UserRole + 1
+                )
+                self.reference_model.item(index, ReferenceColumn.LENGTH).setData(
                     candidate.reference_duration_seconds or 0,
                     Qt.ItemDataRole.UserRole + 1,
                 )
             self.reference_search.clear()
             self.reference_table.setCurrentIndex(
                 self.reference_proxy.mapFromSource(
-                    self.reference_model.index(self._candidate_offset, 0)
+                    self.reference_model.index(
+                        self._candidate_offset, ReferenceColumn.NUMBER
+                    )
                 )
             )
         self._refresh_saved_reference()
@@ -1063,7 +1184,9 @@ class VoiceAuditionPanel(QGroupBox):
         with QSignalBlocker(self.reference_table.selectionModel()):
             self.reference_proxy.setFilterFixedString(text)
             selected = self.reference_proxy.mapFromSource(
-                self.reference_model.index(self._candidate_offset, 0)
+                self.reference_model.index(
+                    self._candidate_offset, ReferenceColumn.NUMBER
+                )
             )
             self.reference_table.setCurrentIndex(selected)
 
@@ -1269,14 +1392,10 @@ class VoiceAuditionPanel(QGroupBox):
         qwen = self._require_plan().synthesis_backend == "qwen-tts"
         self.reference_transcript.setVisible(qwen and bool(reference_count))
         self.reference_transcript_hint.setVisible(qwen and bool(reference_count))
-        transcript = (
-            candidate.reference_transcript
-            or "\n".join(candidate.source_excerpts)
-            or (
-                "Transcript unavailable. Use Original to listen to the recording."
-                if reference_count
-                else "No original reference."
-            )
+        transcript = _reference_text(candidate, identify_source=True) or (
+            "Transcript unavailable. Use Original to listen to the recording."
+            if reference_count
+            else "No original reference."
         )
         self.a_reason.setText(transcript)
         self.a_play.setEnabled(bool(self._sample_text))
@@ -1424,6 +1543,7 @@ class VoiceAuditionPanel(QGroupBox):
                 self._set_playback_status(
                     "Preview preparation stopped. Browse voices or retry this preview."
                 )
+        self._refresh_runtime()
         self._maybe_complete()
 
     def _play_preview(
@@ -1469,11 +1589,18 @@ class VoiceAuditionPanel(QGroupBox):
 
     def _cancel_preview_request(self) -> None:
         self.preview_progress.clear()
+        pending = [
+            request
+            for request in (self._preview_request, self._queued_preview_request)
+            if request is not None and not request.cancellation.is_set()
+        ]
         if self._preview_request is not None:
             self._preview_request.cancellation.set()
         if self._queued_preview_request is not None:
             self._queued_preview_request.cancellation.set()
             self._queued_preview_request = None
+        if pending:
+            self._refresh_runtime()
 
     def _ready_preview(self, candidate: VoiceCandidate) -> _PreviewAudio | None:
         if getattr(self.preview_service, "supports_prefetch", False) is True:
@@ -1492,34 +1619,47 @@ class VoiceAuditionPanel(QGroupBox):
     def _availability(self, candidate: VoiceCandidate) -> str:
         if self._ready_preview(candidate) is not None:
             return "Ready"
-        request = self._queued_preview_request or self._preview_request
-        if (
-            request is not None
-            and not request.current_voice
-            and not request.cancellation.is_set()
-            and request.candidate.source_id == candidate.source_id
+        for request, state in (
+            (self._queued_preview_request, "Queued"),
+            (self._preview_request, "Preparing"),
         ):
-            return "Queued" if request is self._queued_preview_request else "Preparing"
+            if (
+                request is not None
+                and not request.current_voice
+                and not request.cancellation.is_set()
+                and request.candidate.source_id == candidate.source_id
+            ):
+                return state
         if self._preview_key(candidate) in self._preview_errors:
             return "Preparation failed"
         return "Not prepared"
 
     def _refresh_reference_state(self) -> None:
-        mixed_sources = len(self.reference_source_names) > 1
+        subtitles_only = any(
+            candidate.source_excerpts for candidate, *_ in self._candidate_entries
+        ) and not any(
+            candidate.reference_transcript for candidate, *_ in self._candidate_entries
+        )
+        heading = self.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT)
+        heading.setText("Game subtitle" if subtitles_only else "Text")
         with QSignalBlocker(self.reference_table.selectionModel()):
             for index, (candidate, _choice, _narrator) in enumerate(
                 self._candidate_entries
             ):
                 availability = self._availability(candidate)
-                label = self._reference_label(index, mixed_sources=mixed_sources)
                 is_current = self.matches_saved_voice(candidate)
-                label = " - ".join(
-                    part
-                    for part in (
-                        label,
-                        availability if availability != "Not prepared" else "",
-                    )
-                    if part
+                current = "Current voice reference" if is_current else ""
+                icon, status = _PREVIEW_STATUS.get(
+                    availability, ("save", "") if is_current else ("", "")
+                )
+                status_item = self.reference_model.item(index, ReferenceColumn.STATUS)
+                status_item.setIcon(
+                    self._reference_status_icons[icon] if icon else QIcon()
+                )
+                status_text = "\n".join(filter(None, (status, current)))
+                status_item.setToolTip(status_text)
+                status_item.setData(
+                    status or current, Qt.ItemDataRole.AccessibleTextRole
                 )
                 origin = (
                     UNLINKED_BANK_LABEL
@@ -1530,36 +1670,35 @@ class VoiceAuditionPanel(QGroupBox):
                     )
                     else "Story reference"
                 )
-                text = candidate.reference_transcript or "\n".join(
-                    candidate.source_excerpts
-                )
-                tooltip = "\n".join(
+                text = _reference_text(candidate, identify_source=False)
+                search_text = "\n".join(
                     (
-                        label,
+                        str(index + 1),
+                        self.reference_model.item(index, ReferenceColumn.SOURCE).text(),
                         f"Source: {_candidate_name(candidate)}",
                         origin,
                         *candidate.source_titles,
-                        text or "No transcript",
-                        self.reference_model.item(index, 2).text(),
+                        _reference_text(candidate, identify_source=True)
+                        or "No transcript",
+                        self.reference_model.item(index, ReferenceColumn.LENGTH).text(),
                         availability,
                     )
                 )
-                reference_item = self.reference_model.item(index, 0)
-                reference_item.setText(label)
-                reference_item.setIcon(
-                    self._current_reference_icon if is_current else QIcon()
+                reference_item = self.reference_model.item(
+                    index, ReferenceColumn.NUMBER
                 )
-                self.reference_model.item(index, 1).setText(text or "No transcript")
-                self.reference_model.item(index, 1).setData(
-                    text.casefold(), Qt.ItemDataRole.UserRole + 1
+                reference_item.setData(
+                    ("Current voice reference\n" if is_current else "") + search_text,
+                    _REFERENCE_SEARCH_ROLE,
                 )
+                transcript_item = self.reference_model.item(index, ReferenceColumn.TEXT)
+                transcript_item.setText(text or "No transcript")
+                transcript_item.setToolTip(text)
+                transcript_item.setData(text.casefold(), Qt.ItemDataRole.UserRole + 1)
                 for column in range(self.reference_model.columnCount()):
                     item = self.reference_model.item(index, column)
-                    item.setToolTip(
-                        ("Current voice reference\n" if is_current else "") + tooltip
-                    )
                     item.setData(
-                        "Current voice reference" if is_current else "",
+                        current,
                         Qt.ItemDataRole.AccessibleDescriptionRole,
                     )
                     font = QFont(self.reference_table.font())

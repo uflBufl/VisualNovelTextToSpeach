@@ -12,7 +12,9 @@ from vntts.pregeneration_voices import (
     VoiceCandidate,
     VoiceGroup,
     VoicePlan,
+    automatic_voice_reference_is_eligible,
     imported_voice_candidates,
+    is_playable_main_voice_source,
     validated_player_voice_candidates,
 )
 from vntts.reference_quality import analyze_reference_bytes
@@ -22,9 +24,9 @@ from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoiceRegistry,
     application_voice_library,
+    built_in_speakers,
     default_voice_choice_id,
     normalize_character_name,
-    pocket_tts_preset_voices,
     read_voice_reference_bytes,
     remember_voice_binding,
 )
@@ -89,12 +91,13 @@ def narrator_preview_plan(
         identity = hashlib.sha256(ZONOS_AUTO_SPEAKER.encode()).hexdigest()
         return _preview_plan(settings, None, identity, text, candidate)
     preset = isinstance(source_id, str) and source_id.startswith("preset:")
-    if preset and (
-        settings.speech_backend != "pocket-tts"
-        or source_id.removeprefix("preset:") not in pocket_tts_preset_voices
-    ):
-        raise ValueError("Choose a supported Pocket built-in voice")
     if preset:
+        if source_id.removeprefix("preset:") not in built_in_speakers(
+            settings.speech_backend, settings.effective_tts_model
+        ):
+            raise ValueError(
+                "This built-in voice is unavailable with the selected model. Choose another voice."
+            )
         registry = CharacterVoiceRegistry()
         identity = hashlib.sha256(source_id.encode()).hexdigest()
     else:
@@ -127,7 +130,14 @@ def imported_character_preview_plan(
     identity, candidates = imported_voice_candidates(manifest, donor_id)
     if not candidates:
         raise ValueError("No reference recordings are available for this character.")
-    return _preview_plan(settings, manifest, identity, text, candidates[0], candidates)
+    return _preview_plan(
+        settings,
+        manifest,
+        identity,
+        text,
+        _default_audition_reference(candidates),
+        candidates,
+    )
 
 
 def game_character_preview_plan(
@@ -183,8 +193,31 @@ def game_character_preview_plan(
         manifest,
         file_sha256(manifest),
         text,
-        candidates[0],
+        _default_audition_reference(candidates),
         tuple(candidates),
+    )
+
+
+def _default_audition_reference(candidates: Sequence[VoiceCandidate]) -> VoiceCandidate:
+    eligible = [
+        candidate
+        for candidate in candidates
+        if automatic_voice_reference_is_eligible(
+            candidate_origin=candidate.candidate_origin,
+            source_bank=candidate.source_bank,
+            source_line_ids=candidate.source_line_ids,
+            duration_seconds=candidate.reference_duration_seconds,
+        )
+    ]
+    return next(
+        (
+            candidate
+            for candidate in eligible
+            if is_playable_main_voice_source(
+                candidate.source_bank, candidate.source_line_ids
+            )
+        ),
+        (eligible or candidates)[0],
     )
 
 

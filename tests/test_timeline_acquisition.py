@@ -473,6 +473,12 @@ class TimelineAcquisitionEntrypointTest(unittest.TestCase):
                 "vntts.app.get_local_data_directory", return_value=self.data_directory
             )
         )
+        self.enterContext(
+            patch(
+                "vntts.data_folder.data_folder_control_directory",
+                return_value=self.data_directory / "storage",
+            )
+        )
 
     def run_main(self, arguments, *, fail_start=False):
         from unittest.mock import Mock

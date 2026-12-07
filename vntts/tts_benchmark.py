@@ -47,6 +47,7 @@ from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
     CharacterVoiceRouter,
+    built_in_speakers,
     find_default_voice_manifest,
     is_narrator,
 )
@@ -401,10 +402,15 @@ def create_backend(
                 **get_tts_profile(default_tts_profile),
                 "voice_dir": str(cache_root / "voices"),
             }
+        from vntts.coqui_models import DEFAULT_XTTS
+
+        xtts_model = str(model_name or DEFAULT_XTTS)
+        if isinstance(
+            narrator_reference, str
+        ) and narrator_reference in built_in_speakers(name, xtts_model):
+            narrator_preset, narrator_reference = narrator_reference, None
         engine = TTSEngine(
-            model_name=str(
-                model_name or "tts_models/multilingual/multi-dataset/xtts_v2"
-            ),
+            model_name=xtts_model,
             language=str(options.get("language") or "en"),
             persisted_voice_cache=False,
             synthesis_options=synthesis_options,
@@ -435,7 +441,8 @@ def create_backend(
                     if isinstance(narrator_reference, (str, os.PathLike))
                     else {}
                 ),
-            )
+            ),
+            model_name=xtts_model,
         )
     raise ValueError(f"Unsupported benchmark backend: {name}")
 

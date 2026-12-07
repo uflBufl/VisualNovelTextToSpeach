@@ -12,6 +12,7 @@ from typing import TypeAlias, TypedDict
 from durable_file import atomic_write_json
 from PIL import Image
 
+from vntts.application_directories import get_local_data_directory
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import cli_error, cli_messages
 from vntts.json_types import decode_json, is_json_object
@@ -23,7 +24,6 @@ from vntts.path_safety import (
     open_regular_binary,
     read_regular_text,
 )
-from vntts.settings import get_local_data_directory
 from vntts.voices import CharacterVoiceRegistry, find_default_voice_manifest
 
 default_output = get_local_data_directory() / "benchmarks" / "tesseract-ocr.json"
