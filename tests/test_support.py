@@ -25,6 +25,7 @@ from vntts.profiles import GameProfileStore
 from vntts.settings import AppSettings
 from vntts.support import (
     AudioLifecycleLog,
+    DesktopSessionTimingLog,
     GameImportLog,
     GenerationStallLog,
     GenerationTimelineLog,
@@ -1522,6 +1523,62 @@ class RuntimeSupportLogTest(unittest.TestCase):
         )
         self.assertNotIn("raw_text", entry)
         self.assertNotIn("private dialogue", repr(entry))
+
+
+class DesktopSessionTimingLogTest(unittest.TestCase):
+    def test_startup_and_first_pcm_survive_performance_rotation_and_next_launch(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "session-timings.log"
+            timings = DesktopSessionTimingLog(path, started_at=10.0)
+            timings.mark("desktop-window-shown", at=10.25)
+            timings.begin_reading(12.0)
+            timings.record_reading_onset("audio-onset-estimate", 12.2, {})
+            timings.record_reading_onset(
+                "first-pcm",
+                12.4,
+                {"from_ocr_stable_ms": 50, "capture_image": "PRIVATE"},
+            )
+            timings.record_reading_onset("first-pcm", 13.0, {})
+
+            performance = PerformanceLog(
+                maximum_entries=1, path=root / "performance.log"
+            )
+            performance.record("startup", 250, "complete")
+            performance.record("preview", 500, "complete")
+            self.assertNotIn("startup", (root / "performance.log").read_text())
+
+            next_launch = DesktopSessionTimingLog(path, started_at=20.0)
+            events = [json.loads(row) for row in path.read_text().splitlines()]
+            self.assertEqual(next_launch.snapshot(), events)
+            self.assertEqual(
+                [event["stage"] for event in events],
+                [
+                    "desktop-start",
+                    "desktop-window-shown",
+                    "reading-first-onset-estimate",
+                    "reading-first-pcm",
+                    "desktop-start",
+                ],
+            )
+            startup, shown, estimate, pcm, next_start = events
+            self.assertEqual(startup["session_id"], pcm["session_id"])
+            self.assertNotEqual(startup["session_id"], next_start["session_id"])
+            self.assertEqual(shown["from_desktop_start_ms"], 250)
+            self.assertEqual(estimate["timing_provenance"], "estimated")
+            self.assertEqual(pcm["timing_provenance"], "measured")
+            self.assertEqual(pcm["from_read_request_ms"], 400)
+            self.assertEqual(pcm["from_ocr_stable_ms"], 50)
+            self.assertNotIn("PRIVATE", path.read_text())
+            archive = SupportBundleBuilder(
+                AppSettings(ocr_diagnostics_directory=str(root)),
+                RuntimeSupportLog(),
+                dependency_probe=lambda: {},
+                session_timings=next_launch,
+            ).build(root / "support.zip")
+            with zipfile.ZipFile(archive) as support:
+                exported = json.loads(support.read("session-timings.json"))
+            self.assertEqual(exported["events"], events)
 
 
 class PerformanceLogTest(unittest.TestCase):

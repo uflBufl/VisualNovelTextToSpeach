@@ -1798,6 +1798,97 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertTrue(dialog.story_audio_status.isVisibleTo(dialog))
                 dialog.close()
 
+    def test_story_timing_separates_catalog_work_queue_and_user_wait(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            importer = Mock()
+            importer.availability.return_value = ImporterAvailability(True, "Ready")
+            importer.installed_story_changed.return_value = True
+            importer.import_installed.return_value = content
+            importer.output_root = root / "import"
+            pool = ManualThreadPool()
+            clock = [100.0]
+            with (
+                patch("vntts.pregeneration_ui.monotonic", side_effect=lambda: clock[0]),
+                patch(
+                    "vntts.pregeneration_ui.discover_game_content",
+                    return_value=ContentDiscovery((content,)),
+                ),
+            ):
+                dialog = OfflineAudioPreparationDialog(
+                    AppSettings(),
+                    importer=importer,
+                    job_store=PregenerationJobStore(root / "jobs"),
+                    thread_pool=pool,
+                )
+                self.addCleanup(dialog.deleteLater)
+                self.application.processEvents()
+                populate = dialog._populate_stories
+
+                def slow_catalog(value):
+                    populate(value)
+                    clock[0] += 3
+
+                clock[0] = 102
+                with patch.object(
+                    dialog, "_populate_stories", side_effect=slow_catalog
+                ):
+                    self.run_next_task(pool)
+                events = [
+                    (call.args[0], call.kwargs)
+                    for call in importer._record.call_args_list
+                ]
+                stages = [stage for stage, _ in events]
+                order = [
+                    stages.index(stage)
+                    for stage in (
+                        "stories-discovery-queued",
+                        "stories-discovery-worker",
+                        "stories-discovery-result",
+                        "stories-discovery-received",
+                        "stories-catalog-application",
+                        "stories-import-queued",
+                    )
+                ]
+                self.assertEqual(order, sorted(order))
+                worker = next(
+                    details
+                    for stage, details in events
+                    if stage == "stories-discovery-worker"
+                )
+                self.assertEqual(worker["elapsed_ms"], 2000)
+                catalog = next(
+                    details
+                    for stage, details in events
+                    if stage == "stories-catalog-application"
+                    and details["outcome"] == "complete"
+                )
+                self.assertEqual(catalog["elapsed_ms"], 3000)
+                self.assertIn(
+                    ("stories-intent", {"outcome": "automatic-import"}), events
+                )
+                self.assertNotIn("stories-user-action", stages)
+                clock[0] = 109
+                self.run_next_task(pool)
+                worker = next(
+                    call.kwargs
+                    for call in importer._record.call_args_list
+                    if call.args[0] == "stories-import-worker"
+                )
+                self.assertEqual(worker["elapsed_ms"], 4000)
+                clock[0] = 120
+                dialog._voice_editor_open = True
+                dialog._continue_requested()
+                self.assertIn(
+                    unittest.mock.call(
+                        "stories-user-action", outcome="continue", elapsed_ms=11000
+                    ),
+                    importer._record.call_args_list,
+                )
+                dialog._voice_editor_open = False
+                dialog.close()
+
     def test_changed_installed_game_imports_automatically_and_replaces_source(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

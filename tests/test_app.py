@@ -221,6 +221,29 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(self._drain_qt_workers)
         self.addCleanup(self._shutdown_trays)
 
+    def test_desktop_timing_uses_first_new_reading_pcm_and_keeps_timeline(self):
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock()),
+            desktop_started_at=10.0,
+        )
+        with patch("vntts.support.monotonic", return_value=10.25):
+            tray.show_dashboard()
+        tray.session_timings.begin_reading(11.0)
+        tray._record_pipeline_event("first-pcm", 1, 11.1, explicit_replay=True)
+        tray._record_pipeline_event("first-pcm", 2, 11.2, from_ocr_stable_ms=70)
+        tray._record_pipeline_event("first-pcm", 3, 11.3)
+
+        self.assertEqual(len(tray.generation_timelines.snapshot()), 3)
+        startup, shown, first = tray.session_timings.snapshot()
+        self.assertEqual(startup["stage"], "desktop-start")
+        self.assertEqual(shown["stage"], "desktop-window-shown")
+        self.assertEqual(shown["from_desktop_start_ms"], 250)
+        self.assertEqual(first["stage"], "reading-first-pcm")
+        self.assertEqual(first["from_read_request_ms"], 200)
+        self.assertEqual(first["from_ocr_stable_ms"], 70)
+
     def test_failure_audio_waits_for_reading_stop_and_ignores_closed_preparation(self):
         tray = TrayApplication(
             self.application,
@@ -1848,10 +1871,6 @@ class TrayApplicationTest(unittest.TestCase):
         workers = (
             ("bootstrap", ["--game-content-import-worker", "reverse1999"]),
             ("source_audio_duration", ["--source-audio-publisher-worker", "duration"]),
-            (
-                "source_audio_semantics",
-                ["--source-audio-publisher-worker", "semantics"],
-            ),
             ("live_sequence", ["--prepared-sequence-worker"]),
         )
         for module_name, arguments in workers:
@@ -1910,32 +1929,14 @@ class TrayApplicationTest(unittest.TestCase):
         qt_application.assert_not_called()
 
     def test_packaged_source_audio_semantic_worker_runs_without_creating_qt(self):
-        package = ModuleType("r1999extractor")
-        package.__path__ = []
-        semantics_module = ModuleType("r1999extractor.source_audio_semantics")
-        semantics = Mock(return_value=0)
-        semantics_module.main = semantics
         with (
-            patch.dict(
-                "sys.modules",
-                {
-                    "r1999extractor": package,
-                    "r1999extractor.source_audio_semantics": semantics_module,
-                },
-            ),
+            patch("vntts.source_audio_worker.main", return_value=0) as semantics,
             patch("vntts.app.QApplication") as qt_application,
         ):
-            result = main(
-                [
-                    "--source-audio-publisher-worker",
-                    "semantics",
-                    "--story-index",
-                    "/tmp/timed-story.jsonl",
-                ]
-            )
+            result = main(["--source-audio-publisher-worker", "semantics"])
 
         self.assertEqual(result, 0)
-        semantics.assert_called_once_with(["--story-index", "/tmp/timed-story.jsonl"])
+        semantics.assert_called_once_with()
         qt_application.assert_not_called()
 
     def test_packaged_prepared_sequence_worker_runs_without_creating_qt(self):
@@ -2024,6 +2025,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.pack_result.return_value = pack_result
 
         with (
+            patch("vntts.app.Reverse1999GameImporter") as create_importer,
             patch(
                 "vntts.app.OfflineAudioPreparationDialog",
                 return_value=dialog,
@@ -2041,6 +2043,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIs(result, dialog)
         create_dialog.assert_called_once_with(
             tray_application.settings,
+            importer=create_importer.return_value,
             audition_service=ANY,
             model_setup=tray_application.model_setup,
             generator=ANY,
@@ -2055,6 +2058,7 @@ class TrayApplicationTest(unittest.TestCase):
         status = start_activation.call_args.args[1]
         self.assertEqual(status, "Prepared audio is active.")
         tray_application.shutdown()
+        create_importer.return_value.close.assert_called_once_with()
 
     def test_continue_warms_selected_offline_model_before_voice_matching(self):
         controller = Mock(is_live_running=False)
@@ -8286,6 +8290,7 @@ class TrayApplicationTest(unittest.TestCase):
             diagnostic=diagnostic,
             diagnostic_session=None,
             generation_timelines=tray_application.generation_timelines,
+            session_timings=tray_application.session_timings,
             previous_session=tray_application.previous_session,
             audio_lifecycle=tray_application.audio_lifecycle,
             voice_library=tray_application.controller.voice_library,

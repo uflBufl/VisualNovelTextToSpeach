@@ -195,6 +195,7 @@ class _BackendFactory(Protocol):
         startup_progress: Callable[[str], object] | None = None,
         terms_accepted: bool = False,
         allow_download: bool = True,
+        moss_streaming_interval: float | None = None,
     ) -> _PreviewBackend: ...
 
 
@@ -233,8 +234,10 @@ class BackendConfig(NamedTuple):
 ProgressReporter: TypeAlias = Callable[[str], object]
 
 
-class _DownloadOptions(TypedDict, total=False):
+class _PreviewBackendOptions(TypedDict, total=False):
     allow_download: bool
+    startup_progress: ProgressReporter
+    moss_streaming_interval: float
 
 
 @dataclass(frozen=True)
@@ -692,33 +695,28 @@ class VoiceAuditionPreviewService:
         shutdown_speech_backend(self._backend)
         self._backend = None
         self._backend_config = None
-        download_options: _DownloadOptions = (
-            {} if allow_download else {"allow_download": False}
-        )
+        options: _PreviewBackendOptions = {}
+        if not allow_download:
+            options["allow_download"] = False
+        if progress is not None:
+            options["startup_progress"] = progress
+        if config.backend == "moss-tts":
+            from vntts.moss_cpp_backend import moss_cpp_requested
+
+            if not moss_cpp_requested(config.model):
+                # Preview waits for the full waveform, so decode fewer audio chunks.
+                options["moss_streaming_interval"] = 1.0
         try:
-            if progress is None:
-                self._backend = self.backend_factory(
-                    config.backend,
-                    registry,
-                    self.root / "synthesis-cache",
-                    model_name=config.model,
-                    language=config.language,
-                    startup_cancellation=cancellation,
-                    terms_accepted=config.xtts_terms_accepted,
-                    **download_options,
-                )
-            else:
-                self._backend = self.backend_factory(
-                    config.backend,
-                    registry,
-                    self.root / "synthesis-cache",
-                    model_name=config.model,
-                    language=config.language,
-                    startup_cancellation=cancellation,
-                    startup_progress=progress,
-                    terms_accepted=config.xtts_terms_accepted,
-                    **download_options,
-                )
+            self._backend = self.backend_factory(
+                config.backend,
+                registry,
+                self.root / "synthesis-cache",
+                model_name=config.model,
+                language=config.language,
+                startup_cancellation=cancellation,
+                terms_accepted=config.xtts_terms_accepted,
+                **options,
+            )
         except Exception as error:
             if cancellation.is_set():
                 raise VoiceAuditionCancelled(

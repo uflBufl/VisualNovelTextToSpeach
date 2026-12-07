@@ -28,7 +28,7 @@ from threading import RLock
 from time import monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Mapping, TypedDict
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from vntts_artifacts.atomic_io import atomic_output_path
 
@@ -1633,6 +1633,89 @@ def configure_performance_log(path: str | Path | None = None) -> PerformanceLog:
     return performance_log
 
 
+_FIRST_READING_TIMING_FIELDS = (
+    "from_text_visible_ms",
+    "from_ocr_stable_ms",
+    "from_generation_started_ms",
+    "from_playback_started_ms",
+)
+desktop_timing_fields = (
+    "session_id",
+    "stage",
+    "from_desktop_start_ms",
+    "elapsed_ms",
+    "from_read_request_ms",
+    "timing_provenance",
+    "measurement",
+    *_FIRST_READING_TIMING_FIELDS,
+)
+
+
+class DesktopSessionTimingLog(RuntimeSupportLog):
+    """Keep a few milestones per launch outside the busy performance journal."""
+
+    def __init__(self, path: Path | None, *, started_at: float) -> None:
+        super().__init__(path=path, detail_fields=desktop_timing_fields)
+        self.started_at = started_at
+        self.session_id = uuid4().hex
+        self.recorded_stages: set[str] = set()
+        self.read_requested_at: float | None = None
+        for event in _read_bounded_json_lines(self.path, self.maximum_bytes):
+            if event.get("level") == "desktop-timing":
+                self.entries.append(sanitize_event(event))
+        self.mark("desktop-start", at=started_at)
+
+    def mark(self, stage: str, *, at: float | None = None, **details: object) -> None:
+        with self.lock:
+            if stage in self.recorded_stages:
+                return
+            occurred_at = monotonic() if at is None else at
+            elapsed = optional_finite_number(occurred_at - self.started_at)
+            if elapsed is None or elapsed < 0:
+                return
+            self.recorded_stages.add(stage)
+            self.add(
+                "desktop-timing",
+                stage,
+                stage=stage,
+                session_id=self.session_id,
+                from_desktop_start_ms=round(elapsed * 1000, 3),
+                **details,
+            )
+
+    def begin_reading(self, at: float) -> None:
+        with self.lock:
+            self.read_requested_at = at
+
+    def record_reading_onset(
+        self, stage: str, at: float, details: Mapping[str, object]
+    ) -> None:
+        if stage not in {"first-pcm", "audio-onset-estimate"}:
+            return
+        with self.lock:
+            if "reading-first-pcm" in self.recorded_stages:
+                return
+            request = self.read_requested_at
+            timings = {
+                key: value
+                for key in _FIRST_READING_TIMING_FIELDS
+                if (value := optional_finite_number(details.get(key))) is not None
+                and value >= 0
+            }
+            if request is not None and request <= at:
+                timings["from_read_request_ms"] = round((at - request) * 1000, 3)
+            measured = stage == "first-pcm"
+            self.mark(
+                "reading-first-pcm" if measured else "reading-first-onset-estimate",
+                at=at,
+                timing_provenance="measured" if measured else "estimated",
+                measurement="first-pcm-write-returned"
+                if measured
+                else "backend-offset-from-controller-dispatch",
+                **timings,
+            )
+
+
 def record_background_operation(
     operation: object, elapsed_ms: object, outcome: object, **details: object
 ) -> None:
@@ -2889,6 +2972,7 @@ class SupportBundleBuilder:
         generation_timelines: GenerationTimelineLog | None = None,
         game_import_log: GameImportLog | None = None,
         performance_log_value: PerformanceLog | None = None,
+        session_timings: DesktopSessionTimingLog | None = None,
         previous_session: SupportDocument | None = None,
         audio_lifecycle: AudioLifecycleLog | None = None,
         voice_library: VoiceLibrary | None = None,
@@ -2904,6 +2988,7 @@ class SupportBundleBuilder:
         self.generation_timelines = generation_timelines
         self.game_import_log = game_import_log
         self.performance_log = performance_log_value
+        self.session_timings = session_timings
         self.previous_session = previous_session or {"available": False}
         self.audio_lifecycle = audio_lifecycle or AudioLifecycleLog()
         self.voice_library = voice_library
@@ -3008,6 +3093,11 @@ class SupportBundleBuilder:
             "voice-bindings.json": collect_voice_bindings(self.voice_library),
             "dependencies.json": self.dependency_probe(),
         }
+        if self.session_timings is not None:
+            files["session-timings.json"] = {
+                "events": self.session_timings.snapshot(),
+                "persistence_error": self.session_timings.persistence_error,
+            }
         with atomic_output_path(path) as temporary_path:
             with zipfile.ZipFile(
                 temporary_path,
@@ -3174,6 +3264,12 @@ def sanitize_event(entry: SupportDetails) -> SupportDocument:
         sanitized.update(
             (key, _sanitize_event_value(entry[key]))
             for key in performance_fields
+            if key in entry
+        )
+    if entry.get("level") == "desktop-timing":
+        sanitized.update(
+            (key, _sanitize_event_value(entry[key]))
+            for key in desktop_timing_fields
             if key in entry
         )
     if isinstance(entry.get("native"), dict):

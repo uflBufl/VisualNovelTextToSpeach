@@ -3734,6 +3734,7 @@ class LiveDialogReader:
                 "chunk_id": chunk.chunk_id,
                 "chunk_ordinal": chunk.ordinal,
                 "chunk_characters": len(chunk.text),
+                "explicit_replay": chunk.explicit_replay,
             }
             if chunk is not None
             else {}

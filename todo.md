@@ -4,7 +4,7 @@
 
 ### First audible line
 
-- [ ] During the next user-driven macOS first-run walkthrough, use application logs to time startup, speech setup and the first audible line. If live speech stutters again, correlate the affected line with synthesis and playback timing.
+- [ ] During the next user-driven macOS first-run walkthrough, verify startup and the first audible line against `session-timings.log`, and check speech setup and story import timing in the corresponding logs. If live speech stutters again, correlate the affected line with synthesis and playback timing.
 - [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
 
 ### Game and live speech setup

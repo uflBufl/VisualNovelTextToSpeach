@@ -11,7 +11,7 @@ from json import JSONDecodeError
 from multiprocessing import freeze_support
 from pathlib import Path
 from threading import Event, Lock, Thread
-from time import perf_counter
+from time import monotonic, perf_counter
 
 # Frozen multiprocessing children must dispatch before importing the desktop UI.
 if getattr(sys, "frozen", False):
@@ -133,6 +133,7 @@ from vntts.durable_settings import (
     remembered_game_content,
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
+from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import apply_game_pack, game_pack_component_paths
 from vntts.game_window_picker import GameWindowPicker
@@ -236,6 +237,7 @@ from vntts.speech_presentation import (
 )
 from vntts.speech_worker import RetainedWorkerRuntime, create_pocket_worker_backend
 from vntts.support import (
+    DesktopSessionTimingLog,
     GenerationTimelineLog,
     RuntimeSupportLog,
     SupportBundleBuilder,
@@ -1918,8 +1920,18 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         moss_runtime: RetainedMossRuntime | None = None,
         pocket_runtime: RetainedWorkerRuntime | None = None,
         playback_store: PreparedPlaybackStore | None = None,
+        *,
+        desktop_started_at: float | None = None,
     ) -> None:
         super().__init__()
+        self.session_timings = DesktopSessionTimingLog(
+            get_local_data_directory() / "session-timings.log"
+            if settings is None
+            else None,
+            started_at=monotonic()
+            if desktop_started_at is None
+            else desktop_started_at,
+        )
         self._initialize_runtime(
             application,
             settings,
@@ -2003,9 +2015,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         runtime_settings = self._runtime_settings()
         self.profile_store = profile_store or GameProfileStore.load()
         if uses_saved_settings:
+            settings_elapsed_ms = (perf_counter() - settings_started) * 1000
+            self.session_timings.mark(
+                "desktop-settings-loaded", elapsed_ms=round(settings_elapsed_ms, 3)
+            )
             record_background_operation(
                 "application-settings-and-pack-load",
-                (perf_counter() - settings_started) * 1000,
+                settings_elapsed_ms,
                 "complete",
             )
         self.signals = AppSignals()
@@ -2085,12 +2101,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             unknown_speaker_handler=self.signals.unknown_speaker.emit,
             error_handler=self.report_controller_error,
             route_trace_handler=self.record_audio_route,
-            pipeline_event_handler=self.generation_timelines.record,
+            pipeline_event_handler=self._record_pipeline_event,
         )
         if isinstance(self.controller, AppController):
             self.controller.moss_backend_factory = self.moss_runtime
             self.controller.pocket_backend_factory = self.pocket_runtime
         self.session_owner = PlayerSessionOwner(self.controller)
+
+    def _record_pipeline_event(
+        self, stage: str, generation: int, occurred_at: float, **details: object
+    ) -> None:
+        self.generation_timelines.record(stage, generation, occurred_at, **details)
+        if details.get("explicit_replay") is not True:
+            self.session_timings.record_reading_onset(stage, occurred_at, details)
 
     def _initialize_runners(
         self, pregeneration_activator: OfflinePackActivator | None
@@ -2189,6 +2212,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.diagnostics_refresh_generation = 0
         self.readiness_dialog: ReadinessDialog | None = None
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
+        self._story_importer: Reverse1999GameImporter | None = None
         self.support_dialog: SupportCenterDialog | None = None
         self.narrator_dialog: GameNarratorDialog | None = None
         self._voices_landing_session: VoiceAuditionSession | None = None
@@ -2859,6 +2883,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         QTimer.singleShot(0, self, self._load_initial_library)
 
     def _load_initial_library(self) -> None:
+        self.session_timings.mark("desktop-event-loop-ready")
         section = self.dashboard.sections.currentIndex()
         with QSignalBlocker(self.dashboard.sections):
             try:
@@ -3142,6 +3167,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             self.dashboard.show_voices()
             return
+        if start_live:
+            self.session_timings.begin_reading(monotonic())
         if not self._audio_runtime_available():
             self._set_reading_status(
                 self._audio_runtime_error or "Select Audio setup before reading."
@@ -3446,6 +3473,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._start_hotkeys_safely()
 
     def read_once(self) -> None:
+        requested_at = monotonic()
         if (
             QApplication.activeModalWidget() is not None
             or not self._runtime_control_state().can_read
@@ -3453,6 +3481,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if not self._audio_runtime_available():
             return
+        self.session_timings.begin_reading(requested_at)
         self.voice_auditions.suspend()
         if self._runtime_control_state().indexed_current:
             self.controller.read_indexed_current_dialogue()
@@ -3503,6 +3532,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return False
         if not state.can_toggle_live:
             return False
+        if not window_checked:
+            self.session_timings.begin_reading(monotonic())
         pending = self._reading_window_retry_settings
         if state.can_initialize and not (
             self._controller_ready and pending == self.controller.settings
@@ -4821,13 +4852,24 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
         window: WindowInfo | None = None,
     ) -> tuple[bool, str] | _OnboardingModelSetupRequired:
+        started_at = monotonic()
+
+        def playback_started() -> None:
+            at = monotonic()
+            self.session_timings.mark(
+                "setup-test-first-audio",
+                at=at,
+                elapsed_ms=round((at - started_at) * 1000, 3),
+                timing_provenance="observed",
+                measurement="playback-start-notification",
+            )
+            self.signals.onboarding_playback_started.emit(generation)
+
         token = pcm_admission_context.set(
             PcmAdmission(lambda: not cancel_event.is_set())
         )
         try:
-            with observe_playback_start(
-                lambda: self.signals.onboarding_playback_started.emit(generation)
-            ):
+            with observe_playback_start(playback_started):
                 stale_result: tuple[bool, str] | _OnboardingModelSetupRequired = (
                     False,
                     "OCR-to-speech test cancelled.",
@@ -5081,6 +5123,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def show_dashboard(self) -> None:
         self.compact_controller.hide()
         self.dashboard.show()
+        self.session_timings.mark("desktop-window-shown")
         self.dashboard.raise_()
         self.dashboard.activateWindow()
         self._save_compact_preference(False)
@@ -5137,8 +5180,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return None
         audition_session = self.voice_auditions.session()
         playback_settings = self._runtime_settings()
+        if self._story_importer is None:
+            self._story_importer = Reverse1999GameImporter()
         dialog = OfflineAudioPreparationDialog(
             self.settings,
+            importer=self._story_importer,
             audition_service=audition_session,
             model_setup=self.model_setup,
             generator=OfflineGenerationWorker(
@@ -6657,6 +6703,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 diagnostic=diagnostic,
                 diagnostic_session=diagnostic_session,
                 generation_timelines=self.generation_timelines,
+                session_timings=self.session_timings,
                 previous_session=self.previous_session,
                 audio_lifecycle=self.audio_lifecycle,
                 voice_library=self.controller.voice_library,
@@ -7363,6 +7410,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             self.reading_diagnostic_session.stop(timeout=15)
         self._cancel_shutdown_tasks()
+        if self._story_importer is not None:
+            self._story_importer.close()
         self._apply_controller_action_state()
         self.resume_live_after_unknown_mapping = False
         self._queued_unknown_speakers.clear()
@@ -7447,7 +7496,7 @@ def _dispatch_application_worker(
 ) -> int | None:
     if (
         arguments.game_content_import_worker == "reverse1999"
-        or arguments.source_audio_publisher_worker is not None
+        or arguments.source_audio_publisher_worker == "duration"
     ):
         from vntts.worker_stdio import restore_worker_stdio
 
@@ -7461,9 +7510,9 @@ def _dispatch_application_worker(
 
         return _worker_exit_code(duration_main(qt_arguments))
     if arguments.source_audio_publisher_worker == "semantics":
-        from r1999extractor.source_audio_semantics import main as semantics_main
+        from vntts.source_audio_worker import main as semantics_main
 
-        return _worker_exit_code(semantics_main(qt_arguments))
+        return _worker_exit_code(semantics_main())
     if arguments.offline_generation_worker:
         from vntts.authoring.cli_generation import main as generation_main
 
@@ -7498,6 +7547,7 @@ def _dispatch_application_worker(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    started_at = monotonic()
     freeze_support()
     parser = argparse.ArgumentParser(
         prog="vntts-app",
@@ -7573,7 +7623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         application.setQuitOnLastWindowClosed(False)
         try:
             with desktop_storage_lock():
-                return _run_desktop(application, arguments)
+                return _run_desktop(application, arguments, started_at=started_at)
         except AdvisoryLockBusyError:
             QMessageBox.warning(None, application_name, "VNTTS is already running.")
             return 1
@@ -7611,7 +7661,9 @@ def _move_data_at_startup() -> None:
         QMessageBox.warning(None, "Could not move the data folder", str(failure))
 
 
-def _run_desktop(application: QApplication, arguments: argparse.Namespace) -> int:
+def _run_desktop(
+    application: QApplication, arguments: argparse.Namespace, *, started_at: float
+) -> int:
     _move_data_at_startup()
     if not data_folder_available():
         QMessageBox.warning(
@@ -7624,7 +7676,7 @@ def _run_desktop(application: QApplication, arguments: argparse.Namespace) -> in
     from vntts.system_audio import initialize_audio_device_monitor
 
     initialize_audio_device_monitor()
-    tray_application = TrayApplication(application)
+    tray_application = TrayApplication(application, desktop_started_at=started_at)
     with (
         cleanup_on_exit(
             tray_application._finish_timeline_persistence,

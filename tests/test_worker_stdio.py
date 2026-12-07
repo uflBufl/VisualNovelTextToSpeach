@@ -41,6 +41,29 @@ def inherited_windows_pipe(*, descriptor=None):
 
 
 class WorkerStdioTest(unittest.TestCase):
+    def test_retained_worker_can_restore_inherited_stdin(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            with (
+                inherited_windows_pipe(descriptor=os.dup(read_fd)) as handles,
+                patch.object(sys, "stdin", None),
+                patch.object(sys, "stdout", sys.stderr),
+            ):
+                kernel32, _, runtime = handles
+                os.write(write_fd, b"request\n")
+                restore_worker_stdio(include_stdin=True)
+                self.assertIsNotNone(sys.stdin)
+                with sys.stdin as stream:
+                    self.assertEqual(stream.readline(), "request\n")
+                kernel32.GetStdHandle.assert_called_once_with(-10)
+                self.assertEqual(
+                    runtime.open_osfhandle.call_args.args[1],
+                    os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT,
+                )
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
     def test_other_platforms_and_existing_streams_do_not_open_handles(self):
         for platform, missing in (("linux", True), ("darwin", True), ("win32", False)):
             with (

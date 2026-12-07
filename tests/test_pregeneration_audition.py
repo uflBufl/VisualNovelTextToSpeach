@@ -348,7 +348,8 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                         service.generate(plan, group, source, cancel_event=cancel)
                 self.assertEqual(len(backend.requests), 1)
 
-    def test_warmup_reuses_the_same_backend_for_real_preview(self):
+    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False)
+    def test_warmup_reuses_the_same_backend_for_real_preview(self, _native):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             plan, group, _ = ambiguous_fixture(root)
@@ -366,6 +367,9 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             with patch.object(audition_module, "pocket_model_ready") as pocket_ready:
                 service.warmup(settings, cancel_event=Event())
                 self.assertFalse(factory.call_args.kwargs["allow_download"])
+                self.assertEqual(
+                    factory.call_args.kwargs["moss_streaming_interval"], 1.0
+                )
                 self.assertEqual(backend.requests, [])
                 for cloning in (False, True):
                     self.assertTrue(
@@ -400,6 +404,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
 
             def load(*_args, **options):
                 self.assertFalse(options["allow_download"])
+                self.assertNotIn("moss_streaming_interval", options)
                 started.set()
                 self.assertTrue(release.wait(5))
                 return backend
@@ -1415,8 +1420,9 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             backend.pcm = np.concatenate(
                 (np.full(1_600, 0.1, dtype=np.float32), np.zeros(19_200))
             )
+            factory = Mock(return_value=backend)
             service = VoiceAuditionPreviewService(
-                root / "auditions", backend_factory=lambda *_args, **_kwargs: backend
+                root / "auditions", backend_factory=factory
             )
             self.addCleanup(service.close)
             source_id = group.candidates[0].source_id
@@ -1424,6 +1430,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             with patch("vntts.support.record_native_speech") as native_event:
                 with self.assertRaisesRegex(VoiceAuditionError, "silence"):
                     service.generate(plan, group, source_id)
+                self.assertNotIn("moss_streaming_interval", factory.call_args.kwargs)
                 rejection = next(
                     item.kwargs
                     for item in native_event.call_args_list

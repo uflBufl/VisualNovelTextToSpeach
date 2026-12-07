@@ -8,8 +8,13 @@ from ctypes import wintypes
 from vntts.cleanup import attempt_cleanup
 
 
-def restore_worker_stdio() -> None:
-    if sys.platform != "win32" or (sys.stdout is not None and sys.stderr is not None):
+def restore_worker_stdio(*, include_stdin: bool = False) -> None:
+    streams = [("stdout", -11, "w"), ("stderr", -12, "w")]
+    if include_stdin:
+        streams.append(("stdin", -10, "r"))
+    if sys.platform != "win32" or all(
+        getattr(sys, name) is not None for name, _, _ in streams
+    ):
         return
 
     import _winapi
@@ -21,7 +26,7 @@ def restore_worker_stdio() -> None:
     kernel32.GetFileType.argtypes = (wintypes.HANDLE,)
     kernel32.GetFileType.restype = wintypes.DWORD
 
-    for name, identifier in (("stdout", -11), ("stderr", -12)):
+    for name, identifier, mode in streams:
         if getattr(sys, name) is not None:
             continue
         handle = kernel32.GetStdHandle(identifier)
@@ -36,8 +41,9 @@ def restore_worker_stdio() -> None:
             process, handle, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS
         )
         try:
+            access = os.O_RDONLY if mode == "r" else os.O_WRONLY
             descriptor = msvcrt.open_osfhandle(
-                duplicate, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT
+                duplicate, access | os.O_BINARY | os.O_NOINHERIT
             )
         except BaseException as error:
             attempt_cleanup(
@@ -47,7 +53,7 @@ def restore_worker_stdio() -> None:
             )
             raise
         try:
-            stream = os.fdopen(descriptor, "w", buffering=1, errors="backslashreplace")
+            stream = os.fdopen(descriptor, mode, buffering=1, errors="backslashreplace")
         except BaseException as error:
             attempt_cleanup(
                 lambda: os.close(descriptor),

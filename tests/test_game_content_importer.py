@@ -667,6 +667,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 )
                 return "", ""
 
+            def publish_semantics(_command, arguments, cancel_event, *_args, **options):
+                run(arguments, cancel_event, **options)
+                return "loaded", 1.0
+
             with (
                 patch(
                     "vntts.game_content_importer.ensure_game_decoder",
@@ -675,6 +679,9 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 patch.object(importer, "_publisher_command", return_value=("worker",)),
                 patch.object(importer, "_resolve_asr_model", return_value=model),
                 patch.object(importer, "_run", side_effect=publish) as run,
+                patch.object(
+                    importer._semantic_worker, "run", side_effect=publish_semantics
+                ),
             ):
                 successor = importer.prepare_source_audio_semantics(job)
                 cached = importer.prepare_source_audio_semantics(job)
@@ -781,20 +788,17 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 patch(
                     "vntts.game_content_importer.os.cpu_count", return_value=cpu_count
                 ),
-                patch(
-                    "vntts.game_content_importer.shutil.which", return_value="/worker"
-                ),
                 patch.object(sys, "frozen", frozen, create=True),
-                patch("vntts.source_audio_process.RecorderJob"),
-                patch("vntts.source_audio_process.psutil.Process"),
             ):
                 root = Path(directory)
-                popen = Mock(return_value=FinishedProcess())
-                importer = Reverse1999GameImporter(
-                    output_root=root, popen_factory=popen
-                )
-                with patch.object(
-                    importer, "_resolve_asr_model", return_value=root / "model"
+                importer = Reverse1999GameImporter(output_root=root)
+                with (
+                    patch.object(
+                        importer, "_resolve_asr_model", return_value=root / "model"
+                    ),
+                    patch.object(
+                        importer._semantic_worker, "run", return_value=("unused", None)
+                    ) as run,
                 ):
                     importer._publish_source_audio_semantics(
                         root / "timed.jsonl",
@@ -815,19 +819,14 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                         OMP_NUM_THREADS=expected_threads,
                         MKL_NUM_THREADS=expected_threads,
                     )
-                child_environment = popen.call_args.kwargs["env"].copy()
-                scratch = child_environment.pop("TMPDIR")
-                self.assertEqual(child_environment.pop("TEMP"), scratch)
-                self.assertEqual(child_environment.pop("TMP"), scratch)
-                self.assertTrue(Path(scratch).is_absolute())
-                self.assertFalse(Path(scratch).exists())
+                child_environment = run.call_args.kwargs["environment"]
                 self.assertEqual(child_environment, expected_environment)
                 self.assertEqual(
                     dict(os.environ), {"EXISTING": "preserved", **override}
                 )
                 if frozen:
                     self.assertEqual(
-                        popen.call_args.args[0][:3],
+                        run.call_args.args[0],
                         (
                             sys.executable,
                             "--source-audio-publisher-worker",
@@ -913,6 +912,17 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     for stage, details in events
                 )
             )
+            preflight_end = next(
+                index
+                for index, (stage, details) in enumerate(events)
+                if stage == "import-preflight" and details["outcome"] == "complete"
+            )
+            process_start = next(
+                index
+                for index, (stage, _) in enumerate(events)
+                if stage == "process-start"
+            )
+            self.assertLess(preflight_end, process_start)
             terminal = next(
                 details for stage, details in events if stage == "process-exit"
             )
@@ -922,6 +932,36 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 details for stage, details in events if stage == "process-stderr"
             )
             self.assertIn("datacfg_1.dat missing", stderr["stderr_tail"])
+
+    def test_semantic_preflight_cancellation_records_safe_terminal_timing(self):
+        from types import SimpleNamespace
+
+        importer = Reverse1999GameImporter()
+        job = SimpleNamespace(
+            provider_id=importer.provider_id, game=importer.display_name
+        )
+        error = GameContentImportCancelled("private dialogue and path")
+        with (
+            patch("vntts.support.record_game_import") as record,
+            patch.object(
+                importer, "_selected_source_audio_snapshot", side_effect=error
+            ),
+            patch.object(importer, "_run") as run,
+        ):
+            with self.assertRaises(GameContentImportCancelled) as raised:
+                importer.prepare_source_audio_semantics(job)
+        self.assertIs(raised.exception, error)
+        run.assert_not_called()
+        events = [(call.args[0], call.kwargs) for call in record.call_args_list]
+        self.assertEqual(
+            [stage for stage, _ in events], ["source-audio-semantic-preflight"] * 2
+        )
+        self.assertEqual(events[0][1]["outcome"], "started")
+        self.assertEqual(events[1][1]["outcome"], "cancelled")
+        self.assertGreaterEqual(events[1][1]["elapsed_ms"], 0)
+        self.assertEqual(events[1][1]["exception_type"], "GameContentImportCancelled")
+        self.assertNotIn("private dialogue", str(events))
+        self.assertEqual(events[0][1]["operation_id"], events[1][1]["operation_id"])
 
     def test_folder_diagnostics_identify_missing_required_config(self):
         with TemporaryDirectory() as directory:
@@ -1624,24 +1664,23 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         )
 
     def test_frozen_app_uses_hidden_source_audio_publisher_worker(self):
-        for worker in ("duration", "semantics"):
-            for conflicting_executable in (None, f"/outside/r1999-{worker}"):
-                with (
-                    self.subTest(worker=worker, executable=conflicting_executable),
-                    patch(
-                        "vntts.game_content_importer.shutil.which",
-                        return_value=conflicting_executable,
-                    ),
-                    patch.object(sys, "frozen", True, create=True),
-                ):
-                    command = Reverse1999GameImporter._publisher_command(
-                        f"r1999-source-audio-{worker}",
-                        f"r1999extractor.source_audio_{worker}",
-                    )
-                    self.assertEqual(
-                        command,
-                        (sys.executable, "--source-audio-publisher-worker", worker),
-                    )
+        for conflicting_executable in (None, "/outside/r1999-source-audio-duration"):
+            with (
+                self.subTest(executable=conflicting_executable),
+                patch(
+                    "vntts.game_content_importer.shutil.which",
+                    return_value=conflicting_executable,
+                ),
+                patch.object(sys, "frozen", True, create=True),
+            ):
+                command = Reverse1999GameImporter._publisher_command(
+                    "r1999-source-audio-duration",
+                    "r1999extractor.source_audio_duration",
+                )
+                self.assertEqual(
+                    command,
+                    (sys.executable, "--source-audio-publisher-worker", "duration"),
+                )
 
     def test_one_selected_installation_folder_resolves_all_importer_inputs(self):
         with TemporaryDirectory() as temporary_directory:

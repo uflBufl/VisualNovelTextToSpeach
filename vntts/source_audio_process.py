@@ -24,6 +24,7 @@ class SourceAudioProcess:
         *,
         popen_factory: Callable[..., subprocess.Popen[str]],
         environment: dict[str, str] | None = None,
+        interactive: bool = False,
     ) -> None:
         self._directory = Path(
             tempfile.mkdtemp(prefix="vntts-source-audio-")
@@ -42,10 +43,15 @@ class SourceAudioProcess:
                 options = {
                     "creationflags": 0x4
                 }  # CREATE_SUSPENDED: own before decoding.
+            if interactive:
+                options["stdin"] = subprocess.PIPE
+                options["encoding"] = "utf-8"
+                options["errors"] = "replace"
+                child_environment["PYTHONIOENCODING"] = "utf-8"
             self._process = popen_factory(
                 tuple(arguments),
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.STDOUT if interactive else subprocess.PIPE,
                 text=True,
                 env=child_environment,
                 **options,
@@ -65,6 +71,10 @@ class SourceAudioProcess:
     def process(self) -> subprocess.Popen[str]:
         assert self._process is not None
         return self._process
+
+    @property
+    def directory(self) -> Path:
+        return self._directory
 
     def close(self) -> None:
         if self._closed:

@@ -12,8 +12,8 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from os import PathLike
@@ -82,6 +82,11 @@ from vntts.source_audio_semantics import (
     load_source_audio_semantic_evidence,
     reset_stale_source_audio_semantics,
     semantic_preprocessing_is_current,
+)
+from vntts.source_audio_worker import (
+    SourceAudioSemanticWorker,
+    SourceAudioWorkerCancelled,
+    SourceAudioWorkerError,
 )
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.subprocess_utils import last_output_line, terminate_running_process
@@ -197,11 +202,46 @@ class Reverse1999GameImporter:
         self.allow_decoder_homebrew = False
         self._narrator_session: NarratorReferenceSession | None = None
         self._operation_id = uuid.uuid4().hex[:12]
+        self._semantic_worker = SourceAudioSemanticWorker(popen_factory)
+
+    def close(self) -> None:
+        try:
+            self._semantic_worker.close()
+        except (OSError, SourceAudioWorkerError, subprocess.SubprocessError) as error:
+            self._record(
+                "source-audio-worker-shutdown",
+                outcome="failed",
+                reason=str(error),
+                exception_type=type(error).__name__,
+            )
 
     def _record(self, stage: str, **details: object) -> None:
         from vntts.support import record_game_import
 
         record_game_import(stage, operation_id=self._operation_id, **details)
+
+    @contextmanager
+    def _stage(self, stage: str) -> Iterator[None]:
+        started = time.monotonic()
+        self._record(stage, outcome="started")
+        try:
+            yield
+        except BaseException as error:
+            self._record(
+                stage,
+                outcome="cancelled"
+                if isinstance(error, GameContentImportCancelled)
+                else "failed",
+                elapsed_ms=(time.monotonic() - started) * 1000,
+                exception_type=type(error).__name__,
+            )
+            raise
+        else:
+            self._record(
+                stage,
+                outcome="complete",
+                elapsed_ms=(time.monotonic() - started) * 1000,
+            )
 
     def availability(self) -> ImporterAvailability:
         command = self.command()
@@ -243,60 +283,62 @@ class Reverse1999GameImporter:
         *,
         progress: Callable[[SourceAudioProgress], None] | None = None,
     ) -> GameContent:
-        command = self.command()
-        package_version: str | None
-        package_revision: str | None
-        try:
-            package = importlib.metadata.distribution("reverse1999-extractor")
-            direct_url = json.loads(package.read_text("direct_url.json") or "{}")
-            package_version = package.version
-            package_revision = direct_url.get("vcs_info", {}).get("commit_id")
-        except (
-            importlib.metadata.PackageNotFoundError,
-            OSError,
-            ValueError,
-            AttributeError,
-        ):
-            package_version = package_revision = None
-        self._record(
-            "import-start",
-            path=self.output_root,
-            resource_root=installation_root,
-            executable=command[0] if command else None,
-            command_kind="configured" if self._configured_command else "automatic",
-            package_version=package_version,
-            package_revision=package_revision,
-        )
-        if command is None:
-            raise GameContentImportError(self.availability().message)
-        self.output_root.mkdir(parents=True, exist_ok=True)
-        arguments = [
-            *command,
-            "--data-directory",
-            str(self.output_root),
-            "--game-version",
-            "installed",
-        ]
-        roots = (
-            resolve_reverse1999_installation(installation_root)
-            if installation_root is not None
-            else self._previous_installation()
-        )
-        if roots is not None:
-            resource_root, config_directory, audio_directory = roots
-            arguments.extend(("--resource-root", str(resource_root)))
-            arguments.extend(("--config-directory", str(config_directory)))
-            arguments.extend(("--game-audio-directory", str(audio_directory)))
+        with self._stage("import-preflight"):
+            command = self.command()
+            package_version: str | None
+            package_revision: str | None
+            try:
+                package = importlib.metadata.distribution("reverse1999-extractor")
+                direct_url = json.loads(package.read_text("direct_url.json") or "{}")
+                package_version = package.version
+                package_revision = direct_url.get("vcs_info", {}).get("commit_id")
+            except (
+                importlib.metadata.PackageNotFoundError,
+                OSError,
+                ValueError,
+                AttributeError,
+            ):
+                package_version = package_revision = None
             self._record(
-                "import-roots",
-                resource_root=resource_root,
-                config_directory=config_directory,
-                audio_directory=audio_directory,
+                "import-start",
+                path=self.output_root,
+                resource_root=installation_root,
+                executable=command[0] if command else None,
+                command_kind="configured" if self._configured_command else "automatic",
+                package_version=package_version,
+                package_revision=package_revision,
             )
-        else:
-            self._record(
-                "import-roots", reason="no usable saved source; auto-discovery required"
+            if command is None:
+                raise GameContentImportError(self.availability().message)
+            self.output_root.mkdir(parents=True, exist_ok=True)
+            arguments = [
+                *command,
+                "--data-directory",
+                str(self.output_root),
+                "--game-version",
+                "installed",
+            ]
+            roots = (
+                resolve_reverse1999_installation(installation_root)
+                if installation_root is not None
+                else self._previous_installation()
             )
+            if roots is not None:
+                resource_root, config_directory, audio_directory = roots
+                arguments.extend(("--resource-root", str(resource_root)))
+                arguments.extend(("--config-directory", str(config_directory)))
+                arguments.extend(("--game-audio-directory", str(audio_directory)))
+                self._record(
+                    "import-roots",
+                    resource_root=resource_root,
+                    config_directory=config_directory,
+                    audio_directory=audio_directory,
+                )
+            else:
+                self._record(
+                    "import-roots",
+                    reason="no usable saved source; auto-discovery required",
+                )
         story_index, result = self._replace_story_catalog(
             arguments, cancel_event, progress
         )
@@ -350,11 +392,12 @@ class Reverse1999GameImporter:
                     "The game importer finished without producing story content."
                 )
             catalog_progress(0, 0)
-            result = inspect_story_index(
-                story_index,
-                provider_id=self.provider_id,
-                catalog_progress=catalog_progress,
-            )
+            with self._stage("story-catalog-validation"):
+                result = inspect_story_index(
+                    story_index,
+                    provider_id=self.provider_id,
+                    catalog_progress=catalog_progress,
+                )
             self._raise_if_cancelled(cancel_event, message="Game import was cancelled")
         except BaseException as error:
             if backup.is_file():
@@ -605,9 +648,10 @@ class Reverse1999GameImporter:
         """Prepare only candidate references needed by the selected stories."""
         if job.game != self.display_name:
             return None
-        roles = _candidate_roles(
-            job, self.output_root / "reverse1999" / "narrator-index.jsonl"
-        )
+        with self._stage("voice-candidates-selection"):
+            roles = _candidate_roles(
+                job, self.output_root / "reverse1999" / "narrator-index.jsonl"
+            )
         if not roles:
             return None
         return self.prepare_voice_roles(
@@ -636,44 +680,45 @@ class Reverse1999GameImporter:
         """
         if job.provider_id != self.provider_id or job.game != self.display_name:
             return None
-        self._raise_if_cancelled(cancel_event)
-        document = self._selected_source_audio_snapshot(job)
-        source = document.path
-        selected = set(job.selected_line_ids)
-        selected_records = tuple(
-            record for record in document.records if record.line_id in selected
-        )
-        if len(selected_records) != len(selected):
-            raise GameContentImportError("Selected story lines changed before ASR")
-        chapters = tuple(sorted({record.chapter for record in selected_records}))
-        if not chapters:
-            raise GameContentImportError("Choose at least one story stage first")
-        if not any(
-            record.source_audio_status == "available" for record in selected_records
-        ):
-            return inspect_story_index(source, provider_id=self.provider_id)
-        if self._semantic_evidence_is_current(source, document, selected):
-            return inspect_story_index(source, provider_id=self.provider_id)
+        with self._stage("source-audio-semantic-preflight"):
+            self._raise_if_cancelled(cancel_event)
+            document = self._selected_source_audio_snapshot(job)
+            source = document.path
+            selected = set(job.selected_line_ids)
+            selected_records = tuple(
+                record for record in document.records if record.line_id in selected
+            )
+            if len(selected_records) != len(selected):
+                raise GameContentImportError("Selected story lines changed before ASR")
+            chapters = tuple(sorted({record.chapter for record in selected_records}))
+            if not chapters:
+                raise GameContentImportError("Choose at least one story stage first")
+            if not any(
+                record.source_audio_status == "available" for record in selected_records
+            ):
+                return inspect_story_index(source, provider_id=self.provider_id)
+            if self._semantic_evidence_is_current(source, document, selected):
+                return inspect_story_index(source, provider_id=self.provider_id)
 
-        root = self._semantic_output_root(job)
-        timed_story = root / "timed-story-index.jsonl"
-        semantic_story = root / "story-index.jsonl"
-        evidence = root / "source-audio-semantic-evidence.json"
-        if self._semantic_success_is_current(
-            semantic_story, evidence, selected, source_snapshot=document
-        ):
-            timed_story.unlink(missing_ok=True)
-            return inspect_story_index(semantic_story, provider_id=self.provider_id)
-        # These are only private, derived outputs.  A semantic publisher can
-        # atomically leave either destination behind if its sibling fails;
-        # remove that incomplete pair and reuse the expensive timed successor.
-        semantic_story.unlink(missing_ok=True)
-        evidence.unlink(missing_ok=True)
-        root.mkdir(parents=True, exist_ok=True)
-        if timed_story.exists() and not self._matches_selected_snapshot(
-            timed_story, document, selected
-        ):
-            timed_story.unlink()
+            root = self._semantic_output_root(job)
+            timed_story = root / "timed-story-index.jsonl"
+            semantic_story = root / "story-index.jsonl"
+            evidence = root / "source-audio-semantic-evidence.json"
+            if self._semantic_success_is_current(
+                semantic_story, evidence, selected, source_snapshot=document
+            ):
+                timed_story.unlink(missing_ok=True)
+                return inspect_story_index(semantic_story, provider_id=self.provider_id)
+            # These are only private, derived outputs.  A semantic publisher can
+            # atomically leave either destination behind if its sibling fails;
+            # remove that incomplete pair and reuse the expensive timed successor.
+            semantic_story.unlink(missing_ok=True)
+            evidence.unlink(missing_ok=True)
+            root.mkdir(parents=True, exist_ok=True)
+            if timed_story.exists() and not self._matches_selected_snapshot(
+                timed_story, document, selected
+            ):
+                timed_story.unlink()
         decoder, bank_index = self._prepare_timed_source_audio(
             source,
             timed_story,
@@ -860,11 +905,12 @@ class Reverse1999GameImporter:
         progress: ProgressCallback | None,
         scan_progress: Callable[[SourceAudioProgress], None] | None = None,
     ) -> tuple[Path, Path]:
-        decoder = ensure_game_decoder(
-            cancellation=cancel_event,
-            progress=progress,
-            allow_homebrew=self.allow_decoder_homebrew,
-        )
+        with self._stage("decoder-preparation"):
+            decoder = ensure_game_decoder(
+                cancellation=cancel_event,
+                progress=progress,
+                allow_homebrew=self.allow_decoder_homebrew,
+            )
         self._raise_if_cancelled(cancel_event)
         bank_index = self.output_root / "reverse1999" / "english-bank-index.json"
         if not bank_index.is_file():
@@ -932,20 +978,13 @@ class Reverse1999GameImporter:
         provision_model: bool,
         scan_progress: Callable[[SourceAudioProgress], None] | None = None,
     ) -> None:
-        model = self._resolve_asr_model(
-            cancel_event, progress=progress, provision_model=provision_model
-        )
-        semantic_command = self._publisher_command(
-            "r1999-source-audio-semantics", "r1999extractor.source_audio_semantics"
-        )
-        if semantic_command is None:
-            raise GameContentImportError(
-                "Reverse: 1999 source-audio semantic publisher is not installed."
+        with self._stage("source-audio-model-preparation"):
+            model = self._resolve_asr_model(
+                cancel_event, progress=progress, provision_model=provision_model
             )
         if progress is not None:
             progress("Classifying selected game speech with offline ASR...")
         semantic_arguments = [
-            *semantic_command,
             "--story-index",
             str(timed_story),
             "--bank-index",
@@ -972,9 +1011,28 @@ class Reverse1999GameImporter:
             threads = str(min(4, os.cpu_count() or 1))
             environment["OMP_NUM_THREADS"] = threads
             environment["MKL_NUM_THREADS"] = threads
-        self._run_source_audio_publisher(
-            semantic_arguments, cancel_event, scan_progress, environment=environment
+        command = (
+            (sys.executable, "--source-audio-publisher-worker", "semantics")
+            if getattr(sys, "frozen", False)
+            else (sys.executable, "-m", "vntts.source_audio_worker")
         )
+        started = time.monotonic()
+        with self._stage("source-audio-semantic-publisher"):
+            try:
+                state, load_ms = self._semantic_worker.run(
+                    command,
+                    semantic_arguments,
+                    cancel_event,
+                    self._source_audio_progress_reporter(scan_progress, started),
+                    environment=environment,
+                )
+            except SourceAudioWorkerCancelled as error:
+                raise GameContentImportCancelled(str(error)) from error
+            except (SourceAudioWorkerError, OSError, ValueError) as error:
+                raise GameContentImportError(
+                    f"Could not classify original game speech: {error}"
+                ) from error
+            self._record("source-audio-whisper", outcome=state, elapsed_ms=load_ms)
 
     def _run_source_audio_publisher(
         self,
@@ -1034,7 +1092,6 @@ class Reverse1999GameImporter:
         if getattr(sys, "frozen", False):
             worker = {
                 "r1999-source-audio-duration": "duration",
-                "r1999-source-audio-semantics": "semantics",
             }.get(executable)
             return (
                 (sys.executable, "--source-audio-publisher-worker", worker)
@@ -1437,11 +1494,12 @@ class Reverse1999GameImporter:
         if not narrator and command is None:
             raise GameContentImportError(self.availability().message)
         if narrator:
-            decoder = ensure_game_decoder(
-                cancellation=cancel_event,
-                progress=progress,
-                allow_homebrew=self.allow_decoder_homebrew,
-            )
+            with self._stage("decoder-preparation"):
+                decoder = ensure_game_decoder(
+                    cancellation=cancel_event,
+                    progress=progress,
+                    allow_homebrew=self.allow_decoder_homebrew,
+                )
             return self._prepare_narrator_voice(
                 roles, decoder, cancel_event, narrator_line_id
             )
@@ -1505,7 +1563,14 @@ class Reverse1999GameImporter:
         for role in roles:
             arguments.extend(("--voice-candidate-role", role))
         root = (self.output_root / "reverse1999" / "voice-candidates").absolute()
+        cache_wait_started = time.monotonic()
+        self._record("voice-candidates-cache-wait", outcome="started")
         with voice_candidate_cache_guard(root) as cache:
+            self._record(
+                "voice-candidates-cache-wait",
+                outcome="complete",
+                elapsed_ms=(time.monotonic() - cache_wait_started) * 1000,
+            )
             self._raise_if_cancelled(
                 cancel_event, message="Voice preparation was cancelled"
             )
@@ -1514,26 +1579,30 @@ class Reverse1999GameImporter:
                 if target_story_index is not None
                 else root.parent / "story-index.jsonl"
             )
-            revisions = _candidate_index_revisions(root.parent, target)
-            request = (
-                (cache.root, tuple(arguments), revisions)
-                if revisions is not None
-                else None
-            )
-            cached = _prepared_candidates.get(request) if request is not None else None
-            if cached is not None:
-                manifest, revision = cached
-                try:
-                    if source_signature(manifest) == revision:
-                        cache.claim(manifest)
-                        return manifest
-                except OSError, ValueError, StoryIndexError:
-                    pass
-            decoder = ensure_game_decoder(
-                cancellation=cancel_event,
-                progress=progress,
-                allow_homebrew=self.allow_decoder_homebrew,
-            )
+            with self._stage("voice-candidates-cache-validation"):
+                revisions = _candidate_index_revisions(root.parent, target)
+                request = (
+                    (cache.root, tuple(arguments), revisions)
+                    if revisions is not None
+                    else None
+                )
+                cached = (
+                    _prepared_candidates.get(request) if request is not None else None
+                )
+                if cached is not None:
+                    manifest, revision = cached
+                    try:
+                        if source_signature(manifest) == revision:
+                            cache.claim(manifest)
+                            return manifest
+                    except OSError, ValueError, StoryIndexError:
+                        pass
+            with self._stage("decoder-preparation"):
+                decoder = ensure_game_decoder(
+                    cancellation=cancel_event,
+                    progress=progress,
+                    allow_homebrew=self.allow_decoder_homebrew,
+                )
             environment = dict(os.environ)
             environment["PATH"] = os.pathsep.join(
                 (str(decoder.parent), environment.get("PATH", ""))
