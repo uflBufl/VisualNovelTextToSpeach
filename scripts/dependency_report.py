@@ -22,6 +22,7 @@ RUNTIME_PLATFORMS = {
     "moss-tts": "darwin",
     "chatterbox-nano-mlx": "darwin",
     "qwen-tts": "win32",
+    "zonos3-mini": "darwin",
 }
 
 
