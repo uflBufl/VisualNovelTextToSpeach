@@ -28,7 +28,6 @@ from vntts.pregeneration_setup import (  # noqa: E402
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.ui_text import plain_label_text  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 
 
@@ -130,9 +129,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.assertFalse(dialog._generation_engine_available())
             self.assertEqual(dialog.settings, settings)
             dialog.story_selection_header.checkbox.click()
-            self.assertIn(
-                "A speech model is required", plain_label_text(dialog.summary)
-            )
+            self.assertIn("A speech model is required", dialog.selection_status.text())
             self.assertEqual(dialog.models_button.text(), "Manage models…")
             dialog.models_button.click()
             setup.open_catalog.assert_called_once_with()

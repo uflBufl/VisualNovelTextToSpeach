@@ -1585,6 +1585,24 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 elapsed_ms=ANY,
             )
 
+    def test_nano_rechecks_the_first_clip_after_another_engine_accepts_it(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            factory = Mock()
+            service = VoiceAuditionPreviewService(
+                root / "auditions", backend_factory=factory
+            )
+            self.addCleanup(service.close)
+            candidate = group.candidates[0]
+            service._preflight_preview(plan, candidate, Event())
+            nano = replace(plan, synthesis_backend="chatterbox-nano")
+
+            with self.assertRaisesRegex(VoiceAuditionError, "longer than 5 seconds"):
+                service.generate(nano, group, candidate.source_id)
+
+            factory.assert_not_called()
+
     def test_rejects_silent_generated_preview_without_publishing_wav(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

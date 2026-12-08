@@ -2011,7 +2011,6 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 (fresh.reused, fresh.new, fresh.replacement_candidates), (0, 2, 1)
             )
             self.assertEqual(fresh.live_fallbacks, 0)
-            self.assertFalse(fresh.switches_pack)
             state = read_state(result.state)
             saved = next(
                 item for item in state["items"].values() if item["status"] == "approved"

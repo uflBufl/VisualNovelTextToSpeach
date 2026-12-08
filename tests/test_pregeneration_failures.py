@@ -1,3 +1,4 @@
+import copy
 import io
 import unittest
 import wave
@@ -6,11 +7,33 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tests.bulk_generation_fixtures import queue_item, write_queue
+import numpy as np
+from vntts_artifacts.voice_manifest import write_voice_manifest
+
+from tests.bulk_generation_fixtures import (
+    SyntheticRenderer,
+    audio_samples,
+    queue_item,
+    write_queue,
+)
 from tests.generation_state_fixtures import replace_generation_state
+from vntts import generation_database
+from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.failed_audio import retain_failed_audio
-from vntts.document_identity import sha256_file
+from vntts.authoring.generation_fallback import authorize_live_fallback
+from vntts.authoring.generation_lease import (
+    BulkGenerationError,
+    GenerationLease,
+    process_is_alive,
+)
+from vntts.authoring.generation_manifest import approved_manifest_entries
+from vntts.authoring.generation_state import load_generation_state
+from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.generated_audio import recorded_voice_identity
+from vntts.pregeneration_contract import PlannedLiveFallback
 from vntts.pregeneration_failures import (
+    accept_preparation_failure,
+    accepted_preparation_line_ids,
     inspect_preparation_failures,
     load_preparation_failure_audio,
 )
@@ -61,6 +84,43 @@ def _failure(kind="backend_error", **values):
     }
 
 
+def _generated_pause_failure(root, *, speaker="alba"):
+    inputs, item = _inputs(root)
+    write_voice_manifest(
+        inputs.voice_manifest,
+        {
+            "version": 2,
+            "voices": [
+                {
+                    "character": "Hero",
+                    "speaker": speaker,
+                    "aliases": [],
+                    "references": [],
+                }
+            ],
+        },
+    )
+    inputs = replace(inputs, voice_manifest_sha256=sha256_file(inputs.voice_manifest))
+    pcm = np.concatenate(
+        (audio_samples(), np.zeros(32_000, dtype=np.float32), audio_samples())
+    )
+    renderer = SyntheticRenderer(pcm=pcm)
+    renderer.name = renderer.model_name = "pocket-tts"
+    run_bulk_generation(
+        inputs.queue,
+        inputs.output_directory,
+        renderer,
+        provider="pocket-tts",
+        model="pocket-tts",
+        generation_profile="stable",
+        retries=0,
+        control_files={
+            "voice_manifest": (inputs.voice_manifest, inputs.voice_manifest_sha256)
+        },
+    )
+    return inputs, item
+
+
 class PregenerationFailuresTest(unittest.TestCase):
     def test_missing_state_is_empty(self):
         with TemporaryDirectory() as directory:
@@ -88,10 +148,8 @@ class PregenerationFailuresTest(unittest.TestCase):
             self.assertEqual(failure.speaker, "Hero")
             self.assertEqual(
                 failure.reason,
-                "Leading silence: 0.96 s (limit 0.8 s); "
-                "Trailing silence: 1.04 s (limit 0.8 s); "
-                "Internal pause: 1.68 s (limit 1.2 s); "
-                "Silence: 64% (limit 50%)",
+                "Leading silence (0.96 s), Trailing silence (1.04 s), "
+                "Long pause (1.68 s), Silence (64%)",
             )
             self.assertEqual(failure.details, "Original provider error")
 
@@ -106,16 +164,16 @@ class PregenerationFailuresTest(unittest.TestCase):
             _save(inputs, item, result)
             self.assertEqual(
                 inspect_preparation_failures(inputs)[0].reason,
-                "Leading silence: 0.801 s (limit 0.8 s); Silence: 50.01% (limit 50%)",
+                "Leading silence (0.801 s), Silence (50.01%)",
             )
 
     def test_other_reasons_preserve_details_and_limits(self):
         for kind, phrase in (
-            ("missed_eos_audio_limit", "reached a limit"),
-            ("reference_unavailable", "reference was missing"),
-            ("interrupted", "was interrupted"),
-            ("backend_error", "engine could not generate"),
-            ("speech_silence", "pause check"),
+            ("missed_eos_audio_limit", "Possible cutoff"),
+            ("reference_unavailable", "Voice reference unavailable"),
+            ("interrupted", "Generation interrupted"),
+            ("backend_error", "Generation failed"),
+            ("speech_silence", "Unexpected silence"),
         ):
             with self.subTest(kind=kind), TemporaryDirectory() as directory:
                 inputs, item = _inputs(Path(directory))
@@ -230,6 +288,292 @@ class PregenerationFailuresTest(unittest.TestCase):
             _save(inputs, item, {"status": "approved", "review_status": "approved"})
             with self.assertRaises(ValueError):
                 load_preparation_failure_audio(inputs, failure)
+
+
+class PreparationRecordingAcceptanceTest(unittest.TestCase):
+    def test_acceptance_preserves_the_exact_selected_voice_instead_of_defaulting_to_narrator(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory), speaker="marius")
+            failure = inspect_preparation_failures(inputs)[0]
+            accept_preparation_failure(inputs, failure)
+            state = load_generation_state(
+                generation_database.state_path(inputs.output_directory), inputs.queue
+            )
+            entry = approved_manifest_entries(state, inputs.output_directory)[0]
+            voice = recorded_voice_identity(entry)
+            self.assertIsNotNone(voice)
+            self.assertEqual(voice["speaker"], "marius")
+            self.assertEqual(entry["voice_character"], item["voice_character"])
+
+    def test_missing_original_voice_controls_do_not_guess_a_playable_voice(self):
+        with TemporaryDirectory() as directory:
+            inputs, _item = _generated_pause_failure(Path(directory))
+            path = generation_database.state_path(inputs.output_directory)
+            state = generation_database.read_state(path)
+            state.pop("synthesis_controls")
+            generation_database.write_state(path, state)
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertFalse(failure.acceptance_available)
+            self.assertIn("voice identity", failure.acceptance_reason)
+            with self.assertRaisesRegex(ValueError, "voice identity"):
+                accept_preparation_failure(inputs, failure)
+
+    def test_terminal_live_fallback_can_be_replaced_by_its_retained_recording(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            failed = generation_database.read_state(state_path)["items"][
+                item["queue_id"]
+            ]
+            authorize_live_fallback(
+                state_path,
+                inputs.queue,
+                item["queue_id"],
+                reason="automatic_recovery_exhausted",
+                model="pocket-tts",
+                planned=PlannedLiveFallback(
+                    item["queue_id"],
+                    "backend_diagnosis",
+                    canonical_document_sha256(failed),
+                ),
+            )
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertTrue(failure.acceptance_available, failure.acceptance_reason)
+            accept_preparation_failure(inputs, failure)
+            accepted = load_generation_state(state_path, inputs.queue)["items"][
+                item["queue_id"]
+            ]
+            self.assertEqual(accepted["status"], "approved")
+            self.assertNotIn("live_fallback", accepted)
+            self.assertEqual(
+                accepted["accepted_failure"]["previous_result"]["status"],
+                "live_fallback",
+            )
+
+    def test_cancelled_retry_keeps_the_exact_preceding_completed_failure_reviewable(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = generation_database.read_state(state_path)
+            previous = copy.deepcopy(state["items"][item["queue_id"]])
+            cancelled = state["items"][item["queue_id"]]
+            cancelled["failure"] = {
+                "schema_version": 1,
+                "kind": "cancelled",
+                "completion": "cancelled",
+                "attempt_counted": False,
+                "error_type": "CancelledGenerationProcess",
+                "text_features": copy.deepcopy(previous["failure"]["text_features"]),
+                "previous_failure": previous,
+            }
+            cancelled["failure_audio"] = {"created": False}
+            generation_database.write_state(state_path, state)
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertTrue(failure.acceptance_available, failure.acceptance_reason)
+            accept_preparation_failure(inputs, failure)
+            accepted = load_generation_state(state_path, inputs.queue)["items"][
+                item["queue_id"]
+            ]
+            self.assertEqual(accepted["status"], "approved")
+            self.assertEqual(accepted["accepted_failure"]["previous_result"], cancelled)
+
+    def test_legacy_quality_analysis_is_remeasured_when_the_exact_wav_is_accepted(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = generation_database.read_state(state_path)
+            typed = state["items"][item["queue_id"]]["failure"]
+            typed["speech_quality"].pop("analysis_version")
+            typed.pop("pause_diagnosis", None)
+            typed.pop("completion", None)
+            generation_database.write_state(state_path, state)
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertTrue(failure.acceptance_available, failure.acceptance_reason)
+            accept_preparation_failure(inputs, failure)
+            accepted = load_generation_state(state_path, inputs.queue)["items"][
+                item["queue_id"]
+            ]
+            self.assertEqual(accepted["speech_quality"]["analysis_version"], 2)
+
+    def test_accepted_line_ids_require_the_approved_wav_and_review_receipt(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            self.assertEqual(accepted_preparation_line_ids(inputs), frozenset())
+            accept_preparation_failure(inputs, inspect_preparation_failures(inputs)[0])
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = generation_database.read_state(state_path)
+            accepted = state["items"][item["queue_id"]]
+            accepted["accepted_failure"]["audio_sha256"] = "0" * 64
+            generation_database.write_state(state_path, state)
+            with self.assertRaisesRegex(ValueError, "receipt changed"):
+                accepted_preparation_line_ids(inputs)
+            accepted["accepted_failure"]["audio_sha256"] = accepted["file_sha256"]
+            generation_database.write_state(state_path, state)
+            (inputs.output_directory / accepted["path"]).unlink()
+            with self.assertRaises((ValueError, BulkGenerationError)):
+                accepted_preparation_line_ids(inputs)
+
+    def test_acceptance_preserves_exact_audio_and_failure_and_survives_retry(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertTrue(failure.acceptance_available, failure.acceptance_reason)
+            payload = load_preparation_failure_audio(inputs, failure)
+            state_path = generation_database.state_path(inputs.output_directory)
+            before = generation_database.read_state(state_path)
+            original = copy.deepcopy(before["items"][item["queue_id"]])
+            historical = inputs.directory / "published-pack.json"
+            historical.write_bytes(b"historical pack remains unchanged")
+            accept_preparation_failure(inputs, failure)
+
+            state = load_generation_state(state_path, inputs.queue)
+            accepted = state["items"][item["queue_id"]]
+            self.assertEqual(
+                (accepted["status"], accepted["review_status"]),
+                ("approved", "approved"),
+            )
+            self.assertEqual(accepted["accepted_failure"]["previous_result"], original)
+            self.assertEqual(
+                accepted["accepted_failure"]["result_sha256"], failure.result_sha256
+            )
+            self.assertEqual(inspect_preparation_failures(inputs), ())
+            entries = approved_manifest_entries(state, inputs.output_directory)
+            self.assertEqual(entries[0]["audio_sha256"], failure.audio["sha256"])
+            (inputs.output_directory / failure.audio["path"]).unlink()
+            self.assertEqual(
+                (inputs.output_directory / accepted["path"]).read_bytes(), payload
+            )
+            self.assertEqual(
+                accepted_preparation_line_ids(inputs), frozenset({item["line_id"]})
+            )
+            self.assertEqual(
+                historical.read_bytes(), b"historical pack remains unchanged"
+            )
+
+            renderer = SyntheticRenderer()
+            renderer.name = renderer.model_name = "pocket-tts"
+            run_bulk_generation(
+                inputs.queue,
+                inputs.output_directory,
+                renderer,
+                provider="pocket-tts",
+                model="pocket-tts",
+                generation_profile="stable",
+                retries=0,
+            )
+            self.assertEqual(renderer.requests, [])
+            self.assertEqual(
+                load_generation_state(state_path, inputs.queue)["items"][
+                    item["queue_id"]
+                ],
+                accepted,
+            )
+
+    def test_limits_unknown_failures_and_missing_identity_cannot_be_accepted(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            initial = generation_database.read_state(state_path)
+            for kind, completion in (
+                ("missed_eos_audio_limit", "limited"),
+                ("interrupted", None),
+                ("backend_error", "complete"),
+                ("speech_silence", "limited"),
+                ("speech_silence", "cancelled"),
+            ):
+                with self.subTest(kind=kind, completion=completion):
+                    state = copy.deepcopy(initial)
+                    typed = state["items"][item["queue_id"]]["failure"]
+                    typed["kind"], typed["completion"] = kind, completion
+                    generation_database.write_state(state_path, state)
+                    failure = inspect_preparation_failures(inputs)[0]
+                    self.assertFalse(failure.acceptance_available)
+                    with self.assertRaises(ValueError):
+                        accept_preparation_failure(inputs, failure)
+                    self.assertEqual(generation_database.read_state(state_path), state)
+            state = copy.deepcopy(initial)
+            state["items"][item["queue_id"]].pop("synthesis_provenance_sha256")
+            generation_database.write_state(state_path, state)
+            self.assertFalse(
+                inspect_preparation_failures(inputs)[0].acceptance_available
+            )
+
+    def test_changed_result_queue_or_wav_cannot_be_accepted(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            failure = inspect_preparation_failures(inputs)[0]
+            state_path = generation_database.state_path(inputs.output_directory)
+            initial = generation_database.read_state(state_path)
+            changed = copy.deepcopy(initial)
+            changed["items"][item["queue_id"]]["attempts"] += 1
+            generation_database.write_state(state_path, changed)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                accept_preparation_failure(inputs, failure)
+            generation_database.write_state(state_path, initial)
+            retained = inputs.output_directory / failure.audio["path"]
+            payload = retained.read_bytes()
+            retained.write_bytes(payload + b"changed")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                accept_preparation_failure(inputs, failure)
+            retained.write_bytes(payload)
+            queue_payload = inputs.queue.read_bytes()
+            inputs.queue.write_bytes(b" " + queue_payload)
+            with self.assertRaisesRegex(ValueError, "queue changed"):
+                accept_preparation_failure(inputs, failure)
+            self.assertEqual(generation_database.read_state(state_path), initial)
+
+    def test_invalid_and_missing_audio_cannot_be_accepted(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = generation_database.read_state(state_path)
+            result = state["items"][item["queue_id"]]
+            retained = inputs.output_directory / result["failure_audio"]["path"]
+            retained.write_bytes(b"invalid WAV")
+            result["failure_audio"]["sha256"] = sha256_file(retained)
+            generation_database.write_state(state_path, state)
+            failure = inspect_preparation_failures(inputs)[0]
+            with self.assertRaises(ValueError):
+                accept_preparation_failure(inputs, failure)
+            retained.unlink()
+            failure = inspect_preparation_failures(inputs)[0]
+            self.assertFalse(failure.acceptance_available)
+            with self.assertRaises(ValueError):
+                accept_preparation_failure(inputs, failure)
+
+    def test_generation_lease_and_transaction_cas_prevent_overwriting_new_result(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            failure = inspect_preparation_failures(inputs)[0]
+            state_path = generation_database.state_path(inputs.output_directory)
+            initial = generation_database.read_state(state_path)
+            with GenerationLease(
+                inputs.output_directory,
+                inputs.queue_sha256,
+                process_checker=process_is_alive,
+            ):
+                with self.assertRaises(BulkGenerationError):
+                    accept_preparation_failure(inputs, failure)
+
+            replace_current = generation_database.replace_item_if_current
+            newer = copy.deepcopy(initial)
+            newer["items"][item["queue_id"]]["last_error"] = "new failure arrived"
+
+            def race(*args):
+                generation_database.write_state(state_path, newer)
+                return replace_current(*args)
+
+            with patch(
+                "vntts.pregeneration_failures.generation_database.replace_item_if_current",
+                side_effect=race,
+            ):
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    accept_preparation_failure(inputs, failure)
+            self.assertEqual(generation_database.read_state(state_path), newer)
 
 
 if __name__ == "__main__":

@@ -82,6 +82,7 @@ def analyze_reference_bytes(
     path: str | Path,
     silence_db: float = -40.0,
     window_ms: float = 20.0,
+    speech_backend: str = "",
 ) -> ReferenceQualityReport:
     """Analyze one immutable byte snapshot and bind the report to its digest."""
     path = Path(path).expanduser().resolve()
@@ -90,6 +91,11 @@ def analyze_reference_bytes(
     samples, sample_rate = _read_pcm16_mono_samples(payload, path)
     metrics = _reference_metrics(samples, sample_rate, silence_db, window_ms)
     rejection_reasons = _rejection_reasons(metrics)
+    model_reason = cloning_duration_rejection_reason(
+        speech_backend, metrics.duration_seconds
+    )
+    if model_reason:
+        rejection_reasons.append(model_reason)
     return {
         "path": str(path),
         "sha256": hashlib.sha256(payload).hexdigest(),
@@ -190,6 +196,18 @@ def duration_rejection_reason(duration_seconds: float) -> str | None:
         return "duration-under-1-second"
     if duration_seconds > 30.0:
         return "duration-over-30-seconds"
+    return None
+
+
+def cloning_duration_rejection_reason(
+    speech_backend: str, duration_seconds: float | None
+) -> str | None:
+    if (
+        speech_backend == "chatterbox-nano"
+        and duration_seconds is not None
+        and duration_seconds <= 5.0
+    ):
+        return "Chatterbox Nano requires a recording longer than 5 seconds"
     return None
 
 

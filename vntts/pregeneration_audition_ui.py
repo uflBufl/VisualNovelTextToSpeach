@@ -1086,7 +1086,8 @@ class VoiceAuditionPanel(QGroupBox):
         self._candidate_entries = tuple(
             entry
             for entry in entries
-            if (
+            if entry[0].supports_cloning_with(self._require_plan().synthesis_backend)
+            and (
                 len(entry[0].reference_sha256s) != 1
                 or entry[0].reference_duration_seconds is None
                 or not duration_rejection_reason(entry[0].reference_duration_seconds)

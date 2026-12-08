@@ -356,7 +356,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.application.processEvents()
         self.assertEqual(panel.observations, [])
 
-    def test_setup_from_reading_is_available_during_generation_and_defers_activation(
+    def test_setup_from_reading_is_available_during_generation(
         self,
     ):
         tray, _controller, panel, _saved = self._tray()
@@ -367,9 +367,6 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         tray.set_ready(False)
         tray.dashboard.prepare_reading_button.click()
         self.assertIsNotNone(tray.onboarding_wizard)
-        panel.defer_activation = Mock()
-        tray._activate_ready_preparation()
-        panel.defer_activation.assert_called_once()
         self.assertTrue(panel.generating)
         tray.onboarding_wizard.reject()
 
@@ -388,7 +385,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         for blocker, reason in (
             ("loading", "updating"),
             ("audio", "audio missing"),
-            ("source", "not ready"),
+            ("source", "Resume generation to make Read available"),
         ):
             with self.subTest(blocker=blocker):
                 tray, controller, panel, _saved = self._tray()
@@ -435,12 +432,10 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 with (
                     patch.object(tray, "_start_configuration_apply") as reconfigure,
                     patch.object(tray, "_save_settings_candidate") as save,
-                    patch.object(tray, "_save_prepared_playback_state") as persist,
                 ):
                     self._close(tray, panel)
                 reconfigure.assert_not_called()
                 save.assert_not_called()
-                persist.assert_not_called()
                 controller.apply_settings.assert_not_called()
                 controller.start.assert_not_called()
                 controller.stop_live.assert_not_called()

@@ -141,6 +141,8 @@ class OfflinePackResult:
     story_lines: int = 0
     omissions: int = 0
     ready_line_ids: tuple[str, ...] = ()
+    original_audio_lines: int = 0
+    fallback_line_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -153,7 +155,6 @@ class OfflinePreparationChanges:
     original: int
     replacement_candidates: int
     preserved: int
-    switches_pack: bool = False
 
 
 @dataclass(frozen=True)
@@ -787,7 +788,6 @@ class OfflinePackPublisher:
             original=original,
             replacement_candidates=replacements,
             preserved=preserved,
-            switches_pack=self.base_pack is not None and base is None,
         )
 
     def publish(
@@ -2020,11 +2020,16 @@ def _load_existing(
         source_audio_line_ids,
         library,
     )
-    ready_line_ids = tuple(
-        record.line_id
+    routes = {
+        record.line_id: _story_audio_route(
+            record, record, story, source_audio_line_ids, pack
+        )
         for record in story.records
-        if _story_audio_route(record, record, story, source_audio_line_ids, pack)
-        in {"original", "generated", "non_spoken", "omitted"}
+    }
+    ready_line_ids = tuple(
+        line_id
+        for line_id, route in routes.items()
+        if route in {"original", "generated", "non_spoken", "omitted"}
     )
     return OfflinePackResult(
         identity=identity,
@@ -2036,6 +2041,10 @@ def _load_existing(
         story_lines=story_lines,
         omissions=omissions,
         ready_line_ids=ready_line_ids,
+        original_audio_lines=sum(route == "original" for route in routes.values()),
+        fallback_line_ids=frozenset(
+            line_id for line_id, route in routes.items() if route == "live"
+        ),
     )
 
 

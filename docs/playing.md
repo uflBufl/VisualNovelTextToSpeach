@@ -44,27 +44,29 @@ advance or pause before an in-game choice when using ordinary OCR reading.
 After the game UI moves or changes size, check the saved reading areas and
 recalibrate if text is clipped or missed.
 
-## Prepare a story
+## Generate story audio
 
 1. Open **Stories**. Choose detected content or use **Find game** or **Game
    folder...** to locate an installed Reverse: 1999 copy. **Extracted
    content...** accepts an existing local extraction.
 2. Select the stories you want and an installed model under **Generate with**.
    Additional models are available in **Settings > Models**.
-3. Resolve any voice choices and review the narrator and character routes. The
+3. Select **Choose voices** and review the narrator and character voices. The
    summary shows reusable recordings, new work and known failures. After
    changing voices or engine, review the updated summary.
-4. Select **Generate with these voices**. The estimated time covers generation
+4. Select **Generate audio**. The estimated time covers generation
    and may change as lines finish. Final checks and repairs can take additional
-   time. Cancel keeps finished work. Reopen the selection and choose **Continue**
-   or **Continue preparation** to resume.
-5. Choose **Use prepared audio** when offered, or **Read** to continue from a
-   ready story. Open that story in the game and start Reading if it is stopped.
+   time. Cancel keeps finished work. Reopen the selection and choose
+   **Resume generation** to continue.
+5. In **Generation results**, review flagged recordings if needed. If a
+   recording sounds right and **Use recording** is available, select it to use
+   that recording. Open any story in the game and select **Read**. VNTTS finds
+   compatible saved audio for the story on screen, including after a restart.
 
 The current-dialogue card identifies the audio used for the line. Saved audio
 keeps its recorded voice. **Voices > Edit voices...** selects the live fallback voice.
-To revoice saved audio, prepare a new result with the desired voice choices.
-Review any remaining live fallbacks before activating prepared audio.
+To revoice saved audio, select **Regenerate audio** in Stories with the desired
+voice choices.
 
 ## Choose where speech comes from
 

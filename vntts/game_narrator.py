@@ -12,6 +12,7 @@ from vntts.pregeneration_voices import (
     VoiceCandidate,
     VoiceGroup,
     VoicePlan,
+    _reference_duration_seconds,
     automatic_voice_reference_is_eligible,
     imported_voice_candidates,
     is_playable_main_voice_source,
@@ -113,6 +114,11 @@ def narrator_preview_plan(
         source_character=voice.source_character or voice.character,
         source_speaker=voice.speaker,
         reference_sha256s=tuple(file_sha256(path) for path in voice.references),
+        first_reference_duration_seconds=(
+            _reference_duration_seconds(voice.references[0])
+            if settings.speech_backend == "chatterbox-nano" and voice.references
+            else None
+        ),
         reference_transcript=(
             reference_transcript
             if reference_transcript is not None
@@ -128,6 +134,11 @@ def imported_character_preview_plan(
     settings: AppSettings, manifest: Path, donor_id: str, text: str
 ) -> VoicePlan:
     identity, candidates = imported_voice_candidates(manifest, donor_id)
+    candidates = tuple(
+        candidate
+        for candidate in candidates
+        if candidate.supports_cloning_with(settings.speech_backend)
+    )
     if not candidates:
         raise ValueError("No reference recordings are available for this character.")
     return _preview_plan(
@@ -162,30 +173,35 @@ def game_character_preview_plan(
         if voice is None:
             continue
         excerpts = cast(Sequence[dict[str, object]], variant.get("source_excerpts", ()))
-        candidates.append(
-            VoiceCandidate(
-                source_id=source,
-                source_character=voice.source_character or voice.character,
-                source_speaker=voice.speaker,
-                reference_sha256s=tuple(
-                    verified_references.get(path) or file_sha256(path)
-                    for path in voice.references
-                ),
-                reference_duration_seconds=cast(
-                    float | None, variant.get("duration_seconds")
-                ),
-                source_bank=cast(str | None, variant.get("source_bank")),
-                source_line_ids=tuple(
-                    cast(Sequence[str], variant.get("source_line_ids", ()))
-                ),
-                source_voice_ids=tuple(
-                    cast(Sequence[str], variant.get("source_voice_ids", ()))
-                ),
-                source_excerpts=tuple(str(value.get("text", "")) for value in excerpts),
-                candidate_origin=cast(str | None, variant.get("candidate_origin")),
-                reference_transcript=voice.reference_transcript,
-            )
+        candidate = VoiceCandidate(
+            source_id=source,
+            source_character=voice.source_character or voice.character,
+            source_speaker=voice.speaker,
+            reference_sha256s=tuple(
+                verified_references.get(path) or file_sha256(path)
+                for path in voice.references
+            ),
+            reference_duration_seconds=cast(
+                float | None, variant.get("duration_seconds")
+            ),
+            first_reference_duration_seconds=(
+                _reference_duration_seconds(voice.references[0])
+                if settings.speech_backend == "chatterbox-nano"
+                else None
+            ),
+            source_bank=cast(str | None, variant.get("source_bank")),
+            source_line_ids=tuple(
+                cast(Sequence[str], variant.get("source_line_ids", ()))
+            ),
+            source_voice_ids=tuple(
+                cast(Sequence[str], variant.get("source_voice_ids", ()))
+            ),
+            source_excerpts=tuple(str(value.get("text", "")) for value in excerpts),
+            candidate_origin=cast(str | None, variant.get("candidate_origin")),
+            reference_transcript=voice.reference_transcript,
         )
+        if candidate.supports_cloning_with(settings.speech_backend):
+            candidates.append(candidate)
     if not candidates:
         return None
     return _preview_plan(
@@ -311,7 +327,9 @@ def bind_voice_library_selection(
     for index, path in enumerate(selected.references, 1):
         try:
             report = analyze_reference_bytes(
-                read_voice_reference_bytes(selected, path), path=path
+                read_voice_reference_bytes(selected, path),
+                path=path,
+                speech_backend=settings.speech_backend if index == 1 else "",
             )
             if report["objective_preflight"] != "pass":
                 raise ValueError(", ".join(report["rejection_reasons"]))

@@ -97,7 +97,6 @@ from vntts.ocr_corrections_ui import OCRCorrectionsDialog  # noqa: E402
 from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.playback_observer import playback_started_context  # noqa: E402
-from vntts.pregeneration_activation import OfflinePackActivationResult  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionCancelled  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 from vntts.pregeneration_failures import PreparationFailure  # noqa: E402
@@ -109,7 +108,6 @@ from vntts.pregeneration_pack import (  # noqa: E402
 from vntts.pregeneration_setup import ContentDiscovery, GameContent  # noqa: E402
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import resolve_pregeneration_settings  # noqa: E402
-from vntts.prepared_playback import PreparedPlaybackStore  # noqa: E402
 from vntts.prepared_sequence_status import SequenceUnavailableReason  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.rust_audio import AudioRuntimeUnavailable  # noqa: E402
@@ -701,36 +699,6 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(run.call_count, 1)
                     self.assertEqual(tray.readiness_dialog.settings, effective)
                 tray.shutdown()
-
-    def test_readiness_resumes_after_prepared_settings_are_published(self):
-        from vntts.readiness_ui import ReadinessDialog
-
-        original = AppSettings()
-        effective = original.updated(speech_backend="moss-tts")
-        controller = Mock(settings=original, is_ready=True, is_live_running=False)
-        tray = TrayApplication(
-            self.application, original, controller_factory=Mock(return_value=controller)
-        )
-        pool = ManualThreadPool()
-        diagnostics = Mock()
-        diagnostics.run.return_value = ()
-        tray.readiness_dialog = ReadinessDialog(
-            original, diagnostics, thread_pool=pool, suspended=True
-        )
-        tray.readiness_dialog.show()
-        tray._pregeneration_activation_generation = tray._begin_controller_lifecycle()
-        controller.settings = effective
-        result = OfflinePackActivationResult(effective, Path("state.json"), True)
-        tray._pregeneration_activation_finished(result, None)
-        self.assertEqual(tray._prepared_settings, effective)
-        self.assertEqual(pool.tasks, [])
-        self.application.processEvents()
-        self.assertEqual(len(pool.tasks), 1)
-        pool.run_next()
-        self.application.processEvents()
-        self.assertEqual(diagnostics.run.call_args.args, (effective,))
-        self.assertEqual(diagnostics.run.call_count, 1)
-        tray.shutdown()
 
     def test_shutdown_does_not_resume_pending_readiness_refresh(self):
         from vntts.readiness_ui import ReadinessDialog
@@ -2030,10 +1998,6 @@ class TrayApplicationTest(unittest.TestCase):
                 "vntts.app.OfflineAudioPreparationDialog",
                 return_value=dialog,
             ) as create_dialog,
-            patch.object(
-                tray_application,
-                "_start_pregeneration_activation",
-            ) as start_activation,
             patch.object(tray_application.dashboard, "embed_preparation"),
             patch.object(tray_application.dashboard, "remove_preparation"),
         ):
@@ -2048,15 +2012,14 @@ class TrayApplicationTest(unittest.TestCase):
             model_setup=tray_application.model_setup,
             generator=ANY,
             game_narrator_chooser=tray_application._open_preparation_narrator,
-            automatic_activation=True,
             base_pack=None,
             playback_settings=tray_application.settings,
             parent=tray_application.dashboard,
         )
-        start_activation.assert_called_once()
-        self.assertIs(start_activation.call_args.args[0], pack_result)
-        status = start_activation.call_args.args[1]
-        self.assertEqual(status, "Prepared audio is active.")
+        self.assertIsNone(tray_application.pregeneration_dialog)
+        controller.apply_settings.assert_not_called()
+        dialog.pack_result.assert_not_called()
+        dialog.deleteLater.assert_called_once()
         tray_application.shutdown()
         create_importer.return_value.close.assert_called_once_with()
 
@@ -2086,143 +2049,6 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(warmed.speech_backend, "moss-tts")
         self.assertEqual(warmed.tts_model, "selected-moss.gguf")
         self.assertEqual(tray.settings.speech_backend, "pocket-tts")
-        tray.shutdown()
-
-    def test_valid_saved_pack_activates_without_generation_transients(self):
-        tray_application = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=Mock()),
-        )
-        dialog = Mock()
-        dialog.job.return_value = None
-        dialog.voice_plan.return_value = None
-        dialog.settings = tray_application.settings
-        pack_result = OfflinePackResult(
-            identity="b" * 64,
-            directory=Path("/tmp/saved-offline-pack"),
-            manifest=Path("/tmp/saved-offline-pack/game-pack.json"),
-            imported=Mock(),
-            approved=12,
-            live_fallbacks=0,
-            story_lines=12,
-        )
-        dialog.pack_result.return_value = pack_result
-        tray_application.pregeneration_dialog = dialog
-
-        with (
-            patch.object(tray_application.dashboard, "remove_preparation"),
-            patch.object(
-                tray_application, "_start_pregeneration_activation"
-            ) as start_activation,
-        ):
-            result = tray_application._pregeneration_finished(
-                QDialog.DialogCode.Accepted
-            )
-
-        self.assertIsNone(result)
-        start_activation.assert_called_once()
-        self.assertIs(start_activation.call_args.args[0], pack_result)
-        self.assertEqual(
-            start_activation.call_args.args[1],
-            "Prepared audio is active.",
-        )
-        dialog.generation_input.assert_not_called()
-        dialog.generation_result.assert_not_called()
-        tray_application.shutdown()
-
-    def test_automatic_pack_activation_requires_unchanged_idle_context(self):
-        controller = Mock(is_ready=False, is_live_running=False)
-        tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        panel = Mock()
-        tray.pregeneration_dialog = panel
-        tray._remember_preparation_context()
-        for state in (
-            "unchanged",
-            "navigation",
-            "changed",
-            "reading",
-            "busy",
-            "voice",
-            "quitting",
-        ):
-            with self.subTest(state=state):
-                panel.reset_mock()
-                tray.settings = (
-                    AppSettings().updated(tts_speaker="marius")
-                    if state == "changed"
-                    else AppSettings()
-                )
-                if state == "navigation":
-                    tray.dashboard.show_reading()
-                controller.is_live_running = state == "reading"
-                tray._controller_busy = state == "busy"
-                tray.narrator_dialog = Mock() if state == "voice" else None
-                tray._quit_requested = state == "quitting"
-                tray._activate_ready_preparation()
-                if state in {"unchanged", "navigation"}:
-                    panel.accept.assert_called_once()
-                else:
-                    panel.accept.assert_not_called()
-                    if state != "quitting":
-                        panel.defer_activation.assert_called_once()
-        tray.pregeneration_dialog = None
-        tray.narrator_dialog = None
-        tray.shutdown()
-
-    def test_stopping_reading_keeps_deferred_pack_inactive_on_stories(self):
-        saved = AppSettings()
-        controller = Mock(
-            settings=saved,
-            is_ready=True,
-            is_live_running=True,
-            is_one_shot_read_running=False,
-        )
-        tray = TrayApplication(
-            self.application,
-            saved,
-            controller_factory=Mock(return_value=controller),
-        )
-        panel = Mock()
-        panel.has_pending_work.return_value = False
-        panel.runtime_playback_settings.return_value = None
-        panel.pack_result.return_value = OfflinePackResult(
-            identity="b" * 64,
-            directory=Path("/tmp/saved-offline-pack"),
-            manifest=Path("/tmp/saved-offline-pack/game-pack.json"),
-            imported=Mock(),
-            approved=12,
-            live_fallbacks=0,
-            story_lines=12,
-        )
-        tray.pregeneration_dialog = panel
-        tray.dashboard.show_reading()
-        tray._remember_preparation_context()
-        runtime_source = tray._playback_source(tray._runtime_settings())
-
-        with patch.object(tray, "_start_pregeneration_activation") as activate:
-            tray._activate_ready_preparation()
-            panel.defer_activation.assert_called_once()
-            controller.is_live_running = False
-            tray.set_live(False)
-            tray.dashboard.show_stories()
-            self.application.processEvents()
-            self.application.processEvents()
-
-        panel.accept.assert_not_called()
-        activate.assert_not_called()
-        self.assertIs(tray.pregeneration_dialog, panel)
-        self.assertEqual(tray.dashboard.sections.currentIndex(), 0)
-        self.assertEqual(
-            tray._playback_source(tray._runtime_settings()), runtime_source
-        )
-        self.assertEqual(controller.settings, saved)
-        controller.apply_settings.assert_not_called()
-        tray.pregeneration_dialog = None
         tray.shutdown()
 
     def test_dashboard_voices_without_a_selected_model_preserves_settings(self):
@@ -3006,6 +2832,109 @@ class TrayApplicationTest(unittest.TestCase):
             tray.pregeneration_dialog = None
             tray.shutdown()
 
+    def test_ordinary_read_releases_explicit_preparation_attachment(self):
+        with TemporaryDirectory() as directory:
+            tray, controller, preparation, progress = (
+                self._progressive_pack_reading_tray(Path(directory))
+            )
+            ordinary = tray._automatic_reading_settings()
+            self.assertEqual(tray._runtime_settings(), progress)
+            with (
+                patch.object(tray.initial_start_runner, "start") as start,
+                patch.object(tray, "schedule_hotkeys"),
+            ):
+                tray.prepare_reading()
+                self.assertEqual(start.call_args.args[2], ordinary)
+                controller.settings = ordinary
+                tray._initial_start_finished(True, None)
+            self.assertIsNone(tray._prepared_settings)
+            self.assertIsNone(tray._progressive_runtime_settings())
+            self.assertFalse(tray._progress_preparation_active)
+            self.assertEqual(tray._runtime_settings(), ordinary)
+            self.assertEqual(preparation.runtime_playback_settings(), progress)
+            tray.pregeneration_dialog = None
+            tray.shutdown()
+
+    def test_old_saved_story_selection_cannot_pin_another_story_after_restart(self):
+        from tests.test_pregeneration_pack import game_fixture
+        from vntts.prepared_audio_discovery import (
+            PreparedAudioSnapshot,
+            discover_prepared_audio,
+        )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "data"
+            job, inputs, generated, _items = game_fixture(
+                local / "pregeneration" / "old"
+            )
+            old = OfflinePackPublisher().publish(job, inputs, generated)
+            current, line_id, _text, text_hash, wav = write_synthetic_game_pack(
+                root / "current"
+            )
+            snapshot = PreparedAudioSnapshot(
+                (
+                    *discover_prepared_audio(game_pack=old.manifest).sources,
+                    *discover_prepared_audio(game_pack=current).sources,
+                )
+            )
+            preferences = AppSettings(
+                capture_mode="window",
+                game_window_title="Synthetic Game",
+                active_profile_id="saved-profile",
+                onboarding_completed=True,
+            )
+            preferences.save()
+            selection = {
+                "manifest": str(old.manifest),
+                "identity": old.identity,
+                "sources": {
+                    name: getattr(preferences, name)
+                    for name in content_path_setting_names
+                },
+                "routing": {"force_live_narrator": False, "live_sequence_mode": "off"},
+            }
+            state = local / "pregeneration" / "playback.json"
+            state.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "profiles": {"saved-profile": selection},
+                        "windows": {"synthetic game": selection},
+                    }
+                )
+            )
+            original = state.read_bytes()
+            with patch("vntts.app.get_local_data_directory", return_value=local):
+                for _restart in range(2):
+                    factory = Mock(
+                        return_value=Mock(is_ready=False, is_live_running=False)
+                    )
+                    tray = TrayApplication(self.application, controller_factory=factory)
+                    runtime = factory.call_args.args[0]
+                    self.assertIsNone(runtime.game_pack)
+                    self.assertEqual(tray._reading_source_choice(), (runtime, True))
+                    reader = AppController(
+                        runtime,
+                        prepared_audio_discovery_factory=lambda *_args, **_kwargs: (
+                            snapshot
+                        ),
+                    )
+                    reader._refresh_prepared_audio(force=True)
+                    selected = reader.prepared_audio_snapshot
+                    self.assertEqual(
+                        tuple(source.pack_manifest for source in selected.sources),
+                        (current,),
+                    )
+                    self.assertEqual(
+                        selected.library_for(lambda _: True)
+                        .find(line_id, text_hash)
+                        .audio_path,
+                        wav.resolve(),
+                    )
+                    self.assertEqual(state.read_bytes(), original)
+                    tray.shutdown()
+
     def test_missing_prepared_audio_does_not_block_ordinary_read(self):
         for damage in ("missing", "corrupt", "empty", "mismatch"):
             with self.subTest(damage=damage), TemporaryDirectory() as directory:
@@ -3029,9 +2958,7 @@ class TrayApplicationTest(unittest.TestCase):
                 Path(directory), loaded=True
             )
             original = wav.read_bytes()
-            with patch(
-                "vntts.prepared_playback.import_game_pack", wraps=import_game_pack
-            ) as admit:
+            with patch("vntts.game_pack.import_game_pack", wraps=import_game_pack) as admit:
                 for _ in range(3):
                     self.assertTrue(tray._runtime_control_state().ready)
                     tray._apply_preparation_reading_state(True, False)
@@ -13744,9 +13671,6 @@ class TrayApplicationTest(unittest.TestCase):
                     self.application,
                     controller_factory=Mock(return_value=Mock()),
                     profile_store=GameProfileStore(root / "profiles.json"),
-                    playback_store=PreparedPlaybackStore(
-                        local / "pregeneration" / "playback.json"
-                    ),
                 )
                 self.assertEqual(tray.settings.game_pack, str(internal_pack))
                 tray._save_compact_preference(True)
@@ -13795,31 +13719,6 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(store.get(profile.id).game_window_title, "Saved game")
                 tray.shutdown()
 
-    def test_prepared_pack_selection_does_not_overwrite_newer_preferences(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            job, inputs, generated, _items = fixture(root / "source")
-            pack = OfflinePackPublisher().publish(job, inputs, generated)
-            path = root / "settings.json"
-            original = AppSettings()
-            original.save(path)
-            playback = PreparedPlaybackStore(root / "playback.json")
-            with patch.dict(os.environ, {"VNTTS_SETTINGS_FILE": str(path)}):
-                tray = TrayApplication(
-                    self.application,
-                    original,
-                    controller_factory=Mock(return_value=Mock()),
-                    playback_store=playback,
-                )
-                external = original.updated(output_volume_percent=42)
-                external.save(path)
-                tray.pregeneration_activator.save_state(original, pack)
-
-            self.assertEqual(load_app_settings(path, environment={}), external)
-            self.assertEqual(tray.settings, original)
-            self.assertEqual(playback.restore(original).game_pack, str(pack.manifest))
-            tray.shutdown()
-
     def test_prepared_narration_recovery_preserves_voice_and_active_pack(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -13833,15 +13732,15 @@ class TrayApplicationTest(unittest.TestCase):
             )
             profile = profiles.create("Game", original)
             original = original.updated(active_profile_id=profile.id)
+            original = pack.imported.apply_to(original).updated(
+                force_live_narrator=True
+            )
             original.save()
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(original.updated(force_live_narrator=False), pack)
             tray = TrayApplication(
                 self.application,
                 original,
                 controller_factory=Mock(return_value=Mock(is_ready=False)),
                 profile_store=profiles,
-                playback_store=playback,
             )
             self.assertTrue(tray._runtime_settings().force_live_narrator)
             preparation = Mock()
@@ -13855,96 +13754,9 @@ class TrayApplicationTest(unittest.TestCase):
             stored = load_app_settings(tray._settings_path, environment={})
             self.assertEqual(stored, original.updated(force_live_narrator=False))
             self.assertFalse(profiles.get(profile.id).force_live_narrator)
-            self.assertFalse(playback.restore(stored).force_live_narrator)
-            self.assertEqual(playback.restore(stored).game_pack, str(pack.manifest))
             tray.pregeneration_dialog = None
 
-    def test_prepared_activation_and_later_saves_keep_source_preferences(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            job, inputs, generated, _items = fixture(root / "source")
-            pack = OfflinePackPublisher().publish(job, inputs, generated)
-            profiles = GameProfileStore(root / "profiles.json")
-            preferences = AppSettings(
-                story_index=str(inputs.story_index),
-                voice_manifest=str(inputs.voice_manifest),
-                audio_source_policy="live-tts-only",
-                force_live_narrator=True,
-                live_sequence_mode="off",
-                output_volume_percent=42,
-            )
-            profile = profiles.create("Game", preferences)
-            preferences = preferences.updated(active_profile_id=profile.id)
-            playback = PreparedPlaybackStore(root / "playback.json")
-            controller = Mock(
-                settings=preferences, is_ready=False, is_live_running=False
-            )
-            controller.apply_settings.return_value = True
-            tray = TrayApplication(
-                self.application,
-                preferences,
-                controller_factory=Mock(return_value=controller),
-                profile_store=profiles,
-                playback_store=playback,
-            )
-            tray._pregeneration_activation_generation = (
-                tray._begin_controller_lifecycle()
-            )
-            result = tray.pregeneration_activator.activate(
-                preferences, pack, controller
-            )
-            controller.settings = result.settings
-            tray._pregeneration_activation_finished(result, None)
-            tray._save_compact_preference(True)
-            tray._save_offline_preferences(
-                preferences.updated(offline_tts_profile="fast")
-            )
-            self.assertTrue(tray._sync_active_profile())
-            saved = load_app_settings(tray._settings_path, environment={})
-            self.assertEqual(saved, tray.settings)
-            self.assertEqual(saved.story_index, preferences.story_index)
-            self.assertEqual(saved.voice_manifest, preferences.voice_manifest)
-            self.assertIsNone(saved.game_pack)
-            self.assertIsNone(saved.generated_audio_manifest)
-            self.assertEqual(saved.audio_source_policy, "live-tts-only")
-            self.assertTrue(saved.force_live_narrator)
-            self.assertEqual(saved.live_sequence_mode, "off")
-            self.assertEqual(
-                profiles.get(profile.id).story_index, preferences.story_index
-            )
-            self.assertIsNone(profiles.get(profile.id).game_pack)
-            self.assertEqual(tray._runtime_settings().game_pack, str(pack.manifest))
-            self.assertEqual(tray._runtime_settings().output_volume_percent, 42)
-            self.assertEqual(tray._runtime_settings().offline_tts_profile, "fast")
-            with patch.object(tray.configuration_runner, "start") as apply:
-                tray._start_configuration_apply(
-                    tray.settings, progress_status="Apply", success_status="Applied"
-                )
-                self.assertEqual(apply.call_args.args[2].game_pack, str(pack.manifest))
-            tray._finish_controller_lifecycle()
-            with (
-                patch("vntts.app.OfflineAudioPreparationDialog") as preparation,
-                patch.object(tray.dashboard, "embed_preparation"),
-            ):
-                tray.open_pregeneration()
-                self.assertEqual(preparation.call_args.args[0], tray.settings)
-                self.assertEqual(
-                    preparation.call_args.kwargs["playback_settings"],
-                    tray._runtime_settings(),
-                )
-                self.assertEqual(
-                    preparation.call_args.kwargs[
-                        "playback_settings"
-                    ].audio_source_policy,
-                    "live-tts-only",
-                )
-                self.assertEqual(
-                    preparation.call_args.kwargs["base_pack"], str(pack.manifest)
-                )
-            tray.pregeneration_dialog = None
-            tray.shutdown()
-
-    def test_prepared_playback_preserves_manual_recovery_and_rejects_auto_advance(
+    def test_explicit_pack_preserves_manual_recovery_and_rejects_auto_advance(
         self,
     ):
         from tests.test_pregeneration_pack import game_fixture, linear_plan
@@ -13964,14 +13776,12 @@ class TrayApplicationTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
                 auto_advance_enabled=True,
             )
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(preferences, pack)
+            preferences = pack.imported.apply_to(preferences)
             controller = Mock(is_ready=False, is_live_running=False)
             tray = TrayApplication(
                 self.application,
                 preferences,
                 controller_factory=Mock(return_value=controller),
-                playback_store=playback,
             )
             self.assertEqual(
                 tray._runtime_settings().live_sequence_mode, "audio-manual"
@@ -13997,15 +13807,13 @@ class TrayApplicationTest(unittest.TestCase):
                 game_window_title="Game",
                 audio_source_policy="prefer-game-audio",
             )
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(preferences, pack)
+            preferences = pack.imported.apply_to(preferences)
             tray = TrayApplication(
                 self.application,
                 preferences,
                 controller_factory=Mock(
                     return_value=Mock(is_ready=False, is_live_running=False)
                 ),
-                playback_store=playback,
             )
             self.assertEqual(
                 tray._runtime_settings().audio_source_policy, "prefer-generated"
@@ -14028,213 +13836,11 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(runtime.live_sequence_mode, "off")
             self.assertFalse(runtime.auto_advance_enabled)
             self.assertEqual(tray.settings, selected)
-            self.assertIsNone(tray.settings.generated_audio_manifest)
-            tray.shutdown()
-
-    def test_missing_prepared_files_fall_back_to_preferences_in_session_and_restart(
-        self,
-    ):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            job, inputs, generated, _items = fixture(root / "source")
-            pack = OfflinePackPublisher().publish(job, inputs, generated)
-            preferences = AppSettings(output_volume_percent=42, read_hotkey="<ctrl>+h")
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(preferences, pack)
-            factory = Mock(return_value=Mock(is_ready=False, is_live_running=False))
-            tray = TrayApplication(
-                self.application,
-                preferences,
-                controller_factory=factory,
-                playback_store=playback,
+            self.assertEqual(
+                tray.settings.generated_audio_manifest,
+                preferences.generated_audio_manifest,
             )
-            self.assertEqual(factory.call_args.args[0].game_pack, str(pack.manifest))
-            self.assertEqual(tray._automatic_reading_settings(), preferences)
-            pack.manifest.unlink()
-            self.assertEqual(tray._automatic_reading_settings(), preferences)
-            self.assertEqual(tray.settings, preferences)
             tray.shutdown()
-            with self.assertLogs("vntts.prepared_playback", level="ERROR"):
-                restarted = TrayApplication(
-                    self.application,
-                    preferences,
-                    controller_factory=factory,
-                    playback_store=playback,
-                )
-            self.assertEqual(factory.call_args.args[0], preferences)
-            self.assertEqual(restarted.settings, preferences)
-            self.assertEqual(restarted._automatic_reading_settings(), preferences)
-            restarted.shutdown()
-            playback.path.unlink()
-            fresh = TrayApplication(
-                self.application,
-                preferences,
-                controller_factory=factory,
-                playback_store=playback,
-            )
-            self.assertEqual(fresh._runtime_settings(), preferences)
-            fresh.shutdown()
-
-    def test_profile_switch_restores_only_its_prepared_selection(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            job, inputs, generated, _items = fixture(root / "source")
-            pack = OfflinePackPublisher().publish(job, inputs, generated)
-            profiles = GameProfileStore(root / "profiles.json")
-            first = profiles.create("First", AppSettings(game_window_title="First"))
-            second = profiles.create("Second", AppSettings(game_window_title="Second"))
-            preferences = first.apply(AppSettings())
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(preferences, pack)
-            tray = TrayApplication(
-                self.application,
-                preferences,
-                controller_factory=Mock(
-                    return_value=Mock(is_ready=False, is_live_running=False)
-                ),
-                profile_store=profiles,
-                playback_store=playback,
-            )
-            dialog = Mock()
-            dialog.exec.return_value = QDialog.DialogCode.Accepted
-            with (
-                patch("vntts.app.GameProfilesDialog", return_value=dialog),
-                patch.object(tray.profile_restart_runner, "start") as restart,
-            ):
-                dialog.settings.return_value = second.apply(preferences)
-                tray.open_profiles()
-                self.assertEqual(restart.call_args.args[2], tray.settings)
-                self.assertIsNone(restart.call_args.args[2].game_pack)
-                tray._finish_controller_lifecycle()
-                dialog.settings.return_value = first.apply(tray.settings)
-                tray.open_profiles()
-                self.assertEqual(
-                    restart.call_args.args[2].game_pack, str(pack.manifest)
-                )
-                self.assertIsNone(tray.settings.game_pack)
-            tray.shutdown()
-
-    def test_pack_activation_keeps_reading_section_when_worker_saved_an_old_tab(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "settings.json"
-            with patch.dict(os.environ, {"VNTTS_SETTINGS_FILE": str(path)}):
-                original = AppSettings()
-                controller = Mock(is_ready=False, is_live_running=False)
-                tray = TrayApplication(
-                    self.application,
-                    original,
-                    controller_factory=Mock(return_value=controller),
-                )
-                candidate = original.updated(audio_source_policy="prefer-generated")
-                tray._show_preparation_reading(original)
-                self.assertEqual(tray.dashboard.sections.currentIndex(), 2)
-                with patch.object(tray.pregeneration_activation_runner, "start"):
-                    tray._start_pregeneration_activation(
-                        Mock(spec=OfflinePackResult),
-                        "Prepared audio is active.",
-                    )
-                self.assertTrue(tray.dashboard.isVisible())
-                self.assertEqual(tray.dashboard.sections.currentIndex(), 2)
-                tray._pregeneration_activation_finished(
-                    OfflinePackActivationResult(candidate, path, False), None
-                )
-
-                self.assertEqual(
-                    tray.settings.audio_source_policy, original.audio_source_policy
-                )
-                self.assertEqual(
-                    tray._runtime_settings().audio_source_policy, "prefer-generated"
-                )
-                self.assertIs(
-                    tray.dashboard.focusWidget(), tray.dashboard.prepare_reading_button
-                )
-                status = tray.dashboard.status.text()
-                self.assertEqual(
-                    status,
-                    "Prepared audio is active.",
-                )
-                self.assertNotIn(
-                    status, tray.compact_controller.action_reason.toPlainText()
-                )
-                for controls in (tray.dashboard, tray.compact_controller):
-                    reason_text = (
-                        controls.action_reason.toPlainText()
-                        if controls is tray.compact_controller
-                        else controls.action_reason.text()
-                    )
-                    self.assertNotIn("Prepared audio", reason_text)
-                    self.assertFalse(controls.live_button.isEnabled())
-                controller.toggle_live.assert_not_called()
-                tray.shutdown()
-
-    def test_pack_activation_focuses_start_reading_when_controller_is_ready(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "settings.json"
-            with patch.dict(os.environ, {"VNTTS_SETTINGS_FILE": str(path)}):
-                original = AppSettings()
-                controller = Mock(is_ready=True, is_live_running=False)
-                tray = TrayApplication(
-                    self.application,
-                    original,
-                    controller_factory=Mock(return_value=controller),
-                )
-                candidate = original.updated(audio_source_policy="prefer-generated")
-                with patch.object(tray.pregeneration_activation_runner, "start"):
-                    tray._start_pregeneration_activation(
-                        Mock(spec=OfflinePackResult), "Prepared audio is active."
-                    )
-                self.assertTrue(tray.dashboard.isVisible())
-                self.assertEqual(tray.dashboard.sections.currentIndex(), 2)
-
-                tray._pregeneration_activation_finished(
-                    OfflinePackActivationResult(candidate, path, False), None
-                )
-
-                self.assertIs(tray.dashboard.focusWidget(), tray.dashboard.live_button)
-                self.assertEqual("Prepared audio is active.", tray.status_action.text())
-                controller.toggle_live.assert_not_called()
-                tray.shutdown()
-
-    def test_pack_activation_completion_preserves_newer_navigation_and_visibility(self):
-        for destination in ("stories", "voices", "hidden"):
-            with self.subTest(destination=destination):
-                original = AppSettings()
-                controller = Mock(is_ready=True, is_live_running=False)
-                tray = TrayApplication(
-                    self.application,
-                    original,
-                    controller_factory=Mock(return_value=controller),
-                )
-                with patch.object(tray.pregeneration_activation_runner, "start"):
-                    tray._start_pregeneration_activation(
-                        Mock(spec=OfflinePackResult), "Prepared audio is active."
-                    )
-                if destination == "stories":
-                    tray.dashboard.show_stories()
-                elif destination == "voices":
-                    tray.dashboard.show_voices()
-                tray.dashboard.sections.tabBar().setFocus()
-                if destination == "hidden":
-                    tray.dashboard.hide()
-                self.application.processEvents()
-                section = tray.dashboard.sections.currentIndex()
-                focused = tray.dashboard.focusWidget()
-
-                candidate = original.updated(audio_source_policy="prefer-generated")
-                tray._pregeneration_activation_finished(
-                    OfflinePackActivationResult(candidate, tray._settings_path, True),
-                    None,
-                )
-
-                self.assertEqual(tray.dashboard.sections.currentIndex(), section)
-                self.assertEqual(tray.dashboard.isVisible(), destination != "hidden")
-                self.assertIs(tray.dashboard.focusWidget(), focused)
-                self.assertEqual(
-                    tray._runtime_settings().audio_source_policy, "prefer-generated"
-                )
-                self.assertEqual("Prepared audio is active.", tray.status_action.text())
-                controller.toggle_live.assert_not_called()
-                tray.shutdown()
 
     def test_incomplete_setup_opens_stories_without_loading_model(self):
         controller = Mock()
@@ -15173,7 +14779,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertFalse(tray._controller_ready)
                 tray.shutdown()
 
-    def test_setup_projects_prepared_state_without_persisting_draft_runtime_paths(self):
+    def test_setup_keeps_explicit_pack_in_draft_runtime_settings(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             job, inputs, generated, _items = fixture(root / "source")
@@ -15184,10 +14790,9 @@ class TrayApplicationTest(unittest.TestCase):
                 speech_backend="coqui-xtts",
                 tts_model=None,
             )
-            playback = PreparedPlaybackStore(root / "playback.json")
-            playback.save(preferences, pack)
+            preferences = pack.imported.apply_to(preferences)
             controller = Mock(
-                settings=playback.restore(preferences),
+                settings=preferences,
                 is_ready=False,
                 is_live_running=False,
                 last_audio_source_description="Generated audio (line game:1)",
@@ -15206,7 +14811,6 @@ class TrayApplicationTest(unittest.TestCase):
                 self.application,
                 preferences,
                 controller_factory=Mock(return_value=controller),
-                playback_store=playback,
             )
             results = []
             tray.signals.onboarding_test_finished.connect(
@@ -15233,8 +14837,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(results[0][0])
             self.assertIn("Prepared recording", results[0][1])
             self.assertIs(tray.settings, preferences)
-            self.assertIsNone(draft.story_index)
-            self.assertIsNone(draft.generated_audio_manifest)
+            self.assertEqual(draft.story_index, preferences.story_index)
+            self.assertEqual(
+                draft.generated_audio_manifest, preferences.generated_audio_manifest
+            )
             self.assertEqual(draft.audio_source_policy, "prefer-generated")
             self.assertIs(tray._onboarding_preview_settings, runtime)
             tray.shutdown()

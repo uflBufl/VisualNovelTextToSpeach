@@ -26,7 +26,9 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.plan, self.group, _manifest = ambiguous_fixture(Path(temporary.name))
+        self.plan, self.group, _manifest = ambiguous_fixture(
+            Path(temporary.name), reference_seconds=6.0
+        )
         self.candidate = self.group.candidate_inventory[0]
         self.panel = VoiceAuditionPanel(
             Mock(),

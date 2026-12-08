@@ -66,7 +66,11 @@ from vntts.authoring.queue_builder import (
     inspect_generation_queue,
     publish_generation_queue,
 )
-from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.document_identity import (
+    canonical_document_sha256,
+    is_lowercase_sha256,
+    sha256_file,
+)
 from vntts.generation_database import (
     read_state,
     require_registered_output,
@@ -156,6 +160,19 @@ class PregenerationInput:
 class PregenerationInputStore:
     def __init__(self, job_store: PregenerationJobStore) -> None:
         self.job_store = job_store
+
+    def load_for_review(self, job_id: str, identity: str) -> PregenerationInput:
+        if not is_lowercase_sha256(identity):
+            raise PregenerationQueueError("Invalid generation input identity")
+        directory = (
+            self.job_store.directory_for(job_id) / f"generation-input-{identity[:16]}"
+        )
+        if any(
+            path.is_symlink() or path.is_junction()
+            for path in (directory, directory.parent)
+        ):
+            raise PregenerationQueueError("Generation input directory is linked")
+        return _load_existing(directory, identity, None)
 
     def has_saved_confirmation(self, job: PregenerationJob) -> bool:
         """Hint for showing the voice picker while the exact input is validated."""
@@ -1407,7 +1424,7 @@ def load_generation_input_metadata(directory: Path) -> dict[str, object]:
 
 
 def _load_existing(
-    directory: Path, identity: str, effective: EffectiveVoiceRoutes
+    directory: Path, identity: str, effective: EffectiveVoiceRoutes | None
 ) -> PregenerationInput:
     try:
         document = load_generation_input_metadata(directory)
@@ -1428,11 +1445,15 @@ def _load_existing(
             isinstance(value, str) and value.strip() for value in roles
         ):
             raise ValueError("narrator fallback roles are invalid")
-        if set(roles) != set(effective["narrator_roles"]):
+        if effective is not None and set(roles) != set(effective["narrator_roles"]):
             raise ValueError("narrator fallback roles changed")
-        projection_ids, omission_ids, expected_ready = _generation_queue_routes(
-            queue, effective
+        # Review binds to the published input, independent of today's voice choices.
+        projection_ids, omission_ids, expected_ready = (
+            _generation_queue_routes(queue, effective)
+            if effective is not None
+            else (None, None, None)
         )
+        queue_ids = {item.queue_id for item in queue.items}
         event_routes = {}
         for name, expected in zip(
             ("audio_event_projection_queue_ids", "audio_event_omission_queue_ids"),
@@ -1446,12 +1467,18 @@ def _load_existing(
                 or len(values) != len(set(values))
             ):
                 raise ValueError(f"{name.replace('_', ' ')} are invalid")
-            if set(values) != set(expected):
+            if not set(values).issubset(queue_ids) or (
+                expected is not None and set(values) != set(expected)
+            ):
                 raise ValueError(f"{name.replace('_', ' ')} changed")
             event_routes[name] = tuple(values)
         queue_items = _nonnegative_int(document.get("queue_items"), "queue items")
         ready_items = _nonnegative_int(document.get("ready_items"), "ready items")
-        if (queue_items, ready_items) != (len(queue.items), expected_ready):
+        if (
+            queue_items != len(queue.items)
+            or ready_items > queue_items
+            or (expected_ready is not None and ready_items != expected_ready)
+        ):
             raise ValueError("queue item counts changed")
         semantic_sha256 = document.get("source_audio_semantic_evidence_sha256")
         semantic_path = None

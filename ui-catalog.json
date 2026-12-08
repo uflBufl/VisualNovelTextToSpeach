@@ -367,17 +367,17 @@
     },
     {
       "id": "offline-preparation",
-      "title": "Offline story preparation",
+      "title": "Story audio generation",
       "family": "Content preparation",
       "audience": "Player",
-      "mission": "Choose stories, prepare durable audio and understand progress, recovery and activation.",
+      "mission": "Choose stories, generate audio, and review generation results.",
       "canonical_owner": "dashboard",
       "related": ["dashboard", "voice-editor", "voice-audition"],
       "contracts": ["app-shell", "single-mission", "responsive-form", "voice-selection"],
       "stories": [
         {"id": "offline-preparation.loading", "title": "Finding game content", "state": "Discovery runs without exposing unusable controls"},
-        {"id": "offline-preparation.selection", "title": "Choose stories", "state": "Detected source, persisted selection and preparation estimate"},
-        {"id": "offline-preparation.voice-confirmation", "title": "Confirm voice routes", "state": "Selected stories, narrator and automatic substitutions are reviewable before generation"},
+        {"id": "offline-preparation.selection", "title": "Choose stories", "state": "Left-aligned source and model, story audio status and selection counts"},
+        {"id": "offline-preparation.voice-confirmation", "title": "Choose voices", "state": "Narrator, character voices and the confirmed generation estimate are visible before generation"},
         {"id": "offline-preparation.voice-confirmation-portraits", "title": "Voice routes with portraits", "state": "Automatic, saved and narrator routes remain easy to compare beside character portraits"},
         {"id": "offline-preparation.voice-confirmation-mixed-portraits", "title": "Incomplete portrait set", "state": "If only some roles have portraits, none are shown so all rows retain the same layout"},
         {"id": "offline-preparation.voice-confirmation-compact", "title": "Long voice routes at larger text", "state": "Long character and voice names stay readable and actions remain reachable at compact width"},
@@ -385,11 +385,11 @@
         {"id": "offline-preparation.voice-confirmation-compact-last-route", "title": "Last compact voice route", "state": "The narrator-fallback role and explanation remain readable at the end of the inner list"},
         {"id": "offline-preparation.voice-overview-narrator-only", "title": "Narration without character voice choices", "state": "Narrator-only preparation explains the empty character list and hides irrelevant character actions"},
         {"id": "offline-preparation.voice-overview-no-references", "title": "Role without game references", "state": "A role without game references keeps the shared voice editor entry available for another source or narrator fallback"},
-        {"id": "offline-preparation.voice-overview-details", "title": "Expanded voice overview details", "state": "Preparation settings and rare role actions are disclosed below the comparison table"},
+        {"id": "offline-preparation.voice-overview-details", "title": "Actions for the selected voice", "state": "More actions shows selected-reference details and identity actions"},
         {"id": "offline-preparation.voice-overview-many", "title": "Many voice assignments", "state": "Twenty-four varied character and source names with automatic and manual choices"},
         {"id": "offline-preparation.voice-overview-many-compact", "title": "Many assignments at doubled text", "state": "The native overview at 620 by 440 with doubled text"},
         {"id": "offline-preparation.voice-overview-many-compact-table", "title": "Comparison table at doubled text", "state": "Scroll to the table to compare long rows at doubled text"},
-        {"id": "offline-preparation.voice-overview-many-compact-details", "title": "Expanded details at doubled text", "state": "Settings and rare actions remain reachable by scrolling at doubled text"},
+        {"id": "offline-preparation.voice-overview-many-compact-details", "title": "Selected voice details at doubled text", "state": "Reference details remain reachable in More actions at doubled text"},
         {"id": "offline-preparation.voice-overview-draft", "title": "Narrator change pending", "state": "The local narrator choice changes while reference metadata waits for Apply voice changes"},
         {"id": "offline-preparation.voice-overview-missing", "title": "Narrator required", "state": "A missing narrator prevents generation while retaining character choices"},
         {"id": "offline-preparation.voice-overview-review", "title": "Optional voice review", "state": "Ambiguous matching uses the selected narrator until the user chooses another voice"},
@@ -401,7 +401,7 @@
         {"id": "offline-preparation.voice-overview-compact-review-actions", "title": "Compact review actions", "state": "Native 620 by 440 doubled text: review actions; scroll to actions when requested"},
         {"id": "offline-preparation.voice-overview-compact-long-narrator", "title": "Compact long narrator", "state": "Long selected narrator at doubled text; full identity wraps in the assigned-voice row"},
         {"id": "offline-preparation.voice-overview-compact-long-narrator-actions", "title": "Compact long narrator actions", "state": "Scroll to the full long narrator assignment and update action"},
-        {"id": "offline-preparation.voice-overview-many-compact-details-end", "title": "Many compact details end", "state": "Final explanatory lines in expanded preparation details remain reachable"},
+        {"id": "offline-preparation.voice-overview-many-compact-details-end", "title": "Voice actions at doubled text", "state": "The end of the selected voice's action list remains reachable"},
         {"id": "offline-preparation.voice-overview-many-compact-more-actions", "title": "Many compact more actions", "state": "All rare role and identity actions are reachable at doubled text"},
         {"id": "offline-preparation.voice-overview-compact-long-narrator-table", "title": "Full long narrator assignment", "state": "The full selected narrator identity is readable in the assigned-voice row at doubled text"},
         {"id": "offline-preparation.voice-overview-shared-character", "title": "Shared character", "state": "One chosen voice applies to every selected line of a character across stories and linked names"},
@@ -411,7 +411,7 @@
         {"id": "offline-preparation.voice-overview-shared-character-details", "title": "Shared character actions", "state": "The canonical character has one selected voice; its linked name remains available for unlinking in More actions"},
         {"id": "offline-preparation.partial-ready", "title": "Partially ready", "state": "Durable progress and playable chapter readiness remain visible during generation"},
         {"id": "offline-preparation.failure", "title": "Resumable failure", "state": "Failure explains what was kept and the exact retry action"},
-        {"id": "offline-preparation.completed", "title": "Preparation complete", "state": "Saved coverage and a deferred activation consequence are explicit"}
+        {"id": "offline-preparation.completed", "title": "Generation results", "state": "Line counts show the game audio, skipped events, generated audio, and live TTS fallback routes"}
       ]
     },
     {

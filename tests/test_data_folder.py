@@ -4,14 +4,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tests.pregeneration_fixtures import fixture
 from tests.story_fixtures import write_story_index
-from tests.test_pregeneration_activation import published_pack
 from vntts import data_folder
 from vntts.application_directories import get_local_data_directory
+from vntts.game_pack import import_game_pack
+from vntts.pregeneration_pack import OfflinePackPublisher
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.prepared_playback import PreparedPlaybackStore
 from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings, load_app_settings
+
+
+def published_pack(root):
+    job, inputs, generated, _items = fixture(root)
+    return OfflinePackPublisher().publish(job, inputs, generated)
 
 
 class DataFolderMoveTest(unittest.TestCase):
@@ -87,13 +93,10 @@ class DataFolderMoveTest(unittest.TestCase):
     def test_existing_prepared_pack_opens_from_the_new_folder(self):
         pack = published_pack(self.original / "pregeneration" / "fixture")
         settings = AppSettings(game_window_title="Fixture", capture_mode="window")
-        PreparedPlaybackStore().save(settings, pack)
 
         self.move(self.destination)
 
-        store = PreparedPlaybackStore()
-        self.assertTrue(store.path.is_relative_to(self.destination))
-        restored = store.restore(settings)
+        restored = import_game_pack(pack.manifest).apply_to(settings)
         self.assertIsNotNone(restored.generated_audio_manifest)
         self.assertTrue(
             Path(restored.generated_audio_manifest)
@@ -105,14 +108,14 @@ class DataFolderMoveTest(unittest.TestCase):
         self.move(self.destination)
         pack = published_pack(self.destination / "pregeneration" / "fixture")
         settings = AppSettings(game_window_title="Fixture", capture_mode="window")
-        PreparedPlaybackStore().save(settings, pack)
         next_destination = self.root / "Another folder"
         next_destination.mkdir()
 
         self.move(next_destination)
         data_folder._unlink_redirect(self.destination)
 
-        restored = PreparedPlaybackStore().restore(settings)
+        moved_manifest = next_destination / pack.manifest.relative_to(self.destination)
+        restored = import_game_pack(moved_manifest).apply_to(settings)
         self.assertIsNotNone(restored.generated_audio_manifest)
         self.assertTrue(
             Path(restored.generated_audio_manifest)

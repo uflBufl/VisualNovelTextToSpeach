@@ -52,7 +52,7 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoiceDecisionStore,
     VoicePlanStore,
 )
-from vntts.prepared_playback import PreparedPlaybackStore  # noqa: E402
+from vntts.prepared_audio_discovery import discover_prepared_audio  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
 
@@ -378,7 +378,6 @@ def _first_process(root):
         recovery=OfflineRecoveryWorker(generator),
         preview_player=player,
         thread_pool=pool,
-        automatic_activation=True,
     )
     phases = []
     dialog.phaseChanged.connect(phases.append)
@@ -388,7 +387,6 @@ def _first_process(root):
         application,
         saved,
         controller_factory=Mock(return_value=controller),
-        playback_store=PreparedPlaybackStore(),
     )
     try:
         with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
@@ -422,33 +420,21 @@ def _first_process(root):
                 f"Preparation did not finish: {dialog.resume_status.text()}"
             )
 
-        if dialog.pack_result().live_fallbacks:
-            if (
-                dialog.continue_button.text() != "Use prepared audio"
-                or not dialog.continue_button.isEnabled()
-            ):
-                raise AssertionError(
-                    "The mixed offline/live pack did not offer explicit activation"
-                )
-            dialog.continue_button.click()
-
-        _wait_until(
-            application,
-            lambda: (
-                tray._runtime_settings().game_pack == str(dialog.pack_result().manifest)
-                and not tray.pregeneration_activation_runner.active
-            ),
-            "Offline pack activation did not finish",
-        )
-        if tray._runtime_settings().game_pack != str(dialog.pack_result().manifest):
-            raise AssertionError("The prepared pack was not activated")
-        if tray.settings.game_pack is not None:
-            raise AssertionError("Prepared playback leaked into user preferences")
         if (
-            tray.dashboard.sections.tabText(tray.dashboard.sections.currentIndex())
-            != "Reading"
+            dialog.cancel_button.text() != "Close"
+            or not dialog.cancel_button.isEnabled()
         ):
-            raise AssertionError("Activation did not return to Reading")
+            raise AssertionError("Generation results did not offer Close")
+        if tray.pregeneration_dialog is not dialog:
+            raise AssertionError("Generation closed Stories automatically")
+        if tray._runtime_settings() != saved:
+            raise AssertionError("Generation changed the active Reading settings")
+        dialog.cancel_button.click()
+        application.processEvents()
+        if tray.pregeneration_dialog is not None:
+            raise AssertionError("Close did not detach the results panel")
+        if tray.settings.game_pack is not None:
+            raise AssertionError("Generation leaked a pack selection into preferences")
         if controller.start.called:
             raise AssertionError("Preparation started playback automatically")
         if not any("Generating offline audio" in phase for phase in phases):
@@ -486,9 +472,10 @@ def _second_process(root):
         or preferences.generated_audio_manifest is not None
     ):
         raise AssertionError("Prepared playback was saved in user preferences")
-    settings = PreparedPlaybackStore().restore(preferences)
-    if not settings.generated_audio_manifest or not settings.story_index:
-        raise AssertionError("The active offline pack was not restored")
+    settings = preferences
+    snapshot = discover_prepared_audio(PregenerationJobStore()).for_settings(settings)
+    if not snapshot.sources:
+        raise AssertionError("Restart did not discover saved prepared audio")
 
     controller = Mock(is_ready=False, is_live_running=False)
     controller.start.return_value = True
@@ -543,7 +530,9 @@ def _second_process(root):
                 raise AssertionError("Restart opened onboarding again")
             controller.start.assert_called_once()
 
-        _assert_restored_voice_bindings(settings)
+        _assert_restored_voice_bindings(
+            settings.updated(voice_manifest=str(snapshot.sources[0].voice_manifest))
+        )
         live = Mock()
         live.name = "forbidden-live-tts"
         live.capabilities = Mock()

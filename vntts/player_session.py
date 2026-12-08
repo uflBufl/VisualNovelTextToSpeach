@@ -7,12 +7,6 @@ from threading import Event, Lock
 from typing import TYPE_CHECKING, TypeVar
 
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.pregeneration_activation import (
-    OfflinePackActivationCancelled,
-    OfflinePackActivationResult,
-    OfflinePackActivator,
-)
-from vntts.pregeneration_pack import OfflinePackResult
 from vntts.settings import AppSettings, restart_required_setting_changes
 
 if TYPE_CHECKING:
@@ -308,38 +302,3 @@ class PlayerSessionOwner:
             return self._start_runtime(generation, cancellation)
 
         return self.run(generation, operation, False)
-
-    def activate(
-        self,
-        generation: int,
-        activator: OfflinePackActivator,
-        settings: AppSettings,
-        pack: OfflinePackResult,
-        cancellation: Event,
-        restart_previous: Event,
-    ) -> OfflinePackActivationResult | None:
-        def save_if_current(candidate: AppSettings, pack: OfflinePackResult) -> str:
-            with self._state_lock:
-                if (
-                    self._closed
-                    or generation != self._generation
-                    or cancellation.is_set()
-                ):
-                    raise OfflinePackActivationCancelled(
-                        "Offline game pack activation was cancelled"
-                    )
-                return str(activator.save_state(candidate, pack))
-
-        return self.run(
-            generation,
-            lambda _cancellation: activator.activate(
-                settings,
-                pack,
-                self.controller,
-                cancellation,
-                restart_previous,
-                save_state=save_if_current,
-                previous_runtime_settings=self.controller.settings,
-            ),
-            None,
-        )

@@ -30,7 +30,12 @@ from vntts.authoring.generation_fallback import (
     authorize_live_fallback,
 )
 from vntts.authoring.generation_review import review_generation_item
-from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
+from vntts.authoring.generation_state import load_stable_generation_queue
+from vntts.authoring.missing_voice_policy import (
+    NARRATOR_ROLES,
+    MissingVoicePolicy,
+    narrator_fallback_overrides,
+)
 from vntts.document_identity import sha256_file
 from vntts.pregeneration_generation import (
     OfflineGenerationCancelled,
@@ -313,11 +318,15 @@ def clean_wav_bytes(
     return output.getvalue()
 
 
-def ambiguous_fixture(root: Path) -> tuple[VoicePlan, VoiceGroup, Path]:
+def ambiguous_fixture(
+    root: Path, *, reference_seconds: float = 1.2
+) -> tuple[VoicePlan, VoiceGroup, Path]:
     content = inspect_story_index(write_content(root / "content"))
     jobs = PregenerationJobStore(root / "jobs")
     job = jobs.create_or_resume(content, ("story",))
-    manifest = write_manifest(root / "voices", rhiannon=clean_wav_bytes())
+    manifest = write_manifest(
+        root / "voices", rhiannon=clean_wav_bytes(seconds=reference_seconds)
+    )
     plan = VoicePlanStore(jobs).create(
         job,
         AppSettings(speech_backend="moss-tts", tts_profile="stable"),
@@ -491,6 +500,10 @@ class InProcessPocketGenerator(OfflineGenerationWorker):
         references = sorted(
             {path for voice in registry.unique_voices() for path in voice.references}
         )
+        policy = MissingVoicePolicy(
+            NARRATOR_ROLES, generation_input.narrator_fallback_roles
+        )
+        queue, _digest = load_stable_generation_queue(generation_input.queue)
         run_bulk_generation(
             generation_input.queue,
             output,
@@ -510,9 +523,14 @@ class InProcessPocketGenerator(OfflineGenerationWorker):
             },
             retries=0,
             cancellation=cancel_event,
-            missing_voice_policy=MissingVoicePolicy(
-                NARRATOR_ROLES,
-                generation_input.narrator_fallback_roles,
+            missing_voice_policy=policy,
+            synthesis_character_overrides=narrator_fallback_overrides(
+                queue,
+                registry,
+                registry.resolve("Narrator"),
+                policy,
+                "pocket-tts",
+                model_name="pocket-tts",
             ),
             narrator_character="Narrator",
             include_queue_ids=queue_ids,

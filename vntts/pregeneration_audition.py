@@ -299,7 +299,9 @@ class VoiceAuditionPreviewService:
         self._reference_registries: BoundedCache[
             tuple[Path, str], CharacterVoiceRegistry
         ] = BoundedCache(2)
-        self._reference_preflights: BoundedCache[str, bool] = BoundedCache(256)
+        self._reference_preflights: BoundedCache[tuple[str, str], bool] = BoundedCache(
+            256
+        )
 
     @property
     def backend(self) -> _PreviewBackend | None:
@@ -1037,7 +1039,7 @@ def _load_candidate_registry(
     *,
     registry_cache: BoundedCache[tuple[Path, str], CharacterVoiceRegistry]
     | None = None,
-    preflight_cache: BoundedCache[str, bool] | None = None,
+    preflight_cache: BoundedCache[tuple[str, str], bool] | None = None,
     cancellation: _Cancellation | None = None,
 ) -> CharacterVoiceRegistry:
     if candidate.source_id.startswith("preset:") and candidate.source_id.removeprefix(
@@ -1106,7 +1108,7 @@ def _load_candidate(
     *,
     registry_cache: BoundedCache[tuple[Path, str], CharacterVoiceRegistry]
     | None = None,
-    preflight_cache: BoundedCache[str, bool] | None = None,
+    preflight_cache: BoundedCache[tuple[str, str], bool] | None = None,
     cancellation: _Cancellation | None = None,
 ) -> tuple[CharacterVoiceRegistry, VoiceAuditionReference | None]:
     try:
@@ -1152,7 +1154,7 @@ def _load_candidate(
         raise VoiceAuditionError("Voice candidate changed after planning")
     if preflight_cache is not None:
         _preflight_captured_references(
-            captured, checksums, preflight_cache, cancellation
+            captured, checksums, preflight_cache, cancellation, plan.synthesis_backend
         )
     if candidate.reference_transcript is not None:
         voice = replace(voice, reference_transcript=candidate.reference_transcript)
@@ -1162,19 +1164,26 @@ def _load_candidate(
 def _preflight_captured_references(
     captured: list[tuple[Path, bytes]],
     checksums: list[str],
-    cache: BoundedCache[str, bool],
+    cache: BoundedCache[tuple[str, str], bool],
     cancellation: _Cancellation | None,
+    speech_backend: str,
 ) -> None:
     for index, ((path, payload), checksum) in enumerate(
         zip(captured, checksums, strict=True)
     ):
         if cancellation is not None:
             _raise_if_cancelled(cancellation)
-        if cache.get(checksum):
+        cloning_backend = (
+            "chatterbox-nano"
+            if index == 0 and speech_backend == "chatterbox-nano"
+            else ""
+        )
+        key = checksum, cloning_backend
+        if cache.get(key):
             continue
         _count_audition("reference_preflights")
-        _preflight_candidate_reference(payload, path, index, checksum)
-        cache.put(checksum, True)
+        _preflight_candidate_reference(payload, path, index, checksum, cloning_backend)
+        cache.put(key, True)
 
 
 def preview_identity(
@@ -1393,10 +1402,12 @@ def _cached_preview_metadata(
 
 
 def _preflight_candidate_reference(
-    payload: bytes, path: Path, index: int, checksum: str
+    payload: bytes, path: Path, index: int, checksum: str, speech_backend: str
 ) -> None:
     try:
-        report = analyze_reference_bytes(payload, path=path)
+        report = analyze_reference_bytes(
+            payload, path=path, speech_backend=speech_backend
+        )
     except ValueError as error:
         raise VoiceAuditionRejected(
             f"Voice reference {index + 1} failed objective preflight: {error}"

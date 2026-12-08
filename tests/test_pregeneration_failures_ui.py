@@ -53,10 +53,12 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             "line",
             "Cornerstone",
             "<Literal> & a long phrase. " * 40,
-            "Internal pause: 1.6 s (limit 1.2 s)",
+            "Long pause (1.6 s)",
             "Provider detail",
             "available",
             {"created": True},
+            acceptance_available=True,
+            acceptance_reason="",
         )
         self.inspector = patch(
             "vntts.pregeneration_failures_ui.inspect_preparation_failures",
@@ -85,37 +87,39 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             self.pool.run_next()
             self.app.processEvents()
 
-    def test_full_phrase_and_distinct_missing_audio_explanations(self):
-        self.assertEqual(self.panel.phrase.toPlainText(), self.failure.text)
-        self.assertEqual(self.panel.character.text(), "Cornerstone")
-        font = self.panel.font()
-        font.setPointSize(20)
-        self.panel.setFont(font)
-        self.app.processEvents()
-        self.assertGreaterEqual(
-            self.panel.phrase.viewport().height(),
-            self.panel.phrase.fontMetrics().lineSpacing() * 4,
-        )
-        self.assertEqual(self.panel.reason.text(), self.failure.reason)
-        self.assertTrue(self.panel.phrase.isReadOnly())
+    def test_long_phrase_expands_and_missing_recording_disables_actions(self):
+        self.assertEqual(self.panel.phrase.text(), self.failure.text)
+        self.assertTrue(self.panel.phrase.isVisible())
         self.assertTrue(self.panel.play.isEnabled())
-        self.assertFalse(self.panel.stop_button.isEnabled())
-        self.panel.details.click()
-        self.assertTrue(self.panel.technical.isVisible())
-        self.assertEqual(self.panel.technical.toPlainText(), "Provider detail")
-        for state, explanation in (
-            ("not_created", "No audio was created"),
-            ("unavailable", "not retained"),
-        ):
-            self.inspector.return_value = (replace(self.failure, audio_status=state),)
+        self.panel.set_review_allowed(True)
+        self.assertTrue(self.panel.use_recording.isEnabled())
+        for state in ("not_created", "unavailable"):
+            self.inspector.return_value = (
+                replace(self.failure, audio_status=state, acceptance_available=False),
+            )
             self.panel.refresh()
             self.drain()
-            self.assertIn(explanation, self.panel.audio_status.text())
+            self.assertIn("No recording available", self.panel.notice.label.text())
             self.assertFalse(self.panel.play.isEnabled())
+            self.assertFalse(self.panel.use_recording.isEnabled())
+
+    def test_accept_uses_selected_recording_and_refreshes(self):
+        self.panel.set_review_allowed(True)
+        accepted = Mock()
+        self.panel.recordingAccepted.connect(accepted)
+        with patch(
+            "vntts.pregeneration_failures_ui.accept_preparation_failure"
+        ) as accept:
+            self.panel.use_recording.click()
+            self.assertFalse(self.panel.use_recording.isEnabled())
+            self.inspector.return_value = ()
+            self.drain()
+        accept.assert_called_once_with(self.panel.generation_input, self.failure)
+        accepted.assert_called_once_with(self.failure.line_id)
+        self.assertTrue(self.panel.isHidden())
 
     def test_playback_uses_validated_bytes_and_collapse_stops_it(self):
         self.panel.play.click()
-        self.assertTrue(self.panel.stop_button.isEnabled())
         self.assertTrue(self.panel.play.isEnabled())
         self.assertEqual(self.panel.play.property("playbackState"), "preparing")
         self.drain()
@@ -139,14 +143,12 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.panel.play.click()
         self.assertFalse(self.player.playing)
         self.assertEqual(self.panel.play.property("playbackState"), "idle")
-        self.assertFalse(self.panel.stop_button.isEnabled())
 
     def test_primary_cancels_wait_for_reading_stop_and_rejects_late_start(self):
         starts = []
         self.panel.before_playback = starts.append
         self.panel.play.click()
         self.assertEqual(self.panel.play.property("playbackState"), "preparing")
-        self.assertTrue(self.panel.stop_button.isEnabled())
         self.panel.play.click()
         starts[0]()
         self.drain()
@@ -166,10 +168,9 @@ class PreparationFailuresPanelTest(unittest.TestCase):
                 self.panel.play.click()
                 self.drain()
                 self.assertEqual(self.panel.play.property("playbackState"), "idle")
-                self.assertFalse(self.panel.stop_button.isEnabled())
                 self.assertIn(
-                    player_error or "Unable to start diagnostic audio playback",
-                    self.panel.audio_status.text(),
+                    "Unable to play this recording",
+                    self.panel.notice.label.text(),
                 )
 
     def test_old_read_cannot_play_after_input_changes(self):
@@ -193,10 +194,10 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.panel.play.click()
         self.drain()
         self.assertEqual(self.player.played, [])
-        self.assertIn("checksum changed", self.panel.audio_status.text())
-        self.assertEqual(self.panel.phrase.toPlainText(), self.failure.text)
+        self.assertIn("Unable to play this recording", self.panel.notice.label.text())
+        self.assertEqual(self.panel.phrase.text(), self.failure.text)
         self.player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.StoppedState)
-        self.assertIn("checksum changed", self.panel.audio_status.text())
+        self.assertIn("Unable to play this recording", self.panel.notice.label.text())
 
     def test_empty_older_snapshot_does_not_drop_final_refresh(self):
         self.inspector.side_effect = [(), (self.failure,)]
@@ -214,7 +215,7 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.drain()
         self.owner.show()
         self.drain()
-        self.assertEqual(self.panel.reason.text(), "A new failure")
+        self.assertEqual(self.panel.table.item(0, 2).text(), "A new failure")
 
     def test_unchanged_selected_failure_keeps_playing_when_other_rows_change(self):
         self.panel.play.click()

@@ -12,15 +12,25 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+)
 
-from tests.pregeneration_fixtures import ambiguous_fixture, fixture  # noqa: E402
+from tests.pregeneration_fixtures import (  # noqa: E402
+    ambiguous_fixture,
+    clean_wav_bytes,
+    fixture,
+)
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
 from vntts.pregeneration_pack import OfflinePreparationChanges  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
     ContentDiscovery,
+    GenerationResourceEstimate,
     PregenerationJobStore,
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
@@ -96,6 +106,19 @@ class VoicePlanOverviewTest(unittest.TestCase):
             **changes,
         )
 
+    def test_story_narrator_picker_filters_short_nano_clips(self):
+        references = Path(self.plan.voice_manifest).parent / "references"
+        (references / "centurion.wav").write_bytes(clean_wav_bytes(seconds=5.000125))
+        (references / "rhiannon.wav").write_bytes(clean_wav_bytes(seconds=5.0))
+
+        plan = replace(self.plan, synthesis_backend="chatterbox-nano")
+        ids = {choice.id for choice in self.dialog._voice_choices(plan)}
+        self.assertIn("character:centurion", ids)
+        self.assertNotIn("character:rhiannon", ids)
+
+        ids = {choice.id for choice in self.dialog._voice_choices(self.plan)}
+        self.assertIn("character:rhiannon", ids)
+
     def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
         from vntts.voices import default_voice_choice_id
 
@@ -153,7 +176,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertFalse(self.dialog.edit_confirmed_narrator.isEnabled())
             self.assertFalse(self.dialog.inspect_character_voice.isEnabled())
             self.assertFalse(self.dialog.back_to_story_selection.isEnabled())
-            self.assertIn("Checking saved audio", self.dialog.change_summary.text())
+            self.assertIn(
+                "Checking saved audio", self.dialog.voice_confirmation_status.text()
+            )
             self.dialog.continue_button.click()
             self.dialog._confirm_voice_plan()
             self.assertFalse(self.dialog.generating)
@@ -171,8 +196,15 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertTrue(self.dialog.edit_confirmed_narrator.isEnabled())
             self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
             self.assertTrue(self.dialog.back_to_story_selection.isEnabled())
-            self.assertIn("1 saved recordings", self.dialog.change_summary.text())
-            self.assertNotIn("Checking saved audio", self.dialog.change_summary.text())
+            estimate = [
+                label.text()
+                for label in self.dialog.generation_estimate.findChildren(QLabel)
+            ]
+            self.assertIn("Saved recordings", estimate)
+            self.assertIn("1 to reuse", estimate)
+            self.assertNotIn(
+                "Checking saved audio", self.dialog.voice_confirmation_status.text()
+            )
             self.assertIs(
                 self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(0)),
                 card,
@@ -351,9 +383,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 else:
                     self.pocket_readiness.return_value = True
                     self.dialog._pocket_ready_changed(True)
-                self.assertEqual(
-                    self.dialog.continue_button.text(), "Generate with these voices"
-                )
+                self.assertEqual(self.dialog.continue_button.text(), "Generate audio")
                 self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
                 self.assertTrue(self.dialog.unlink_identity.isEnabled())
 
@@ -577,7 +607,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         self.assertNotEqual(self.dialog.voice_route_details.text(), before)
         details = self.dialog.voice_route_details
-        self.dialog.preparation_details_toggle.click()
+        self.dialog.more_voice_actions_toggle.click()
         self.application.processEvents()
         self.assertTrue(details.isVisible())
         self.dialog.voice_routes.setFocus()
@@ -624,6 +654,19 @@ class VoicePlanOverviewTest(unittest.TestCase):
             preview.assert_called_once_with(second.group_id)
 
     def test_compact_confirmation_keeps_list_and_actions_reachable(self):
+        self.dialog._preparation_changes = OfflinePreparationChanges(
+            85, 118, 2, 0, 0, 11, 0, 0
+        )
+        self.dialog._generation_resources = GenerationResourceEstimate(
+            total_items=205,
+            remaining_items=120,
+            total_text_characters=2050,
+            remaining_text_characters=1200,
+            rough_audio_seconds=205,
+            remaining_rough_audio_seconds=120,
+            estimated_disk_bytes=10_000_000,
+            remaining_disk_bytes=6_000_000,
+        )
         groups = tuple(
             self.saved_group(
                 group_id=str(index),
@@ -658,6 +701,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                     self.dialog.inspect_character_voice,
                     self.dialog.continue_button,
                     self.dialog.cancel_button,
+                    *self.dialog.generation_estimate.findChildren(QLabel),
                 ):
                     self.assertTrue(widget.isVisible())
                     position = widget.mapTo(dashboard, widget.rect().topLeft())
@@ -667,6 +711,10 @@ class VoicePlanOverviewTest(unittest.TestCase):
                             widget.mapTo(dashboard, widget.rect().bottomRight())
                         )
                     )
+                    if isinstance(widget, QLabel):
+                        self.assertGreaterEqual(
+                            widget.height(), widget.heightForWidth(widget.width())
+                        )
 
     def test_confirmation_is_hidden_when_another_phase_takes_over(self):
         transitions = (
@@ -684,7 +732,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             transition()
             self.assertTrue(self.dialog.voice_confirmation.isHidden())
 
-    def test_compact_counts_keep_replacement_pack_and_voice_warnings_visible(self):
+    def test_estimate_separates_work_counts_from_contextual_warnings(self):
         self.dialog._preparation_changes = OfflinePreparationChanges(
             reused=85,
             new=118,
@@ -694,36 +742,72 @@ class VoicePlanOverviewTest(unittest.TestCase):
             original=11,
             replacement_candidates=5,
             preserved=12,
-            switches_pack=True,
         )
-        self.dialog._changes_rows = (
+        self.dialog._voice_change_rows = (
             ("Voice changes", "Two voices require review"),
-            ("Reuse", "85 saved recordings; 11 original game lines"),
-            ("To generate", "120 lines (2 previously failed)"),
-            ("Existing live fallback", "3 lines; 1 omissions"),
-            (
-                "On activation",
-                "5 recordings may be replaced; 12 in other stories stay.",
-            ),
+        )
+        self.dialog._generation_resources = GenerationResourceEstimate(
+            total_items=205,
+            remaining_items=120,
+            total_text_characters=2050,
+            remaining_text_characters=1200,
+            rough_audio_seconds=205,
+            remaining_rough_audio_seconds=120,
+            estimated_disk_bytes=10_000_000,
+            remaining_disk_bytes=6_000_000,
         )
         self.show_plan((self.saved_group(),))
         summary = self.dialog.change_summary.text()
+        self.assertIn("Two voices", summary)
+        for repeated_count in ("saved recordings", "120 lines", "previously failed"):
+            self.assertNotIn(repeated_count, summary)
+        estimate = [
+            label.text()
+            for label in self.dialog.generation_estimate.findChildren(QLabel)
+        ]
         for expected in (
-            "85",
-            "120",
-            "5 recordings may be replaced",
-            "different story pack",
-            "Two voices",
+            "To generate",
+            "120 lines",
+            "Saved recordings",
+            "85 to reuse",
+            "Original game audio",
+            "11 lines",
+            "Additional storage",
+            "About 6 MB",
         ):
-            self.assertIn(expected, summary)
-        self.assertNotIn("previously failed", summary)
-        self.dialog.preparation_details_toggle.click()
-        self.assertIn(
-            "2 previously failed", self.dialog.preparation_change_details.text()
+            self.assertIn(expected, estimate)
+
+    def test_reused_audio_does_not_claim_additional_wav_storage(self):
+        self.dialog._preparation_changes = OfflinePreparationChanges(
+            reused=85,
+            new=0,
+            failed=0,
+            live_fallbacks=0,
+            omissions=0,
+            original=11,
+            replacement_candidates=0,
+            preserved=0,
         )
-        self.assertIn(
-            "11 original game lines", self.dialog.preparation_change_details.text()
+        self.dialog._generation_resources = GenerationResourceEstimate(
+            total_items=85,
+            remaining_items=0,
+            total_text_characters=850,
+            remaining_text_characters=0,
+            rough_audio_seconds=85,
+            remaining_rough_audio_seconds=0,
+            estimated_disk_bytes=4_000_000,
+            remaining_disk_bytes=0,
         )
+
+        self.show_plan((self.saved_group(),))
+
+        estimate = [
+            label.text()
+            for label in self.dialog.generation_estimate.findChildren(QLabel)
+        ]
+        self.assertIn("0 lines", estimate)
+        self.assertIn("No new WAVs", estimate)
+        self.assertTrue(self.dialog.change_summary.isHidden())
 
     def test_long_voice_rows_fit_compact_and_large_font_then_shrink_when_widened(self):
         first = self.saved_group(
@@ -858,6 +942,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.assertIn("required", self.row_values()[1].casefold())
 
     def test_technical_and_advanced_actions_are_available_on_disclosure(self):
+        self.dialog._preparation_changes = OfflinePreparationChanges(
+            0, len(self.group.line_ids), 0, 0, 0, 0, 0, 0
+        )
         self.show_plan()
         self.assertEqual(self.dialog.confirmed_narrator.text(), "Alba")
         self.assertEqual(self.dialog.narrator_panel.title(), "Narrator")
@@ -867,18 +954,15 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertFalse(
             self.dialog.narrator_panel.isAncestorOf(self.dialog.voice_routes)
         )
-        self.assertTrue(self.dialog.preparation_details.isHidden())
-        self.assertFalse(
-            self.dialog.work_summary.isVisibleTo(self.dialog.voice_confirmation)
+        self.assertTrue(
+            self.dialog.generation_estimate.isVisibleTo(self.dialog.voice_confirmation)
         )
         self.assertTrue(self.dialog.more_voice_actions.isHidden())
+        self.assertTrue(
+            self.dialog.more_voice_actions.isAncestorOf(self.dialog.voice_route_details)
+        )
         self.assertFalse(
             self.dialog.link_identity.isVisibleTo(self.dialog.voice_confirmation)
-        )
-        self.dialog.preparation_details_toggle.click()
-        self.assertFalse(self.dialog.preparation_details.isHidden())
-        self.assertTrue(
-            self.dialog.work_summary.isVisibleTo(self.dialog.voice_confirmation)
         )
         self.dialog.more_voice_actions_toggle.click()
         self.assertFalse(self.dialog.more_voice_actions.isHidden())
@@ -891,6 +975,23 @@ class VoicePlanOverviewTest(unittest.TestCase):
             for label in self.dialog.voice_routes_header.findChildren(QLabel)
         ]
         self.assertEqual(headers, ["Character", "Voice", "Selected by", "Lines"])
+
+    def test_rematching_requires_confirmation_before_replanning(self):
+        job, _prepared, _result, _items = fixture(self.root / "rematch")
+        self.dialog._job = job
+        self.show_plan()
+        self.dialog.more_voice_actions_toggle.click()
+        with (
+            patch("vntts.pregeneration_ui.QMessageBox.question") as confirm,
+            patch.object(self.dialog, "_replan_voice_choices") as replan,
+        ):
+            confirm.return_value = QMessageBox.StandardButton.No
+            self.dialog.rematch_voices.click()
+            replan.assert_not_called()
+
+            confirm.return_value = QMessageBox.StandardButton.Yes
+            self.dialog.rematch_voices.click()
+            replan.assert_called_once_with(ignore_decisions=True)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.story_fixtures import write_content
 from tests.symlink_support import symlink_or_skip
@@ -46,6 +47,7 @@ from vntts.pregeneration_voices import (
 )
 from vntts.preparation_catalog import PreparationCatalog
 from vntts.settings import AppSettings
+from vntts.story_voice_references import consolidate_voice_references
 from vntts.versioned_json import write_versioned_json
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
@@ -59,6 +61,43 @@ from vntts.voices import (
 class VoicePlanStoreTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(pocket_model_readiness(False))
+
+    def test_nano_story_choices_exclude_short_first_clips(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            document = json.loads(manifest.read_text())
+            voice = next(
+                voice
+                for voice in document["voices"]
+                if voice["character"] == "Rhiannon"
+            )
+            short = manifest.parent / "short.wav"
+            short.write_bytes(clean_wav_bytes(seconds=5.0))
+            long = manifest.parent / "long.wav"
+            long.write_bytes(clean_wav_bytes(seconds=5.000125))
+            voice["references"] = [short.name, long.name]
+            manifest.write_text(json.dumps(document))
+            store = VoicePlanStore(jobs)
+
+            def rhiannon(backend):
+                plan = store.create(
+                    job, AppSettings(speech_backend=backend), manifest_path=manifest
+                )
+                return next(
+                    group for group in plan.groups if group.character == "Rhiannon"
+                )
+
+            self.assertEqual(rhiannon("moss-tts").source_id, "character:rhiannon")
+            group = rhiannon("chatterbox-nano")
+            self.assertEqual(group.route, "narrator")
+            self.assertFalse(group.candidate_inventory)
+
+            voice["references"].reverse()
+            manifest.write_text(json.dumps(document))
+            group = rhiannon("chatterbox-nano")
+            self.assertEqual(group.source_id, "character:rhiannon")
 
     def test_apple_chatterbox_voice_plans_bind_the_mlx_model_identity(self):
         from vntts.chatterbox_mlx_host import MODEL_IDENTITY
@@ -372,6 +411,59 @@ class VoicePlanStoreTest(unittest.TestCase):
                 ),
             ):
                 _materialize_voice_catalog(jobs, job, registry, reference_facts=facts)
+
+    def test_voice_catalogs_share_references_and_relink_legacy_copies(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            other_job = replace(job, job_id="a" * 24)
+            registry = CharacterVoiceRegistry.from_file(write_manifest(root / "voices"))
+            first = _materialize_voice_catalog(jobs, job, registry)
+            second = _materialize_voice_catalog(jobs, other_job, registry)
+            first_document = first.read_bytes()
+            second_document = second.read_bytes()
+            first_registry = CharacterVoiceRegistry.from_file(first)
+            second_registry = CharacterVoiceRegistry.from_file(second)
+
+            for voice in first_registry.unique_voices():
+                first_reference = voice.references[0]
+                second_reference = second_registry.resolve(voice.character).references[
+                    0
+                ]
+                payload = first_reference.read_bytes()
+                digest = hashlib.sha256(payload).hexdigest()
+                self.assertEqual(second_reference.read_bytes(), payload)
+                self.assertEqual(
+                    first_reference.relative_to(first.parent.resolve()).as_posix(),
+                    f"references/{digest}.wav",
+                )
+                self.assertTrue(os.path.samefile(first_reference, second_reference))
+
+            legacy = first_registry.unique_voices()[0].references[0]
+            payload = legacy.read_bytes()
+            replacement = legacy.with_suffix(".legacy")
+            replacement.write_bytes(payload)
+            os.replace(replacement, legacy)
+            shared = second_registry.resolve(
+                first_registry.unique_voices()[0].character
+            ).references[0]
+            self.assertFalse(os.path.samefile(legacy, shared))
+
+            corrupt = first_registry.unique_voices()[1].references[0]
+            corrupt_bytes = corrupt.read_bytes() + b"changed"
+            replacement.write_bytes(corrupt_bytes)
+            os.replace(replacement, corrupt)
+
+            consolidate_voice_references(jobs.root, apply=True)
+            self.assertTrue(os.path.samefile(legacy, shared))
+            self.assertEqual(corrupt.read_bytes(), corrupt_bytes)
+            self.assertEqual(legacy.read_bytes(), payload)
+            self.assertEqual(first.read_bytes(), first_document)
+            self.assertEqual(second.read_bytes(), second_document)
+            self.assertEqual(
+                CharacterVoiceRegistry.from_file(first).resolve("Rhiannon").speaker,
+                "rhiannon-v1",
+            )
 
     def test_existing_voice_catalog_rechecks_sources_without_rewriting_references(self):
         with TemporaryDirectory() as directory:

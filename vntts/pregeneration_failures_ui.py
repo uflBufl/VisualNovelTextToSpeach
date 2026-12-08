@@ -1,16 +1,18 @@
-"""Read-only explanations and playback of unsuccessful preparation results."""
+"""Review recordings flagged by Stories generation."""
 
+import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool
+from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtGui import QHideEvent, QShowEvent
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -19,9 +21,11 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.inline_notice import InlineNotice
 from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_failures import (
     PreparationFailure,
+    accept_preparation_failure,
     inspect_preparation_failures,
     load_preparation_failure_audio,
 )
@@ -31,46 +35,41 @@ from vntts.section_button import SectionButton
 
 
 class PreparationFailuresPanel(QWidget):
+    recordingAccepted = Signal(str)
+
     def _create_failure_table(self, body: QVBoxLayout) -> None:
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(("Character", "Phrase", "Reason"))
+        self.table.setHorizontalHeaderLabels(("Character", "Line", "Issue"))
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
-        self.table.setMinimumHeight(160)
-        self.table.setMaximumHeight(260)
-        self.table.setAccessibleName("Unsuccessful preparation results")
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(0, 105)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(2, 185)
+        header.sectionResized.connect(self._update_phrase)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.table.setAccessibleName("Generation issues")
         self.table.currentCellChanged.connect(self._selected)
         body.addWidget(self.table)
 
     def _create_playback_controls(self, body: QVBoxLayout) -> None:
         controls = QHBoxLayout()
-        self.character = QLabel()
-        self.character.setTextFormat(Qt.TextFormat.PlainText)
-        controls.addWidget(self.character, 1)
+        controls.addStretch()
         self.play = QPushButton("Listen")
-        set_playback_button_state(self.play, "idle", label="diagnostic audio")
+        set_playback_button_state(self.play, "idle", label="recording")
         self.play.clicked.connect(self._play)
         controls.addWidget(self.play)
-        self.stop_button = QPushButton("Stop")
-        set_action_icon(self.stop_button, "square")
-        self.stop_button.clicked.connect(self.stop)
-        controls.addWidget(self.stop_button)
+        self.use_recording = QPushButton("Use recording")
+        set_action_icon(self.use_recording, "check")
+        self.use_recording.clicked.connect(self._accept)
+        controls.addWidget(self.use_recording)
         body.addLayout(controls)
-
-    def _create_technical_details(self, body: QVBoxLayout) -> None:
-        self.details = SectionButton("Technical details")
-        self.details.toggled.connect(self._show_details)
-        body.addWidget(self.details, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.technical = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
-        self.technical.setAccessibleName("Preparation failure technical details")
-        self.technical.setMaximumHeight(160)
-        self.technical.hide()
-        body.addWidget(self.technical)
 
     def __init__(
         self,
@@ -89,34 +88,32 @@ class PreparationFailuresPanel(QWidget):
         self._preparing = False
         self._refresh_pending = False
         self._refresh_on_show = False
+        self._review_allowed = False
+        self._accepting: PreparationFailure | None = None
         self.inspector = LatestTaskRunner(self, thread_pool=thread_pool)
         self.inspector.finished.connect(self._inspected)
         self.loader = LatestTaskRunner(self, thread_pool=thread_pool)
         self.loader.finished.connect(self._audio_loaded)
-        self.toggle = SectionButton("Preparation problems")
+        self.acceptor = LatestTaskRunner(self, thread_pool=thread_pool)
+        self.acceptor.finished.connect(self._accepted)
+        self.toggle = SectionButton("Review flagged recordings")
         self.toggle.toggled.connect(self._expanded)
         self.body = QWidget()
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
-        self._create_failure_table(body)
-        self._create_playback_controls(body)
-        self.phrase = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
-        self.phrase.setAccessibleName("Full failed phrase")
-        self.phrase.setFixedHeight(self.phrase.fontMetrics().lineSpacing() * 4 + 16)
-        self.phrase.installEventFilter(self)
-        body.addWidget(self.phrase)
-        self.reason = QLabel()
-        self.reason.setWordWrap(True)
-        self.reason.setTextFormat(Qt.TextFormat.PlainText)
-        self.reason.setTextInteractionFlags(
+        self.phrase = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.phrase.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.phrase.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        body.addWidget(self.reason)
-        self.audio_status = QLabel()
-        self.audio_status.setWordWrap(True)
-        self.audio_status.setTextFormat(Qt.TextFormat.PlainText)
-        body.addWidget(self.audio_status)
-        self._create_technical_details(body)
+        self.phrase.setAccessibleName("Selected line")
+        self._create_failure_table(body)
+        body.addWidget(self.phrase)
+        self._create_playback_controls(body)
+        self.notice = InlineNotice()
+        body.addWidget(self.notice)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.toggle, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -127,16 +124,17 @@ class PreparationFailuresPanel(QWidget):
             self._connect_player()
         self._selected()
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.phrase and event.type() == QEvent.Type.FontChange:
-            self.phrase.setFixedHeight(self.phrase.fontMetrics().lineSpacing() * 4 + 16)
-        return super().eventFilter(watched, event)
+    def set_review_allowed(self, allowed: bool) -> None:
+        self._review_allowed = allowed
+        self._update_buttons()
 
     def set_input(self, generation_input: PregenerationInput | None) -> None:
         if self.generation_input == generation_input:
             return
         self.stop()
         self.inspector.cancel()
+        self.acceptor.cancel()
+        self._accepting = None
         self._refresh_pending = False
         self._refresh_on_show = False
         self.generation_input = generation_input
@@ -162,7 +160,13 @@ class PreparationFailuresPanel(QWidget):
             self.stop()
             self.failures = ()
             self.table.setRowCount(0)
-            self.audio_status.setText(f"Unable to load preparation problems: {error}")
+            logging.getLogger(__name__).error(
+                "Unable to load generation issues: %s", error
+            )
+            self.notice.show_message(
+                "Unable to load generation issues.",
+                QStyle.StandardPixmap.SP_MessageBoxCritical,
+            )
         elif isinstance(result, tuple) and all(
             isinstance(item, PreparationFailure) for item in result
         ):
@@ -171,12 +175,19 @@ class PreparationFailuresPanel(QWidget):
                 self.failures = result
                 self.table.blockSignals(True)
                 self.table.setRowCount(len(result))
+                self.table.setFixedHeight(
+                    self.table.horizontalHeader().sizeHint().height()
+                    + self.table.verticalHeader().defaultSectionSize()
+                    * min(len(result), 6)
+                    + 2 * self.table.frameWidth()
+                )
                 for row, failure in enumerate(result):
                     for column, text in enumerate(
                         (failure.speaker, failure.text, failure.reason)
                     ):
                         cell = QTableWidgetItem(text)
-                        cell.setToolTip(text)
+                        if column != 1:
+                            cell.setToolTip(text)
                         self.table.setItem(row, column, cell)
                 row = next(
                     (
@@ -201,26 +212,59 @@ class PreparationFailuresPanel(QWidget):
 
     def _selected(self, *_arguments: object) -> None:
         self.stop()
+        self._update_phrase()
         item = self._current()
-        self.character.setText(item.speaker if item else "")
-        self.phrase.setPlainText(item.text if item else "")
-        self.reason.setText(item.reason if item else "")
-        self.technical.setPlainText(item.details if item else "")
-        self.details.setVisible(bool(item and item.details))
-        self.details.setChecked(False)
-        self._show_details(False)
-        self.audio_status.setText(
-            {
-                "available": "Diagnostic audio only; it is not a prepared recording.",
-                "not_created": "No audio was created.",
-                "unavailable": "The recording was not retained or is no longer available.",
-            }[item.audio_status]
-            if item
-            else ""
-        )
+        message = ""
+        if item and item.audio_status != "available":
+            message = "No recording available to listen to."
+        self.notice.show_message(message)
 
-    def _show_details(self, expanded: bool) -> None:
-        self.technical.setVisible(expanded and bool(self.technical.toPlainText()))
+    def _update_phrase(self, *_arguments: object) -> None:
+        item = self._current()
+        text = item.text if item else ""
+        clipped = "\n" in text or self.table.fontMetrics().horizontalAdvance(text) > (
+            self.table.columnWidth(1) - 12
+        )
+        self.phrase.setText(text if clipped else "")
+        self.phrase.setVisible(bool(text) and clipped)
+
+    def _accept(self) -> None:
+        item = self._current()
+        if (
+            not self._review_allowed
+            or self._accepting is not None
+            or self.generation_input is None
+            or item is None
+            or not item.acceptance_available
+        ):
+            return
+        self.stop()
+        self.notice.show_message("")
+        self._accepting = item
+        self._update_buttons()
+        self.acceptor.start(accept_preparation_failure, self.generation_input, item)
+
+    def _accepted(self, _result: object, error: Exception | None) -> None:
+        item, self._accepting = self._accepting, None
+        self._update_buttons()
+        if item is None:
+            return
+        if error is not None:
+            logging.getLogger(__name__).error(
+                "Unable to use flagged recording: %s", error
+            )
+            self.notice.show_message(
+                "Unable to use this recording.",
+                QStyle.StandardPixmap.SP_MessageBoxCritical,
+            )
+            return
+        self.recordingAccepted.emit(item.line_id)
+        self.inspector.cancel()
+        self._refresh_pending = False
+        self._inspected(
+            tuple(row for row in self.failures if row.queue_id != item.queue_id), None
+        )
+        self.refresh()
 
     def _expanded(self, expanded: bool) -> None:
         self.body.setVisible(expanded)
@@ -240,7 +284,7 @@ class PreparationFailuresPanel(QWidget):
         self.stop()
         request = self._play_request
         self._preparing = True
-        self.audio_status.setText("Preparing diagnostic audio...")
+        self.notice.show_message("")
         self._update_buttons()
 
         def start() -> None:
@@ -276,42 +320,51 @@ class PreparationFailuresPanel(QWidget):
             self.player = QtPcmPlayer(self)
             self._connect_player()
         try:
-            clip = self.player.play_bytes(payload, source="Failed preparation")
+            clip = self.player.play_bytes(payload, source="Flagged story recording")
             if clip is None and (self._preparing or self._playing):
-                self._playback_error("Unable to start diagnostic audio playback")
+                self._playback_error("Unable to start recording playback")
         except Exception as error:
             self._playback_error(str(error))
         self._update_buttons()
 
     def _playback_error(self, message: str) -> None:
         self.stop()
-        self.audio_status.setText(f"Unable to play this recording: {message}")
+        logging.getLogger(__name__).error(
+            "Unable to play flagged recording: %s", message
+        )
+        self.notice.show_message(
+            "Unable to play this recording.",
+            QStyle.StandardPixmap.SP_MessageBoxCritical,
+        )
 
     def _playback_changed(self, state: object) -> None:
         if state == QMediaPlayer.PlaybackState.PlayingState and self._preparing:
             self._preparing = False
             self._playing = True
-            self.audio_status.setText("Playing diagnostic audio.")
             self._update_buttons()
         elif state == QMediaPlayer.PlaybackState.StoppedState and self._playing:
             self._playing = False
             self._update_buttons()
-            self.audio_status.setText("Diagnostic playback stopped.")
 
     def _update_buttons(self) -> None:
         item = self._current()
-        busy = self._preparing or self._playing
         set_playback_button_state(
             self.play,
             "playing" if self._playing else "preparing" if self._preparing else "idle",
-            label="diagnostic audio",
+            label="recording",
         )
-        self.play.setEnabled(bool(item and item.audio_status == "available"))
-        self.stop_button.setEnabled(busy)
+        self.play.setEnabled(
+            self._accepting is None and bool(item and item.audio_status == "available")
+        )
+        self.use_recording.setVisible(self._review_allowed)
+        self.use_recording.setEnabled(
+            self._accepting is None and bool(item and item.acceptance_available)
+        )
+        self.use_recording.setToolTip(
+            item.acceptance_reason if item else "Select a recording."
+        )
 
     def stop(self) -> None:
-        if self._preparing or self._playing:
-            self.audio_status.setText("Diagnostic playback stopped.")
         self._play_request += 1
         self.loader.cancel()
         self._playing = False

@@ -37,7 +37,7 @@ content_path_setting_names = (
 
 
 def preference_values(values: Mapping[str, object]) -> dict[str, object]:
-    """Internal preparation paths belong to local playback state, not preferences."""
+    """Keep generated Stories paths out of persisted Reading preferences."""
     result = dict(values)
     for name in content_path_setting_names:
         if _is_managed_preparation_path(result.get(name)):
@@ -56,8 +56,8 @@ def content_path_import_error(value: str, original_value: str | None) -> str | N
     value = value.strip()
     if value != (original_value or "").strip() and _is_managed_preparation_path(value):
         return (
-            "This recording is managed in Stories. Choose it there, or import an "
-            "exported external pack."
+            "Read automatically finds audio managed in Stories. To import audio, "
+            "select an exported external pack."
         )
     return None
 

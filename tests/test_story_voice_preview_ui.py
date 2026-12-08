@@ -803,12 +803,14 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertTrue(self.dialog.confirmation_options_scroll.isHidden())
         self.assertFalse(self.dialog.voice_confirmation.isHidden())
 
-        self.dialog.preparation_details_toggle.setChecked(True)
+        self.dialog.more_voice_actions_toggle.setChecked(True)
 
         self.assertFalse(self.dialog.confirmation_options_scroll.isHidden())
 
     @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False)
-    def test_summary_keeps_model_identity_in_preparation_details(self, _native):
+    def test_narrator_configuration_keeps_model_identity_without_duplicate_label(
+        self, _native
+    ):
         model = "/models/huggingface/openmoss/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
         self.dialog._voice_plan = replace(
             self.plan, synthesis_backend="moss-tts", synthesis_model=model
@@ -816,7 +818,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.dialog._show_voice_confirmation(self.dialog._voice_plan)
 
-        self.assertIn(model, self.dialog.voice_engine_details.text())
+        self.assertFalse(hasattr(self.dialog, "voice_engine_details"))
         self.assertNotIn(model, self.dialog.confirmed_narrator.text())
         self.assertIn(model, self.dialog._full_narrator_configuration())
         self.dialog._narrator_choice_changed()

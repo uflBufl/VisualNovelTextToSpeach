@@ -674,6 +674,33 @@ def write_state(
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)
 
 
+def replace_item_if_current(
+    path: Path,
+    queue_sha256: str,
+    queue_id: str,
+    expected: dict[str, object],
+    replacement: dict[str, object],
+) -> None:
+    """Commit one reviewed result only while its displayed authority is current."""
+    with _connection(path, write=True) as connection:
+        run = connection.execute(
+            "SELECT queue_sha256,metadata FROM run WHERE id=1"
+        ).fetchone()
+        item = connection.execute(
+            "SELECT payload FROM items WHERE queue_id=?", (queue_id,)
+        ).fetchone()
+        if (
+            run is None
+            or run[0] != queue_sha256
+            or _object(run[1]).get("active") is not None
+            or item is None
+            or _object(item[0]) != expected
+        ):
+            raise ValueError("Preparation result changed; refresh before deciding")
+        _write_items(connection, {queue_id: replacement}, (queue_id,))
+        connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")
+
+
 def active_attempt(path: Path) -> object:
     with _connection(path) as connection:
         row = connection.execute(

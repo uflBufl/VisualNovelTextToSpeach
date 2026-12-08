@@ -1040,6 +1040,36 @@ class GameNarratorTest(unittest.TestCase):
             (1.66, 18.129, 5.513),
         )
 
+        document["vntts.player.voice_candidates"]["reference_admission_policy"] = (
+            "transcript-bound"
+        )
+        manifest.write_text(json.dumps(document))
+        nano = self.settings.updated(speech_backend="chatterbox-nano")
+        game = game_character_preview_plan(nano, manifest, "Rhiannon", "Preview.")
+        imported = imported_character_preview_plan(
+            nano, manifest, "character:rhiannon", "Preview."
+        )
+        for preview in (game, imported):
+            self.assertEqual(
+                [
+                    candidate.source_id
+                    for candidate in preview.groups[0].candidate_inventory
+                ],
+                [
+                    "character:playercandidaterhiannon2",
+                    "character:playercandidaterhiannon3",
+                ],
+            )
+        with self.assertRaisesRegex(ValueError, "longer than 5 seconds"):
+            bind_voice_library_selection(
+                nano,
+                manifest,
+                "character:playercandidaterhiannon1",
+                "Rhiannon",
+                root=self.library.root,
+            )
+        self.assertIsNone(self.library.binding("Narrator"))
+
     def test_current_reference_stays_visible_while_candidate_loads_or_is_unavailable(
         self,
     ):
@@ -1598,8 +1628,8 @@ class GameNarratorTest(unittest.TestCase):
 
         moved.rename(self.manifest)
 
-        def replace_after_quality_check(payload, *, path):
-            report = analyze_reference_bytes(payload, path=path)
+        def replace_after_quality_check(payload, *, path, **options):
+            report = analyze_reference_bytes(payload, path=path, **options)
             path.write_bytes(clean_wav_bytes(amplitude=0.31))
             return report
 

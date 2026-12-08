@@ -286,12 +286,16 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 base, source_id="reference:short", reference_duration_seconds=0.9
             )
             eligible = replace(
-                base, source_id="reference:eligible", reference_duration_seconds=18.13
+                base,
+                source_id="reference:eligible",
+                reference_duration_seconds=18.13,
+                first_reference_duration_seconds=18.13,
             )
             multiple = replace(
                 too_long,
                 source_id="reference:multiple",
                 reference_sha256s=(*too_long.reference_sha256s, "2" * 64),
+                first_reference_duration_seconds=5.0,
             )
             candidates = (too_long, too_short, eligible, multiple)
             group = replace(
@@ -311,6 +315,11 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(panel.current_selection[2], eligible.source_id)
             self.assertTrue(panel.a_use.isEnabled())
             self.assertTrue(panel.status.isHidden())
+
+            nano = replace(plan, synthesis_backend="chatterbox-nano", groups=(group,))
+            panel.start(nano, group_id=group.group_id)
+            self.assertEqual(panel.reference_model.rowCount(), 1)
+            self.assertEqual(panel.current_selection[2], eligible.source_id)
 
             group = replace(
                 group, candidates=(too_long,), candidate_inventory=(too_long,)

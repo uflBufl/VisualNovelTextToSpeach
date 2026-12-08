@@ -8,28 +8,25 @@ this page describe historical runs, not the state of a local preparation job.
 
 Offline audio is prepared by each player for the stories they choose. The
 application owns discovery, voice planning, generation, bounded recovery,
-validation, publication and activation. Expert workspaces, queue IDs, checksums
-and per-line review remain outside the default journey.
+validation and publication.
 
 `OfflineAudioPreparationDialog` in `vntts/pregeneration_ui.py` has these stages:
 
 1. `Choose stories`: select detected or imported content and stories. `Find game`,
    `Game folder...` and the additional import controls discover supported content.
-   `Check story audio` inspects existing coverage.
-2. `Choose and confirm voices`: inspect the planned character routes and narrator.
+   Saved audio is checked in the background for selected stories.
+2. `Choose voices`: inspect the planned character routes and narrator.
    `Listen or change voice...` opens the voice selector. `Apply voice changes`
-   replans changed controls; `Generate with these voices` starts preparation.
-3. `Generate and check audio`: show durable progress, permit cancellation and run
+   replans changed controls. `Generate audio` starts generation.
+3. `Generate audio`: show durable progress, permit cancellation and run
    supported automatic recovery. Saved work survives cancellation and restart.
-4. `Activate and read`: report original audio, prepared WAVs, live fallback and
-   explicit omissions separately. `Use prepared audio` activates the saved pack;
-   playback starts only through a reading action.
+4. `Generation results`: show the line total and routes for game audio, skipped
+   audio events, generated audio, and fallback to live TTS. The player can listen
+   to retained flagged recordings and accept eligible quality-check failures.
 
-Automatic activation is allowed only when the caller requests it, no live
-fallbacks remain and the activation guards still permit it. Otherwise the saved
-pack stays inactive until the player explicitly activates it. Closing the final
-screen preserves the current audio setup. A finished preparation with live
-fallbacks is playable, but it is not entirely offline.
+Ordinary Read identifies the visible story and selects compatible saved audio.
+Uncovered lines use live TTS. `Read` during generation can also follow audio
+as it becomes available in the current job.
 
 ## Voice decisions
 
@@ -119,7 +116,7 @@ Expert review remains available and distinguishes automatic acceptance from a
 human listening decision. Raw failures, pending human decisions and missing
 route authority cannot be shipped as completed WAVs.
 
-## Publication and activation
+## Publication and playback discovery
 
 `pregeneration_pack.OfflinePackPublisher` requires terminal coverage and publishes
 an immutable portable pack containing selected story records, effective voices,
@@ -135,23 +132,17 @@ An identical validated publication is reusable; a changed state produces another
 identity. Generation state, review diagnostics and partial files are not pack
 payload.
 
-`pregeneration_activation.OfflinePackActivator` preflights the published pack,
-projects its runtime settings and applies them before committing a separate
-`PreparedPlaybackStore` record. When a runtime was already ready, it is stopped
-and restarted against the new projection. Activation failure attempts to restore
-the previous runtime; rollback failure is reported explicitly. Playback is not
-started merely because a pack was saved or activated.
-
-The preparation UI guards activation against intervening settings changes. A
-pack that cannot be activated automatically remains saved and can be explicitly
-activated later. This separates durable audio publication from the user's
-current reading configuration.
+`prepared_audio_discovery` finds published packs and saved generation records
+for the current game. Reading matches the visible line and current voice before
+using a saved recording. Accepting a flagged recording saves a verified copy
+and updates its generation result. Reading can discover that result while the
+published pack remains immutable.
 
 ## Acceptance boundaries
 
 A complete implementation must prove resume/cancellation without duplicate work,
 checksum-bound voice changes, explicit terminal routing of every selected line,
-portable no-replace publication and failure-atomic activation. Fast synthetic and
+portable no-replace publication and discovery across restarts. Fast synthetic and
 offscreen tests establish workflow behavior; they do not replace real-backend
 quality or physical playback acceptance. Historical timings and voice judgments
 below apply only to their recorded corpus, model and controls.

@@ -174,21 +174,15 @@ from vntts.onboarding_ui import OnboardingWizard
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.playback_observer import observe_playback_start
 from vntts.player_session import PlayerSessionOwner
-from vntts.pregeneration_activation import (
-    OfflinePackActivationResult,
-    OfflinePackActivator,
-)
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import (
     VoiceAuditionCoordinator,
     VoiceAuditionSession,
 )
 from vntts.pregeneration_generation import OfflineGenerationWorker
-from vntts.pregeneration_pack import OfflinePackResult
-from vntts.pregeneration_setup import GameContent, PregenerationJob
+from vntts.pregeneration_setup import GameContent
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog
 from vntts.pregeneration_voices import VoicePlan, resolve_pregeneration_settings
-from vntts.prepared_playback import PreparedPlaybackStore
 from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
@@ -1916,10 +1910,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         controller_factory: Callable[..., AppController] = AppController,
         profile_store: GameProfileStore | None = None,
         correction_store: OCRCorrectionStore | None = None,
-        pregeneration_activator: OfflinePackActivator | None = None,
         moss_runtime: RetainedMossRuntime | None = None,
         pocket_runtime: RetainedWorkerRuntime | None = None,
-        playback_store: PreparedPlaybackStore | None = None,
         *,
         desktop_started_at: float | None = None,
     ) -> None:
@@ -1939,9 +1931,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             moss_runtime,
             pocket_runtime,
             profile_store,
-            playback_store,
         )
-        self._initialize_runners(pregeneration_activator)
+        self._initialize_runners()
         self._initialize_session_state(profile_store, correction_store)
         self._onboarding_reading_settings: AppSettings | None = None
         self._onboarding_start_live = False
@@ -1965,7 +1956,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         moss_runtime: RetainedMossRuntime | None,
         pocket_runtime: RetainedWorkerRuntime | None,
         profile_store: GameProfileStore | None,
-        playback_store: PreparedPlaybackStore | None,
     ) -> None:
         self.application = application
         self._settings_path = get_settings_path().expanduser().absolute()
@@ -2006,9 +1996,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._settings_revision = file_revision(self._settings_path)
             except OSError:
                 pass
-        self.playback_store = playback_store or (
-            PreparedPlaybackStore() if uses_saved_settings else None
-        )
         self._prepared_settings: AppSettings | None = None
         self._prepared_sequence_reason: SequenceUnavailableReason | None = None
         self._prepared_base_settings: AppSettings | None = None
@@ -2115,9 +2102,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if details.get("explicit_replay") is not True:
             self.session_timings.record_reading_onset(stage, occurred_at, details)
 
-    def _initialize_runners(
-        self, pregeneration_activator: OfflinePackActivator | None
-    ) -> None:
+    def _initialize_runners(self) -> None:
         self.live_stop_runner = LatestTaskRunner(self)
         self.live_stop_runner.finished.connect(self._live_stop_finished)
         self.live_stop_runner.activeChanged.connect(self._update_reading_setup_enabled)
@@ -2159,13 +2144,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.moss_runtime_runner = LatestTaskRunner(self)
         self.moss_runtime_runner.finished.connect(self._moss_runtime_finished)
-        self.pregeneration_activator = pregeneration_activator or OfflinePackActivator(
-            save_state=self._save_prepared_playback_state
-        )
-        self.pregeneration_activation_runner = LatestTaskRunner(self)
-        self.pregeneration_activation_runner.finished.connect(
-            self._pregeneration_activation_finished
-        )
         self.support_export_runner = LatestTaskRunner(self)
         self.support_export_runner.finished.connect(self._support_export_finished)
         self.signals.support_export_progress.connect(self._support_export_progress)
@@ -2173,10 +2151,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.support_history_runner.finished.connect(self._diagnostic_history_finished)
         self._diagnostic_deletion_id: str | None = None
         self._diagnostic_history_pending = False
-        self._pregeneration_activation_generation: int | None = None
-        self._pregeneration_activation_cancellation: Event | None = None
-        self._pregeneration_activation_restore_runtime = Event()
-        self._pregeneration_activation_status: str | None = None
         self._profile_restart_generation: int | None = None
 
     def _initialize_session_state(
@@ -2224,7 +2198,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             tuple[GameNarratorDialog, Callable[[], None]] | None
         ) = None
         self._narrator_result_after_stop: int | None = None
-        self._preparation_activation_settings: AppSettings | None = None
         self.unknown_speaker_prompt: QMessageBox | None = None
         self.unknown_speaker_choose_button: QPushButton | None = None
         self.unknown_speaker_continue_button: QPushButton | None = None
@@ -2936,12 +2909,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._prepared_base_settings = base = settings
             self._progress_preparation_active = False
             self._prepared_sequence_reason = None
-            restored = (
-                self.playback_store.restore(settings)
-                if self.playback_store is not None
-                else settings
-            )
-            self._prepared_settings = restored if restored != settings else None
+            self._prepared_settings = None
         prepared = self._prepared_settings
         if prepared is None:
             return (
@@ -2990,14 +2958,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             force_live_narrator=prepared.force_live_narrator,
         )
 
-    def _save_prepared_playback_state(
-        self, settings: AppSettings, pack: OfflinePackResult
-    ) -> Path:
-        if self.playback_store is None:
-            # Explicit settings injection keeps this application session in memory.
-            return Path()
-        return self.playback_store.save(settings, pack)
-
     def _preparation_runtime_settings(self) -> AppSettings | None:
         dialog = self.pregeneration_dialog
         factory = getattr(dialog, "runtime_playback_settings", None)
@@ -3022,6 +2982,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         *,
         sequence_reason: SequenceUnavailableReason | None = None,
     ) -> None:
+        if self._reading_pack_identity(settings) == self._reading_pack_identity(
+            self.settings
+        ):
+            self._prepared_settings = None
+            self._prepared_base_settings = None
+            self._prepared_sequence_reason = None
+            self._progress_preparation_active = False
+            return
         self._prepared_base_settings = self.settings
         self._prepared_settings = settings
         self._prepared_sequence_reason = (
@@ -3124,11 +3092,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return self._automatic_reading_settings(), True
 
     def _automatic_reading_settings(self) -> AppSettings:
-        settings = user_preferences(self.settings)
-        if settings.live_sequence_mode == "audio-manual":
-            return settings
-        # Ordinary Read follows visible text; a previous chapter cannot bound it.
-        return settings.updated(live_sequence_plan=None, live_sequence_mode="off")
+        return user_preferences(self.settings)
 
     def _preparation_playback_active(self) -> bool:
         candidate = self._progressive_runtime_settings()
@@ -3183,8 +3147,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         if not source_available and require_preparation:
             self._set_reading_status(
-                "This preparation is not ready for reading yet. "
-                "Continue preparation and wait for Read to become available."
+                "Resume generation to make Read available for this story."
             )
             self.dashboard.show_stories()
             return
@@ -3322,11 +3285,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         if self.controller.is_ready:
             self._controller_ready = True
-            backend = getattr(self.controller, "speech_backend", None)
-            dialog = self.pregeneration_dialog
-            if backend is not None and dialog is not None:
-                backend.progress_wait_request = dialog.prioritize_line
-                backend.progress_line_observed = dialog.readingLineObserved.emit
+            self._bind_preparation_callbacks()
             self._apply_controller_action_state()
             if self._progress_preparation_active:
                 self._set_reading_status(
@@ -5192,7 +5151,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 retain_isolated_backend=True,
             ),
             game_narrator_chooser=self._open_preparation_narrator,
-            automatic_activation=True,
             base_pack=playback_settings.game_pack,
             playback_settings=playback_settings,
             parent=self.dashboard,
@@ -5209,14 +5167,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         dialog.finished.connect(self._pregeneration_finished)
         dialog.readingRequested.connect(self._read_prepared_story)
-        dialog.preparationRequested.connect(self._remember_preparation_context)
 
         def warm_story_model() -> None:
             if dialog.settings.offline_speech_backend == "moss-tts":
                 audition_session.warmup(resolve_pregeneration_settings(dialog.settings))
 
         dialog.preparationRequested.connect(warm_story_model)
-        dialog.packReady.connect(self._activate_ready_preparation)
         dialog.activityChanged.connect(
             self._preparation_activity_changed, Qt.ConnectionType.QueuedConnection
         )
@@ -5267,11 +5223,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.set_configuration(candidate)
 
     def _read_prepared_story(self, require_preparation: bool) -> None:
-        if self._controller_ready and not require_preparation:
-            self.dashboard.show_reading()
-            if not self.controller.is_live_running:
-                self.toggle_live()
-            return
         self.prepare_reading(start_live=True, require_preparation=require_preparation)
 
     def _restore_prepared_narration(
@@ -5306,29 +5257,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             candidate, progress_status=None, success_status=None
         )
 
-    def _remember_preparation_context(self) -> None:
-        self._preparation_activation_settings = self.settings
-
-    def _activate_ready_preparation(self) -> None:
-        dialog = self.pregeneration_dialog
-        if dialog is None or self._shutting_down or self._quit_requested:
-            return
-        if (
-            self._controller_busy
-            or self.onboarding_wizard is not None
-            or self.narrator_dialog is not None
-            or self.controller.is_live_running is True
-        ):
-            dialog.defer_activation(
-                "Finish the current reading or configuration operation first."
-            )
-        elif self._preparation_activation_settings != self.settings:
-            dialog.defer_activation(
-                "Reading settings changed after this preparation was requested."
-            )
-        else:
-            dialog.accept()
-
     def _preparation_activity_changed(self, active: bool) -> None:
         if self._shutting_down:
             return
@@ -5348,7 +5276,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.voice_auditions.cancel_warmup()
         self._apply_controller_action_state()
 
-    def _pregeneration_finished(self, result: int) -> PregenerationJob | None:
+    def _pregeneration_finished(self, _result: int) -> None:
         dialog = self.pregeneration_dialog
         if dialog is None:
             return None
@@ -5361,7 +5289,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             self._progress_preparation_active = False
         self.pregeneration_dialog = None
-        self._preparation_activation_settings = None
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()
         self._apply_controller_action_state()
@@ -5369,19 +5296,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             # Let dialog completion and native close events unwind before quitting.
             QTimer.singleShot(0, self.application, self.application.quit)
             return None
-        if result != QDialog.DialogCode.Accepted:
-            return None
-        job = dialog.job()
-        pack_result = dialog.pack_result()
-        if not isinstance(pack_result, OfflinePackResult):
-            pack_result = None
-        if pack_result is None:
-            self.show_error(
-                "Offline preparation finished without a validated game pack"
-            )
-            return None
-        self._start_pregeneration_activation(pack_result, "Prepared audio is active.")
-        return job
 
     def _reload_game_narrator(
         self,
@@ -5395,84 +5309,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             restart=self._controller_ready,
             after_apply=after_apply,
         )
-
-    def _start_pregeneration_activation(
-        self,
-        pack_result: OfflinePackResult,
-        success_status: str,
-    ) -> None:
-        self.show_dashboard()
-        self.dashboard.show_reading()
-        cancellation = Event()
-        generation = self._begin_controller_lifecycle(cancellation)
-        self._pregeneration_activation_generation = generation
-        self._pregeneration_activation_cancellation = cancellation
-        self._pregeneration_activation_restore_runtime.set()
-        self._pregeneration_activation_status = success_status
-        self.set_status("Activating prepared offline audio in the background...")
-        self.pregeneration_activation_runner.start(
-            self.session_owner.activate,
-            generation,
-            self.pregeneration_activator,
-            self.settings,
-            pack_result,
-            cancellation,
-            self._pregeneration_activation_restore_runtime,
-        )
-
-    def _pregeneration_activation_finished(
-        self, result: object, error: Exception | None
-    ) -> None:
-        generation = self._pregeneration_activation_generation
-        self._pregeneration_activation_generation = None
-        self._pregeneration_activation_cancellation = None
-        if not self._lifecycle_is_current(generation):
-            return
-        self._finish_controller_lifecycle()
-        if error is not None:
-            if getattr(error, "rollback_failed", False):
-                message = (
-                    "Unable to activate prepared offline audio or restore the running "
-                    "configuration; restart VNTTS to load the saved previous pack. "
-                )
-            else:
-                message = (
-                    "Unable to activate prepared offline audio; the previous pack "
-                    "remains active. "
-                )
-            self.show_error(
-                f"{message}{error}. Your audio remains saved. Open Stories and continue preparation to retry activation."
-            )
-            return
-        if not isinstance(result, OfflinePackActivationResult):
-            self.show_error(
-                "Unable to activate prepared offline audio: activation result is invalid"
-            )
-            return
-        self._prepared_base_settings = self.settings
-        self._prepared_settings = result.settings
-        runtime_settings = self._runtime_settings()
-        self.dashboard.set_configuration(runtime_settings)
-        self._update_auto_advance_action()
-        sequence_controls_visible = bool(
-            is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
-            and runtime_settings.live_sequence_plan
-            and runtime_settings.story_index
-        )
-        self.sequence_resync_action.setVisible(sequence_controls_visible)
-        self.sequence_expected_action.setVisible(sequence_controls_visible)
-        self._controller_ready = bool(self.controller.is_ready)
-        self._apply_controller_action_state()
-        status = self._pregeneration_activation_status
-        self._pregeneration_activation_status = None
-        next_action = (
-            self.dashboard.live_button
-            if self._controller_ready
-            else self.dashboard.prepare_reading_button
-        )
-        self.set_status(status or "Prepared audio is active.")
-        if next_action.isVisible():
-            next_action.setFocus()
 
     def _readiness_settings(self) -> AppSettings:
         loaded = getattr(self.controller, "settings", None)
@@ -7210,7 +7046,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_auditions.cancel_warmup()
         self._cancel_live_scope()
         self._cancel_diagnostics_refresh()
-        self._pregeneration_activation_restore_runtime.clear()
         if self.readiness_dialog is not None:
             self.readiness_dialog.suspend_checks()
         self.compact_controller.reset_session()
@@ -7403,7 +7238,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._finish_narrator_playback_stop(False)
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.close()
-        self._pregeneration_activation_restore_runtime.clear()
         self._lifecycle_generation = self.session_owner.close()
         if self.reading_diagnostic_session is not None and not isinstance(
             self.reading_diagnostic_session, SavedDiagnosticSession
@@ -7456,9 +7290,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.onboarding_test_runner.cancel()
         self._onboarding_test_generation = None
         self.moss_runtime_runner.cancel()
-        if self._pregeneration_activation_cancellation is not None:
-            self._pregeneration_activation_cancellation.set()
-        self.pregeneration_activation_runner.cancel()
         self.onboarding_cancel_event.set()
 
     def request_quit(self) -> None:

@@ -741,7 +741,6 @@ def _voice_overview_story(
         dialog.narrator_choice.setCurrentIndex(dialog.narrator_choice.count() - 1)
         dialog.voice_routes.setCurrentRow(dialog.voice_routes.count() - 1)
     if state.endswith("details"):
-        dialog.preparation_details_toggle.setChecked(True)
         dialog.more_voice_actions_toggle.setChecked(True)
     if compact:
         font = dialog.font()
@@ -1149,7 +1148,7 @@ def _prepare_offline_preparation_screenshot(
     if story_id == "offline-preparation.voice-overview-many-compact-details":
         assert isinstance(widget, OfflineAudioPreparationDialog)
         widget.confirmation_options_scroll.ensureWidgetVisible(
-            widget.voice_engine_details
+            widget.voice_route_details
         )
         app.processEvents()
     if story_id == "offline-preparation.voice-confirmation-compact-scrolled":
@@ -2530,8 +2529,10 @@ def _render_stories(
     from vntts.ocr import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
     from vntts.pregeneration_generation import OfflineGenerationProgress
+    from vntts.pregeneration_pack import OfflinePreparationChanges
     from vntts.pregeneration_setup import (
         ContentDiscovery,
+        GenerationResourceEstimate,
         PregenerationJobStore,
     )
     from vntts.pregeneration_ui import OfflineAudioPreparationDialog
@@ -3188,7 +3189,6 @@ def _render_stories(
             voice_library=voice_library,
             audition_service=audition_service,
             preview_player=Mock(),
-            automatic_activation=True,
         )
 
         dialog.resize(1040, 760)
@@ -3198,7 +3198,13 @@ def _render_stories(
         dialog.story_selection_header.checkbox.click()
         dialog._unsaved_story_selections.clear()
         if state == "selection":
-            dialog._story_job_statuses["chapter-8"] = "ready"
+            dialog._story_check_timer.stop()
+            saved, active = dialog._inspect_story_audio(content, "chapter-8", None)
+            dialog._story_audio_checks[dialog._story_audio_key("chapter-8")] = (
+                saved,
+                active,
+                None,
+            )
             dialog._refresh_story_statuses()
             dialog.stories.setCurrentRow(1)
             dialog.continue_button.setFocus()
@@ -3213,7 +3219,7 @@ def _render_stories(
         }
         dialog._populate_stories(content)
         if state.startswith("confirmation"):
-            dialog.step.setText("Step 2 of 4 - Choose and confirm voices")
+            dialog.step.setText("Step 2 of 4 - Choose voices")
             centurion = VoiceCandidate(
                 "character:centurion",
                 "Centurion",
@@ -3248,7 +3254,7 @@ def _render_stories(
                 None,
                 "en",
                 "stable",
-                False,
+                True,
                 "b" * 64,
                 (
                     VoiceGroup(
@@ -3339,6 +3345,27 @@ def _render_stories(
                 font.setPointSize(max(font.pointSize() + 3, 16))
                 dialog.setFont(font)
                 dialog.resize(760, 620)
+            if state == "confirmation":
+                dialog._preparation_changes = OfflinePreparationChanges(
+                    reused=12,
+                    new=22,
+                    failed=0,
+                    live_fallbacks=0,
+                    omissions=0,
+                    original=8,
+                    replacement_candidates=0,
+                    preserved=0,
+                )
+                dialog._generation_resources = GenerationResourceEstimate(
+                    total_items=34,
+                    remaining_items=22,
+                    total_text_characters=1700,
+                    remaining_text_characters=1100,
+                    rough_audio_seconds=170,
+                    remaining_rough_audio_seconds=110,
+                    estimated_disk_bytes=8_160_000,
+                    remaining_disk_bytes=5_280_000,
+                )
             dialog._voice_plan = plan
             dialog._show_voice_confirmation(plan)
             dialog.continue_button.setFocus()
@@ -3346,7 +3373,7 @@ def _render_stories(
 
         dialog._generation_input = _catalog_generation_input(dialog._job)
         dialog.generating = True
-        dialog.step.setText("Step 3 of 4 - Generate and check audio")
+        dialog.step.setText("Step 3 of 4 - Generate audio")
         dialog.cancel_button.setText("Cancel generation")
         dialog._start_generation_progress()
         if state == "partial-ready":
@@ -3380,7 +3407,7 @@ def _render_stories(
             dialog.progress_cancel_consequence.setText(
                 "Continue retries only unfinished lines; completed audio stays saved."
             )
-            dialog.continue_button.setText("Continue preparation")
+            dialog.continue_button.setText("Resume generation")
             dialog.continue_button.setEnabled(True)
             dialog.cancel_button.setText("Close")
             dialog.continue_button.setFocus()
@@ -3389,15 +3416,14 @@ def _render_stories(
         dialog.generating = False
         dialog._stop_generation_progress()
         dialog._render_generation_progress(OfflineGenerationProgress(generated=34))
-        dialog._show_final_handoff(
+        dialog._show_generation_results(
             original=dialog._job.estimate.original_audio_lines,
             approved=34,
             live_fallbacks=0,
             story_lines=42,
             omissions=0,
         )
-        dialog.defer_activation("Reading settings changed after preparation started.")
-        dialog.continue_button.setFocus()
+        dialog.cancel_button.setFocus()
         return dialog
 
     def voice_audition(state: str) -> GameNarratorDialog:

@@ -63,8 +63,10 @@ from vntts.pregeneration_setup import (
     load_verified_story_records,
 )
 from vntts.preparation_catalog import PreparationCatalog, PreparationCatalogError
+from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.services.tts_engine import default_tts_profile, get_tts_profile
 from vntts.settings import AppSettings
+from vntts.story_voice_references import publish_voice_references, stage_voice_reference
 from vntts.support import performance_operation_id, record_background_operation
 from vntts.voice_library import (
     VoiceBinding,
@@ -311,9 +313,18 @@ class VoiceCandidate:
     source_titles: tuple[str, ...] = ()
     candidate_origin: str | None = None
     reference_transcript: str | None = None
+    # Nano conditions on the first clip. Keep its exact duration alongside the display total.
+    first_reference_duration_seconds: float | None = None
+
+    def supports_cloning_with(self, speech_backend: str) -> bool:
+        return not cloning_duration_rejection_reason(
+            speech_backend, self.first_reference_duration_seconds
+        )
 
     def to_document(self) -> JsonObject:
         value = asdict(self)
+        # The duration is derived anew from the reference WAV when planning.
+        del value["first_reference_duration_seconds"]
         if value["reference_transcript"] is None:
             del value["reference_transcript"]
         for field in (
@@ -1372,6 +1383,11 @@ class VoicePlanStore:
             ),
             reference_facts=reference_facts,
         )
+        if (
+            narrator_candidate is not None
+            and not narrator_candidate.supports_cloning_with(settings.speech_backend)
+        ):
+            narrator_candidate = None
         decision_context_sha256 = _digest(
             {
                 "group_id": group_id,
@@ -1729,6 +1745,7 @@ def _materialize_voice_catalog(
     voices: list[JsonObject] = []
     identity: list[tuple[str, str, list[str]] | tuple[str, str, list[str], str]] = []
     root = job_store.directory_for(job.job_id)
+    jobs_root = root.parent
     root.mkdir(parents=True, exist_ok=True)
     reuse_catalog = any(root.glob("voice-catalog-*/manifest.json"))
     pending_references: list[tuple[CharacterVoice, Path, str, str]] = []
@@ -1758,9 +1775,8 @@ def _materialize_voice_catalog(
                 else:
                     target = staging / relative
                     if not target.is_file():
-                        target.parent.mkdir(parents=True, exist_ok=True)
                         assert payload is not None
-                        target.write_bytes(payload)
+                        stage_voice_reference(jobs_root, target, payload, checksum)
                 del payload
                 references.append(relative)
                 checksums.append(checksum)
@@ -1796,8 +1812,7 @@ def _materialize_voice_catalog(
                 raise PregenerationVoiceError(
                     "Voice reference changed while the catalog was prepared"
                 )
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
+            stage_voice_reference(jobs_root, target, payload, checksum)
             del payload
         write_voice_manifest(
             staging / "manifest.json", {"version": 2, "voices": voices}
@@ -1809,6 +1824,8 @@ def _materialize_voice_catalog(
         except AtomicPublicationError:
             if not manifest.is_file():
                 raise
+        else:
+            publish_voice_references(jobs_root, destination)
     return Path(manifest)
 
 
@@ -1925,6 +1942,8 @@ def _candidate_inventory(
             variant=variant,
             reference_facts=reference_facts,
         )
+        if not candidate.supports_cloning_with(settings.speech_backend):
+            return
         previous = candidates.get(source_id)
         quality = variant.get("quality_score")
         quality_score = (
@@ -2195,6 +2214,7 @@ def _ranked_candidate(
         source_voice_ids=_text_values(variant.get("source_voice_ids")),
         source_line_ids=_text_values(variant.get("source_line_ids")),
         reference_duration_seconds=duration,
+        first_reference_duration_seconds=facts[0][1] if facts else None,
         source_excerpts=_source_excerpt_transcripts(source_excerpts),
         source_titles=tuple(
             dict.fromkeys(

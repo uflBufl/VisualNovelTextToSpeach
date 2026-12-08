@@ -20,7 +20,7 @@ capture is available on X11 on a best-effort basis. See the
 
 Live speech works after setup. To prepare recordings for installed
 Reverse: 1999 stories, open **Stories** and follow
-[Prepare a story](docs/playing.md#prepare-a-story).
+[Generate story audio](docs/playing.md#generate-story-audio).
 
 ## Developer setup
 
