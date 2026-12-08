@@ -68,7 +68,23 @@ class CheckWindowsTest(unittest.TestCase):
                 {"UV_PROJECT_ENVIRONMENT": "main-env", "VIRTUAL_ENV": "active-env"},
             ),
             patch.object(
-                check_windows, "version", side_effect=["2.13.0", "2.11.0", "0.17.0"]
+                check_windows.tomllib,
+                "load",
+                return_value={
+                    "package": [
+                        {
+                            "name": name,
+                            "version": version,
+                            "source": {"registry": registry},
+                        }
+                        for name, version, registry in (
+                            ("torch", "2.13.0+cu130", check_windows._CUDA_INDEX),
+                            ("torchaudio", "2.11.0+cu130", check_windows._CUDA_INDEX),
+                            ("torchaudio", "2.11.1", "https://pypi.org/simple"),
+                            ("torchcodec", "0.17.0+cu130", check_windows._CUDA_INDEX),
+                        )
+                    ]
+                },
             ),
             patch.object(check_windows, "_run") as run,
             patch.object(check_windows, "_cuda_preflight"),
@@ -80,6 +96,7 @@ class CheckWindowsTest(unittest.TestCase):
         install, cuda_install, new, reuse = run.call_args_list
         self.assertNotEqual(install.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], "main-env")
         self.assertNotIn("VIRTUAL_ENV", install.kwargs["env"])
+        self.assertIn("torchaudio==2.11.0+cu130", cuda_install.args)
         self.assertIn("torchcodec==0.17.0+cu130", cuda_install.args)
         self.assertEqual(new.args[1], "xtts-new")
         self.assertEqual(reuse.args[1], "xtts-reuse")

@@ -27,7 +27,8 @@ dependencies = [
     "torch>=2.13,<2.14",
     "torchaudio>=2.11,<2.12",
     "torchcodec>=0.17,<0.18",
-    "transformers>=5.17,<6",
+    # Coqui 0.28 XTTS expects GPT generation to pass past_key_values.
+    "transformers>=5.17,<5.24",
     "pytesseract>=0.3.13",
     "rapidocr>=3.9.2,<4",
     "rapidfuzz>=3.14,<4",

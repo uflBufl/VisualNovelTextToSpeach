@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from importlib.metadata import version
+import tomllib
 from pathlib import Path
 
 _CUDA_INDEX = "https://download.pytorch.org/whl/cu130"
@@ -98,10 +98,20 @@ def _moss_delay(output: Path, reference: Path) -> None:
 
 
 def _xtts(output: Path, reference: Path) -> None:
-    packages = tuple(
-        f"{name}=={version(name).partition('+')[0]}+cu130"
-        for name in ("torch", "torchaudio", "torchcodec")
-    )
+    lock = Path(__file__).resolve().parents[1] / "uv.lock"
+    with lock.open("rb") as stream:
+        locked_packages = tomllib.load(stream)["package"]
+    packages = []
+    for name in ("torch", "torchaudio", "torchcodec"):
+        versions = [
+            package["version"]
+            for package in locked_packages
+            if package["name"] == name
+            and package["source"].get("registry") == _CUDA_INDEX
+        ]
+        if len(versions) != 1:
+            raise RuntimeError(f"Expected one locked CUDA 13.0 version of {name}")
+        packages.append(f"{name}=={versions[0]}")
     with tempfile.TemporaryDirectory(prefix="vntts-xtts-cuda-") as directory:
         runtime = Path(directory) / "runtime"
         python = runtime / "Scripts/python.exe"
