@@ -42,7 +42,12 @@ class OCRBackend(Protocol):
 
 class RapidOCRBackend:
     name = "rapidocr-onnx"
-    distribution_names = ("rapidocr", "onnxruntime", "opencv-python")
+    distribution_names = (
+        "rapidocr",
+        "onnxruntime",
+        "opencv-python-headless",
+        "opencv-python",
+    )
 
     def __init__(self, engine: RapidOCREngine | None = None) -> None:
         if engine is None:
