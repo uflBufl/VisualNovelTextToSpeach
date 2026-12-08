@@ -115,6 +115,11 @@ pub(super) struct CallbackState {
     // Unlock before dropping either stable sample allocation, after native close.
     resident: Option<ResidentBuffer>,
     pub(super) timing: CallbackTiming,
+    pub(super) coreaudio_output_latency: Option<f64>,
+    tail_deadline: AtomicU64,
+    tail_remaining: AtomicU64,
+    previous_callback_frames: AtomicU64,
+    previous_callback_time: AtomicU64,
     pcm: Vec<f32>,
     ring: Option<Ring>,
     pub(super) channels: usize,
@@ -145,6 +150,11 @@ impl CallbackState {
         Self {
             resident: None,
             timing: CallbackTiming::default(),
+            coreaudio_output_latency: None,
+            tail_deadline: AtomicU64::new(0),
+            tail_remaining: AtomicU64::new(0),
+            previous_callback_frames: AtomicU64::new(0),
+            previous_callback_time: AtomicU64::new(0),
             pcm,
             ring: None,
             channels: usize::from(channels),
@@ -222,6 +232,8 @@ impl CallbackState {
             self.timeline_position.store(position, Ordering::Relaxed);
             self.first_written.store(u64::MAX, Ordering::Relaxed);
             self.timeline_written.store(0, Ordering::Relaxed);
+            self.tail_deadline.store(0, Ordering::Relaxed);
+            self.tail_remaining.store(0, Ordering::Relaxed);
             self.seek_applied.store(request, Ordering::Release);
         }
         if self.paused.load(Ordering::Acquire) {
@@ -248,6 +260,67 @@ impl CallbackState {
             }
             0
         } else if position + (count / self.channels) as u64 == self.total.load(Ordering::Relaxed) {
+            PA_COMPLETE
+        } else {
+            0
+        }
+    }
+
+    fn drain_result(
+        &self,
+        result: c_int,
+        written: u64,
+        frame_count: u64,
+        time: Option<&CallbackTimeInfo>,
+    ) -> c_int {
+        let Some(latency) = self.coreaudio_output_latency else {
+            return result;
+        };
+        let current = time
+            .map(|time| time.current_time)
+            .filter(|time| time.is_finite() && *time >= 0.0);
+        let previous = f64::from_bits(
+            self.previous_callback_time
+                .swap(current.unwrap_or(0.0).to_bits(), Ordering::Relaxed),
+        );
+        let previous_frames = self
+            .previous_callback_frames
+            .swap(frame_count, Ordering::Relaxed);
+        if written > 0 {
+            let deadline = time
+                .filter(|time| {
+                    current.is_some()
+                        && time.output_buffer_dac_time.is_finite()
+                        && time.output_buffer_dac_time > 0.0
+                })
+                .map(|time| time.output_buffer_dac_time + written as f64 / self.timing.sample_rate)
+                .unwrap_or(0.0);
+            self.tail_deadline
+                .store(deadline.to_bits(), Ordering::Relaxed);
+            // If timing drops out later, honor the longer delay already reported by the host.
+            let delay = latency.max(deadline - current.unwrap_or(0.0));
+            self.tail_remaining.store(
+                ((delay * self.timing.sample_rate).ceil() as u64).saturating_add(frame_count),
+                Ordering::Relaxed,
+            );
+        } else {
+            let remaining = self.tail_remaining.load(Ordering::Relaxed);
+            self.tail_remaining
+                .store(remaining.saturating_sub(previous_frames), Ordering::Relaxed);
+        }
+        if result != PA_COMPLETE {
+            return result;
+        }
+        // Keep submitting silence until the last PCM reaches the DAC, before
+        // CoreAudio can stop and discard its queued output.
+        let deadline = f64::from_bits(self.tail_deadline.load(Ordering::Relaxed));
+        let drained = if let Some(current) = current.filter(|now| *now > previous && deadline > 0.0)
+        {
+            current >= deadline
+        } else {
+            self.tail_remaining.load(Ordering::Relaxed) == 0
+        };
+        if written == 0 && drained {
             PA_COMPLETE
         } else {
             0
@@ -308,12 +381,158 @@ pub(super) unsafe extern "C" fn audio_callback(
             state.first_written.store(written, Ordering::Release);
         }
     }
-    result
+    state.drain_result(result, written, frame_count as u64, time.as_ref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn coreaudio(pcm: Vec<f32>, latency: f64) -> CallbackState {
+        let mut state = CallbackState::new(pcm, 1);
+        state.timing.sample_rate = 1000.0;
+        state.coreaudio_output_latency = Some(latency);
+        state
+    }
+
+    fn callback(state: &CallbackState, output: &mut [f32], clock: Option<(f64, f64)>) -> c_int {
+        let time = clock.map(|(current_time, output_buffer_dac_time)| CallbackTimeInfo {
+            input_buffer_adc_time: 0.0,
+            current_time,
+            output_buffer_dac_time,
+        });
+        unsafe {
+            audio_callback(
+                ptr::null(),
+                output.as_mut_ptr().cast(),
+                (output.len() / state.channels) as c_ulong,
+                time.as_ref().map_or(ptr::null(), |time| time),
+                0,
+                (state as *const CallbackState).cast_mut().cast(),
+            )
+        }
+    }
+
+    #[test]
+    fn coreaudio_preserves_partial_final_pcm_until_its_dac_deadline() {
+        let state = coreaudio(vec![0.5; 6], 0.01);
+        let mut output = [0.; 4];
+        assert_eq!(callback(&state, &mut output, Some((1.0, 1.02))), 0);
+        assert_eq!(output, [0.5; 4]);
+        let mut output = [8.; 6];
+        assert_eq!(callback(&state, &mut output, Some((1.004, 1.024))), 0);
+        assert_eq!(output, [0.5, 0.5, 0., 0., 0., 0.]);
+        assert_eq!(callback(&state, &mut output, Some((1.025, 1.045))), 0);
+        assert_eq!(output, [0.; 6]);
+        assert_eq!(
+            callback(&state, &mut output, Some((1.027, 1.047))),
+            PA_COMPLETE
+        );
+        assert_eq!(state.position.load(Ordering::Acquire), 6);
+        assert_eq!(state.total.load(Ordering::Acquire), 6);
+    }
+
+    #[test]
+    fn coreaudio_advancing_dac_clock_outlasts_exhausted_fallback() {
+        let state = coreaudio(vec![0.5; 4], 0.002);
+        let mut output = [0.; 4];
+        assert_eq!(callback(&state, &mut output, Some((1.0, 1.1))), 0);
+        for index in 1..29 {
+            let current = 1.0 + index as f64 * 0.003;
+            assert_eq!(
+                callback(&state, &mut output, Some((current, current + 0.1))),
+                0
+            );
+        }
+        assert_eq!(state.tail_remaining.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            callback(&state, &mut output, Some((1.105, 1.205))),
+            PA_COMPLETE
+        );
+        assert_eq!(output, [0.; 4]);
+    }
+
+    #[test]
+    fn coreaudio_missing_invalid_or_frozen_clocks_have_bounded_variable_frame_fallback() {
+        for clock in [
+            None,
+            Some((f64::NAN, f64::INFINITY)),
+            Some((0.0, 0.0)),
+            Some((1.0, 1.001)),
+        ] {
+            let state = coreaudio(vec![0.5; 4], 0.006);
+            assert_eq!(callback(&state, &mut [0.; 4], clock), 0);
+            // This callback follows four frames, even though its own buffer is larger.
+            let mut output = [8.; 20];
+            assert_eq!(callback(&state, &mut output, clock), 0);
+            assert_eq!(output, [0.; 20]);
+            assert_eq!(callback(&state, &mut [0.; 1], clock), PA_COMPLETE);
+            assert_eq!(state.position.load(Ordering::Acquire), 4);
+        }
+    }
+
+    #[test]
+    fn coreaudio_clock_dropout_keeps_the_last_known_output_delay() {
+        let state = coreaudio(vec![0.5; 4], 0.002);
+        let mut output = [0.; 4];
+        assert_eq!(callback(&state, &mut output, Some((1.0, 1.08))), 0);
+        for _ in 0..21 {
+            assert_eq!(callback(&state, &mut output, None), 0);
+        }
+        assert_eq!(
+            callback(&state, &mut output, Some((1.09, 1.17))),
+            PA_COMPLETE
+        );
+    }
+
+    #[test]
+    fn coreaudio_seek_replaces_tail_deadline_and_cancel_aborts_drain() {
+        let state = coreaudio(vec![0.5; 4], 0.001);
+        let mut output = [0.; 4];
+        assert_eq!(callback(&state, &mut output, Some((1.0, 1.1))), 0);
+        state.seek_position.store(0, Ordering::Relaxed);
+        state.seek_request.store(1, Ordering::Release);
+        assert_eq!(callback(&state, &mut output, Some((1.01, 1.11))), 0);
+        assert_eq!(output, [0.5; 4]);
+        assert_eq!(callback(&state, &mut output, Some((1.105, 1.205))), 0);
+        state.cancelled.store(true, Ordering::Release);
+        assert_eq!(
+            callback(&state, &mut output, Some((1.106, 1.206))),
+            PA_ABORT
+        );
+        assert_eq!(output, [0.; 4]);
+        assert_eq!(state.position.load(Ordering::Acquire), 4);
+
+        let state = coreaudio(vec![0.5; 4], 0.1);
+        assert_eq!(callback(&state, &mut output, None), 0);
+        state.seek_position.store(4, Ordering::Relaxed);
+        state.seek_request.store(1, Ordering::Release);
+        assert_eq!(callback(&state, &mut output, None), PA_COMPLETE);
+    }
+
+    #[test]
+    fn coreaudio_streaming_eos_uses_most_recent_pcm_even_when_it_arrives_late() {
+        for eos_current in [1.01, 1.2] {
+            let mut state = CallbackState::stream(4, 1, 1000);
+            state.timing.sample_rate = 1000.0;
+            state.coreaudio_output_latency = Some(0.01);
+            state.append(&[0.5; 4]);
+            let mut output = [0.; 4];
+            assert_eq!(callback(&state, &mut output, Some((1.0, 1.1))), 0);
+            assert_eq!(output, [0.5; 4]);
+            state.eos.store(true, Ordering::Release);
+            let result = callback(&state, &mut output, Some((eos_current, eos_current + 0.1)));
+            assert_eq!(result, if eos_current > 1.104 { PA_COMPLETE } else { 0 });
+            assert_eq!(output, [0.; 4]);
+            if result == 0 {
+                assert_eq!(
+                    callback(&state, &mut output, Some((1.105, 1.205))),
+                    PA_COMPLETE
+                );
+            }
+            assert_eq!(state.position.load(Ordering::Acquire), 4);
+        }
+    }
 
     #[test]
     fn callback_stop_retains_timing_without_consuming_audio() {

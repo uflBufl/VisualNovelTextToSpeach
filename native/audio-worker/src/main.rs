@@ -25,6 +25,7 @@ const MAX_HEADER_BYTES: u64 = 4096;
 const PA_COMPLETE: c_int = 1;
 const PA_ABORT: c_int = 2;
 const PA_OUTPUT_UNDERFLOW: c_ulong = 4;
+const PA_CORE_AUDIO: c_int = 5;
 const PA_STREAM_IS_STOPPED: c_int = -9983;
 
 struct AudiblePosition {
@@ -93,13 +94,12 @@ impl<'a> Active<'a> {
                     .into_owned(),
             )
         };
-        let host_api = unsafe { (pa.host_api_info)(info.host_api).as_ref() }
-            .filter(|api| !api.name.is_null())
-            .map(|api| {
-                unsafe { CStr::from_ptr(api.name) }
-                    .to_string_lossy()
-                    .into_owned()
-            });
+        let host_info = unsafe { (pa.host_api_info)(info.host_api).as_ref() };
+        let host_api = host_info.filter(|api| !api.name.is_null()).map(|api| {
+            unsafe { CStr::from_ptr(api.name) }
+                .to_string_lossy()
+                .into_owned()
+        });
         let latency = match clip.latency {
             Latency::Named(ref name) if name == "low" => info.default_low_output_latency,
             Latency::Named(_) => info.default_high_output_latency,
@@ -159,6 +159,10 @@ impl<'a> Active<'a> {
         active.output_latency_seconds = stream_info.output_latency;
         active.actual_sample_rate = stream_info.sample_rate;
         active.state.timing.sample_rate = stream_info.sample_rate;
+        // CoreAudio stops its AudioUnit as soon as the callback returns paComplete.
+        if host_info.is_some_and(|api| api.api_type == PA_CORE_AUDIO) {
+            active.state.coreaudio_output_latency = Some(stream_info.output_latency);
+        }
         Ok(active)
     }
 
