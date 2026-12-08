@@ -19,10 +19,12 @@ from vntts_artifacts.generated_audio import (
 )
 from vntts_artifacts.story_index import StoryIndexError
 
+from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
 from vntts.document_identity import is_lowercase_sha256
 from vntts.generated_audio import (
+    AudioEventOmissionDecision,
     GeneratedAudioEntryLike,
     GeneratedAudioLibrary,
     GeneratedAudioReference,
@@ -217,9 +219,15 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         self.routes: defaultdict[
             tuple[str, str], list[tuple[PreparedAudioSource, GeneratedAudioEntryLike]]
         ] = defaultdict(list)
+        self.omission_routes: defaultdict[
+            tuple[str, str],
+            list[tuple[PreparedAudioSource, AudioEventOmissionDecision]],
+        ] = defaultdict(list)
         for source in sources:
             for entry in source.library.index.entries:
                 self.routes[entry.line_id, entry.text_sha256].append((source, entry))
+            for identity, decision in source.library.audio_event_omissions.items():
+                self.omission_routes[identity].append((source, decision))
         self.index = GeneratedAudioIndex(
             sources[0].library.manifest_path if sources else Path.cwd(),
             {},
@@ -349,7 +357,41 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
     def find_live_fallback(self, line_id: str, text_sha256: str) -> None:
         return None
 
-    def find_audio_event_omission(self, line_id: str, text_sha256: str) -> None:
+    def find_audio_event_omission(
+        self, line_id: str, text_sha256: str
+    ) -> AudioEventOmissionDecision | None:
+        identity = line_id, text_sha256
+        candidates = self.omission_routes.get(identity, ())
+        if not candidates or self.routes.get(identity):
+            return None
+        if any(identity in source.library.live_fallbacks for source in self.sources):
+            return None
+        rows = [
+            (source.game_id, line)
+            for source in self.sources
+            if (line := source.preloader.line_for_id(line_id)) is not None
+        ]
+        rows.extend(
+            (catalog.game_id, line)
+            for catalog in self.catalogs
+            if (line := catalog.store.line_for_id(line_id)) is not None
+        )
+        if (
+            len({game for game, _line in rows}) != 1
+            or len({canonical_identity(line) for _game, line in rows}) != 1
+        ):
+            return None
+        for source, decision in candidates:
+            line = source.preloader.line_for_id(line_id)
+            if (
+                line is not None
+                and line.text_sha256 == text_sha256
+                and line.speaker == decision.speaker
+                and not self._has_original_speech(source.game_id, line)
+            ):
+                plan = plan_inline_audio_events(line.text)
+                if plan.requires_composition and not plan.spoken_text:
+                    return decision
         return None
 
     def progress_description(self, line_id: str, text_sha256: str) -> None:

@@ -19,6 +19,7 @@ from PIL import Image
 
 from vntts.audio_lifecycle import audio_lifecycle_context
 from vntts.audio_output import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.auto_advance import DialogueAdvancer
 from vntts.auto_advance_policy import auto_advance_allowed
 from vntts.caption_layout import select_caption
@@ -28,6 +29,7 @@ from vntts.chapter_voice_preload import (
     ChapterVoicePreloader,
     StoryMatchingCancelled,
     StoryObservationMatch,
+    _story_position,
 )
 from vntts.chapter_voice_preload import _normalize as _normalize_story_text
 from vntts.controller_components import (
@@ -2197,14 +2199,21 @@ class AppController:
             )
             confirmation_line_id = None
             confirmation_candidate_ids: tuple[str, ...] = ()
+            event_owner = None
+            event_transition_dispatched = False
             if not confident and not bounded:
                 reader = self.live_reader
-                chunk = (
-                    reader.current_canonical_chunk()
-                    if isinstance(reader, LiveDialogReader)
-                    and (plan is None or self.settings.live_sequence_mode == "off")
-                    else None
-                )
+                chunk = None
+                if isinstance(reader, LiveDialogReader) and (
+                    plan is None or settings.live_sequence_mode == "off"
+                ):
+                    with reader.state_lock:
+                        chunk = reader.current_canonical_chunk()
+                        event_transition_dispatched = (
+                            chunk is not None
+                            and reader.last_auto_advance_dispatched_generation
+                            == chunk.generation
+                        )
                 current_line = (
                     preloader.line_for_id(chunk.line_id)
                     if chunk is not None and chunk.line_id is not None
@@ -2218,6 +2227,8 @@ class AppController:
                 ):
                     return _StoryOCRResolution(result, "ocr-uncertain")
                 confirmation_line_id = current_line.line_id
+                if automatic_prepared_reading:
+                    event_owner = current_line
                 if (
                     automatic_prepared_reading
                     and speaker
@@ -2266,6 +2277,7 @@ class AppController:
             owner = self._story_matching_owner_locked()
             lease.owner = owner
         equivalent_speech = None
+        prepared_event_match = None
         try:
             if confirmation_candidate_ids:
                 candidate, candidate_match = self._resolve_complete_exact_line(
@@ -2288,6 +2300,21 @@ class AppController:
                     )
                 ):
                     confirmation_line_id = candidate.line_id
+            if (
+                event_owner is not None
+                and confirmation_line_id == event_owner.line_id
+                and isinstance(backend, GeneratedAudioFallbackBackend)
+                and backend.library is not None
+            ):
+                prepared_event_match = self._resolve_prepared_event_confirmation(
+                    preloader,
+                    event_owner,
+                    speaker,
+                    result.text,
+                    backend,
+                    transition_dispatched=event_transition_dispatched,
+                    fully_observed_line_id=fully_observed_line_id,
+                )
             if confirmation_line_id is not None:
                 line_ids = (confirmation_line_id,)
             if expected_prefix is not None:
@@ -2298,18 +2325,22 @@ class AppController:
                 )
                 if not evidence.complete and evidence.prefix_distance == 0:
                     return _StoryOCRResolution(result, "owned-prefix")
-            line, match = preloader.resolve_complete_among(
-                speaker,
-                result.text,
-                line_ids,
-                update_context=False,
-                prefer_synthesis=(
-                    (plan is None or settings.live_sequence_mode == "off")
-                    and preloader.current_match is None
-                    and confirmation_line_id is None
-                ),
-                fully_observed_line_id=fully_observed_line_id,
-            )
+            line: ChapterDialogue | None
+            if prepared_event_match is not None:
+                line, match = prepared_event_match
+            else:
+                line, match = preloader.resolve_complete_among(
+                    speaker,
+                    result.text,
+                    line_ids,
+                    update_context=False,
+                    prefer_synthesis=(
+                        (plan is None or settings.live_sequence_mode == "off")
+                        and preloader.current_match is None
+                        and confirmation_line_id is None
+                    ),
+                    fully_observed_line_id=fully_observed_line_id,
+                )
             if (
                 line is None
                 and (
@@ -2332,12 +2363,16 @@ class AppController:
                     prefer_synthesis=True,
                     fully_observed_line_id=fully_observed_line_id,
                 )
-            if not confident and (
-                match not in {"expected-exact", "expected-text-only"}
-                or (
-                    confirmation_line_id is not None
-                    and speaker
-                    and match != "expected-exact"
+            if (
+                not confident
+                and prepared_event_match is None
+                and (
+                    match not in {"expected-exact", "expected-text-only"}
+                    or (
+                        confirmation_line_id is not None
+                        and speaker
+                        and match != "expected-exact"
+                    )
                 )
             ):
                 line = None
@@ -2392,6 +2427,103 @@ class AppController:
                 ),
             )
         return _StoryOCRResolution(result, match, line, equivalent_speech)
+
+    def _resolve_prepared_event_confirmation(
+        self,
+        preloader: ChapterVoicePreloader,
+        current: ChapterDialogue,
+        speaker: str,
+        text: str,
+        backend: GeneratedAudioFallbackBackend,
+        *,
+        transition_dispatched: bool,
+        fully_observed_line_id: str | None,
+    ) -> tuple[ChapterDialogue, str] | None:
+        library = backend.library
+        assert library is not None
+        rows = preloader.chapter_rows(current.chapter)
+        expected = [current]
+        if transition_dispatched:
+            position = _story_position(current)
+            successor = next(
+                (row for row in rows if _story_position(row) > position), None
+            )
+            if (
+                successor is not None
+                and sum(
+                    _story_position(row) == _story_position(successor) for row in rows
+                )
+                == 1
+            ):
+                expected.append(successor)
+        speaker_key = _normalize_story_text(speaker)
+        events = {
+            row: plan
+            for row in expected
+            if row.line_id
+            and row.text_sha256
+            and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
+            and (plan := plan_inline_audio_events(row.text)).requires_composition
+        }
+        if not events:
+            return None
+        context = preloader.current_match
+        try:
+            # Anchor comparisons to the active line while the next line settles.
+            preloader.select_line_id(current.line_id)
+            candidate, match = self._resolve_complete_exact_line(
+                preloader,
+                speaker,
+                text,
+                tuple(row.line_id for row in rows if row.line_id),
+                fully_observed_line_id=fully_observed_line_id,
+            )
+        finally:
+            preloader.current_match = context
+        if candidate is None and match != "expected-ambiguous":
+            observed = prepare_text(text)
+            for expected_line in events:
+                canonical = preloader.matching_shape(expected_line)
+                # Keep a majority of very short effects, even with a two-edit cap.
+                limit = max(0, min(2, (canonical.alphanumeric_length - 1) // 2))
+                evidence = compare_text(observed, canonical, limit=limit)
+                if evidence.complete and not any(
+                    row != expected_line
+                    and compare_text(
+                        observed,
+                        preloader.matching_shape(row),
+                        limit=evidence.distance + 1,
+                    ).distance
+                    <= evidence.distance + 1
+                    for row in rows
+                ):
+                    candidate = expected_line
+                    match = "expected-complete-edit-distance"
+                    break
+        if candidate is None or candidate not in events:
+            return None
+        assert candidate.line_id is not None and candidate.text_sha256 is not None
+        event = events[candidate]
+        if not event.spoken_text:
+            return (
+                (candidate, match)
+                if library.find_audio_event_omission(
+                    candidate.line_id, candidate.text_sha256
+                )
+                is not None
+                else None
+            )
+        if (
+            backend.audio_source_policy == "prefer-generated"
+            and backend.speed == 1.0
+            and (
+                backend.voice_override is None
+                or not backend.voice_override(candidate.speaker)
+            )
+            and library.has_entry(candidate.line_id, candidate.text_sha256)
+        ):
+            return candidate, match
+        return None
 
     def _preview_voice(
         self, character: str, text: str

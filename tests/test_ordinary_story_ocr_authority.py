@@ -10,6 +10,7 @@ from tests.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame, OCRUncertainError
 from vntts.generated_audio import (
+    AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,
     PreparedGeneratedAudio,
@@ -315,6 +316,147 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 with self.assertRaises(OCRUncertainError):
                     self.recognize(controller, rejected)
                 library.find_with_preflight.assert_not_called()
+
+    def test_auto_advance_uses_omission_then_prepared_speech_for_short_audio_events(
+        self,
+    ):
+        previous, event, mixed = self.audio_event_lines()
+        controller, harness, library = self.ordinary(
+            (previous, event, mixed), prepared=(previous, mixed)
+        )
+        self.allow_audio_event_omission(library, event)
+        observations = {
+            previous.line_id: (previous.text, 95),
+            event.line_id: ("*wh1mper*", 48),
+            mixed.line_id: ("*wh1mper* ... Dor1s ...", 59),
+        }
+        confidence = {text: score for text, score in observations.values()}
+
+        def recognize(frame):
+            return self.recognize(
+                controller,
+                authority.observed(
+                    frame["text"],
+                    frame["character"],
+                    confidence[frame["text"]],
+                ),
+            )
+
+        harness.reader.recognize_frame = recognize
+        harness.reader.prepare_chunk = lambda chunk: (
+            controller.speech_backend.prepare_route(
+                chunk.character,
+                chunk.text,
+                line_id=chunk.line_id,
+                resolve_unidentified=False,
+            )
+        )
+        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+            harness.start()
+            try:
+                for index, (line, route_type) in enumerate(
+                    (
+                        (previous, GeneratedAudioRoute),
+                        (event, AudioEventOmissionRoute),
+                        (mixed, GeneratedAudioRoute),
+                    ),
+                    1,
+                ):
+                    observed_text, _score = observations[line.line_id]
+                    for _ in range(3):
+                        harness.clock.advance(0.2)
+                        harness.push(
+                            line.speaker,
+                            observed_text,
+                            background=line.line_id,
+                            complete=True,
+                            expected=(line.speaker, line.text),
+                        )
+                    self.assertEqual(len(harness.speech_executor.jobs), 1)
+                    harness.finish_playback()
+                    chunk, route = harness.played[-1]
+                    self.assertEqual(chunk.line_id, line.line_id)
+                    self.assertIsInstance(route, route_type)
+                    harness.timer_scheduler.fire_next("_run_auto_advance")
+                    harness.push(
+                        line.speaker,
+                        observed_text,
+                        background="advance-recheck",
+                        expected=(line.speaker, line.text),
+                    )
+                    self.assertEqual(len(harness.played), index)
+                    self.assertEqual(len(harness.advance_calls), index)
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
+
+    def test_weak_event_text_cannot_jump_or_authorize_an_ambiguous_line(self):
+        previous, event, mixed = self.audio_event_lines()
+        for case in (
+            "no dispatch",
+            "missing omission",
+            "later line",
+            "partial",
+            "duplicate",
+            "nearby spelling",
+            "too many edits",
+            "wrong speaker",
+        ):
+            with self.subTest(case=case):
+                rows = (previous, event, mixed)
+                if case == "duplicate":
+                    rows += (replace(event, line_id="duplicate", sequence=4),)
+                elif case == "nearby spelling":
+                    rows += (
+                        replace(
+                            authority.story_line("*whimperr*", "???", "nearby"),
+                            sequence=4,
+                        ),
+                    )
+                controller, harness, library = self.ordinary(
+                    rows, owner=previous, prepared=(mixed,)
+                )
+                if case != "no dispatch":
+                    harness.reader.last_auto_advance_dispatched_generation = (
+                        harness.reader.active_generation
+                    )
+                if case != "missing omission":
+                    self.allow_audio_event_omission(library, event)
+                raw = authority.observed(event.text, "Narrator", 48)
+                if case == "later line":
+                    raw = replace(raw, text=mixed.text)
+                elif case == "partial":
+                    raw = replace(raw, text="*whimp")
+                elif case == "nearby spelling":
+                    raw = replace(raw, text="*wh1mper*")
+                elif case == "too many edits":
+                    raw = replace(raw, text="*wh1np3r*")
+                elif case == "wrong speaker":
+                    raw = replace(
+                        raw, text="*wh1mper*", character="Other", speaker_confidence=95
+                    )
+                with self.assertRaises(OCRUncertainError):
+                    self.recognize(controller, raw)
+                library.find_with_preflight.assert_not_called()
+
+    @staticmethod
+    def audio_event_lines():
+        return (
+            authority.story_line("The previous complete line.", line_id="previous"),
+            replace(authority.story_line("*whimper*", "???", "event"), sequence=2),
+            replace(
+                authority.story_line("*whimper* ... Doris ...", "???", "mixed"),
+                sequence=3,
+            ),
+        )
+
+    @staticmethod
+    def allow_audio_event_omission(library, event):
+        library.find_audio_event_omission.side_effect = lambda line_id, digest: (
+            Mock(line_id=line_id, reason="no_validated_source_or_supported_generator")
+            if (line_id, digest) == (event.line_id, event.text_sha256)
+            else None
+        )
 
     def test_overall_confidence_is_not_independent_speaker_evidence(self):
         previous = authority.story_line(

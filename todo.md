@@ -66,6 +66,13 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Remaining Reading and deferred layout work
 
+- [ ] During a user-driven run of Reverse: 1999 chapter `315701`, verify that
+      Reading passes the silent event on line 20 once and plays the saved
+      “Doris” on line 21 with the reported short OCR misspellings. Retain the
+      rejected OCR frame if either line still stalls. On line 9, listen to the
+      game's actual cue and check its overlap with generated speech after
+      removing the cue lead.
+
 - [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
 
 - [ ] **Deferred document and new-game reading layouts.**

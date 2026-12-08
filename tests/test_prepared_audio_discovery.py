@@ -8,7 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from vntts_artifacts.generated_audio import GeneratedAudioIndex
+from vntts_artifacts.generated_audio import (
+    GeneratedAudioIndex,
+    write_generated_audio_manifest,
+)
+from vntts_artifacts.hashing import text_sha256
 
 from tests.audio_output_fixtures import FakeAudioOutput
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
@@ -18,8 +22,9 @@ from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.current_voice import CurrentVoiceSnapshot
-from vntts.document_identity import sha256_file
+from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.generated_audio import (
+    AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     GeneratedAudioRoute,
@@ -41,6 +46,54 @@ from vntts.voice_library import VoiceLibrary
 
 
 class PreparedAudioDiscoveryTests(unittest.TestCase):
+    def omission_source(self, root, *, speaker="Ada", text="*whimper*"):
+        pack, line_id, _text, _hash, _wav = write_synthetic_game_pack(root)
+        story = root / "story-index.jsonl"
+        rows = [json.loads(row) for row in story.read_text().splitlines()]
+        rows[1]["text"] = text
+        rows[1]["text_sha256"] = text_sha256(text)
+        story.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        decision = {
+            "schema": "vntts.authoring-audio-event-omission",
+            "schema_version": 1,
+            "reason": "no_validated_source_or_supported_generator",
+            "queue_id": "audio-event",
+            "line_id": line_id,
+            "text_sha256": text_sha256(text),
+            "speaker": speaker,
+            "plan_sha256": "1" * 64,
+            "spoken_text_sha256": text_sha256(""),
+            "decided_at": "2026-01-01T00:00:00Z",
+            "authority": {
+                "batch_id": "2" * 64,
+                "base_workspace_id": "base",
+                "base_workspace_sha256": "3" * 64,
+                "base_state_sha256": "4" * 64,
+                "queue_sha256": "5" * 64,
+            },
+        }
+        decision["decision_sha256"] = canonical_document_sha256(decision)
+        manifest = root / "generated-audio.json"
+        write_generated_audio_manifest(
+            manifest,
+            {
+                "vntts.authoring.audio_event_omission": {
+                    "schema_version": 1,
+                    "mode": "explicit",
+                    "entries": [decision],
+                }
+            },
+            [],
+        )
+        document = json.loads(pack.read_text())
+        document["components"]["story_index"]["sha256"] = sha256_file(story)
+        document["components"]["generated_audio"]["manifest"]["sha256"] = sha256_file(
+            manifest
+        )
+        document["components"]["generated_audio"]["wavs"] = []
+        pack.write_text(json.dumps(document))
+        return discover_prepared_audio(game_pack=pack).sources[0]
+
     @staticmethod
     def revision(path):
         signature = source_signature(path)
@@ -72,6 +125,153 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
 
                 with patch.object(store, "iter_candidates", side_effect=candidates):
                     self.assertIs(next(preloader.store.iter_candidates(text)), line)
+
+    def test_discovered_pack_omission_skips_live_synthesis_without_file_checks(self):
+        with TemporaryDirectory() as temporary:
+            source = self.omission_source(Path(temporary))
+            line = source.preloader.dialogue[0]
+            snapshot = PreparedAudioSnapshot((source,))
+            expected = source.library.find_audio_event_omission(
+                line.line_id, line.text_sha256
+            )
+            live = Mock()
+            live.name = "unused-live"
+            output = FakeAudioOutput()
+            with (
+                patch.object(
+                    source.preloader.store, "iter_rows", side_effect=AssertionError
+                ),
+                patch(
+                    "vntts.generated_audio._manifest_signature",
+                    side_effect=AssertionError,
+                ),
+            ):
+                library = snapshot.library_for(lambda _entry: False)
+                self.assertIs(
+                    library.find_audio_event_omission(line.line_id, line.text_sha256),
+                    expected,
+                )
+                self.assertIsNone(
+                    library.find_audio_event_omission(line.line_id, "f" * 64)
+                )
+                backend = GeneratedAudioFallbackBackend(
+                    live, library, snapshot.preloader, audio_output=output
+                )
+                route = backend.prepare_route(line.speaker, line.text)
+                self.assertIsInstance(route, AudioEventOmissionRoute)
+                self.assertTrue(backend.play_route(route).successful)
+            self.assertFalse(output.plays)
+            live.prepare_playback.assert_not_called()
+            live.play_prepared.assert_not_called()
+
+    def test_discovered_omission_requires_unchanged_unambiguous_canonical_identity(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            source = self.omission_source(Path(temporary))
+            line = source.preloader.dialogue[0]
+            for other in (
+                replace(source, game_id="different-game"),
+                replace(
+                    source,
+                    preloader=type(source.preloader)((replace(line, speaker="Bea"),)),
+                ),
+                replace(
+                    source,
+                    preloader=type(source.preloader)((replace(line, chapter="other"),)),
+                ),
+            ):
+                with self.subTest(other=other.game_id):
+                    library = PreparedAudioSnapshot((source, other)).library_for(
+                        lambda _: True
+                    )
+                    self.assertIsNone(
+                        library.find_audio_event_omission(
+                            line.line_id, line.text_sha256
+                        )
+                    )
+            newer = replace(source, content_sha256="f" * 64)
+            self.assertIsNotNone(
+                PreparedAudioSnapshot((source, newer))
+                .library_for(lambda _: True)
+                .find_audio_event_omission(line.line_id, line.text_sha256)
+            )
+            for current in (
+                replace(line, speaker="Bea"),
+                replace(line, text="Updated.", text_sha256=text_sha256("Updated.")),
+                replace(
+                    line,
+                    source_audio_status="available",
+                    source_audio_id="original",
+                    source_audio_completeness="full",
+                    source_audio_authoritative=True,
+                    source_audio_duration_seconds=1.0,
+                ),
+            ):
+                catalog = ReadingCatalog(
+                    source.game_id,
+                    source.game_name,
+                    self.revision(source.story_index),
+                    (current,),
+                )
+                library = PreparedAudioSnapshot(
+                    (source,), catalogs=(catalog,)
+                ).library_for(lambda _: True)
+                self.assertIsNone(
+                    library.find_audio_event_omission(line.line_id, line.text_sha256)
+                )
+
+    def test_discovered_omission_rejects_mismatched_speaker_and_conflicting_routes(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.omission_source(root / "omitted")
+            line = source.preloader.dialogue[0]
+            invalid = self.omission_source(root / "invalid", speaker="Bea")
+            self.assertIsNone(
+                PreparedAudioSnapshot((invalid,))
+                .library_for(lambda _: True)
+                .find_audio_event_omission(line.line_id, line.text_sha256)
+            )
+            spoken = self.omission_source(root / "spoken", text="*whimper* Doris...")
+            self.assertIsNone(
+                PreparedAudioSnapshot((spoken,))
+                .library_for(lambda _: True)
+                .find_audio_event_omission(
+                    line.line_id, text_sha256("*whimper* Doris...")
+                )
+            )
+            pack, *_ = write_synthetic_game_pack(root / "generated")
+            generated = discover_prepared_audio(game_pack=pack).sources[0]
+            entry = generated.library.index.entries[0]
+            generated.library._apply_index(
+                GeneratedAudioIndex(
+                    generated.library.manifest_path,
+                    {},
+                    [replace(entry, text_sha256=line.text_sha256)],
+                )
+            )
+            generated = replace(generated, preloader=source.preloader)
+            library = PreparedAudioSnapshot((source, generated)).library_for(
+                lambda _: False
+            )
+            self.assertIsNone(
+                library.find_audio_event_omission(line.line_id, line.text_sha256)
+            )
+            generated.library._apply_index(
+                GeneratedAudioIndex(generated.library.manifest_path, {}, [])
+            )
+            generated.library.live_fallbacks[line.line_id, line.text_sha256] = Mock()
+            library = PreparedAudioSnapshot((source, generated)).library_for(
+                lambda _: True
+            )
+            self.assertIsNone(
+                library.find_audio_event_omission(line.line_id, line.text_sha256)
+            )
+            self.assertIsNone(
+                library.find_live_fallback(line.line_id, line.text_sha256)
+            )
 
     def test_admitted_pack_and_catalog_are_reused_without_file_checks(self):
         with TemporaryDirectory() as temporary:

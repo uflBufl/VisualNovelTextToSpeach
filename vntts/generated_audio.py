@@ -39,7 +39,9 @@ from vntts.audio_output import (
     resolve_audio_output,
     write_pcm_chunks,
 )
+from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version
 from vntts.path_safety import read_regular_bytes
@@ -84,6 +86,17 @@ LIVE_FALLBACK_REASONS = frozenset(
     }
 )
 SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS = 0.35
+
+
+def _allows_partial_source_audio_lead(text: str) -> bool:
+    plan = plan_inline_audio_events(text)
+    previous_end = 0
+    for event in plan.events:
+        span = text[previous_end : event["start"]].strip()
+        if span and not is_symbol_only_text(span):
+            return False
+        previous_end = event["end"]
+    return True
 
 
 @dataclass(frozen=True)
@@ -1083,8 +1096,14 @@ class GeneratedAudioFallbackBackend:
                 ),
                 trace,
             )
-        lead_seconds = (source_audio_wait or 0.0) if source_audio_partial else 0.0
-        lead_deadline = source_audio_deadline if source_audio_partial else None
+        # A partial verdict does not place trailing/interleaved game cues before speech.
+        source_audio_leading = (
+            source_audio_partial
+            and line is not None
+            and _allows_partial_source_audio_lead(line.text)
+        )
+        lead_seconds = (source_audio_wait or 0.0) if source_audio_leading else 0.0
+        lead_deadline = source_audio_deadline if source_audio_leading else None
         if line is not None and line.source_audio_status != "unknown":
             if source_audio_partial:
                 artifact_preflight_state = "source-audio-partial-cue"
@@ -1225,7 +1244,7 @@ class GeneratedAudioFallbackBackend:
                 ),
                 source_audio_lead_deadline=(
                     self.clock() + lead_seconds
-                    if source_audio_partial and lead_deadline is None
+                    if source_audio_leading and lead_deadline is None
                     else lead_deadline
                 ),
             )

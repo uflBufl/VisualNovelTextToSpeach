@@ -1020,9 +1020,8 @@ class GeneratedAudioTest(unittest.TestCase):
         return backend
 
     def create_live_fallback_library(
-        self, root, *, model="pocket-tts", runtime_progress=False
+        self, root, *, model="pocket-tts", runtime_progress=False, text="Hello."
     ):
-        text = "Hello."
         manifest = root / "generated-audio.json"
         decision = {
             "schema": "vntts.authoring-live-fallback-decision",
@@ -2639,6 +2638,90 @@ class GeneratedAudioTest(unittest.TestCase):
                             source.kwargs["source_audio_lead_ms"],
                             (expected_wait or 0.0) * 1000,
                         )
+
+    def test_partial_source_cue_lead_respects_inline_event_order(self):
+        for text, leading in (
+            ("Hello.", True),
+            ("*gasp* Hello.", True),
+            ("*gasp* *whimper* Hello.", True),
+            ("... *gasp* ... *whimper* Hello.", True),
+            ("Doris, she... *whimper*", False),
+            ("Hello *gasp* there.", False),
+            ("*gasp* Hello. *whimper*", False),
+        ):
+            for route_type in (
+                GeneratedAudioRoute,
+                LiveFallbackRoute,
+                LiveTTSRoute,
+                PendingGeneratedAudioRoute,
+            ):
+                for first_observed_at in (None, 10.0):
+                    with (
+                        self.subTest(
+                            text=text,
+                            route=route_type.__name__,
+                            first_observed_at=first_observed_at,
+                        ),
+                        TemporaryDirectory() as directory,
+                    ):
+                        root = Path(directory)
+                        live = self.create_live_backend()
+                        live.name = "pocket-tts"
+                        live.model_identity = None
+                        live.model_name = "pocket-tts"
+                        live.generation_profile = "default"
+                        library = None
+                        if route_type is GeneratedAudioRoute:
+                            library, _audio = self.create_library(root, text=text)
+                        elif route_type is LiveFallbackRoute:
+                            library = self.create_live_fallback_library(root, text=text)
+                        elif route_type is PendingGeneratedAudioRoute:
+                            manifest = root / "generated-audio.json"
+                            write_generated_audio_manifest(
+                                manifest, {"vntts.runtime.progress": True}, []
+                            )
+                            library = GeneratedAudioLibrary.load_optional(manifest)
+                        backend = GeneratedAudioFallbackBackend(
+                            live,
+                            library,
+                            self.create_resolver(
+                                text=text,
+                                source_audio_status="available",
+                                source_audio_duration_seconds=1.25,
+                                source_audio_completeness="partial",
+                                source_audio_authoritative=True,
+                            ),
+                            audio_output=FakeAudioOutput(),
+                            clock=lambda: 10.0,
+                        )
+                        route = backend.prepare_route(
+                            "Ada", text, first_observed_at=first_observed_at
+                        )
+                        self.assertIsInstance(route, route_type)
+                        if route_type is PendingGeneratedAudioRoute:
+                            self.create_library(root, text=text)
+                            route = backend.resolved_pending_route(route)
+                            self.assertIsInstance(route, GeneratedAudioRoute)
+                        self.assertAlmostEqual(
+                            route.source_audio_lead_seconds, 1.6 if leading else 0.0
+                        )
+                        if leading and (
+                            first_observed_at is not None
+                            or route_type is PendingGeneratedAudioRoute
+                        ):
+                            self.assertAlmostEqual(
+                                route.source_audio_lead_deadline, 11.6
+                            )
+                        else:
+                            self.assertIsNone(route.source_audio_lead_deadline)
+                        if not leading:
+                            with patch.object(
+                                backend.playback_owner.source_audio_completion_stop,
+                                "wait",
+                            ) as wait:
+                                outcome = backend.play_route(route)
+                            self.assertTrue(outcome.successful)
+                            wait.assert_not_called()
 
     def test_partial_source_cue_waits_then_routes_the_full_line_to_tts(self):
         live = self.create_live_backend()
