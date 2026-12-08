@@ -27,13 +27,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       Run native Windows recording regressions; ordinary readiness and normal
       stop no longer need to be repeated as unverified prerequisites.
 
-## Active - Remaining CI qualification
-
-- [ ] On the next hosted CI run, verify the dependency gates, then qualify the
-      refactored capture, cancellation and voice paths on Windows/Linux and
-      Reading on Linux. Check the Windows Pocket TTS and Chatterbox Nano smoke
-      results, which failed on the previous hosted run.
-
 ## Native capture - remaining macOS qualification
 
 - [ ] On suitable macOS hardware, check monitor/Retina changes, mixed DPI,
