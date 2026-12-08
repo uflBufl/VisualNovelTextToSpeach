@@ -482,6 +482,19 @@ class AudioOutputLifecycleTest(unittest.TestCase):
             self.assertEqual(event["host_api"], "WASAPI")
             self.assertTrue(event["owner"])
 
+    def test_device_metadata_reuses_reported_host_api(self):
+        device = FakeSoundDevice()
+        device.query_devices = Mock(
+            return_value={"name": "Speakers", "hostapi": 2, "host_api": "Core Audio"}
+        )
+        with patch.object(device, "query_hostapis") as query_hostapis:
+            output = resolve_audio_output(device)
+            with output.OutputStream(
+                samplerate=48_000, channels=1, dtype="float32", latency="low"
+            ):
+                pass
+        query_hostapis.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

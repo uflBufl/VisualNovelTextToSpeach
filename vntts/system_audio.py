@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import sys
 from collections.abc import Callable
+from functools import lru_cache
 from threading import Event, Lock, RLock, Thread, current_thread, main_thread
 from time import monotonic
 from typing import Any
@@ -102,6 +103,7 @@ class SystemAudioOutput:
         self.streams: set[_SystemStream] = set()
         self.initialized = True
         self.device_monitor: _DefaultOutputMonitor | None = None
+        self._playback_format = lru_cache(maxsize=16)(self._probe_playback_format)
 
     def request_refresh(self, *, reason: str = "caller-request") -> None:
         # The Qt/main thread must never wait for a blocking device write.
@@ -138,6 +140,7 @@ class SystemAudioOutput:
         if not self.pending.is_set():
             return
         self.pending.clear()
+        self._playback_format.cache_clear()
         try:
             self.module.stop()
             for stream in tuple(self.streams):
@@ -156,6 +159,24 @@ class SystemAudioOutput:
                 "device-refresh", outcome="failed", reason="system-output-changed"
             )
             raise
+
+    def _probe_playback_format(
+        self, sample_rate: int, channels: int, dtype: str
+    ) -> tuple[int, int]:
+        # Core Audio can open a temporary stream even for this format check.
+        try:
+            self.module.check_output_settings(
+                samplerate=sample_rate, channels=channels, dtype=dtype
+            )
+        except self.module.PortAudioError as error:
+            if len(error.args) < 2 or error.args[1] not in (-9997, -9998):
+                raise
+            device = self.module.query_devices(kind="output")
+            return (
+                round(float(device["default_samplerate"])),
+                min(channels, int(device["max_output_channels"])),
+            )
+        return sample_rate, channels
 
     def query_devices(self, *, kind: str) -> Any:
         with self.lock:
@@ -220,21 +241,9 @@ class _SystemStream:
         options = self.options.copy()
         # Callback owners prepare their buffers and reopen in the new format.
         if "callback" not in options:
-            try:
-                self.output.module.check_output_settings(
-                    samplerate=options["samplerate"],
-                    channels=options["channels"],
-                    dtype=options["dtype"],
-                )
-            except self.output.module.PortAudioError as error:
-                # Preserve the host's continuous converter when the format works.
-                if len(error.args) < 2 or error.args[1] not in (-9997, -9998):
-                    raise
-                device = self.output.module.query_devices(kind="output")
-                options["samplerate"] = round(float(device["default_samplerate"]))
-                options["channels"] = min(
-                    options["channels"], int(device["max_output_channels"])
-                )
+            options["samplerate"], options["channels"] = self.output._playback_format(
+                options["samplerate"], options["channels"], options["dtype"]
+            )
         self.sample_rate = options["samplerate"]
         self.channels = options["channels"]
         self.resampler = None

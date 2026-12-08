@@ -339,6 +339,10 @@ class _LoggedAudioOutput:
             device = self.output.query_devices(kind="output")
             if isinstance(device, Mapping):
                 fields["device_name"] = device.get("name")
+                host_name = device.get("host_api")
+                if host_name is not None:
+                    fields["host_api"] = host_name
+                    return fields
                 host_api_index = device.get("hostapi")
                 query_hostapis = getattr(self.output, "query_hostapis", None)
                 if callable(query_hostapis) and host_api_index is not None:

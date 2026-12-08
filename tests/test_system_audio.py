@@ -823,6 +823,27 @@ class SystemAudioTest(unittest.TestCase):
         self.assertEqual(module.native_streams[0].options["samplerate"], 48_000)
         self.assertIs(module.native_streams[0].write.call_args.args[0], samples)
 
+    def test_reuses_supported_and_fallback_formats_until_output_refresh(self):
+        module, output = self.create_output()
+        with patch.object(
+            module, "check_output_settings", wraps=module.check_output_settings
+        ) as check:
+            for sample_rate in (48_000, 24_000, 48_000, 24_000):
+                with output.OutputStream(
+                    samplerate=sample_rate, channels=1, dtype="float32", latency=0.1
+                ) as stream:
+                    self.assertEqual(stream.sample_rate, 48_000)
+            self.assertEqual(check.call_count, 2)
+
+            module.device["default_samplerate"] = 44_100
+            module.device["max_output_channels"] = 1
+            output.request_refresh()
+            with output.OutputStream(
+                samplerate=48_000, channels=1, dtype="float32", latency=0.1
+            ) as stream:
+                self.assertEqual(stream.sample_rate, 44_100)
+            self.assertEqual(check.call_count, 3)
+
     def test_fallback_conversion_preserves_signal_and_duration_across_small_chunks(
         self,
     ):
