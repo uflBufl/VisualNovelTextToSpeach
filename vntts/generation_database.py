@@ -138,6 +138,7 @@ class GenerationProgress:
     ready_lines: tuple[tuple[str, str], ...]
     pending_review: int = 0
     cancelled: int = 0
+    live_fallbacks: int = 0
 
 
 def state_path(output: Path) -> Path:
@@ -427,10 +428,13 @@ def read_progress(path: Path) -> GenerationProgress:
             ready_lines=ready,
             pending_review=counts[3],
             cancelled=counts[4],
+            live_fallbacks=counts[5],
         )
 
 
-def _progress_counts(connection: sqlite3.Connection) -> tuple[int, int, int, int, int]:
+def _progress_counts(
+    connection: sqlite3.Connection,
+) -> tuple[int, int, int, int, int, int]:
     counts: dict[str, int] = {}
     pending_review = 0
     for status, review, count in connection.execute(
@@ -462,6 +466,7 @@ def _progress_counts(connection: sqlite3.Connection) -> tuple[int, int, int, int
         counts.get("live_fallback", 0) + counts.get("omitted", 0),
         pending_review,
         cancelled,
+        counts.get("live_fallback", 0),
     )
 
 

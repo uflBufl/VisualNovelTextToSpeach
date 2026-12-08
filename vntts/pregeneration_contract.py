@@ -74,6 +74,7 @@ class OfflineGenerationResult:
     other_terminal: int
     pending_review: int = 0
     cancelled: int = 0
+    live_fallbacks: int = 0
 
     @property
     def total(self) -> int:

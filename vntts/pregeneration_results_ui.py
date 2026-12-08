@@ -1,7 +1,7 @@
-"""Compact coverage summary for saved Stories audio."""
+"""Segmented status summary for Stories audio."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
 class StoryGenerationSummary(QWidget):
@@ -21,9 +21,11 @@ class StoryGenerationSummary(QWidget):
         self.bar.setSpacing(0)
         layout.addWidget(bar)
 
-        legend = QHBoxLayout()
+        self.legend = QGridLayout()
+        self.legend.setVerticalSpacing(2)
         self.values: dict[str, QLabel] = {}
         self.segments: list[QWidget] = []
+        self.captions: list[QLabel] = []
         for caption, color, hint in (
             ("Game audio", "#618da7", "Original recordings from the game."),
             (
@@ -37,6 +39,8 @@ class StoryGenerationSummary(QWidget):
                 "#c9934e",
                 "Lines VNTTS will synthesize during reading.",
             ),
+            ("Failed", "#c86564", "Lines whose recordings still need recovery."),
+            ("Queued", "#626972", "Lines waiting for a generated recording."),
         ):
             segment = QWidget()
             segment.setStyleSheet(f"background-color: {color}")
@@ -51,16 +55,14 @@ class StoryGenerationSummary(QWidget):
             number.setAccessibleName(caption)
             number.setAccessibleDescription(hint)
             number.setToolTip(hint)
+            column = len(self.values)
             self.values[caption] = number
             label = QLabel(caption, wordWrap=True)
             label.setToolTip(hint)
-            metric = QVBoxLayout()
-            metric.setSpacing(2)
-            metric.addWidget(number)
-            metric.addWidget(label)
-            metric.setAlignment(Qt.AlignmentFlag.AlignTop)
-            legend.addLayout(metric, 1)
-        layout.addLayout(legend)
+            self.legend.addWidget(number, 0, column)
+            self.legend.addWidget(label, 1, column, Qt.AlignmentFlag.AlignTop)
+            self.captions.append(label)
+        layout.addLayout(self.legend)
         self.hide()
 
     def update_counts(
@@ -71,17 +73,26 @@ class StoryGenerationSummary(QWidget):
         skipped: int,
         generated: int,
         fallback: int,
+        failed: int = 0,
+        queued: int | None = None,
     ) -> None:
+        generating = queued is not None
+        self.total.setVisible(not generating)
         self.total.setText(f"{total:,} {'line' if total == 1 else 'lines'}")
-        for index, (segment, (caption, label), count) in enumerate(
+        for index, (segment, caption_label, (caption, number), count) in enumerate(
             zip(
                 self.segments,
+                self.captions,
                 self.values.items(),
-                (original, skipped, generated, fallback),
+                (original, skipped, generated, fallback, failed, queued or 0),
                 strict=True,
             )
         ):
-            label.setText(f"{count:,}")
+            visible = index < 4 or (generating and (count > 0 or caption == "Queued"))
+            self.legend.setColumnStretch(index, int(visible))
+            caption_label.setVisible(visible)
+            number.setVisible(visible)
+            number.setText(f"{count:,}" if visible else "")
             segment.setToolTip(f"{caption} ({count:,})")
             self.bar.setStretch(index, count)
             segment.setVisible(count > 0)

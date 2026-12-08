@@ -4890,7 +4890,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._poll_generation_progress()
             self.assertEqual(len(pool.tasks), 1)
             self.run_next_task(pool)
-            self.assertEqual(dialog.progress_bar.value(), 0)
+            self.assertEqual(dialog.results_summary.values["Queued"].text(), "4")
             self.assertIn("0 of 4", plain_label_text(dialog.progress_counts))
             self.assertIn("saved", dialog.progress_cancel_consequence.text())
             self.assertIn("RTX 2070 SUPER", dialog.progress_runtime.text())
@@ -4914,16 +4914,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._poll_generation_progress()
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.progress_bar.value(), 3)
+            self.assertEqual(dialog.results_summary.values["Queued"].text(), "1")
             self.assertEqual(dialog.progress_phase.text(), "Checking generated audio")
             self.assertIn(
                 "Last confirmed compute: GPU: RTX 2070 SUPER",
                 dialog.progress_runtime.text(),
             )
             self.assertEqual(
-                dialog.progress_outcome_values["Generated audio"].text(), "2"
+                dialog.results_summary.values["Generated audio"].text(), "2"
             )
-            self.assertEqual(dialog.progress_outcome_values["Failed"].text(), "1")
+            self.assertEqual(dialog.results_summary.values["Failed"].text(), "1")
             self.assertIn(
                 "only unfinished lines", dialog.progress_cancel_consequence.text()
             )
@@ -5117,11 +5117,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.show()
             self.application.processEvents()
             self.assertEqual(dialog.progress_story_readiness.topLevelItemCount(), 8)
-            self.assertEqual(dialog.progress_bar.format(), "%p%")
+            self.assertTrue(dialog.progress_bar.isHidden())
             self.assertEqual(
                 plain_label_text(dialog.progress_counts).count("12 of 80"), 1
             )
-            self.assertTrue(dialog.progress_outcomes.isHidden())
+            self.assertFalse(dialog.results_summary.isHidden())
             self.assertFalse(dialog.resume_status.isVisibleTo(dialog))
             self.assertFalse(dialog.progress_configuration.isVisibleTo(dialog))
             self.assertTrue(dialog.play_ready_button.isVisibleTo(dialog))
@@ -5204,27 +5204,26 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             dialog._generation_finished(result, None)
             self.assertEqual(dialog.progress_phase.text(), "Recovering failed lines")
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
-            self.assertFalse(dialog.progress_counts.text())
+            self.assertTrue(dialog.progress_bar.isHidden())
+            self.assertEqual(dialog.progress_counts.text(), "3 of 3 lines processed")
+            self.assertEqual(dialog.results_summary.values["Failed"].text(), "1")
 
             dialog._progress_finished(
                 OfflineGenerationProgress(generated=2, failed=1), None
             )
 
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
-            self.assertEqual(dialog.progress_bar.format(), "")
+            self.assertTrue(dialog.progress_bar.isHidden())
             self.assertIn("3 of 3 lines processed", dialog.progress_counts.text())
-            self.assertEqual(dialog.progress_outcome_values["Failed"].text(), "1")
+            self.assertEqual(dialog.results_summary.values["Failed"].text(), "1")
             self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
 
             dialog._progress_finished(OfflineGenerationProgress(generated=3), None)
 
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
-            self.assertEqual(dialog.progress_bar.format(), "")
+            self.assertTrue(dialog.progress_bar.isHidden())
             self.assertEqual(
                 plain_label_text(dialog.progress_counts), "3 of 3 lines processed"
             )
-            self.assertTrue(dialog.progress_outcomes.isHidden())
+            self.assertFalse(dialog.results_summary.values["Failed"].text())
             self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
             dialog.recovering = False
             dialog.close()
@@ -5316,6 +5315,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             [
                 (name, value.text())
                 for name, value in dialog.results_summary.values.items()
+                if value.text()
             ],
             [
                 ("Game audio", "1"),
@@ -5329,7 +5329,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.results_summary.values["Skipped audio events"].toolTip(),
         )
         self.assertFalse(dialog.results_summary.isHidden())
-        self.assertTrue(dialog.progress_outcomes.isHidden())
+        self.assertFalse(dialog.results_summary.values["Queued"].text())
         dialog.close()
 
     def test_progress_eta_errors_and_stale_results_do_not_mislead(self):
@@ -5377,18 +5377,24 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIn(
                 "Progress unavailable", plain_label_text(dialog.progress_timing)
             )
-            self.assertEqual(dialog.progress_bar.value(), 52)
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "52"
+            )
             dialog._poll_generation_progress()
             self.run_next_task(pool)
             self.assertIn(
                 "Waiting for progress", plain_label_text(dialog.progress_timing)
             )
-            self.assertEqual(dialog.progress_bar.value(), 52)
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "52"
+            )
             dialog._poll_generation_progress()
             dialog._stop_generation_progress()
             dialog.generating = False
             self.run_next_task(pool)
-            self.assertEqual(dialog.progress_bar.value(), 52)
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "52"
+            )
             self.assertEqual(plain_label_text(dialog.progress_timing), "")
             dialog.deleteLater()
 
@@ -5416,8 +5422,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             clock.return_value = 120
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.progress_bar.maximum(), 497)
-            self.assertEqual(dialog.progress_bar.value(), 192)
+            self.assertEqual(dialog.results_summary.values["Queued"].text(), "305")
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "192"
+            )
             self.assertEqual(
                 plain_label_text(dialog.progress_counts), "192 of 497 lines processed"
             )
@@ -5428,7 +5436,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._poll_generation_progress()
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.progress_bar.value(), 290)
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "290"
+            )
             self.assertEqual(
                 plain_label_text(dialog.progress_counts), "290 of 497 lines processed"
             )
@@ -5457,26 +5467,87 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             OfflineGenerationProgress(generated=2, other_terminal=1), None
         )
 
-        self.assertEqual(dialog.progress_bar.maximum(), 4)
-        self.assertEqual(dialog.progress_bar.value(), 3)
+        self.assertEqual(dialog.results_summary.values["Queued"].text(), "1")
         self.assertIn(
             "3 of 4 lines processed", plain_label_text(dialog.progress_counts)
         )
-        self.assertNotIn("100%", dialog.progress_bar.text())
         self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
 
         dialog._progress_finished(
             OfflineGenerationProgress(generated=3, other_terminal=1), None
         )
 
-        self.assertEqual(dialog.progress_bar.value(), 4)
+        self.assertEqual(dialog.results_summary.values["Queued"].text(), "0")
         self.assertIn(
             "4 of 4 lines processed", plain_label_text(dialog.progress_counts)
         )
         self.assertEqual(
-            dialog.progress_outcome_values["Fallback or omitted"].text(), "1"
+            dialog.results_summary.values["Skipped audio events"].text(), "1"
         )
         self.assertIn("final checks", plain_label_text(dialog.progress_timing))
+        dialog.generating = False
+        dialog._stop_generation_progress()
+        dialog.close()
+
+    def test_progress_divides_the_selection_into_distinct_audio_routes(self):
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery(()),
+            thread_pool=ManualThreadPool(),
+            generator=Mock(),
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog._generation_input = SimpleNamespace(progress_items=7)
+        dialog._preparation_changes = OfflinePreparationChanges(
+            reused=2,
+            new=2,
+            failed=1,
+            live_fallbacks=1,
+            omissions=1,
+            original=3,
+            replacement_candidates=0,
+            preserved=0,
+        )
+        dialog.generating = True
+        dialog._start_generation_progress()
+        dialog.progress_timer.stop()
+        summary = dialog.results_summary
+        dialog.resize(620, 440)
+        dialog.show()
+        self.application.processEvents()
+        for caption in summary.captions:
+            self.assertGreaterEqual(
+                caption.height(), caption.heightForWidth(caption.width())
+            )
+        self.assertTrue(dialog.progress_bar.isHidden())
+        self.assertEqual(dialog.progress_counts.text(), "8 of 10 lines processed")
+        self.assertEqual(
+            {name: label.text() for name, label in summary.values.items()},
+            {
+                "Game audio": "3",
+                "Skipped audio events": "1",
+                "Generated audio": "2",
+                "Fallback to live TTS": "1",
+                "Failed": "1",
+                "Queued": "2",
+            },
+        )
+        self.assertEqual(
+            [summary.bar.stretch(i) for i in range(summary.bar.count())],
+            [3, 1, 2, 1, 1, 2],
+        )
+
+        dialog._progress_finished(
+            OfflineGenerationProgress(generated=3, other_terminal=3, live_fallbacks=2),
+            None,
+        )
+
+        self.assertEqual(dialog.progress_counts.text(), "9 of 10 lines processed")
+        self.assertEqual(summary.values["Skipped audio events"].text(), "1")
+        self.assertEqual(summary.values["Fallback to live TTS"].text(), "2")
+        self.assertEqual(summary.values["Generated audio"].text(), "3")
+        self.assertEqual(summary.values["Queued"].text(), "1")
+        self.assertFalse(summary.values["Failed"].text())
         dialog.generating = False
         dialog._stop_generation_progress()
         dialog.close()
@@ -5586,7 +5657,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 dialog.results_summary.values["Fallback to live TTS"].text(), "1"
             )
-            self.assertTrue(dialog.progress_outcomes.isHidden())
+            self.assertFalse(dialog.results_summary.values["Queued"].text())
             self.assertTrue(dialog.continue_button.isHidden())
             self.assertFalse(dialog.progress_counts.text())
             self.assertFalse(dialog.progress_runtime.toolTip())
@@ -5644,7 +5715,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             self.assertEqual(dialog.progress_phase.text(), "Automatic recovery paused")
             self.assertIn("not complete", dialog.resume_status.text())
-            self.assertEqual(dialog.progress_bar.value(), 2)
+            self.assertEqual(
+                dialog.results_summary.values["Generated audio"].text(), "2"
+            )
             self.assertFalse(dialog.publishing_pack)
             self.assertTrue(dialog.play_ready_button.isEnabled())
             reading = Mock()

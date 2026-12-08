@@ -89,6 +89,7 @@ class OfflineGenerationProgress:
     available: bool = True
     runtime_status: str | None = None
     ready_line_ids: tuple[str, ...] = ()
+    live_fallbacks: int = 0
 
     @property
     def completed(self) -> int:
@@ -122,6 +123,8 @@ class _IncrementalGenerationProgress:
             )
             if kind is not None:
                 self.counts[kind] += delta
+            if value.status == "live_fallback":
+                self.counts["live_fallback"] += delta
             if (
                 kind == "generated" or value.status == "omitted"
             ) and value.line_id is not None:
@@ -593,6 +596,7 @@ class OfflineGenerationWorker:
             generated=snapshot.generated,
             failed=snapshot.failed,
             other_terminal=snapshot.other_terminal,
+            live_fallbacks=snapshot.live_fallbacks,
             runtime_status=self._runtime_status(active),
             active_phase=(
                 str(active.get("phase"))
@@ -875,6 +879,7 @@ class OfflineGenerationWorker:
             generated=accumulator.counts["generated"],
             failed=accumulator.counts["failed"],
             other_terminal=accumulator.counts["other"],
+            live_fallbacks=accumulator.counts["live_fallback"],
             runtime_status=self._runtime_status(active),
             active_phase=(
                 str(active.get("phase"))
@@ -1104,6 +1109,7 @@ def _load_result(
         other_terminal=progress.other_terminal,
         pending_review=progress.pending_review,
         cancelled=progress.cancelled,
+        live_fallbacks=progress.live_fallbacks,
     )
 
 

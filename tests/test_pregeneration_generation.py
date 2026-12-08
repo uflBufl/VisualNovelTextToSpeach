@@ -40,6 +40,7 @@ from vntts.pregeneration_generation import (
     _static_ready_line_ids,
 )
 from vntts.pregeneration_queue import PregenerationInput
+from vntts.pregeneration_recovery import _saved_generation_state
 from vntts.pregeneration_setup import load_verified_story_index_document
 from vntts.pregeneration_voices import VoicePlan
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
@@ -1039,6 +1040,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
         self.assertEqual(progress.generated, 1)
         self.assertEqual(progress.failed, 1)
         self.assertEqual(progress.other_terminal, 1)
+        self.assertEqual(progress.live_fallbacks, 1)
         self.assertEqual(progress.active_phase, "validating")
 
     def test_sqlite_progress_uses_indexed_projection_and_owned_runtime_status(self):
@@ -1182,7 +1184,38 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
         self.assertEqual(result.generated, 1)
         self.assertEqual(result.failed, 1)
         self.assertEqual(result.other_terminal, 1)
+        self.assertEqual(result.live_fallbacks, 1)
         self.assertEqual(result.total, 3)
+
+    def test_saved_recovery_result_separates_live_fallbacks_from_skipped_work(self):
+        with TemporaryDirectory() as directory:
+            inputs, _plan = generation_inputs(Path(directory))
+            output = inputs.output_directory
+            output.mkdir()
+            generation_database.write_state(
+                output / "generation-state.sqlite3",
+                {
+                    "schema": STATE_SCHEMA,
+                    "schema_version": STATE_VERSION,
+                    "queue_sha256": inputs.queue_sha256,
+                    "items": {
+                        status: {"status": status, "review_status": status}
+                        for status in ("live_fallback", "omitted")
+                    },
+                },
+            )
+            # This input fixture has no authored queue; state loading is tested separately.
+            with patch(
+                "vntts.pregeneration_recovery.load_generation_state",
+                return_value=generation_database.read_state(
+                    output / "generation-state.sqlite3"
+                ),
+            ):
+                result, statuses = _saved_generation_state(inputs)
+            self.assertIsNotNone(result)
+            self.assertEqual((result.other_terminal, result.live_fallbacks), (2, 1))
+            self.assertEqual(result.total, 2)
+            self.assertEqual(statuses["omitted"], "omitted")
 
     def test_completed_job_does_not_start_a_backend(self):
         with TemporaryDirectory() as temporary_directory:
@@ -1527,6 +1560,57 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             self.assertEqual(
                 static_ready.call_count, 5 if sys.platform == "win32" else 2
             )
+
+    def test_incremental_progress_separates_live_fallbacks_and_skipped_work(self):
+        with TemporaryDirectory() as directory:
+            inputs, _plan = generation_inputs(Path(directory))
+            worker = OfflineGenerationWorker(backend_factory=Mock())
+            with patch(
+                "vntts.pregeneration_generation._static_ready_line_ids", return_value=()
+            ):
+                worker._record_progress(
+                    GenerationProgressEvent(
+                        inputs.queue_sha256,
+                        None,
+                        (
+                            GenerationProgressItem("fallback", "live_fallback", None),
+                            GenerationProgressItem("omitted", "omitted", None),
+                            GenerationProgressItem("skipped", "not_reproducible", None),
+                        ),
+                        reset=True,
+                    ),
+                    inputs,
+                )
+                progress = worker.inspect_progress(inputs)
+                self.assertEqual(
+                    (progress.other_terminal, progress.live_fallbacks), (3, 1)
+                )
+                self.assertEqual(progress.completed, 3)
+                for status, expected in (
+                    ("live_fallback", (3, 1)),
+                    ("omitted", (3, 0)),
+                    ("live_fallback", (3, 1)),
+                    ("failed", (2, 0)),
+                ):
+                    with self.subTest(status=status):
+                        worker._record_progress(
+                            GenerationProgressEvent(
+                                inputs.queue_sha256,
+                                None,
+                                (GenerationProgressItem("fallback", status, None),),
+                            ),
+                            inputs,
+                        )
+                        progress = worker.inspect_progress(inputs)
+                        self.assertEqual(
+                            (progress.other_terminal, progress.live_fallbacks), expected
+                        )
+                        self.assertEqual(progress.completed, 3)
+                worker._record_progress(
+                    GenerationProgressEvent(inputs.queue_sha256, None, reset=True),
+                    inputs,
+                )
+                self.assertEqual(worker.inspect_progress(inputs).live_fallbacks, 0)
 
     def test_incremental_static_readiness_rechecks_source_changes_and_windows(self):
         for platform in ("darwin", "win32"):

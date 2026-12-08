@@ -933,29 +933,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel and resume consequence"
         )
         self.progress_cancel_consequence.setWordWrap(True)
-        self.progress_outcomes = QWidget()
-        self.progress_outcomes_form = QFormLayout(self.progress_outcomes)
-        self.progress_outcomes_form.setContentsMargins(0, 0, 0, 0)
-        self.progress_outcomes_form.setFormAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-        )
-        self.progress_outcomes_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        self.progress_outcomes_form.setRowWrapPolicy(
-            QFormLayout.RowWrapPolicy.WrapLongRows
-        )
-        self.progress_outcomes_form.setVerticalSpacing(3)
-        self.progress_outcome_values: dict[str, QLabel] = {}
-        for caption in (
-            "Generated audio",
-            "Failed",
-            "Fallback or omitted",
-        ):
-            value = QLabel()
-            value.setAccessibleName(caption)
-            self.progress_outcomes_form.addRow(caption, value)
-            self.progress_outcome_values[caption] = value
         self.results_summary = StoryGenerationSummary()
-        self._set_progress_outcomes({})
         self._build_progress_story_readiness()
         self.play_ready_button = QPushButton("Read")
         set_action_icon(self.play_ready_button, "play")
@@ -1029,9 +1007,8 @@ class OfflineAudioPreparationDialog(QDialog):
         progress_layout.addWidget(self.resume_status)
         progress_layout.addWidget(self.progress_bar)
         progress_layout.addWidget(self.progress_counts)
-        progress_layout.addWidget(self.progress_timing)
-        progress_layout.addWidget(self.progress_outcomes)
         progress_layout.addWidget(self.results_summary)
+        progress_layout.addWidget(self.progress_timing)
         self.failures_panel = PreparationFailuresPanel(
             self, thread_pool=self.progress_runner.thread_pool
         )
@@ -3690,8 +3667,9 @@ class OfflineAudioPreparationDialog(QDialog):
                     plain_label_text(self.progress_counts),
                     *(
                         f"{caption}: {label.text()}"
-                        for caption, label in self.progress_outcome_values.items()
-                        if label.text()
+                        for caption, label in self.results_summary.values.items()
+                        if self.results_summary.isVisibleTo(self)
+                        and label.text() not in ("", "0")
                     ),
                     self.resume_status.text() if not self.has_pending_work() else "",
                 )
@@ -3770,37 +3748,43 @@ class OfflineAudioPreparationDialog(QDialog):
             self.progress_timer.start()
         self._emit_task_progress()
 
-    def _set_progress_counts(
-        self,
-        completed: int,
-        total: int,
-        generated: int = 0,
-        failed: int = 0,
-        other: int = 0,
-    ) -> None:
-        outcomes: dict[str, int] = {}
-        if failed or other:
-            outcomes["Generated audio"] = generated
-            if failed:
-                outcomes["Failed"] = failed
-            if other:
-                outcomes["Fallback or omitted"] = other
-        self._set_progress_outcomes(outcomes)
+    def _show_generation_counts(self, progress: OfflineGenerationProgress) -> None:
+        assert self._generation_input is not None
+        changes = self._preparation_changes
+        original = changes.original if changes is not None else 0
+        skipped = max(
+            changes.omissions if changes is not None else 0,
+            progress.other_terminal - progress.live_fallbacks,
+        )
+        total = original + self._generation_input.progress_items
+        queued = max(
+            0,
+            total
+            - original
+            - skipped
+            - progress.generated
+            - progress.live_fallbacks
+            - progress.failed,
+        )
+        self.progress_bar.hide()
+        self.progress_counts.setAccessibleName("Processed lines")
         self.progress_counts.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_counts.setText(f"{completed} of {total} lines processed")
+        self.progress_counts.setText(f"{total - queued:,} of {total:,} lines processed")
         self.progress_counts.show()
-
-    def _set_progress_outcomes(self, values: dict[str, int]) -> None:
-        for caption, label in self.progress_outcome_values.items():
-            present = caption in values
-            label.setText(str(values[caption]) if present else "")
-            self.progress_outcomes_form.setRowVisible(label, present)
-        self.progress_outcomes.setVisible(bool(values))
+        self.results_summary.update_counts(
+            total=total,
+            original=original,
+            skipped=skipped,
+            generated=progress.generated,
+            fallback=progress.live_fallbacks,
+            failed=progress.failed,
+            queued=queued,
+        )
 
     def _clear_progress_counts(self) -> None:
         self.progress_counts.clear()
         self.progress_counts.hide()
-        self._set_progress_outcomes({})
+        self.results_summary.hide()
 
     def _set_progress_timing(self, value: str) -> None:
         self.progress_timing.setText(value)
@@ -3829,6 +3813,16 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setAccessibleDescription(cancel_detail)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("")
+        if self._preparation_changes is not None:
+            changes = self._preparation_changes
+            self._show_generation_counts(
+                OfflineGenerationProgress(
+                    generated=changes.reused,
+                    failed=changes.failed,
+                    other_terminal=changes.live_fallbacks,
+                    live_fallbacks=changes.live_fallbacks,
+                )
+            )
         self.play_ready_button.show()
         self.play_ready_button.setEnabled(False)
         self._poll_generation_progress()
@@ -3969,10 +3963,6 @@ class OfflineAudioPreparationDialog(QDialog):
             ):
                 self.failures_panel.set_input(self._generation_input)
                 self.failures_panel.refresh()
-        total = self._generation_input.progress_items
-        self.progress_bar.setAccessibleName("Audio generation progress")
-        self.progress_counts.setAccessibleName("Processed lines")
-        completed = min(progress.completed, total)
         if self.generating:
             durable_phase = (
                 {
@@ -3985,20 +3975,7 @@ class OfflineAudioPreparationDialog(QDialog):
             )
             if durable_phase is not None:
                 self.progress_phase.setText(durable_phase)
-        if self.recovering:
-            self.progress_bar.setRange(0, 0)
-            self.progress_bar.setFormat("")
-        else:
-            self.progress_bar.setRange(0, max(1, total))
-            self.progress_bar.setValue(completed)
-            self.progress_bar.setFormat("%p%")
-        self._set_progress_counts(
-            completed,
-            total,
-            progress.generated,
-            progress.failed,
-            progress.other_terminal,
-        )
+        self._show_generation_counts(progress)
         ready = set(progress.ready_line_ids)
         selected = set(self._job.selected_story_ids) if self._job is not None else set()
         content = self.current_content()
@@ -4030,6 +4007,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 result.generated,
                 result.failed,
                 result.other_terminal,
+                live_fallbacks=result.live_fallbacks,
                 ready_line_ids=(
                     self._progress_snapshot.ready_line_ids
                     if self._progress_snapshot is not None
@@ -5942,8 +5920,8 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         assert isinstance(result, OfflineGenerationResult)
         self._generation_result = result
-        self._render_generation_result(result)
         if result.failed < 1:
+            self._render_generation_result(result)
             self.progress_timer.stop()
             self._start_publication(result)
             return
@@ -5957,6 +5935,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel stops recovery and closes this window. Finished lines remain "
             "saved. Reopen and choose Resume generation to retry unfinished lines.",
         )
+        self._render_generation_result(result)
         self.progress_timer.start()
         self.recovery_runner.start(
             self.recovery.recover,
@@ -5996,11 +5975,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._generation_result = result.generation
         self._render_generation_result(result.generation)
         if result.remaining_failed:
-            ready = max(0, self._generation_input.ready_items - result.remaining_failed)
-            self.progress_bar.setValue(ready)
-            self.progress_bar.setFormat(
-                f"{ready} of {self._generation_input.ready_items} ready"
-            )
             self.selection_panel.setVisible(True)
             self._preparation_paused(
                 "Automatic recovery paused",

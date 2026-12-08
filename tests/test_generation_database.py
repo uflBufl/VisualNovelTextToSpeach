@@ -199,6 +199,7 @@ class GenerationDatabaseTest(unittest.TestCase):
                 (progress.generated, progress.failed, progress.other_terminal),
                 (2, 1, 2),
             )
+            self.assertEqual(progress.live_fallbacks, 1)
             self.assertEqual(progress.queue_sha256, value["queue_sha256"])
             self.assertEqual(progress.active, value["active"])
             self.assertEqual(

@@ -614,11 +614,13 @@ def _saved_generation_state(
         ) from error
     items = _state_items(state)
     statuses: dict[str, str] = {}
+    live_fallbacks = 0
     for queue_id, item in items.items():
         status = generation_item_status(item)
         if not isinstance(status, str):
             raise OfflineRecoveryError("Saved offline generation status is invalid")
         statuses[queue_id] = status
+        live_fallbacks += status == "live_fallback"
     generated = sum(status in {"generated", "approved"} for status in statuses.values())
     failed = sum(status == "failed" for status in statuses.values())
     result = OfflineGenerationResult(
@@ -634,6 +636,7 @@ def _saved_generation_state(
             item.get("review_status") == "pending_review" for item in items.values()
         ),
         cancelled=sum(status == "cancelled" for status in statuses.values()),
+        live_fallbacks=live_fallbacks,
     )
     return (None if state.get("active") is not None else result), statuses
 
