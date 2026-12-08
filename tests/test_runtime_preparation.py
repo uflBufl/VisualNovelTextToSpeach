@@ -83,6 +83,8 @@ class RuntimePreparationTest(unittest.TestCase):
         process.communicate.side_effect = wait
         with (
             patch("vntts.runtime_preparation.launch_process", return_value=process),
+            patch("vntts.runtime_preparation.RecorderJob"),
+            patch("psutil.Process"),
             patch("vntts.subprocess_utils.terminate_process") as terminate,
             self.assertRaisesRegex(TTSSynthesisError, "cancelled") as caught,
         ):
@@ -98,7 +100,11 @@ class RuntimePreparationTest(unittest.TestCase):
         process = Mock(returncode=0)
         process.poll.return_value = 0
         process.communicate.return_value = (b"stdout\n", b"stderr\n")
-        with patch("vntts.runtime_preparation.launch_process", return_value=process):
+        with (
+            patch("vntts.runtime_preparation.launch_process", return_value=process),
+            patch("vntts.runtime_preparation.RecorderJob"),
+            patch("psutil.Process"),
+        ):
             self.assertEqual(
                 run_runtime_command(["tool"], cancellation=None), b"stdout\n"
             )
@@ -137,7 +143,11 @@ class RuntimePreparationTest(unittest.TestCase):
         def progress(line):
             updates.append((line, process.communicate.call_count))
 
-        with patch("vntts.runtime_preparation.launch_process", side_effect=launch):
+        with (
+            patch("vntts.runtime_preparation.launch_process", side_effect=launch),
+            patch("vntts.runtime_preparation.RecorderJob"),
+            patch("psutil.Process"),
+        ):
             result = run_runtime_command(
                 ["uv"], cancellation=None, stderr_progress=progress
             )
@@ -231,6 +241,8 @@ class RuntimePreparationTest(unittest.TestCase):
         use = Mock()
         with (
             patch("vntts.runtime_preparation.launch_process", return_value=process),
+            patch("vntts.runtime_preparation.RecorderJob"),
+            patch("psutil.Process"),
             patch("vntts.runtime_preparation.monotonic", side_effect=(0, 2)),
             patch("vntts.subprocess_utils.terminate_process") as terminate,
             self.assertRaisesRegex(TTSConfigurationError, "timed out"),
@@ -251,6 +263,8 @@ class RuntimePreparationTest(unittest.TestCase):
         cleanup_error.add_note("termination context")
         with (
             patch("vntts.runtime_preparation.launch_process", return_value=process),
+            patch("vntts.runtime_preparation.RecorderJob"),
+            patch("psutil.Process"),
             patch("vntts.runtime_preparation.monotonic") as clock,
             patch(
                 "vntts.subprocess_utils.terminate_process", side_effect=cleanup_error

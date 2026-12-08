@@ -183,6 +183,8 @@ class TerminateProcessTest(unittest.TestCase):
                     }[outcome]
                     with (
                         patch("vntts.runtime_preparation.launch_process", factory),
+                        patch("vntts.runtime_preparation.RecorderJob"),
+                        patch("psutil.Process"),
                         patch(
                             "vntts.subprocess_utils.terminate_process", side_effect=stop
                         ) as terminate,

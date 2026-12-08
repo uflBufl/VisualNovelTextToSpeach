@@ -647,7 +647,9 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 run=run,
             )
             self.assertEqual(json.loads(manifest.read_text())["python_request"], "3.12")
-            self.assertTrue(existing.stat().st_mode & 0o111)
+            self.assertEqual(existing.read_bytes(), b"old interpreter")
+            if os.name != "nt":
+                self.assertTrue(existing.stat().st_mode & 0o111)
             self.assertEqual((previous / "model-cache").read_bytes(), b"keep")
             package = destination / "chatterbox-nano/lib/python3.12/site-packages/vntts"
             self.assertEqual({path.name for path in package.iterdir()}, set(names))

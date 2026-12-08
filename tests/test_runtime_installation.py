@@ -488,9 +488,15 @@ class RuntimeInstallationTest(unittest.TestCase):
                     }
                 )
                 process.pid = os.getpid()
-                with patch(
-                    "vntts.runtime_installation.ensure_speech_runtime",
-                    return_value=paths,
+                with (
+                    patch(
+                        "vntts.runtime_installation.ensure_speech_runtime",
+                        return_value=paths,
+                    ),
+                    patch(
+                        "vntts.pocket_model.cache_roots",
+                        return_value=(self.root / "models",),
+                    ),
                 ):
                     if fail:
                         with self.assertRaises(TTSConfigurationError):

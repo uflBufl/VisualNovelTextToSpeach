@@ -97,7 +97,7 @@ def acoustic_candidates(
         if not isinstance(row, dict) or not isinstance(row.get("path"), str):
             raise ValueError("Malformed original row")
         relative = Path(row["path"])
-        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        if relative.anchor or ".." in relative.parts or not relative.parts:
             raise ValueError("Original path must be relative to its manifest")
         if not (root / relative).resolve().is_relative_to(root):
             raise ValueError("Original path escapes its manifest")

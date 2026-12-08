@@ -701,8 +701,9 @@ class SettingsTest(unittest.TestCase):
         self.assertTrue(any("speech_backend" in warning for warning in warnings))
 
     def test_paths_use_platformdirs(self):
-        config_path = Path("/config/vntts")
-        data_path = Path("/data/vntts")
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        config_path = root / "config" / "vntts"
+        data_path = root / "data" / "vntts"
         with (
             patch(
                 "vntts.application_directories.user_config_path",

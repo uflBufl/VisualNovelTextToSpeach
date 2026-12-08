@@ -2765,7 +2765,7 @@ print("worker-import-ready")
             symlink_or_skip(
                 frameworks / "speech-runtimes", runtimes, target_is_directory=True
             )
-            symlink_or_skip(interpreter, "../../_python/bin/python3.14")
+            symlink_or_skip(interpreter, Path("../../_python/bin/python3.14"))
             with (
                 patch.dict(os.environ, {}, clear=True),
                 patch("vntts.runtime_paths.sys.platform", "darwin"),

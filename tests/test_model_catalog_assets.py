@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,7 +40,7 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         target.write_bytes(b"model")
         path = snapshot / filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.symlink_to(target)
+        path.symlink_to(os.path.relpath(target, path.parent))
         return snapshot, target
 
     def test_zonos_removal_preserves_other_revisions_and_external_cache(self):
@@ -116,9 +117,9 @@ class ModelCatalogAssetsTest(unittest.TestCase):
                         )
                 repo, revision, filename = public_model_assets(selected)[0]
                 selected_path = asset_path(self.cache, (repo, revision, filename))
-                shared_blob = selected_path.readlink()
+                shared_blob = selected_path.parent / selected_path.readlink()
                 shared_file = selected_path.parents[2] / "shared-file.bin"
-                shared_file.symlink_to(shared_blob)
+                shared_file.symlink_to(os.path.relpath(shared_blob, shared_file.parent))
                 external = self.local / "shared-hub" / selected / "model.safetensors"
                 external.parent.mkdir(parents=True, exist_ok=True)
                 external.write_bytes(b"user model")
