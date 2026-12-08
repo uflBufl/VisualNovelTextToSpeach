@@ -36,7 +36,7 @@ from vntts.model_download_ui import (  # noqa: E402
 from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
-from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
+from vntts.release_backends import POCKET_18M_MODEL, SPEECH_BACKEND_LABELS  # noqa: E402
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.speech_catalog import (  # noqa: E402
@@ -53,6 +53,12 @@ class ModelDownloadUITest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.enterContext(
+            patch(
+                "vntts.model_download_ui.packaged_speech_backend_available",
+                side_effect=lambda backend: backend in SPEECH_BACKEND_LABELS,
+            )
+        )
         self.qwen_status = self.enterContext(
             patch(
                 "vntts.model_download_ui.qwen_assets_status",

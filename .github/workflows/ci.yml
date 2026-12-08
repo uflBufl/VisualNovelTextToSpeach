@@ -69,6 +69,16 @@ jobs:
       - name: Install locked runtime dependencies
         run: uv sync --project backends/${{ matrix.project || matrix.backend }} --locked --python ${{ matrix.python || '3.14' }} --no-dev
 
+      - name: Prepare the Windows smoke process launcher
+        if: runner.os == 'Windows' && (matrix.backend == 'pocket-tts' || matrix.backend == 'chatterbox-nano')
+        shell: pwsh
+        run: |
+          $launcher = Join-Path $env:RUNNER_TEMP 'speech-smoke-host'
+          uv pip install --python 3.14 --target $launcher --no-deps --only-binary :all: 'psutil==7.2.2'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Keep the host launcher dependency outside the locked runtime and its isolated worker.
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PYTHONPATH=$launcher" -Encoding utf8
+
       - name: Check runtime compatibility offline without pretrained weights
         timeout-minutes: 5
         run: >-

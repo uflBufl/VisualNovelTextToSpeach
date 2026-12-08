@@ -6138,6 +6138,7 @@ class TrayApplicationTest(unittest.TestCase):
         self,
     ):
         dialog = SettingsDialog(AppSettings())
+        self.addCleanup(delete_dialog, dialog)
         dialog.resize(620, 500)
         dialog.show()
         dialog.section_navigation.setCurrentIndex(1)
@@ -6152,7 +6153,10 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.ocr_language.text(), "jpn")
         dialog.advanced_settings.setChecked(True)
         dialog.section_navigation.setCurrentIndex(2)
+        # A 500 px dialog may fit the form with the host's default font.
+        dialog.resize(dialog.width(), dialog.minimumSizeHint().height())
         self.application.processEvents()
+        self.assertTrue(dialog.tts_profile.isVisibleTo(dialog))
         scrollbar = dialog.settings_scroll.verticalScrollBar()
         self.assertGreater(scrollbar.maximum(), 0)
         scrollbar.setValue(scrollbar.maximum())
@@ -6164,7 +6168,6 @@ class TrayApplicationTest(unittest.TestCase):
             )
         )
         self.assertTrue(dialog.save_button.isVisibleTo(dialog))
-        delete_dialog(dialog)
 
     def test_settings_paths_share_browse_and_accessibility_contract(self):
         dialog = SettingsDialog(AppSettings())

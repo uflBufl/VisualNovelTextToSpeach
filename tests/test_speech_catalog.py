@@ -137,7 +137,10 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         for backend, model in variants:
             with self.subTest(backend=backend, model=model):
-                with patch.object(sys, "platform", "darwin"):
+                with (
+                    patch.object(sys, "platform", "darwin"),
+                    patch("platform.machine", return_value="arm64"),
+                ):
                     speed = speech_model_throughput(backend, model)
                     self.assertGreater(speed.seconds_per_audio_minute, 0)
                     self.assertEqual(speed.hardware, "Apple M3 Pro, 36 GB")
