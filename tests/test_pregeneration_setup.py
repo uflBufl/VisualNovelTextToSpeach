@@ -3041,6 +3041,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.show()
 
             def assert_fixed_controls_visible():
+                # Showing the notice and changing fonts both post layout updates.
+                QTest.qWait(20)
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+                self.application.processEvents()
                 for widget in (
                     dialog.engine_choice,
                     dialog.stories.viewport(),
