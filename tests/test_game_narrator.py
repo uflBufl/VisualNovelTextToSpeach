@@ -1165,7 +1165,12 @@ class GameNarratorTest(unittest.TestCase):
         donor = dict(document["voices"][0])
         donor["character"] = "Player candidate Centurion bd3540bbf881"
         donor["aliases"] = []
-        document["voices"].append(donor)
+        library_ref = {
+            **donor,
+            "character": "Voicelibrary0123456789Abcdef",
+            "vntts.source_character": "Rhiannon",
+        }
+        document["voices"].extend((donor, library_ref))
         self.manifest.write_text(json.dumps(document))
         dialog = self.editor()
         targets = [
@@ -1176,8 +1181,13 @@ class GameNarratorTest(unittest.TestCase):
             for index in range(dialog.catalog_choice.count())
         ]
         self.assertNotIn(donor["character"], targets)
+        self.assertNotIn(library_ref["character"], targets)
         self.assertIn("Centurion", sources)
         self.assertIn("Rhiannon", targets)
+        stored_reference = dialog._catalog_registry.resolve_source(
+            "character:voicelibrary0123456789abcdef"
+        )
+        self.assertEqual(stored_reference.donor_name, "Rhiannon")
 
     def test_imported_character_groups_recordings_and_restores_the_saved_choice(self):
         document = json.loads(self.manifest.read_text())

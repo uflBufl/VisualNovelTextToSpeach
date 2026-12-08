@@ -98,6 +98,7 @@ from vntts.voices import (
     default_voice_choice_id,
     find_default_voice_manifest,
     is_narrator,
+    is_voice_library_reference_character,
     normalize_character_name,
     read_voice_reference_bytes,
     registry_with_voice_library,
@@ -675,6 +676,7 @@ class GameNarratorDialog(QDialog):
                     voice.character
                     for voice in self._catalog_registry.unique_voices()
                     if not voice.character.startswith(("Game narrator ", "Game voice "))
+                    and not is_voice_library_reference_character(voice.character)
                     and voice_source_label(voice.character) == voice.character
                 ),
                 *(

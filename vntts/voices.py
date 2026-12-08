@@ -386,6 +386,10 @@ def voice_binding_source_id(binding: VoiceBinding | None) -> str | None:
     return f"character:voicelibrary{identity.hexdigest()[:16]}"
 
 
+def is_voice_library_reference_character(character: str) -> bool:
+    return re.fullmatch(r"voicelibrary[0-9a-f]{16}", character.casefold()) is not None
+
+
 def voice_binding_matches_references(
     binding: VoiceBinding, checksums: tuple[str, ...]
 ) -> bool:
