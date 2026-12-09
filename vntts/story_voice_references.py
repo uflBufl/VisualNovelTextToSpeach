@@ -7,7 +7,8 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +59,27 @@ def stage_voice_reference(
     target.write_bytes(payload)
 
 
+def stage_managed_voice_reference(
+    jobs: Path, target: Path, source: Path, checksum: str
+) -> bool:
+    """Stage an admitted app-owned WAV without reading its contents."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shared = _shared_path(jobs, checksum)
+        if not _redirected(shared):
+            os.link(shared, target)
+            return True
+    except OSError:
+        pass
+    try:
+        if not _redirected(source):
+            os.link(source, target)
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _references(directory: Path) -> Iterator[Path]:
     if not directory.is_dir() or _redirected(directory):
         return
@@ -71,7 +93,9 @@ def _references(directory: Path) -> Iterator[Path]:
             yield path
 
 
-def publish_voice_references(jobs: Path, catalog: Path) -> None:
+def publish_voice_references(
+    jobs: Path, catalog: Path, *, managed: Set[str] = frozenset()
+) -> None:
     # Register new objects only after catalog publication, so cancellation leaves no objects.
     logger = logging.getLogger(__name__)
     try:
@@ -90,6 +114,11 @@ def publish_voice_references(jobs: Path, catalog: Path) -> None:
                 and not _redirected(shared)
                 and shared.samefile(reference)
             ):
+                continue
+            if reference.name in managed:
+                shared.parent.mkdir(exist_ok=True)
+                with suppress(FileExistsError):
+                    os.link(reference, shared)
                 continue
             _verify(reference, checksum)
             _publish(reference, shared, checksum)

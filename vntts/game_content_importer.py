@@ -644,6 +644,23 @@ class Reverse1999GameImporter:
         roots = self._previous_installation()
         return roots[0] if roots is not None else None
 
+    def owns_prepared_voice_catalog(self, manifest: Path) -> bool:
+        command = self.command()
+        return (
+            command is not None
+            and self._uses_bundled_command(command)
+            and manifest.resolve().is_relative_to(
+                self.output_root.resolve() / "reverse1999" / "voice-candidates"
+            )
+        )
+
+    def _uses_bundled_command(self, command: Sequence[str]) -> bool:
+        return self._configured_command is None and (
+            len(command) > 1
+            or Path(command[0]).resolve().parent
+            == Path(sysconfig.get_path("scripts")).resolve()
+        )
+
     def prepare_voice_candidates(
         self,
         job: PregenerationJob,
@@ -1601,12 +1618,7 @@ class Reverse1999GameImporter:
                 if (
                     request is not None
                     and os.name == "posix"
-                    and self._configured_command is None
-                    and (
-                        len(command) > 1
-                        or Path(command[0]).resolve().parent
-                        == Path(sysconfig.get_path("scripts")).resolve()
-                    )
+                    and self._uses_bundled_command(command)
                 ):
                     disk_manifest = self._find_prepared_role_voice_catalog(
                         cache.root, roles, target, admission_policy

@@ -113,6 +113,133 @@ class _CopySnapshotProbe:
 
 
 class VoiceLibraryTest(unittest.TestCase):
+    def test_managed_discovery_links_admitted_wav_without_reading_audio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            checksum = hashlib.sha256(reference.read_bytes()).hexdigest()
+            library = VoiceLibrary(root / "library")
+            discovery = VoiceDiscovery(
+                "Role", reference, expected_sha256=checksum, managed_reference=True
+            )
+            with (
+                patch.object(
+                    voice_library, "_read_reference", side_effect=AssertionError("read")
+                ),
+                patch.object(
+                    library, "_validate_blob", side_effect=AssertionError("rehash")
+                ),
+                patch.object(
+                    voice_library.hashlib,
+                    "sha256",
+                    side_effect=AssertionError("rehash"),
+                ),
+            ):
+                first = library.discover_many((discovery,))[0]
+                self.assertEqual(library.discover_many((discovery,)), (first,))
+            self.assertEqual(first.sha256, checksum)
+            self.assertTrue(first.path.samefile(reference))
+            reference.unlink()
+            self.assertTrue(first.path.is_file())
+
+    def test_managed_discovery_falls_back_to_checked_copy_without_hardlinks(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            checksum = hashlib.sha256(reference.read_bytes()).hexdigest()
+            library = VoiceLibrary(root / "library")
+            discovery = VoiceDiscovery(
+                "Role", reference, expected_sha256=checksum, managed_reference=True
+            )
+            with (
+                patch.object(
+                    voice_library.os, "link", side_effect=OSError("cross-device")
+                ),
+                patch.object(
+                    voice_library,
+                    "_read_reference",
+                    wraps=voice_library._read_reference,
+                ) as read,
+            ):
+                result = library.discover_many((discovery,))[0]
+                read.assert_called_once_with(reference, expected_sha256=checksum)
+                self.assertFalse(result.path.samefile(reference))
+                self.assertEqual(result.path.read_bytes(), reference.read_bytes())
+                write_wav(reference, b"\1\0" * 24)
+                with self.assertRaisesRegex(VoiceLibraryError, "reference changed"):
+                    VoiceLibrary(root / "stale-library").discover_many((discovery,))
+
+    def test_managed_discovery_requires_a_digest_and_regular_wav_path(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            library = VoiceLibrary(root / "library")
+            for checksum in (None, "../escape", "A" * 64):
+                with (
+                    self.subTest(checksum=checksum),
+                    self.assertRaises(VoiceLibraryError),
+                ):
+                    library.discover_many(
+                        (
+                            VoiceDiscovery(
+                                "Role",
+                                reference,
+                                expected_sha256=checksum,
+                                managed_reference=True,
+                            ),
+                        )
+                    )
+            unsafe = root / "unsafe.wav"
+            try:
+                unsafe.symlink_to(reference)
+            except OSError:
+                self.skipTest("Symlinks are unavailable")
+            with self.assertRaisesRegex(VoiceLibraryError, "regular file"):
+                library.discover_many(
+                    (
+                        VoiceDiscovery(
+                            "Role",
+                            unsafe,
+                            expected_sha256="0" * 64,
+                            managed_reference=True,
+                        ),
+                    )
+                )
+            self.assertFalse(library.path.exists())
+
+    def test_failed_managed_batch_discards_only_unpublished_links(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            original = reference.read_bytes()
+            checksum = hashlib.sha256(original).hexdigest()
+            library = VoiceLibrary(root / "library")
+            library.select("Existing", route="narrator")
+            before = library.path.read_bytes()
+            rollback = library.binding_rollback()
+            with self.assertRaises(VoiceLibraryError):
+                library.discover_many(
+                    (
+                        VoiceDiscovery(
+                            "Role",
+                            reference,
+                            expected_sha256=checksum,
+                            managed_reference=True,
+                            bind_if_missing=True,
+                        ),
+                        VoiceDiscovery("Invalid", root / "missing.wav"),
+                    ),
+                    rollback=rollback,
+                )
+            self.assertEqual(library.path.read_bytes(), before)
+            self.assertFalse(tuple(library.blobs_path.glob("*.wav")))
+            self.assertEqual(reference.read_bytes(), original)
+            self.assertTrue(library.rollback_bindings(rollback))
+
     def test_discovery_batch_reads_once_and_only_publishes_changes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

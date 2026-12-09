@@ -76,6 +76,62 @@ class ReferenceTypicalityTest(unittest.TestCase):
             with self.assertRaisesRegex(PregenerationVoiceError, "refreshing"):
                 make_reference_selector(manifest, speech_backend="moss-tts")("Rhiannon")
 
+    def test_runtime_selector_reuses_admitted_catalog_and_reference_facts(self):
+        from vntts.pregeneration_voices import (
+            _VoiceReferenceFacts,
+            validated_player_voice_candidates,
+        )
+        from vntts.reference_selection import make_reference_selector
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, document = self._catalog(root, 3)
+            variants = document[PLAYER_VOICE_CANDIDATES_FIELD]["variants"]
+            bad = clean_wav_bytes(amplitude=0)
+            rejected = root / document["voices"][0]["references"][0]
+            rejected.write_bytes(bad)
+            variants[0]["reference_sha256"] = hashlib.sha256(bad).hexdigest()
+            manifest.write_text(json.dumps(document))
+            expected = make_reference_selector(manifest, speech_backend="moss-tts")(
+                "Rhiannon"
+            )
+            self.assertEqual(
+                expected,
+                ReferenceRanking(
+                    variants[1]["reference_sha256"],
+                    variants[1]["reference_sha256"],
+                    frozenset({variants[0]["reference_sha256"]}),
+                ),
+            )
+            catalog = validated_player_voice_candidates(
+                manifest, speech_backend="moss-tts"
+            )
+            facts = _VoiceReferenceFacts()
+            for voice in catalog[0].unique_voices():
+                for reference in voice.references:
+                    facts.reference(voice, reference)
+            with (
+                patch(
+                    "vntts.reference_selection.validated_player_voice_candidates",
+                    side_effect=AssertionError("The planner already admitted catalog"),
+                ),
+                patch(
+                    "vntts.pregeneration_voices.read_voice_reference_bytes",
+                    side_effect=AssertionError("Reuse the planner's reference facts"),
+                ),
+            ):
+                selector = make_reference_selector(
+                    manifest,
+                    speech_backend="moss-tts",
+                    catalog=catalog,
+                    reference_facts=facts,
+                )
+                self.assertEqual(selector("Rhiannon"), expected)
+                self.assertEqual(selector("rhiannon"), expected)
+                rejected.write_bytes(clean_wav_bytes(amplitude=0.1))
+                with self.assertRaisesRegex(ValueError, "Reference changed"):
+                    selector("Rhiannon")
+
     def test_runtime_selector_missing_stack_is_actionable(self):
         from vntts.reference_selection import (
             ReferenceSelectionUnavailable,

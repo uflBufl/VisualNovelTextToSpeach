@@ -25,6 +25,7 @@ from tests.voice_manifest_fixtures import (
     write_player_candidate_manifest,
 )
 from vntts.content_revision import reusable_file_signature
+from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.pregeneration_queue import (
     PregenerationInputStore,
 )
@@ -323,6 +324,59 @@ class VoicePlanStoreTest(unittest.TestCase):
                             durations[digest] for digest in candidate.reference_sha256s
                         ),
                     )
+
+    @pocket_model_readiness(True)
+    def test_app_managed_catalog_keeps_playable_references_without_bulk_reads(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_player_candidate_manifest(
+                root / "voices", job.story_index_sha256
+            )
+            references = tuple((manifest.parent / "references").glob("*.wav"))
+            expected = {sha256_file(path): path for path in references}
+            store = VoicePlanStore(jobs, voice_library=VoiceLibrary(root / "library"))
+            with (
+                patch(
+                    "vntts.reference_selection.make_reference_selector",
+                    return_value=lambda _character: ReferenceRanking(None, None),
+                ),
+                patch(
+                    "vntts.pregeneration_voices.read_voice_reference_bytes",
+                    side_effect=AssertionError("The plan reread the managed WAV"),
+                ),
+                patch(
+                    "vntts.story_voice_references.sha256_file",
+                    side_effect=AssertionError("The plan rehashed the managed WAV"),
+                ),
+            ):
+                plan = store.create(
+                    job, AppSettings(), manifest_path=manifest, managed_catalog=True
+                )
+            group = next(
+                group for group in plan.groups if group.character == "Rhiannon"
+            )
+            candidate = next(
+                candidate
+                for candidate in group.candidate_inventory
+                if candidate.source_id == group.source_id
+            )
+            source = expected[candidate.reference_sha256s[0]]
+            original = source.read_bytes()
+            catalog_references = Path(plan.voice_manifest).parent / "references"
+            for path in catalog_references.glob("*.wav"):
+                self.assertTrue(path.samefile(expected[path.stem]))
+            for path in references:
+                path.unlink()
+            preview = VoiceAuditionPreviewService(root / "auditions")
+            self.addCleanup(preview.close)
+            audio = preview.reference_audio(plan, group, candidate.source_id)
+            self.assertIsNotNone(audio)
+            self.assertEqual(audio.payload, original)
+            inputs = PregenerationInputStore(jobs)
+            first = inputs.materialize(job, plan)
+            resumed_job = jobs.load(job.job_id)
+            self.assertEqual(inputs.materialize(resumed_job, plan), first)
 
     def test_reference_facts_invalidate_changed_files_and_voice_roots(self):
         with TemporaryDirectory() as directory:

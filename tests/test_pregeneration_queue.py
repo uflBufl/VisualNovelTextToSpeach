@@ -817,8 +817,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertTrue(store.was_confirmed(relocated))
 
     def test_selected_reference_transcript_changes_require_fresh_confirmation(self):
-        def candidate_identity(candidate, *, legacy):
-            identity = _candidate_identity(candidate)
+        def candidate_identity(candidate, reference_facts, *, legacy):
+            identity = _candidate_identity(candidate, reference_facts)
             if legacy and identity is not None:
                 identity.pop("reference_transcript", None)
             return identity
@@ -854,8 +854,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 settings = AppSettings(speech_backend="qwen-tts")
                 with patch(
                     "vntts.pregeneration_voices._candidate_identity",
-                    side_effect=lambda candidate: candidate_identity(
-                        candidate, legacy=legacy
+                    side_effect=lambda candidate, reference_facts: candidate_identity(
+                        candidate, reference_facts, legacy=legacy
                     ),
                 ):
                     plan = planner.create(job, settings, manifest_path=manifest)

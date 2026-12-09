@@ -5399,11 +5399,6 @@ class OfflineAudioPreparationDialog(QDialog):
                 raise PregenerationVoiceCancelled(
                     "Voice candidate preparation was cancelled"
                 ) from error
-            manifest = (
-                manifest
-                or self.settings.voice_manifest
-                or find_default_voice_manifest()
-            )
             self._prepared_voice_manifest = manifest
         record_background_operation(
             "pregeneration-voice-plan-candidate-preparation",
@@ -5416,7 +5411,13 @@ class OfflineAudioPreparationDialog(QDialog):
         plan = self.voice_plan_store.create(
             job,
             settings,
-            manifest_path=manifest,
+            manifest_path=(
+                manifest
+                or self.settings.voice_manifest
+                or find_default_voice_manifest()
+            ),
+            managed_catalog=manifest is not None
+            and self.importer.owns_prepared_voice_catalog(Path(manifest)) is True,
             cancellation=self.voice_cancel_event,
             ignore_decisions=ignore_decisions,
             reference_qualifier=self._qualify_story_references,

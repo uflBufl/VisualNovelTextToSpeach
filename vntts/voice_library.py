@@ -149,6 +149,7 @@ class VoiceDiscovery:
     timestamp: str | None = None
     bind_if_missing: bool = False
     expected_sha256: str | None = None
+    managed_reference: bool = False
 
 
 @dataclass
@@ -237,9 +238,16 @@ class VoiceLibrary:
         return tuple(results)
 
     @staticmethod
-    def _discovery_payload(discovery: VoiceDiscovery) -> bytes:
+    def _discovery_payload(discovery: VoiceDiscovery) -> bytes | None:
         role, reference = discovery.role, discovery.reference
         try:
+            if discovery.managed_reference:
+                if not is_lowercase_sha256(discovery.expected_sha256):
+                    raise VoiceLibraryError(
+                        "Managed voice reference requires a SHA-256"
+                    )
+                if Path(reference).suffix.casefold() == ".wav":
+                    return None
             return _read_reference(reference, expected_sha256=discovery.expected_sha256)
         except VoiceLibraryError as error:
             recovery = (
@@ -256,7 +264,7 @@ class VoiceLibrary:
         self,
         document: _VoiceLibraryDocument,
         discovery: VoiceDiscovery,
-        payload: bytes,
+        payload: bytes | None,
         rollback: VoiceBindingRollback | None,
         created_blobs: list[Path],
     ) -> VoiceAlternative:
@@ -264,7 +272,12 @@ class VoiceLibrary:
         variant_key, method = discovery.variant_key, discovery.method
         evidence, algorithm = discovery.evidence, discovery.algorithm
         timestamp, bind_if_missing = discovery.timestamp, discovery.bind_if_missing
-        checksum = hashlib.sha256(payload).hexdigest()
+        checksum = (
+            discovery.expected_sha256
+            if payload is None
+            else hashlib.sha256(payload).hexdigest()
+        )
+        assert checksum is not None
         identity, display_role, display_variant = self._role_identity(
             role, variant_key, document
         )
@@ -286,7 +299,12 @@ class VoiceLibrary:
         blob_path = self._blob_path(checksum)
         blob_preexisting = blob_path.exists()
         try:
-            self._store_blob(checksum, payload)
+            if payload is None and not self._link_managed_blob(
+                checksum, Path(discovery.reference).expanduser()
+            ):
+                payload = _read_reference(discovery.reference, expected_sha256=checksum)
+            if payload is not None:
+                self._store_blob(checksum, payload)
             if not blob_preexisting:
                 created_blobs.append(blob_path)
             if alternative_added:
@@ -867,6 +885,37 @@ class VoiceLibrary:
         with atomic_output_path(destination) as staged:
             staged.write_bytes(payload)
         return self._validate_blob(checksum)
+
+    def _link_managed_blob(self, checksum: str, reference: Path) -> bool:
+        """Reuse a WAV already admitted by the app's managed importer."""
+        try:
+            before = reference.stat(follow_symlinks=False)
+            if reference.is_junction() or not stat.S_ISREG(before.st_mode):
+                raise VoiceLibraryError(
+                    "Managed voice reference must be a regular file"
+                )
+            destination = self._blob_path(checksum)
+            if destination.exists() or destination.is_symlink():
+                current = destination.stat(follow_symlinks=False)
+                if destination.is_junction() or not stat.S_ISREG(current.st_mode):
+                    raise VoiceLibraryError("Voice blob is missing or unsafe")
+                return True
+            self.blobs_path.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(reference, destination, follow_symlinks=False)
+            except OSError:
+                return False
+            linked = destination.stat(follow_symlinks=False)
+            if (
+                not stat.S_ISREG(linked.st_mode)
+                or _file_identity(before) != _file_identity(linked)
+                or _file_identity(before)
+                != _file_identity(reference.stat(follow_symlinks=False))
+            ):
+                raise VoiceLibraryError("Managed voice reference changed while linked")
+            return True
+        except OSError as error:
+            raise VoiceLibraryError("Unable to link managed voice reference") from error
 
     def _discard_unpublished_blobs(self, paths: Iterable[Path]) -> None:
         try:

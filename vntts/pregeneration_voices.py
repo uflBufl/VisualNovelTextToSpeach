@@ -49,7 +49,12 @@ from vntts.chapter_voice_preload import (
 )
 from vntts.cleanup import attempt_cleanup
 from vntts.content_revision import SourceSignature, reusable_file_signature
-from vntts.document_identity import canonical_document_sha256, is_sha256, sha256_file
+from vntts.document_identity import (
+    canonical_document_sha256,
+    is_lowercase_sha256,
+    is_sha256,
+    sha256_file,
+)
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary, read_regular_text
@@ -67,7 +72,11 @@ from vntts.preparation_catalog import PreparationCatalog, PreparationCatalogErro
 from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.services.tts_engine import default_tts_profile, get_tts_profile
 from vntts.settings import AppSettings
-from vntts.story_voice_references import publish_voice_references, stage_voice_reference
+from vntts.story_voice_references import (
+    publish_voice_references,
+    stage_managed_voice_reference,
+    stage_voice_reference,
+)
 from vntts.support import performance_operation_id, record_background_operation
 from vntts.voice_library import (
     VoiceBinding,
@@ -176,14 +185,47 @@ class PregenerationVoiceCancelled(PregenerationVoiceError):
 
 
 class _VoiceReferenceFacts:
-    """Reuse bytes already checked during one plan, never between plan attempts."""
+    """Keep the published and measured facts for one plan."""
 
     def __init__(self) -> None:
         self._facts: dict[
             tuple[Path, Path], tuple[SourceSignature, str, float | None]
         ] = {}
+        self._managed: dict[Path, tuple[str, float | None]] = {}
+
+    def remember_managed(
+        self,
+        registry: CharacterVoiceRegistry,
+        variants: Iterable[JsonObject],
+        speech_backend: str,
+    ) -> None:
+        for variant in variants:
+            name = variant.get("voice_character")
+            checksum = variant.get("reference_sha256")
+            duration = optional_finite_number(variant.get("duration_seconds"))
+            if (
+                not isinstance(name, str)
+                or not is_lowercase_sha256(checksum)
+                or duration is None
+            ):
+                continue
+            voice = registry.voices.get(normalize_character_name(name))
+            if voice is None or len(voice.references) != 1:
+                continue
+            path = voice.references[0]
+            if path.suffix.casefold() != ".wav":
+                continue
+            # Nano gates on exact duration, while the extractor rounds to milliseconds.
+            if speech_backend == "chatterbox-nano" and duration == 5.0:
+                duration = _reference_duration_seconds(path)
+            self._managed[path] = checksum, duration
+
+    def managed(self, path: Path) -> tuple[str, float | None] | None:
+        return self._managed.get(path)
 
     def reference(self, voice: CharacterVoice, path: Path) -> tuple[str, float | None]:
+        if (managed := self.managed(path)) is not None:
+            return managed
         if voice.reference_root is None:
             return sha256_file(path), _reference_duration_seconds(path)
         root = voice.reference_root.resolve()
@@ -649,6 +691,7 @@ class VoicePlanStore:
         settings: AppSettings,
         *,
         manifest_path: str | Path | None = None,
+        managed_catalog: bool = False,
         cancellation: Cancellation | None = None,
         ignore_decisions: bool = False,
         reference_qualifier: Callable[[VoicePlan], Mapping[str, str]] | None = None,
@@ -668,6 +711,7 @@ class VoicePlanStore:
                 job,
                 settings,
                 manifest_path=manifest_path,
+                managed_catalog=managed_catalog,
                 cancellation=cancellation,
                 ignore_decisions=ignore_decisions,
                 rollback=rollback,
@@ -720,6 +764,7 @@ class VoicePlanStore:
         settings: AppSettings,
         *,
         manifest_path: str | Path | None = None,
+        managed_catalog: bool = False,
         cancellation: Cancellation | None = None,
         ignore_decisions: bool = False,
         rollback: VoiceBindingRollback | None = None,
@@ -754,7 +799,9 @@ class VoicePlanStore:
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
         manifest_path = _selected_manifest(settings, manifest_path)
-        registry, manifest_sha256, manifest_document = _load_registry(manifest_path)
+        source_registry, manifest_sha256, manifest_document = _load_registry(
+            manifest_path
+        )
         if reference_trial is not None and (
             reference_trial.manifest_sha256 != manifest_sha256
             or not all(
@@ -770,7 +817,7 @@ class VoicePlanStore:
                 "Reference trial does not match the voice catalog"
             )
         registry, library_snapshot = self._prepared_voice_library(
-            registry,
+            source_registry,
             records.values(),
             settings,
             source_completion,
@@ -781,6 +828,9 @@ class VoicePlanStore:
         )
         reference_facts = _VoiceReferenceFacts()
         queue_bindings = _manifest_queue_bindings(manifest_document, registry)
+        managed_catalog = (
+            managed_catalog and PLAYER_VOICE_CANDIDATES_FIELD in manifest_document
+        )
         candidate_variants = _manifest_candidate_variants(
             manifest_document,
             registry,
@@ -788,7 +838,12 @@ class VoicePlanStore:
             job.story_index_sha256,
             speech_backend=settings.speech_backend,
             reference_facts=reference_facts,
+            verify_audio=not managed_catalog,
         )
+        if managed_catalog:
+            reference_facts.remember_managed(
+                source_registry, candidate_variants, settings.speech_backend
+            )
         reference_selector: ReferenceSelector | None = None
         if reference_trial is not None and settings.speech_backend == "moss-tts":
             reference_selector = reference_trial.choices_for
@@ -806,6 +861,10 @@ class VoicePlanStore:
                 expected_manifest_sha256=manifest_sha256,
                 progress=progress,
                 check_cancelled=lambda: _raise_if_cancelled(cancellation),
+                catalog=(source_registry, candidate_variants)
+                if managed_catalog
+                else None,
+                reference_facts=reference_facts if managed_catalog else None,
             )
         if self.voice_library is not None:
             manifest_path = _materialize_voice_catalog(
@@ -911,6 +970,7 @@ class VoicePlanStore:
                 rollback,
                 cancellation,
                 previous_bindings,
+                reference_facts,
             )
             _record_plan_phase(
                 "apply-choices", phase_started, cpu_started, count=len(selections)
@@ -1003,6 +1063,7 @@ class VoicePlanStore:
         rollback: VoiceBindingRollback | None,
         cancellation: Cancellation | None,
         previous_bindings: Mapping[str, VoiceBinding],
+        reference_facts: _VoiceReferenceFacts,
     ) -> VoicePlan:
         groups: list[VoiceGroup] = []
         for group in plan.groups:
@@ -1028,7 +1089,9 @@ class VoicePlanStore:
                 None,
             )
             selected = _candidate_from_source(source_id, registry)
-            identity = _candidate_identity((source_id, selected)) if selected else None
+            identity = _candidate_identity(
+                (source_id, selected) if selected else None, reference_facts
+            )
             if (
                 candidate is None
                 or selected is None
@@ -1376,6 +1439,7 @@ class VoicePlanStore:
                     candidate_inventory,
                     library_snapshot,
                     cancellation,
+                    reference_facts,
                 ),
                 rollback=rollback,
             )
@@ -1559,7 +1623,7 @@ class VoicePlanStore:
                     source_id = narrator_candidate.source_id
                     candidate = _candidate_from_source(source_id, registry)
         selected_identity = _candidate_identity(
-            (source_id, candidate) if candidate is not None else None
+            (source_id, candidate) if candidate is not None else None, reference_facts
         )
         candidates = eligible_candidates
         if route == "narrator":
@@ -1656,6 +1720,7 @@ def _group_voice_discoveries(
     candidates: Sequence[VoiceCandidate],
     snapshot: VoiceLibraryReadSnapshot,
     cancellation: Cancellation | None,
+    reference_facts: _VoiceReferenceFacts,
 ) -> Iterator[VoiceDiscovery]:
     recorded = {
         alternative.sha256
@@ -1682,7 +1747,12 @@ def _group_voice_discoveries(
                 and snapshot.has_recorded_reference(checksum)
             ):
                 continue
-            yield replace(discovery, expected_sha256=checksum)
+            yield replace(
+                discovery,
+                expected_sha256=checksum,
+                managed_reference=reference_facts.managed(Path(discovery.reference))
+                is not None,
+            )
 
 
 def _load_bound_story(job: PregenerationJob) -> StoryIndexDocument:
@@ -1757,6 +1827,7 @@ def _materialize_voice_catalog(
     root.mkdir(parents=True, exist_ok=True)
     reuse_catalog = any(root.glob("voice-catalog-*/manifest.json"))
     pending_references: list[tuple[CharacterVoice, Path, str, str]] = []
+    linked_managed: set[str] = set()
     with staged_directory(root, prefix=".voice-catalog-") as staging:
         for voice in sorted(
             registry.unique_voices(), key=lambda value: value.character.casefold()
@@ -1767,7 +1838,12 @@ def _materialize_voice_catalog(
             for reference in voice.references:
                 _raise_if_cancelled(cancellation)
                 payload = None
-                if (
+                managed = (
+                    reference_facts.managed(reference) if reference_facts else None
+                )
+                if managed is not None:
+                    checksum, _duration = managed
+                elif (
                     reuse_catalog
                     and reference_facts is not None
                     and voice.reference_root is not None
@@ -1778,7 +1854,7 @@ def _materialize_voice_catalog(
                     checksum = hashlib.sha256(payload).hexdigest()
                 suffix = reference.suffix or ".wav"
                 relative = f"references/{checksum}{suffix}"
-                if reuse_catalog:
+                if reuse_catalog or managed is not None:
                     pending_references.append((voice, reference, relative, checksum))
                 else:
                     target = staging / relative
@@ -1815,6 +1891,15 @@ def _materialize_voice_catalog(
             target = staging / relative
             if target.is_file():
                 continue
+            if (
+                reference_facts is not None
+                and reference_facts.managed(reference) is not None
+                and stage_managed_voice_reference(
+                    jobs_root, target, reference, checksum
+                )
+            ):
+                linked_managed.add(target.name)
+                continue
             payload = read_voice_reference_bytes(voice, reference)
             if hashlib.sha256(payload).hexdigest() != checksum:
                 raise PregenerationVoiceError(
@@ -1833,7 +1918,7 @@ def _materialize_voice_catalog(
             if not manifest.is_file():
                 raise
         else:
-            publish_voice_references(jobs_root, destination)
+            publish_voice_references(jobs_root, destination, managed=linked_managed)
     return Path(manifest)
 
 
@@ -2870,6 +2955,7 @@ def _usable_voice(voice: CharacterVoice) -> bool:
 
 def _candidate_identity(
     candidate: tuple[str, CharacterVoice] | None,
+    reference_facts: _VoiceReferenceFacts,
 ) -> CandidateIdentity | None:
     if candidate is None:
         return None
@@ -2878,7 +2964,12 @@ def _candidate_identity(
         "source_id": source_id,
         "character": voice.character,
         "speaker": voice.speaker,
-        "references": [sha256_file(path) for path in voice.references],
+        "references": [
+            managed[0]
+            if (managed := reference_facts.managed(path)) is not None
+            else sha256_file(path)
+            for path in voice.references
+        ],
     }
     if voice.reference_transcript:
         identity["reference_transcript"] = voice.reference_transcript

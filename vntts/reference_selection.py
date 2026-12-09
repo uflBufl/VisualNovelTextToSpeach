@@ -119,6 +119,7 @@ def study(
     speech_backend: str = "moss-tts",
     check_cancelled: Callable[[], None] | None = None,
     _catalog: Catalog | None = None,
+    reference_facts: _VoiceReferenceFacts | None = None,
 ) -> StudyReport:
     if renders and not holdout_bank:
         raise ValueError(
@@ -138,7 +139,9 @@ def study(
         AppSettings(speech_backend=speech_backend),
         registry,
         variants,
-        reference_facts=_VoiceReferenceFacts(),
+        reference_facts=reference_facts
+        if reference_facts is not None
+        else _VoiceReferenceFacts(),
     )
     role_variants = [
         row
@@ -411,6 +414,7 @@ def select_reference(
     holdout_bank: str | None = None,
     check_cancelled: Callable[[], None] | None = None,
     _catalog: Catalog | None = None,
+    reference_facts: _VoiceReferenceFacts | None = None,
 ) -> SelectionReport:
     """Run the frozen selector, optionally reproducing a held-out listening trial."""
     started = time.perf_counter()
@@ -432,6 +436,7 @@ def select_reference(
         speech_backend=speech_backend,
         check_cancelled=check_cancelled,
         _catalog=_catalog,
+        reference_facts=reference_facts,
     )
     selected: dict[str, Any] | None = (
         dict(report["representative"]) if report["representative"] is not None else None
@@ -477,16 +482,18 @@ def make_reference_selector(
     expected_manifest_sha256: str | None = None,
     check_cancelled: Callable[[], None] | None = None,
     progress: Callable[[str], None] | None = None,
+    catalog: Catalog | None = None,
+    reference_facts: _VoiceReferenceFacts | None = None,
 ) -> Callable[[str], ReferenceRanking]:
     """Rank each full character pool once, sharing one lazily loaded CPU encoder.
 
     Returns the preferred and Typical checksums. Small pools use their passing
     baseline without loading a model. Larger pools install the pinned CPU model
-    on first use, then reuse the verified installation.
+    on first use, then reuse the verified installation. The app planner may pass
+    its admitted catalog and reference facts to avoid repeating admission.
     """
     manifest = manifest.parent.resolve() / manifest.name
     expected = expected_manifest_sha256 or sha256_file(manifest)
-    catalog: Catalog | None = None
     encoder: Encoder | None = None
     cache: dict[
         str,
@@ -584,6 +591,7 @@ def make_reference_selector(
             feature_extractor=features,
             check_cancelled=check_cancelled,
             _catalog=catalog,
+            reference_facts=reference_facts,
         )
         assert_manifest()
         preferred, typical = report["selected"], report["representative"]
