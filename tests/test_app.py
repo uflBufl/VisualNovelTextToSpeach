@@ -2958,7 +2958,9 @@ class TrayApplicationTest(unittest.TestCase):
                 Path(directory), loaded=True
             )
             original = wav.read_bytes()
-            with patch("vntts.game_pack.import_game_pack", wraps=import_game_pack) as admit:
+            with patch(
+                "vntts.game_pack.import_game_pack", wraps=import_game_pack
+            ) as admit:
                 for _ in range(3):
                     self.assertTrue(tray._runtime_control_state().ready)
                     tray._apply_preparation_reading_state(True, False)

@@ -78,10 +78,11 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 - [ ] During a user-driven run of Reverse: 1999 chapter `315701`, verify that
       Reading passes the silent event on line 20 once and plays the saved
-      “Doris” on line 21 with the reported short OCR misspellings. Retain the
-      rejected OCR frame if either line still stalls. On line 9, listen to the
-      game's actual cue and check its overlap with generated speech after
-      removing the cue lead.
+      “Doris” on line 21 with the reported short OCR misspellings. Preserve
+      the Reading diagnostics immediately after these lines so the rolling
+      runtime log retains their routes. Retain the rejected OCR frame if
+      either line still stalls. On line 9, listen to the game's actual cue and
+      check its overlap with generated speech after removing the cue lead.
 
 - [ ] Apply the existing inline audio-event detection to Reading, offline speech
       generation, and voice audition phrase rotation. Exclude cue-only lines
