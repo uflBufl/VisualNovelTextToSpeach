@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from vntts.document_identity import file_sha256
+from vntts.document_identity import file_sha256, is_sha256
 from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_voices import (
     VoiceCandidate,
@@ -157,38 +157,47 @@ def game_character_preview_plan(
     character: str,
     text: str,
 ) -> VoicePlan | None:
-    verified_references: dict[Path, str] = {}
     registry, variants = validated_player_voice_candidates(
         manifest,
         speech_backend=settings.speech_backend,
-        verified_references=verified_references,
+        verify_audio=False,
     )
     candidates = []
     target = normalize_character_name(character)
     for variant in variants:
         if normalize_character_name(str(variant.get("character", ""))) != target:
             continue
-        source = f"character:{normalize_character_name(variant['voice_character'])}"
-        voice = registry.resolve_source(source)
+        voice_name = normalize_character_name(variant["voice_character"])
+        source = f"character:{voice_name}"
+        voice = registry.voices.get(voice_name)
         if voice is None:
             continue
         excerpts = cast(Sequence[dict[str, object]], variant.get("source_excerpts", ()))
+        duration = cast(float | None, variant.get("duration_seconds"))
+        digest = variant.get("reference_sha256")
+        # Older selected variants did not record reference facts.
+        reference_digests: tuple[str, ...]
+        if is_sha256(digest) and len(voice.references) == 1:
+            reference_digests = (digest,)
+        else:
+            registry.resolve_source(source)
+            reference_digests = tuple(file_sha256(path) for path in voice.references)
+        first_duration = duration
+        # Published durations are rounded to milliseconds.
+        if (
+            settings.speech_backend == "chatterbox-nano"
+            and voice.references
+            and duration in {None, 5.0}
+        ):
+            registry.resolve_source(source)
+            first_duration = _reference_duration_seconds(voice.references[0])
         candidate = VoiceCandidate(
             source_id=source,
             source_character=voice.source_character or voice.character,
             source_speaker=voice.speaker,
-            reference_sha256s=tuple(
-                verified_references.get(path) or file_sha256(path)
-                for path in voice.references
-            ),
-            reference_duration_seconds=cast(
-                float | None, variant.get("duration_seconds")
-            ),
-            first_reference_duration_seconds=(
-                _reference_duration_seconds(voice.references[0])
-                if settings.speech_backend == "chatterbox-nano"
-                else None
-            ),
+            reference_sha256s=reference_digests,
+            reference_duration_seconds=duration,
+            first_reference_duration_seconds=first_duration,
             source_bank=cast(str | None, variant.get("source_bank")),
             source_line_ids=tuple(
                 cast(Sequence[str], variant.get("source_line_ids", ()))

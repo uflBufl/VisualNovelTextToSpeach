@@ -11,7 +11,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Timer
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from r1999extractor import STORY_TEXT_POLICY
 from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
@@ -182,6 +182,121 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 self.assertFalse(check(index))
                 bank.write_bytes(b"updated audio bank")
                 self.assertTrue(check(index))
+
+    def test_narrator_source_checksum_reuses_persisted_fine_file_identity(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "narrator-index.jsonl"
+            source.write_bytes(b"original")
+            checksum = Reverse1999GameImporter._narrator_source_sha256
+            with patch(
+                "r1999extractor.index_checksums.reusable_index_signature",
+                side_effect=source_signature,
+            ):
+                first = checksum(source, source_signature(source))
+                checksum.cache_clear()
+                with patch.object(
+                    hashlib, "file_digest", side_effect=AssertionError("rehash")
+                ):
+                    self.assertEqual(checksum(source, source_signature(source)), first)
+
+                # Atomic same-size replacements can preserve mtime, but not inode/ctime.
+                previous = source.stat()
+                replacement = source.with_suffix(".new")
+                replacement.write_bytes(b"replaced")
+                os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+                replacement.replace(source)
+                second = checksum(source, source_signature(source))
+                self.assertNotEqual(second, first)
+
+                # In-place writes can also preserve size and mtime.
+                source.write_bytes(b"modified")
+                os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+                self.assertNotEqual(checksum(source, source_signature(source)), second)
+
+    def test_narrator_list_cold_reopening_uses_persisted_source_identity(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "reverse1999"
+            story = write_story_index(output)
+            (output / "narrator-index.jsonl").write_bytes(story.read_bytes())
+            (output / "narrator-banks.json").write_text('["Rhiannon"]')
+            (output / "english-bank-index.json").write_text("{}")
+            with (
+                patch.object(
+                    Reverse1999GameImporter, "_bank_index_is_stale", return_value=False
+                ),
+                patch(
+                    "r1999extractor.index_checksums.reusable_index_signature",
+                    side_effect=source_signature,
+                ),
+            ):
+                importer = Reverse1999GameImporter(output_root=root)
+                expected = importer.narrator_characters()
+                Reverse1999GameImporter._narrator_source_sha256.cache_clear()
+                Reverse1999GameImporter._cached_narrator_characters.cache_clear()
+                with (
+                    patch.object(
+                        hashlib,
+                        "file_digest",
+                        side_effect=AssertionError("rehash"),
+                    ),
+                    patch.object(
+                        Reverse1999GameImporter,
+                        "_narrator_index_characters",
+                        side_effect=AssertionError("reparse"),
+                    ),
+                ):
+                    reopened = Reverse1999GameImporter(output_root=root)
+                    self.assertEqual(reopened.narrator_characters(), expected)
+
+    def test_narrator_source_checksum_falls_back_without_reusable_identity(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "narrator-index.jsonl"
+            source.write_bytes(b"original")
+            checksum = Reverse1999GameImporter._narrator_source_sha256
+            with patch(
+                "r1999extractor.index_checksums.reusable_index_signature",
+                side_effect=source_signature,
+            ):
+                expected = checksum(source, source_signature(source))
+            checksum.cache_clear()
+            with (
+                patch(
+                    "r1999extractor.index_checksums.reusable_index_signature",
+                    return_value=None,
+                ),
+                patch.object(
+                    hashlib, "file_digest", wraps=hashlib.file_digest
+                ) as digest,
+            ):
+                self.assertEqual(checksum(source, source_signature(source)), expected)
+            digest.assert_called_once()
+
+    def test_narrator_source_checksum_rebuilds_invalid_optional_cache(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "narrator-index.jsonl"
+            source.write_bytes(b"original")
+            signature = source_signature(source)
+            cache = source.with_suffix(".jsonl.sha256.json")
+            checksum = Reverse1999GameImporter._narrator_source_sha256
+            valid = {"version": 1, "signature": signature, "sha256": "0" * 64}
+            with patch(
+                "r1999extractor.index_checksums.reusable_index_signature",
+                side_effect=source_signature,
+            ):
+                for payload in (
+                    "invalid",
+                    [],
+                    valid | {"version": True},
+                    valid | {"sha256": "invalid"},
+                    valid | {"signature": [True, *signature[1:]]},
+                ):
+                    with self.subTest(payload=payload):
+                        cache.write_text(json.dumps(payload), encoding="utf-8")
+                        checksum.cache_clear()
+                        self.assertEqual(
+                            checksum(source, signature), sha256_file(source)
+                        )
 
     def test_narrator_list_projection_preserves_voice_and_legacy_status_rules(self):
         with TemporaryDirectory() as directory:
@@ -1849,11 +1964,26 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             )
 
             def open_editor(role="Rhiannon", backend="moss-tts"):
-                importer = Reverse1999GameImporter(output_root=output)
+                importer = Reverse1999GameImporter(
+                    command=("r1999-bootstrap",), output_root=output
+                )
                 return importer.prepare_voice_roles((role,), speech_backend=backend)
 
             self.assertEqual(open_editor(), manifest)
-            self.assertEqual(open_editor(), manifest)
+            with patch.object(Reverse1999GameImporter, "_record") as record:
+                self.assertEqual(open_editor(), manifest)
+            self.assertEqual(
+                record.call_args_list,
+                [
+                    call("voice-candidates-cache-wait", outcome="started"),
+                    call(
+                        "voice-candidates-cache-validation",
+                        outcome="complete",
+                        elapsed_ms=ANY,
+                        cache_state={"wait_ms": ANY},
+                    ),
+                ],
+            )
             decoder.assert_called_once()
             publisher.assert_called_once()
             open_editor(role="Centurion")
@@ -1865,6 +1995,48 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             manifest.unlink()
             open_editor()
             self.assertEqual(publisher.call_count, 6)
+
+    @unittest.skipUnless(os.name == "posix", "uses persisted index checksums")
+    def test_prepared_voice_catalog_bypasses_the_decoder_in_a_new_process(self):
+        with TemporaryDirectory() as directory, ExitStack() as claims:
+            output = Path(directory).resolve()
+            root = output / "reverse1999"
+            manifest = root / "voice-candidates" / ("a" * 24) / "manifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("{}")
+            (root / "story-index.jsonl").touch()
+            (root / "english-bank-index.json").touch()
+            claims.enter_context(
+                patch("vntts.voice_candidate_cache._candidate_claims", claims)
+            )
+            claims.enter_context(
+                patch("vntts.voice_candidate_cache._claimed_paths", set())
+            )
+            importer = Reverse1999GameImporter(output_root=output)
+            with (
+                patch.object(importer, "command", return_value=(sys.executable, "-m")),
+                patch("r1999extractor.player_voice_cache.player_voice_cache") as lookup,
+                patch("vntts.game_content_importer.ensure_game_decoder") as decoder,
+                patch.object(importer, "_run_source_audio_publisher") as publisher,
+            ):
+                lookup.return_value.existing_manifest.return_value = manifest
+                self.assertEqual(
+                    importer.prepare_voice_roles(
+                        ("Rhiannon",), speech_backend="moss-tts"
+                    ),
+                    manifest,
+                )
+                lookup.assert_called_once_with(
+                    roles=("Rhiannon",),
+                    data_directory=output,
+                    target_story_index=root / "story-index.jsonl",
+                    reference_admission_policy="audio-only",
+                )
+                lookup.return_value.existing_manifest.assert_called_once_with(
+                    load_cached_manifest=importer_module.load_voice_manifest,
+                )
+                decoder.assert_not_called()
+                publisher.assert_not_called()
 
     def test_voice_candidate_manifest_must_not_be_a_symlink(self):
         with TemporaryDirectory() as temporary_directory:

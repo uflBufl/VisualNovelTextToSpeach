@@ -40,7 +40,7 @@ from vntts.game_narrator import (
 )
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.inline_notice import ERROR_ACCENT
-from vntts.pregeneration_audition import VoiceAuditionPreviewService
+from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_ui import ReferenceColumn
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
@@ -1069,6 +1069,33 @@ class GameNarratorTest(unittest.TestCase):
                 root=self.library.root,
             )
         self.assertIsNone(self.library.binding("Narrator"))
+
+    def test_game_voice_inventory_reads_audio_only_when_requested(self):
+        manifest = write_player_candidate_manifest(
+            self.root / "game-preview", "a" * 64, admission_policy="audio-only"
+        )
+        document = json.loads(manifest.read_text())
+        first, second = (
+            manifest.parent / voice["references"][0] for voice in document["voices"]
+        )
+        second.write_bytes(clean_wav_bytes(seconds=2))
+
+        with patch(
+            "vntts.pregeneration_voices.sha256_file", wraps=sha256_file
+        ) as check:
+            plan = game_character_preview_plan(
+                self.settings, manifest, "Rhiannon", "Preview."
+            )
+        self.assertIsNotNone(plan)
+        self.assertTrue(
+            all(call.args[0].suffix != ".wav" for call in check.call_args_list)
+        )
+        group = plan.groups[0]
+        original, changed = group.candidate_inventory
+        reference = self.service.reference_audio(plan, group, original.source_id)
+        self.assertEqual(reference.payload, first.read_bytes())
+        with self.assertRaisesRegex(VoiceAuditionError, "changed after planning"):
+            self.service.reference_audio(plan, group, changed.source_id)
 
     def test_current_reference_stays_visible_while_candidate_loads_or_is_unavailable(
         self,

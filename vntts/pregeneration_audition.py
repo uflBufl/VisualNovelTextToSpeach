@@ -1006,12 +1006,8 @@ def _validate_request(
         raise VoiceAuditionError("Voice audition inputs are invalid")
     if group not in plan.groups:
         raise VoiceAuditionError("Voice audition group is not part of this plan")
-    candidates_by_source = {
-        candidate.source_id: candidate
-        for candidate in (*group.candidates, *group.candidate_inventory)
-    }
     candidate = (
-        candidates_by_source.get(candidate_source_id)
+        group.candidates_by_source.get(candidate_source_id)
         if isinstance(candidate_source_id, str)
         else None
     )

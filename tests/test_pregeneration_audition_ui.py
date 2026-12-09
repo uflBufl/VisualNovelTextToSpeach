@@ -869,6 +869,101 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             pool.tasks.pop().run()
             self.application.processEvents()
 
+    def test_selected_reference_cache_restore_discovers_unvisited_previews_on_click(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            plan, group = with_second_candidate(plan, group)
+            service, player, pool = (
+                Mock(supports_prefetch=True),
+                Mock(),
+                ManualThreadPool(),
+            )
+            recording = generated_preview(root)
+            ready = {}
+
+            def restore(_plan, requests, **_options):
+                for _group, source, text in requests:
+                    ready[source, text] = recording
+
+            service.restore_cached.side_effect = restore
+            service.peek.side_effect = lambda _plan, _group, source, **options: (
+                ready.get((source, options["text"]))
+            )
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=service, player=player, thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(
+                plan, group_id=group.group_id, selected_reference_cache_only=True
+            )
+            self.finish_task(pool.tasks.pop())
+            first = panel._candidate_entries[0][0]
+            second = panel._candidate_entries[1][0]
+            service.restore_cached.assert_called_once_with(
+                plan,
+                ((group, first.source_id, group.sample_text),),
+                cancel_event=ANY,
+            )
+            self.assertEqual(panel._availability(first), "Ready")
+            self.assertEqual(panel._availability(second), "Not prepared")
+            player.play_bytes.assert_not_called()
+
+            select_reference(panel, 1)
+            self.finish_task(pool.tasks.pop())
+            self.assertEqual(
+                service.restore_cached.call_args.args[1],
+                ((group, second.source_id, group.sample_text),),
+            )
+            self.assertEqual(panel._availability(second), "Ready")
+            player.play_bytes.assert_not_called()
+            panel.play_a()
+            player.play_bytes.assert_called_once_with(
+                recording.path.read_bytes(), source=str(recording.path)
+            )
+            service.generate.assert_not_called()
+
+            panel.game_phrase_button.click()
+            panel._text_refresh_timer.stop()
+            panel._refresh_sample_previews()
+            self.finish_task(pool.tasks.pop())
+            self.assertEqual(
+                service.restore_cached.call_args.args[1],
+                ((group, second.source_id, group.alternate_sample_text),),
+            )
+            select_reference(panel, 0)
+            self.assertFalse(panel._text_refresh_timer.isActive())
+            self.finish_task(pool.tasks.pop())
+            self.assertEqual(pool.tasks, [])
+            self.assertEqual(
+                service.restore_cached.call_args.args[1],
+                ((group, first.source_id, group.sample_text),),
+            )
+            panel.play_a()
+            service.generate.assert_not_called()
+
+            panel.preview_text.setPlainText("A custom preview phrase.")
+            panel._text_refresh_timer.stop()
+            panel._refresh_sample_previews()
+            self.finish_task(pool.tasks.pop())
+            self.assertEqual(
+                service.restore_cached.call_args.args[1],
+                ((group, first.source_id, "A custom preview phrase."),),
+            )
+
+            panel.start(plan, group_id=group.group_id)
+            self.finish_task(pool.tasks.pop())
+            self.assertEqual(
+                service.restore_cached.call_args.args[1],
+                tuple(
+                    (group, candidate.source_id, panel._sample_text)
+                    for candidate, *_ in panel._candidate_entries
+                ),
+            )
+
     def test_replacing_panel_session_ignores_previous_worker(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

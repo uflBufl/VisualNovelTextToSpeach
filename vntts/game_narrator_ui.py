@@ -1471,7 +1471,11 @@ class GameNarratorDialog(QDialog):
         if self._voice_context is None:
             return
         try:
-            self.voice_panel.start(self._voice_context, group_id=group.group_id)
+            self.voice_panel.start(
+                self._voice_context,
+                group_id=group.group_id,
+                selected_reference_cache_only=True,
+            )
         except (ValueError, VoiceAuditionUIError) as error:
             self.voice_panel.hide()
             self._set_status(
@@ -1586,7 +1590,11 @@ class GameNarratorDialog(QDialog):
             ),
         )
         self._candidate_manifest = plan.voice_manifest
-        self.voice_panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+        self.voice_panel.start(
+            replace(plan, groups=(group,)),
+            group_id=group.group_id,
+            selected_reference_cache_only=True,
+        )
 
     def _source_context(self) -> tuple[str, str, str, str | None]:
         return (

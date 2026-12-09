@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -22,6 +23,7 @@ from typing import Protocol, TypeAlias
 
 from durable_file import atomic_write_json
 from r1999extractor import STORY_TEXT_POLICY
+from r1999extractor.index_checksums import verified_index_sha256
 from r1999extractor.source_audio_policy import (
     SOURCE_AUDIO_COMPLETENESS_POLICY,
     apply_main_story_source_audio_policy,
@@ -93,6 +95,7 @@ from vntts.subprocess_utils import last_output_line, terminate_running_process
 from vntts.voice_candidate_cache import voice_candidate_cache_guard
 from vntts.voices import (
     is_narrator,
+    load_voice_manifest,
     reference_admission_policy,
     synthesis_character_for_line,
 )
@@ -221,9 +224,12 @@ class Reverse1999GameImporter:
         record_game_import(stage, operation_id=self._operation_id, **details)
 
     @contextmanager
-    def _stage(self, stage: str) -> Iterator[None]:
+    def _stage(
+        self, stage: str, *, log_start: bool = True, **details: object
+    ) -> Iterator[None]:
         started = time.monotonic()
-        self._record(stage, outcome="started")
+        if log_start:
+            self._record(stage, outcome="started")
         try:
             yield
         except BaseException as error:
@@ -234,6 +240,7 @@ class Reverse1999GameImporter:
                 else "failed",
                 elapsed_ms=(time.monotonic() - started) * 1000,
                 exception_type=type(error).__name__,
+                **details,
             )
             raise
         else:
@@ -241,6 +248,7 @@ class Reverse1999GameImporter:
                 stage,
                 outcome="complete",
                 elapsed_ms=(time.monotonic() - started) * 1000,
+                **details,
             )
 
     def availability(self) -> ImporterAvailability:
@@ -1259,7 +1267,7 @@ class Reverse1999GameImporter:
                 raise GameContentImportError(
                     "Narrator sources changed while being read"
                 )
-        except (OSError, StoryIndexError) as error:
+        except (OSError, StoryIndexError, ValueError) as error:
             raise GameContentImportError(str(error)) from error
         self._record(
             "narrator-result",
@@ -1268,13 +1276,7 @@ class Reverse1999GameImporter:
         )
         return result
 
-    @staticmethod
-    @lru_cache(maxsize=8)
-    def _narrator_source_sha256(path: Path, signature: SourceSignature) -> str:
-        checksum = sha256_file(path)
-        if source_signature(path) != signature:
-            raise GameContentImportError("Narrator source changed while being read")
-        return checksum
+    _narrator_source_sha256 = staticmethod(lru_cache(maxsize=8)(verified_index_sha256))
 
     @staticmethod
     @lru_cache(maxsize=4)
@@ -1563,23 +1565,22 @@ class Reverse1999GameImporter:
         for role in roles:
             arguments.extend(("--voice-candidate-role", role))
         root = (self.output_root / "reverse1999" / "voice-candidates").absolute()
-        cache_wait_started = time.monotonic()
         self._record("voice-candidates-cache-wait", outcome="started")
+        cache_wait_started = time.monotonic()
         with voice_candidate_cache_guard(root) as cache:
-            self._record(
-                "voice-candidates-cache-wait",
-                outcome="complete",
-                elapsed_ms=(time.monotonic() - cache_wait_started) * 1000,
-            )
-            self._raise_if_cancelled(
-                cancel_event, message="Voice preparation was cancelled"
-            )
-            target = (
-                Path(target_story_index).expanduser()
-                if target_story_index is not None
-                else root.parent / "story-index.jsonl"
-            )
-            with self._stage("voice-candidates-cache-validation"):
+            with self._stage(
+                "voice-candidates-cache-validation",
+                log_start=False,
+                cache_state={"wait_ms": (time.monotonic() - cache_wait_started) * 1000},
+            ):
+                self._raise_if_cancelled(
+                    cancel_event, message="Voice preparation was cancelled"
+                )
+                target = (
+                    Path(target_story_index).expanduser()
+                    if target_story_index is not None
+                    else root.parent / "story-index.jsonl"
+                )
                 revisions = _candidate_index_revisions(root.parent, target)
                 request = (
                     (cache.root, tuple(arguments), revisions)
@@ -1597,6 +1598,34 @@ class Reverse1999GameImporter:
                             return manifest
                     except OSError, ValueError, StoryIndexError:
                         pass
+                if (
+                    request is not None
+                    and os.name == "posix"
+                    and self._configured_command is None
+                    and (
+                        len(command) > 1
+                        or Path(command[0]).resolve().parent
+                        == Path(sysconfig.get_path("scripts")).resolve()
+                    )
+                ):
+                    disk_manifest = self._find_prepared_role_voice_catalog(
+                        cache.root, roles, target, admission_policy
+                    )
+                    self._raise_if_cancelled(
+                        cancel_event, message="Voice preparation was cancelled"
+                    )
+                    if (
+                        disk_manifest is not None
+                        and _candidate_index_revisions(root.parent, target) == revisions
+                    ):
+                        try:
+                            revision = source_signature(disk_manifest)
+                            cache.claim(disk_manifest)
+                        except OSError, ValueError, StoryIndexError:
+                            pass
+                        else:
+                            _prepared_candidates.put(request, (disk_manifest, revision))
+                            return disk_manifest
             with self._stage("decoder-preparation"):
                 decoder = ensure_game_decoder(
                     cancellation=cancel_event,
@@ -1639,6 +1668,35 @@ class Reverse1999GameImporter:
                 raise GameContentImportError(
                     "Reverse: 1999 voice preparation produced no usable manifest"
                 ) from error
+
+    def _find_prepared_role_voice_catalog(
+        self, root: Path, roles: Sequence[str], target: Path, admission_policy: str
+    ) -> Path | None:
+        from r1999extractor.player_voice_cache import (
+            PlayerVoiceCacheError,
+            player_voice_cache,
+        )
+
+        try:
+            cache = player_voice_cache(
+                roles=roles,
+                data_directory=self.output_root,
+                target_story_index=target,
+                reference_admission_policy=admission_policy,
+            )
+            manifest = cache.existing_manifest(
+                load_cached_manifest=load_voice_manifest,
+            )
+            if manifest is not None:
+                return contained_regular_file(
+                    root,
+                    manifest.relative_to(root).as_posix(),
+                    "voice candidate manifest",
+                    error_type=GameContentImportError,
+                )
+        except PlayerVoiceCacheError, GameContentImportError, OSError, ValueError:
+            pass
+        return None
 
     def _decode_narrator(
         self,

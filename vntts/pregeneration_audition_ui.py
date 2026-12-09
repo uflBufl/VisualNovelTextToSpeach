@@ -327,6 +327,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._group: VoiceGroup | None = None
         self._candidate_offset = 0
         self._candidate_entries: tuple[CandidateEntry, ...] = ()
+        self._selected_reference_cache_only = False
         self._initialize_preview_state(thread_pool)
         self._sample_text: str | None = None
         self._pending_decisions: list[PendingDecision] = []
@@ -861,6 +862,7 @@ class VoiceAuditionPanel(QGroupBox):
         *,
         group_id: str,
         policy_choice: tuple[str, str] | None = None,
+        selected_reference_cache_only: bool = False,
     ) -> None:
         if not isinstance(plan, VoicePlan):
             raise VoiceAuditionUIError("Voice audition plan is invalid")
@@ -885,6 +887,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._preview_request = None
         self._plan = plan
         self._policy_choice = policy_choice
+        self._selected_reference_cache_only = selected_reference_cache_only
         self._show_portraits = all(
             group.portrait_image and group.portrait_image_sha256
             for group in plan.groups
@@ -1307,6 +1310,9 @@ class VoiceAuditionPanel(QGroupBox):
         self._candidate_offset = index
         if self._sample_text in self._game_phrases[1:]:
             self.preview_text.setPlainText(self._game_phrases[0])
+        if self._selected_reference_cache_only:
+            self._text_refresh_timer.stop()
+            self._restore_cached_previews()
         self._show_current_candidate()
 
     def _preview_text_edited(self) -> None:
@@ -1643,6 +1649,10 @@ class VoiceAuditionPanel(QGroupBox):
         )
         heading = self.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT)
         heading.setText("Game subtitle" if subtitles_only else "Text")
+        reference_font = self.reference_table.font()
+        reference_font.setBold(False)
+        current_voice_font = QFont(reference_font)
+        current_voice_font.setBold(True)
         with QSignalBlocker(self.reference_table.selectionModel()):
             for index, (candidate, _choice, _narrator) in enumerate(
                 self._candidate_entries
@@ -1702,9 +1712,7 @@ class VoiceAuditionPanel(QGroupBox):
                         current,
                         Qt.ItemDataRole.AccessibleDescriptionRole,
                     )
-                    font = QFont(self.reference_table.font())
-                    font.setBold(is_current)
-                    item.setFont(font)
+                    item.setFont(current_voice_font if is_current else reference_font)
                     item.setData(candidate.source_id, Qt.ItemDataRole.UserRole)
 
     def _restore_cached_previews(self) -> None:
@@ -1721,7 +1729,11 @@ class VoiceAuditionPanel(QGroupBox):
             self.current_group(),
             self._sample_text,
         )
-        candidates = tuple(entry[0] for entry in self._candidate_entries)
+        candidates = (
+            (self._current_entry()[0],)
+            if self._selected_reference_cache_only
+            else tuple(entry[0] for entry in self._candidate_entries)
+        )
         service, cancellation = self.preview_service, self._cache_cancel
 
         def read_cache() -> None:

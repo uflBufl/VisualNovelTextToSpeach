@@ -178,6 +178,21 @@ class VoiceManifestLoadingTest(unittest.TestCase):
                 ):
                     loader(source)
 
+    def test_missing_reference_is_allowed_but_linked_directory_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "manifest.json"
+            source.write_text(
+                '{"voices":[{"character":"A","speaker":"a","reference":"audio/clip.wav"}]}',
+                encoding="utf-8",
+            )
+            load_voice_manifest(source)
+            recordings = root / "recordings"
+            recordings.mkdir()
+            symlink_or_skip(root / "audio", recordings, target_is_directory=True)
+            with self.assertRaisesRegex(VoiceManifestError, "must not use symlinks"):
+                load_voice_manifest(source)
+
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )

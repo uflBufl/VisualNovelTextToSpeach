@@ -184,6 +184,7 @@ class CharacterVoiceRegistry:
     ) -> CharacterVoiceRegistry:
         if not isinstance(manifest, dict):
             raise VoiceManifestError("Voice manifest must be a JSON object")
+        reference_root = manifest_path.parent
         unbound_transcript = _unbound_selected_transcript_character(
             manifest.get(REFERENCE_SELECTION_EXTENSION)
         )
@@ -203,10 +204,12 @@ class CharacterVoiceRegistry:
                 speaker=entry.speaker,
                 aliases=entry.aliases,
                 references=tuple(
-                    _contained_manifest_reference(manifest_path, reference)
+                    _contained_manifest_reference(
+                        manifest_path, reference, reference_root=reference_root
+                    )
                     for reference in entry.references
                 ),
-                reference_root=manifest_path.parent.resolve(),
+                reference_root=reference_root,
                 source_character=source_character,
                 reference_transcript=(
                     str(raw["vntts.reference_transcript"]).strip()
@@ -753,9 +756,15 @@ def load_voice_manifest(
     entries: tuple[VoiceManifestEntry, ...] = validate_voice_manifest(
         manifest, allow_legacy=allow_legacy
     )
+    reference_root = manifest_path.parent
     for index, entry in enumerate(entries):
         for reference in entry.references:
-            _contained_manifest_reference(manifest_path, reference, entry_index=index)
+            _contained_manifest_reference(
+                manifest_path,
+                reference,
+                entry_index=index,
+                reference_root=reference_root,
+            )
     return manifest, entries
 
 
@@ -769,9 +778,12 @@ def voice_manifest_entries_at_path(
     entries: tuple[VoiceManifestEntry, ...] = validate_voice_manifest(
         document, allow_legacy=allow_legacy
     )
+    reference_root = Path(manifest_path).parent.resolve()
     for entry in entries:
         for reference in entry.references:
-            _contained_manifest_reference(manifest_path, reference)
+            _contained_manifest_reference(
+                manifest_path, reference, reference_root=reference_root
+            )
     return entries
 
 
@@ -780,6 +792,7 @@ def _contained_manifest_reference(
     reference: object,
     *,
     entry_index: int | None = None,
+    reference_root: Path | None = None,
 ) -> Path:
     label = (
         f"Voice entry {entry_index} reference"
@@ -798,15 +811,21 @@ def _contained_manifest_reference(
         part in {"", ".", ".."} for part in relative.parts
     ):
         raise VoiceManifestError(f"{label} must be a safe POSIX-relative path")
-    root = Path(manifest_path).parent.resolve()
-    unresolved = root.joinpath(*relative.parts)
+    root = (
+        reference_root
+        if reference_root is not None
+        else Path(manifest_path).parent.resolve()
+    )
     current = root
     for part in relative.parts:
         current /= part
         if current.is_symlink():
             raise VoiceManifestError(f"{label} must not use symlinks")
+    # POSIX needs no further resolution below an already resolved root.
+    if os.name == "posix":
+        return current
     try:
-        resolved = unresolved.resolve()
+        resolved = current.resolve()
         resolved.relative_to(root)
     except ValueError as error:
         raise VoiceManifestError(

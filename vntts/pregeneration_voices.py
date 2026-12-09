@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from time import perf_counter, process_time
 from typing import NamedTuple, NotRequired, Protocol, TypeAlias, TypedDict
@@ -365,6 +366,13 @@ class VoiceGroup:
     portrait_image_sha256: str | None = None
     routing_role: str | None = None
     variant_key: str | None = None
+
+    @cached_property
+    def candidates_by_source(self) -> Mapping[str, VoiceCandidate]:
+        return {
+            candidate.source_id: candidate
+            for candidate in (*self.candidates, *self.candidate_inventory)
+        }
 
     def to_document(self) -> JsonObject:
         value = asdict(self)
@@ -2637,8 +2645,8 @@ def _manifest_candidate_variants(
     story_index_sha256: str,
     *,
     speech_backend: str = "",
-    verified_references: dict[Path, str] | None = None,
     reference_facts: _VoiceReferenceFacts | None = None,
+    verify_audio: bool = True,
 ) -> tuple[JsonObject, ...]:
     bindings = manifest_document.get(SOURCE_REFERENCE_BINDINGS_FIELD, {})
     variants = list(
@@ -2719,8 +2727,14 @@ def _manifest_candidate_variants(
             continue
         voice_character = variant["voice_character"]
         reference_sha256 = variant["reference_sha256"]
-        source_id = f"character:{normalize_character_name(voice_character)}"
-        voice = _candidate_from_source(source_id, registry)
+        name = normalize_character_name(voice_character)
+        if verify_audio:
+            voice = _candidate_from_source(f"character:{name}", registry)
+        else:
+            # The captured manifest already checked every reference's containment.
+            voice = registry.voices.get(name)
+            if voice is not None and not _usable_voice(voice):
+                voice = None
         checksums = (
             tuple(
                 reference_facts.reference(voice, path)[0]
@@ -2728,16 +2742,18 @@ def _manifest_candidate_variants(
                 else sha256_file(path)
                 for path in voice.references
             )
-            if voice is not None
+            if verify_audio and voice is not None
             else ()
         )
-        if voice is None or checksums != (reference_sha256,):
+        if (
+            voice is None
+            or len(voice.references) != 1
+            or (verify_audio and checksums != (reference_sha256,))
+        ):
             _record_rejected_player_voice_candidate(
                 f"Player voice candidate {index} reference is invalid"
             )
             continue
-        if verified_references is not None:
-            verified_references[voice.references[0]] = reference_sha256
         seen.add(variant_id)
         variants.append(dict(variant))
     return tuple(variants)
@@ -2766,9 +2782,9 @@ def validated_player_voice_candidates(
     manifest_path: Path,
     *,
     speech_backend: str = "",
-    verified_references: dict[Path, str] | None = None,
+    verify_audio: bool = True,
 ) -> tuple[CharacterVoiceRegistry, tuple[JsonObject, ...]]:
-    """Read the same checksum-validated candidates used by story preparation."""
+    """Validate the catalog. Browsing may defer WAV verification until use."""
     registry, _digest, document = _load_registry(manifest_path)
     player = _json_object(
         document.get(PLAYER_VOICE_CANDIDATES_FIELD), "player voice candidates"
@@ -2784,7 +2800,7 @@ def validated_player_voice_candidates(
         manifest_path,
         story_sha256,
         speech_backend=speech_backend,
-        verified_references=verified_references,
+        verify_audio=verify_audio,
     )
 
 
