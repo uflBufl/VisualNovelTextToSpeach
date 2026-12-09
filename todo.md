@@ -17,6 +17,14 @@
 - [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.
 
+### Story voice selection
+
+- [ ] Review the current Stories screens and design how a user can reselect a
+      character's voice from the story selection screen. Decide which paths to
+      support for new stories, unfinished generation, and completed audio.
+      Reuse existing controls where they fit and keep the story selection
+      screen uncluttered.
+
 ## Active - Support 31 Reading and recorder defects
 
 Evidence: `vntts-support (31).zip` and diagnostic session
@@ -70,6 +78,20 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       rejected OCR frame if either line still stalls. On line 9, listen to the
       game's actual cue and check its overlap with generated speech after
       removing the cue lead.
+
+- [ ] Apply the existing inline audio-event detection to Reading, offline speech
+      generation, and voice audition phrase rotation. Exclude cue-only lines
+      such as `*whimper*` from synthesis and audition suggestions. For mixed
+      lines, strip the sound cue and keep the spoken dialogue. Verify the opening
+      of Narcissus chapter `315701`, including `*whimper*` and
+      `*whimper* ... Doris ...`.
+
+- [ ] Investigate why ZONOS3-Mini adds speech to short Reading speaker
+      announcements and choose a fix. Reproduce with the Paper Heron narrator
+      in Narcissus chapter `315701`. Saved WAVs contain an extra “I.D.” after
+      `Spring Nymph I.`, a repeated name for `Spring Nymph II.`, and extra words
+      after `Unknown.`. Verify that each clip contains only its intended
+      announcement, once.
 
 - [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
 
