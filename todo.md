@@ -1,5 +1,9 @@
 # TODO
 
+## Core Audio playback buffer
+
+- [ ] During a user-driven AirPods session, verify the HAL buffer for 44.1 kHz announcements and 48 kHz story playback, then check for complete dropouts in Reading with game audio and background voice generation.
+
 ## Reader-first desktop experience
 
 ### First audible line

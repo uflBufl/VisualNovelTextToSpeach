@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_ulong, c_void, CStr, OsString};
 use std::ptr;
 
+pub(super) const PA_CORE_AUDIO: c_int = 5;
+const CORE_AUDIO_PLAYBACK_FRAMES: c_ulong = 512;
+
 #[repr(C)]
 pub(super) struct DeviceInfo {
     pub(super) struct_version: c_int,
@@ -159,10 +162,10 @@ impl PortAudio {
         }
     }
 
-    fn query_device_info(
+    fn query_output_device(
         &self,
         phase: &mut dyn FnMut(&'static str) -> Result<(), String>,
-    ) -> Result<&DeviceInfo, String> {
+    ) -> Result<(c_int, &DeviceInfo), String> {
         phase("default_output_enter")?;
         let device = unsafe { (self.default_output)() };
         phase("default_output_return")?;
@@ -172,14 +175,14 @@ impl PortAudio {
         phase("device_info_enter")?;
         let info = unsafe { (self.device_info)(device).as_ref() };
         phase("device_info_return")?;
-        info.ok_or("no output device info".into())
+        Ok((device, info.ok_or("no output device info")?))
     }
 
     pub(super) fn device_event(
         &self,
         phase: &mut dyn FnMut(&'static str) -> Result<(), String>,
     ) -> Result<Value, String> {
-        let info = self.query_device_info(phase)?;
+        let (_, info) = self.query_output_device(phase)?;
         phase("host_api_info_enter")?;
         let host_api = unsafe { (self.host_api_info)(info.host_api).as_ref() };
         phase("host_api_info_return")?;
@@ -214,10 +217,11 @@ impl PortAudio {
         if sample_rate == 0 || !matches!(channels, 1 | 2) {
             return Err("format requires positive sample_rate and 1 or 2 channels".into());
         }
-        let info = self.query_device_info(phase)?;
-        phase("default_output_parameters_enter")?;
-        let device = unsafe { (self.default_output)() };
-        phase("default_output_parameters_return")?;
+        let (device, info) = self.query_output_device(phase)?;
+        phase("host_api_info_enter")?;
+        let host_api = unsafe { (self.host_api_info)(info.host_api).as_ref() };
+        phase("host_api_info_return")?;
+        let core_audio = host_api.is_some_and(|api| api.api_type == PA_CORE_AUDIO);
         let parameters = StreamParameters {
             device,
             channel_count: c_int::from(channels),
@@ -226,11 +230,60 @@ impl PortAudio {
             host_api_specific_stream_info: ptr::null_mut(),
         };
         phase("format_supported_enter")?;
-        let code =
-            unsafe { (self.format_supported)(ptr::null(), &parameters, f64::from(sample_rate)) };
+        let code = if core_audio {
+            // Pa_IsFormatSupported opens a temporary AUHAL stream with its own buffer size.
+            let mut stream = ptr::null_mut();
+            let code = unsafe {
+                self.open_output(
+                    &mut stream,
+                    parameters,
+                    sample_rate,
+                    core_audio,
+                    format_probe_callback,
+                    ptr::null_mut(),
+                )
+            };
+            if code == 0 {
+                let close = unsafe { (self.close)(stream) };
+                if close != 0 {
+                    return Err(self.error(close));
+                }
+            }
+            code
+        } else {
+            unsafe { (self.format_supported)(ptr::null(), &parameters, f64::from(sample_rate)) }
+        };
         phase("format_supported_return")?;
         Ok(json!({"event":"format", "supported":code == 0, "code":code,
             "error": if code == 0 { None } else { Some(self.error(code)) }}))
+    }
+
+    pub(super) unsafe fn open_output(
+        &self,
+        stream: &mut *mut c_void,
+        mut parameters: StreamParameters,
+        sample_rate: u32,
+        core_audio: bool,
+        callback: Callback,
+        user: *mut c_void,
+    ) -> c_int {
+        let frames_per_buffer = if core_audio {
+            // AUHAL can round a latency request up to a larger multiple of the requested block.
+            parameters.suggested_latency = 0.0;
+            CORE_AUDIO_PLAYBACK_FRAMES
+        } else {
+            0
+        };
+        (self.open)(
+            stream,
+            ptr::null(),
+            &parameters,
+            f64::from(sample_rate),
+            frames_per_buffer,
+            0,
+            Some(callback),
+            user,
+        )
     }
 
     pub(super) fn error(&self, code: c_int) -> String {
@@ -244,6 +297,18 @@ impl PortAudio {
             )
         }
     }
+}
+
+unsafe extern "C" fn format_probe_callback(
+    _: *const c_void,
+    _: *mut c_void,
+    _: c_ulong,
+    _: *const CallbackTimeInfo,
+    _: c_ulong,
+    _: *mut c_void,
+) -> c_int {
+    // The probe never starts the stream.
+    super::PA_ABORT
 }
 
 impl Drop for PortAudio {
@@ -268,11 +333,13 @@ mod tests {
         static DEFAULT: Cell<c_int> = const { Cell::new(0) };
         static MISSING_INFO: Cell<bool> = const { Cell::new(false) };
         static MISSING_HOST: Cell<bool> = const { Cell::new(true) };
-        static HOST: HostApiInfo = const { HostApiInfo {
+        static HOST: RefCell<HostApiInfo> = const { RefCell::new(HostApiInfo {
             struct_version: 1, api_type: 13, name: ptr::null(), device_count: 1,
             default_input_device: -1, default_output_device: 0,
-        } };
+        }) };
         static FORMAT_CODE: Cell<c_int> = const { Cell::new(0) };
+        static CLOSE_CODE: Cell<c_int> = const { Cell::new(0) };
+        static OPEN_FORMAT: Cell<Option<(f64, c_ulong, f64)>> = const { Cell::new(None) };
         static INFO: DeviceInfo = const { DeviceInfo {
             struct_version: 1, name: ptr::null(), host_api: 0,
             max_input_channels: 0, max_output_channels: 2,
@@ -306,7 +373,7 @@ mod tests {
         if MISSING_HOST.get() {
             ptr::null()
         } else {
-            HOST.with(|api| api as *const _)
+            HOST.with(|api| api.as_ptr().cast_const())
         }
     }
 
@@ -331,20 +398,30 @@ mod tests {
     unsafe extern "C" fn stream_action(_: *mut c_void) -> c_int {
         0
     }
+    unsafe extern "C" fn close(_: *mut c_void) -> c_int {
+        record("close_call").unwrap();
+        CLOSE_CODE.get()
+    }
     unsafe extern "C" fn stream_time(_: *mut c_void) -> f64 {
         0.0
     }
     unsafe extern "C" fn open(
-        _: *mut *mut c_void,
+        stream: *mut *mut c_void,
         _: *const StreamParameters,
-        _: *const StreamParameters,
-        _: f64,
-        _: c_ulong,
+        output: *const StreamParameters,
+        rate: f64,
+        frames: c_ulong,
         _: c_ulong,
         _: Option<Callback>,
         _: *mut c_void,
     ) -> c_int {
-        0
+        record("open_call").unwrap();
+        OPEN_FORMAT.set(Some((rate, frames, (*output).suggested_latency)));
+        let code = FORMAT_CODE.get();
+        if code == 0 {
+            *stream = ptr::dangling_mut();
+        }
+        code
     }
 
     fn fake() -> PortAudio {
@@ -352,7 +429,10 @@ mod tests {
         DEFAULT.set(0);
         MISSING_INFO.set(false);
         MISSING_HOST.set(true);
+        HOST.with_borrow_mut(|api| api.api_type = 13);
         FORMAT_CODE.set(0);
+        CLOSE_CODE.set(0);
+        OPEN_FORMAT.set(None);
         #[cfg(unix)]
         let library = libloading::os::unix::Library::this().into();
         #[cfg(windows)]
@@ -369,7 +449,7 @@ mod tests {
             open,
             start: stream_action,
             abort: stream_action,
-            close: stream_action,
+            close,
             is_active: stream_action,
             format_supported,
             stream_time,
@@ -420,15 +500,54 @@ mod tests {
             assert_eq!(event["code"], code);
             let mut expected = DEVICE_CALLS.to_vec();
             expected.extend([
-                "default_output_parameters_enter",
-                "default_output_call",
-                "default_output_parameters_return",
+                "host_api_info_enter",
+                "host_api_info_call",
+                "host_api_info_return",
                 "format_supported_enter",
                 "format_supported_call",
                 "format_supported_return",
             ]);
             CALLS.with_borrow(|calls| assert_eq!(calls, &expected));
         }
+    }
+
+    #[test]
+    fn core_audio_format_probe_uses_the_playback_buffer_for_each_source_rate() {
+        for (rate, code) in [(44100, 0), (48000, 0), (48000, -9997), (48000, -9998)] {
+            let pa = fake();
+            MISSING_HOST.set(false);
+            HOST.with_borrow_mut(|api| api.api_type = PA_CORE_AUDIO);
+            FORMAT_CODE.set(code);
+            let result = pa.check_format(rate, 1, &mut record).unwrap();
+            assert_eq!(result["supported"], code == 0);
+            assert_eq!(result["code"], code);
+            assert_eq!(OPEN_FORMAT.get(), Some((f64::from(rate), 512, 0.0)));
+            CALLS.with_borrow(|calls| {
+                assert_eq!(calls.contains(&"close_call"), code == 0);
+                assert!(!calls.contains(&"format_supported_call"));
+            });
+        }
+    }
+
+    #[test]
+    fn core_audio_probe_closes_before_reporting_completion() {
+        let pa = fake();
+        MISSING_HOST.set(false);
+        HOST.with_borrow_mut(|api| api.api_type = PA_CORE_AUDIO);
+        let result = pa.check_format(48000, 1, &mut |phase| {
+            if phase == "format_supported_return" {
+                assert!(CALLS.with_borrow(|calls| calls.contains(&"close_call")));
+                return Err("diagnostic publication failed".into());
+            }
+            record(phase)
+        });
+        assert_eq!(result.unwrap_err(), "diagnostic publication failed");
+
+        CLOSE_CODE.set(-9999);
+        assert_eq!(
+            pa.check_format(48000, 1, &mut record).unwrap_err(),
+            "PortAudio error -9999"
+        );
     }
 
     #[test]

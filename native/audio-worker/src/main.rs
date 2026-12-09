@@ -13,7 +13,7 @@ mod timing;
 use audio::{audio_callback, CallbackState};
 #[cfg(test)]
 use portaudio::StreamInfo;
-use portaudio::{CallbackTimeInfo, PortAudio, StreamParameters};
+use portaudio::{CallbackTimeInfo, PortAudio, StreamParameters, PA_CORE_AUDIO};
 use protocol::{input_channel, Clip, Command, Input, Latency};
 #[cfg(test)]
 use protocol::{pcm_samples, read_input};
@@ -25,7 +25,6 @@ const MAX_HEADER_BYTES: u64 = 4096;
 const PA_COMPLETE: c_int = 1;
 const PA_ABORT: c_int = 2;
 const PA_OUTPUT_UNDERFLOW: c_ulong = 4;
-const PA_CORE_AUDIO: c_int = 5;
 const PA_STREAM_IS_STOPPED: c_int = -9983;
 
 struct AudiblePosition {
@@ -95,6 +94,7 @@ impl<'a> Active<'a> {
             )
         };
         let host_info = unsafe { (pa.host_api_info)(info.host_api).as_ref() };
+        let core_audio = host_info.is_some_and(|api| api.api_type == PA_CORE_AUDIO);
         let host_api = host_info.filter(|api| !api.name.is_null()).map(|api| {
             unsafe { CStr::from_ptr(api.name) }
                 .to_string_lossy()
@@ -139,14 +139,12 @@ impl<'a> Active<'a> {
             .position
             .store(clip.position, Ordering::Relaxed);
         let result = unsafe {
-            (pa.open)(
+            pa.open_output(
                 &mut active.stream,
-                ptr::null(),
-                &parameters,
-                f64::from(active.sample_rate),
-                0,
-                0,
-                Some(audio_callback),
+                parameters,
+                active.sample_rate,
+                core_audio,
+                audio_callback,
                 (&mut *active.state as *mut CallbackState).cast(),
             )
         };
@@ -160,7 +158,7 @@ impl<'a> Active<'a> {
         active.actual_sample_rate = stream_info.sample_rate;
         active.state.timing.sample_rate = stream_info.sample_rate;
         // CoreAudio stops its AudioUnit as soon as the callback returns paComplete.
-        if host_info.is_some_and(|api| api.api_type == PA_CORE_AUDIO) {
+        if core_audio {
             active.state.coreaudio_output_latency = Some(stream_info.output_latency);
         }
         Ok(active)
