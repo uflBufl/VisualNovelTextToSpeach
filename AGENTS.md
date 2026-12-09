@@ -9,7 +9,14 @@
   in [todo.md](todo.md) what legacy remains, why it is still needed and the
   concrete condition for removing it.
 
-# Checks
+# Data Validation in Code
+
+Within the application, trust the data it manages. Unnecessary checks and
+repeated verification make the code harder to read and reduce performance.
+Only validate data that comes from outside the application and is outside its
+control.
+
+# Tests
 
 - Run tests related to the change and affected consumers. Broader fast,
   inexpensive checks are fine; expensive checks and full-suite runs need a
