@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from hashlib import file_digest
 from pathlib import Path
+from sys import platform
 from threading import Event
 
 from vntts.huggingface_assets import (
@@ -37,11 +38,21 @@ MODEL_FILES = (
 )
 
 
-@lru_cache(maxsize=24)
-def _digest(path: Path, identity: tuple[int, ...]) -> str:
-    # File identity and timestamps invalidate admission after replacement or edits.
+def _read_digest(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+@lru_cache(maxsize=24)
+def _digest_for_identity(path: Path, identity: tuple[int, ...]) -> str:
+    return _read_digest(path)
+
+
+def _digest(path: Path, identity: tuple[int, ...]) -> str:
+    # Windows reports creation time as ctime, so writes can leave this key unchanged.
+    if platform == "win32":
+        return _read_digest(path)
+    return _digest_for_identity(path, identity)
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -85,6 +96,8 @@ def _cached_files(
 
 def zonos_files_match_record(record: object) -> bool:
     """Check unchanged, previously verified files without reading weights on the UI thread."""
+    if platform == "win32":
+        return False
     return isinstance(record, dict) and len(_cached_files(recorded=record)) == len(
         MODEL_FILES
     )

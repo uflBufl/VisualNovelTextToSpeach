@@ -157,6 +157,10 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Repair current GitHub CI failures
 
+- [ ] Confirm the ZONOS3-Mini checksum revalidation fix in the next Windows CI
+      unit-test run. The local regression covers same-size rewrites with
+      unchanged file metadata.
+
 - [ ] Qualify native UI test ownership so discarded tray widgets are destroyed on the GUI thread; obtain a reproducible owner/lifetime sequence before changing it. If native app exit0 after initial UI readiness recurs unexpectedly, capture the quit reason and in-flight task/drain order; manual closure versus unexpected exit remains unconfirmed. Keep that exit investigation separate from the reproduced retired-signal completion and from Rust feeding.
 
 ## Continue regular-file admission through remaining integrity owners

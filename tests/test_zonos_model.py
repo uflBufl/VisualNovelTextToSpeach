@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from hashlib import sha256
@@ -11,6 +12,7 @@ from vntts.services.tts_engine import TTSConfigurationError
 from vntts.zonos_model import (
     MODEL_REPO,
     MODEL_REVISION,
+    _identity,
     zonos_assets_size,
     zonos_files_match_record,
     zonos_model_files,
@@ -86,6 +88,27 @@ class ZonosModelTest(unittest.TestCase):
         with self.assertRaises(TTSConfigurationError):
             zonos_model_files()
 
+    @patch("vntts.zonos_model.platform", "win32")
+    def test_windows_rechecks_weights_when_file_metadata_is_unchanged(self):
+        paths = {name: self.put(name) for name in self.weights}
+        path = paths["gguf/backbone-ptq.gguf"]
+        unchanged = _identity(path)
+        with patch(
+            "vntts.zonos_model._identity",
+            side_effect=lambda candidate: (
+                unchanged if candidate == path else _identity(candidate)
+            ),
+        ):
+            verified = {}
+            self.assertTrue(zonos_model_files(verified=verified))
+            path.write_bytes(b"corrupt!")
+            with self.assertRaisesRegex(TTSConfigurationError, "missing or damaged"):
+                zonos_model_files()
+            self.assertFalse(zonos_files_match_record(verified))
+            self.put("gguf/backbone-ptq.gguf")
+            self.assertTrue(zonos_model_files())
+
+    @patch("vntts.zonos_model.platform", "darwin")
     def test_chooser_admits_only_previously_verified_unchanged_files_without_hashing(
         self,
     ):
@@ -98,7 +121,10 @@ class ZonosModelTest(unittest.TestCase):
             "vntts.zonos_model._digest", side_effect=AssertionError("UI read weights")
         ):
             self.assertTrue(zonos_files_match_record(verified))
-            files["backbone-ptq.gguf"].write_bytes(b"corrupt!")
+            path = files["backbone-ptq.gguf"]
+            original_mtime = path.stat().st_mtime
+            path.write_bytes(b"corrupt!")
+            os.utime(path, (original_mtime, original_mtime - 10))
             self.assertFalse(zonos_files_match_record(verified))
 
     def test_explicit_download_fetches_only_missing_or_damaged_files(self):
