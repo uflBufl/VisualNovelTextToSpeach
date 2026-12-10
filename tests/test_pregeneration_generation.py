@@ -229,6 +229,25 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         )
 
     def test_per_line_generate_and_repair_share_worker_until_session_exit(self):
+        self._check_worker_reuse_during_generation(self.plan)
+
+    def test_fish_generate_and_repair_share_worker_until_session_exit(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        self._check_worker_reuse_during_generation(plan)
+        self.cpp.assert_not_called()
+
+    def test_fish_without_a_retained_session_uses_subprocess_generation(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        with (
+            patch.object(self.worker, "_run_subprocess") as run_subprocess,
+            patch("vntts.pregeneration_generation._load_result"),
+            patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
+        ):
+            self.worker.generate(self.generation_input, plan, queue_ids=("a",))
+        run_subprocess.assert_called_once()
+        self.assertEqual(self.backends, [])
+
+    def _check_worker_reuse_during_generation(self, plan):
         output = self.root / f"generation-output-{self.generation_input.identity[:16]}"
         result = OfflineGenerationResult(
             output,
@@ -254,26 +273,30 @@ class OfflineGenerationSessionTest(unittest.TestCase):
 
         with (
             patch("vntts.authoring.cli_generation.run_generation", side_effect=run),
+            patch.object(
+                self.worker, "_run_subprocess", side_effect=AssertionError("subprocess")
+            ),
             patch(
                 "vntts.pregeneration_generation.load_generation_state",
                 return_value={"items": {}},
             ),
             patch("vntts.pregeneration_generation._load_result", return_value=result),
             patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
-            self.worker.generation_session(self.generation_input, self.plan),
+            self.worker.generation_session(self.generation_input, plan),
         ):
-            self.worker.generate(self.generation_input, self.plan, queue_ids=("a",))
+            self.worker.generate(self.generation_input, plan, queue_ids=("a",))
             self.worker.repair(
                 self.generation_input,
-                self.plan,
+                plan,
                 result,
                 action="safe_resume",
                 queue_ids=("a",),
             )
-            self.worker.generate(self.generation_input, self.plan, queue_ids=("b",))
+            self.worker.generate(self.generation_input, plan, queue_ids=("b",))
             self.assertEqual(len(self.backends), 1)
         self.assertEqual(calls, [("a",), ("a",), ("b",)])
         self.assertEqual(self.backends[0].shutdown_calls, 1)
+        self.assertEqual(self.factory_calls[0][0], plan.synthesis_backend)
         self.assertFalse(self.factory_calls[0][2]["allow_download"])
         self.assertEqual(
             self.factory_calls[0][1], (self.root / "synthesis-cache").resolve()
@@ -367,6 +390,29 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 self.assertIs(caught.exception, failure)
                 self.assertEqual(backend.shutdown_calls, 1)
                 self.assertIsNone(self.worker._backend_session)
+
+    def test_fish_cancel_closes_the_worker_and_leaves_no_active_session(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        cancel = Event()
+
+        def cancel_render(parsed, **options):
+            options["backend_factory"](
+                parsed.backend, self.registry, parsed.cache_directory
+            )
+            cancel.set()
+
+        with (
+            patch(
+                "vntts.authoring.cli_generation.run_generation",
+                side_effect=cancel_render,
+            ),
+            patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
+            self.assertRaises(OfflineGenerationCancelled),
+            self.worker.generation_session(self.generation_input, plan),
+        ):
+            self.worker.generate(self.generation_input, plan, cancel, queue_ids=("a",))
+        self.assertEqual([backend.shutdown_calls for backend in self.backends], [1])
+        self.assertIsNone(self.worker._backend_session)
 
     def test_closed_session_factory_cannot_resurrect_worker(self):
         with self.worker.generation_session(self.generation_input, self.plan):

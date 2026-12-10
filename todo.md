@@ -9,6 +9,12 @@
 
 ### Game and live speech setup
 
+- [ ] Profile warm Fish S2 Pro generation in Stories on the local M3 Pro.
+      Measure prompt processing, token generation, codec decoding, and WAV
+      publication separately. Compare larger offline audio chunks and small
+      batches against the warm per-line baseline. Keep per-line audio and compare
+      spoken text, reference voice, and delivery before adopting a different
+      generation path.
 - [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.
 - [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.

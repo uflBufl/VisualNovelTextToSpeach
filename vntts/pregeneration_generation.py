@@ -170,7 +170,7 @@ class _GenerationBackendSession:
         self.original_factory = factory
         self.reference_paths: frozenset[Path] | None = None
         self.runtime = RetainedWorkerRuntime(
-            "moss-tts", backend_factory=self._create_backend
+            voice_plan.synthesis_backend, backend_factory=self._create_backend
         )
 
     def validate(
@@ -193,7 +193,9 @@ class _GenerationBackendSession:
     ) -> _RetainedBackend:
         return cast(
             _RetainedBackend,
-            self.original_factory("moss-tts", registry, self.cache_root, **options),
+            self.original_factory(
+                self.runtime.backend, registry, self.cache_root, **options
+            ),
         )
 
     def _bind_reference_inventory(
@@ -221,7 +223,9 @@ class _GenerationBackendSession:
         self.validate(self.generation_input, self.voice_plan)
         if Path(cache_root).resolve() != self.cache_root:
             raise OfflineGenerationError("Offline generation cache identity changed")
-        if name != "moss-tts" or moss_cpp_requested(options.get("model_name")):
+        if name != self.runtime.backend or (
+            name == "moss-tts" and moss_cpp_requested(options.get("model_name"))
+        ):
             return self.original_factory(name, registry, cache_root, **options)
         self._bind_reference_inventory(registry, options.get("narrator_reference"))
         return self.runtime(registry, **options)
@@ -280,7 +284,7 @@ class OfflineGenerationWorker:
         if (
             not self.retain_isolated_backend
             or self.backend_factory is None
-            or voice_plan.synthesis_backend != "moss-tts"
+            or voice_plan.synthesis_backend not in {"moss-tts", "fish-s2-pro"}
         ):
             yield
             return
@@ -519,7 +523,7 @@ class OfflineGenerationWorker:
     def inspect_progress(
         self, generation_input: PregenerationInput
     ) -> OfflineGenerationProgress:
-        """Inspect in-memory OpenMOSS progress or a subprocess's durable state."""
+        """Inspect in-process progress or a subprocess's durable state."""
         with self._progress_lock:
             memory_progress = self._memory_progress_enabled
             startup_status = self._startup_status if memory_progress else None
@@ -691,10 +695,9 @@ class OfflineGenerationWorker:
     ) -> OfflineGenerationResult:
         if cancel_event is not None and cancel_event.is_set():
             raise OfflineGenerationCancelled("Offline speech generation was cancelled")
+        session = self._backend_session
         backend_factory = (
-            self._backend_session.factory
-            if self._backend_session is not None
-            else self.backend_factory
+            session.factory if session is not None else self.backend_factory
         )
         parsed: argparse.Namespace | None
         if backend_factory is not None and "--backend" in arguments:
@@ -705,7 +708,9 @@ class OfflineGenerationWorker:
 
             command_index = arguments.index("generate")
             parsed = create_generation_parser().parse_args(arguments[command_index:])
-            if parsed.backend != "moss-tts":
+            if parsed.backend != "moss-tts" and (
+                session is None or parsed.backend != session.runtime.backend
+            ):
                 parsed = None
         else:
             parsed = None
@@ -713,7 +718,9 @@ class OfflineGenerationWorker:
             with self._progress_lock:
                 self._memory_progress_enabled = True
                 self._in_process_active = True
-                self._startup_status = "Starting OpenMOSS..."
+                self._startup_status = (
+                    "Starting OpenMOSS..." if parsed.backend == "moss-tts" else None
+                )
                 if (
                     self._live_progress is not None
                     and self._live_progress[0] != generation_input.identity
