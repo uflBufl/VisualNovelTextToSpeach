@@ -66,12 +66,17 @@ class ReleasePackagingTest(unittest.TestCase):
             "coqui-tts coqpit gruut ko-speech-tools torch torchaudio torchcodec "
             "trainer transformers reverse1999-extractor speechbrain praat-parselmouth"
         ).split()
+        app_data = [
+            ("vntts/icons/lucide/play.svg", "vntts/icons/lucide"),
+            ("vntts/zonos_assets/pause-embeddings.npy", "vntts/zonos_assets"),
+            ("vntts/zonos_assets/en-us-alignment.json", "vntts/zonos_assets"),
+        ]
         datas, binaries, hidden_imports = [], [], []
         with (
             patch.object(
                 dependency_collection,
                 "collect_data_files",
-                return_value=[("vntts/icons/lucide/play.svg", "vntts/icons/lucide")],
+                return_value=app_data,
             ) as collect_data_files,
             patch.object(
                 dependency_collection,
@@ -93,7 +98,8 @@ class ReleasePackagingTest(unittest.TestCase):
             )
 
         collect_data_files.assert_called_once_with(
-            "vntts", includes=["icons/lucide/*.svg", "icons/lucide/LICENSE"]
+            "vntts",
+            includes=["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"],
         )
         self.assertEqual(
             collect_all.call_args_list, [call(package) for package in packages]
@@ -103,7 +109,7 @@ class ReleasePackagingTest(unittest.TestCase):
         )
         self.assertEqual(
             datas,
-            [("vntts/icons/lucide/play.svg", "vntts/icons/lucide")]
+            app_data
             + [(f"{name}-data", "data") for name in packages]
             + [
                 (f"{name}-metadata", "metadata")
