@@ -175,7 +175,8 @@ class PregenerationInputStore:
             for path in (directory, directory.parent)
         ):
             raise PregenerationQueueError("Generation input directory is linked")
-        return _load_existing(directory, identity, None)
+        prepared, _queue = _load_existing(directory, identity, None)
+        return prepared
 
     def has_saved_confirmation(self, job: PregenerationJob) -> bool:
         """Hint for showing the voice picker while the exact input is validated."""
@@ -239,14 +240,16 @@ class PregenerationInputStore:
                 ) from error
             if not destination.is_dir():
                 break
-            result = self._reused_input(destination, identity, effective)
+            result, queue = self._reused_input(destination, identity, effective)
             saved_voices = CharacterVoiceRegistry.from_file(result.voice_manifest)
             if transcripts == {
                 voice.character: voice.reference_transcript
                 for voice in saved_voices.unique_voices()
             }:
-                _reuse_completed_audio(result, plan, self.job_store)
-                initialize_audio_event_omissions(result, decided_at=job.created_at)
+                _reuse_completed_audio(result, queue, plan, self.job_store)
+                _initialize_audio_event_omissions(
+                    result, queue, decided_at=job.created_at
+                )
                 return result
             if isolated_transcripts:
                 raise PregenerationQueueError(
@@ -335,9 +338,11 @@ class PregenerationInputStore:
                 _publish_input(
                     self.job_store.catalog, job.job_id, document, staging, destination
                 )
-                result = _load_existing(destination, identity, effective)
-                _reuse_completed_audio(result, plan, self.job_store)
-                initialize_audio_event_omissions(result, decided_at=job.created_at)
+                result, queue = _load_existing(destination, identity, effective)
+                _reuse_completed_audio(result, queue, plan, self.job_store)
+                _initialize_audio_event_omissions(
+                    result, queue, decided_at=job.created_at
+                )
                 _record_input_phase(
                     "publish",
                     phase_started,
@@ -389,7 +394,7 @@ class PregenerationInputStore:
     @staticmethod
     def _reused_input(
         destination: Path, identity: str, effective: EffectiveVoiceRoutes
-    ) -> PregenerationInput:
+    ) -> tuple[PregenerationInput, VoiceGenerationQueue]:
         phase_started, cpu_started = perf_counter(), process_time()
         result = _load_existing(destination, identity, effective)
         _record_input_phase("reuse", phase_started, cpu_started, cache_state="disk")
@@ -492,11 +497,14 @@ def _write_projected_story(
 
 
 def _reuse_completed_audio(
-    current: PregenerationInput, plan: VoicePlan, job_store: PregenerationJobStore
+    current: PregenerationInput,
+    queue: VoiceGenerationQueue,
+    plan: VoicePlan,
+    job_store: PregenerationJobStore,
 ) -> None:
     """Carry verified completed lines across voice-plan revisions without rendering."""
     state_path = generation_state_path(current.output_directory)
-    queue, queue_sha256 = load_stable_generation_queue(current.queue)
+    queue_sha256 = current.queue_sha256
     existing = (
         load_generation_state_from_snapshot(
             state_path, queue, queue_sha256, validate_files=False
@@ -859,14 +867,29 @@ def initialize_audio_event_omissions(
     generation_input: PregenerationInput, *, decided_at: str
 ) -> None:
     """Persist exact silent decisions before any live playback or model startup."""
+    _initialize_audio_event_omissions(generation_input, None, decided_at=decided_at)
+
+
+def _initialize_audio_event_omissions(
+    generation_input: PregenerationInput,
+    queue: VoiceGenerationQueue | None,
+    *,
+    decided_at: str,
+) -> None:
     if not generation_input.audio_event_omission_queue_ids:
         return
     output = generation_input.output_directory
     try:
         require_registered_output(output)
-        queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-        if queue_sha256 != generation_input.queue_sha256:
-            raise PregenerationQueueError("Generation queue changed before omission")
+        queue_sha256 = generation_input.queue_sha256
+        if queue is None:
+            queue, observed_sha256 = load_stable_generation_queue(
+                generation_input.queue
+            )
+            if observed_sha256 != queue_sha256:
+                raise PregenerationQueueError(
+                    "Generation queue changed before omission"
+                )
         output.mkdir(parents=True, exist_ok=True)
         with GenerationLease(
             output, queue_sha256, process_checker=process_is_alive
@@ -1467,7 +1490,7 @@ def load_generation_input_metadata(directory: Path) -> dict[str, object]:
 
 def _load_existing(
     directory: Path, identity: str, effective: EffectiveVoiceRoutes | None
-) -> PregenerationInput:
+) -> tuple[PregenerationInput, VoiceGenerationQueue]:
     try:
         document = load_generation_input_metadata(directory)
         if document.get("identity") != identity:
@@ -1528,7 +1551,7 @@ def _load_existing(
             semantic_path = directory / "source-audio-semantic-evidence.json"
             if sha256_file(semantic_path) != semantic_sha256:
                 raise ValueError("source audio semantic evidence changed")
-        return PregenerationInput(
+        prepared = PregenerationInput(
             identity=identity,
             directory=directory,
             story_index=paths["story_index"],
@@ -1559,6 +1582,7 @@ def _load_existing(
             ],
             source_audio_semantic_evidence=semantic_path,
         )
+        return prepared, queue
     except (BulkGenerationError, OSError, TypeError, ValueError) as error:
         raise PregenerationQueueError(
             f"Saved offline generation inputs are invalid: {error}"

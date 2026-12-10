@@ -2120,11 +2120,18 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 manifest_path=manifest,
             )
 
-            with patch(
-                "vntts.pregeneration_queue.audio_event_plan_for_record",
-                wraps=audio_event_plan_for_record,
-            ) as parse_events:
+            with (
+                patch(
+                    "vntts.pregeneration_queue.audio_event_plan_for_record",
+                    wraps=audio_event_plan_for_record,
+                ) as parse_events,
+                patch(
+                    "vntts.pregeneration_queue.load_stable_generation_queue",
+                    wraps=load_stable_generation_queue,
+                ) as load_queue,
+            ):
                 result = PregenerationInputStore(jobs).materialize(job, plan)
+            load_queue.assert_called_once_with(result.queue)
             self.assertLessEqual(parse_events.call_count, 2 * result.queue_items + 1)
             queue = VoiceGenerationQueue.load(result.queue)
             queue_by_line = {item.line_id: item.queue_id for item in queue.items}
@@ -2197,9 +2204,14 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     with self.assertRaisesRegex(PregenerationQueueError, error):
                         PregenerationInputStore(jobs).materialize(job, plan)
             replace_metadata(original)
-            self.assertEqual(
-                PregenerationInputStore(jobs).materialize(job, plan), result
-            )
+            with patch(
+                "vntts.pregeneration_queue.load_stable_generation_queue",
+                wraps=load_stable_generation_queue,
+            ) as load_queue:
+                self.assertEqual(
+                    PregenerationInputStore(jobs).materialize(job, plan), result
+                )
+            load_queue.assert_called_once_with(result.queue)
 
         self.assertEqual(result.queue_items, 6)
         self.assertEqual(result.ready_items, 5)
