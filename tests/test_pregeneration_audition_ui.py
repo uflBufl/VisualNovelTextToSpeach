@@ -397,10 +397,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
             panel.start(plan, group_id=group.group_id)
             self.assertTrue(panel.current_voice_box.isHidden())
-            self.assertFalse(panel.reference_transcript_hint.isHidden())
-            self.assertIn(
-                "improve Qwen voice cloning", panel.reference_transcript_hint.text()
-            )
+            self.assertFalse(panel.reference_transcript_label.isHidden())
+            self.assertTrue(panel.a_reason.isHidden())
             self.assertTrue(panel.a_original.isEnabled())
             self.assertTrue(panel.a_play.isEnabled())
             self.assertFalse(panel.reference_model.item(0, 0).icon().isNull())
@@ -410,8 +408,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             select_reference(panel, 0)
             self.assertEqual(panel._current_entry()[0], original)
             self.assertTrue(panel.current_voice_box.isHidden())
-            panel.reference_transcript.setText("Different exact words")
-            panel._reference_transcript_edited()
+            panel.reference_transcript.setPlainText("Different exact words")
+            panel._refresh_sample_previews()
             self.assertFalse(panel.current_voice_box.isHidden())
             self.assertTrue(panel.reference_model.item(0, 0).icon().isNull())
             self.assertFalse(panel.reference_model.item(0, 0).font().bold())
@@ -437,12 +435,69 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
             panel.start(plan, group_id=group.group_id)
             self.assertFalse(panel.reference_transcript.isHidden())
-            self.assertIn("Fish S2 Pro", panel.reference_transcript_hint.text())
+            self.assertEqual(
+                panel.reference_transcript_label.text(),
+                "Reference transcript (optional)",
+            )
+            self.assertTrue(panel.a_reason.isHidden())
             self.assertTrue(panel.current_voice_box.isHidden())
-            panel.reference_transcript.setText("Different exact words")
-            panel._reference_transcript_edited()
+            panel.reference_transcript.setPlainText("Different exact words")
             self.assertFalse(panel.current_voice_box.isHidden())
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
+
+    def test_multiline_transcript_edits_keep_original_and_apply_to_preview_and_save(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, manifest = ambiguous_fixture(root)
+            candidate = replace(
+                group.candidates[0], reference_transcript="First spoken sentence."
+            )
+            group = replace(
+                group, candidates=(candidate,), candidate_inventory=(candidate,)
+            )
+            plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
+            service = Mock(spec=VoiceAuditionPreviewService)
+            reference = manifest.parent / "references" / "rhiannon.wav"
+            service.reference_audio.return_value = VoiceAuditionReference(
+                reference, reference.read_bytes()
+            )
+            service.generate.return_value = generated_preview(root)
+            decisions, player, pool = Mock(), Mock(), ManualThreadPool()
+            panel = VoiceAuditionPanel(
+                decisions, preview_service=service, player=player, thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(plan, group_id=group.group_id)
+            panel.a_original.click()
+            editor = panel.reference_transcript
+            QTest.keyClick(editor, Qt.Key.Key_End)
+            QTest.keyClick(editor, Qt.Key.Key_Return)
+            QTest.keyClicks(editor, "Second spoken sentence.")
+            self.finish_task(pool.tasks.pop(0))
+            player.play_bytes.assert_called_once_with(
+                reference.read_bytes(), source=str(reference)
+            )
+            player.stop.reset_mock()
+            QTest.keyClicks(editor, " Last words.")
+            player.stop.assert_not_called()
+
+            transcript = "First spoken sentence.\nSecond spoken sentence. Last words."
+            self.assertEqual(editor.toPlainText(), transcript)
+            panel.a_play.click()
+            self.finish_task(pool.tasks.pop(0))
+            preview_group = service.generate.call_args.args[1]
+            self.assertEqual(
+                preview_group.candidates[0].reference_transcript, transcript
+            )
+
+            editor.clear()
+            panel.a_use.click()
+            self.finish_task(pool.tasks.pop(0))
+            ((saved_group, _source),) = decisions.remember_many.call_args.args[0]
+            self.assertEqual(saved_group.candidates[0].reference_transcript, "")
 
     def test_saved_reference_stays_marked_when_preview_configuration_differs(self):
         with TemporaryDirectory() as directory:
@@ -513,8 +568,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertIs(panel.current_selection[0], plan)
             self.assertTrue(panel.matches_saved_voice(candidate))
             changed.assert_not_called()
-            panel.reference_transcript.setText("Different exact words")
-            panel._reference_transcript_edited()
+            panel.reference_transcript.setPlainText("Different exact words")
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
 
     def test_save_gate_applies_to_selection_policy_and_restored_actions(self):

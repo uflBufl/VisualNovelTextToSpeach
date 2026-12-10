@@ -638,10 +638,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         plan = replace(self.plan, synthesis_backend="qwen-tts")
         self.panel.start(plan, group_id=self.group.group_id)
         old_candidate = self.panel._current_entry()[0]
-        changes = []
-        self.panel.selectionChanged.connect(lambda: changes.append(True))
-        self.panel.reference_transcript.setText("Verified exact spoken words.")
-        self.panel.reference_transcript.editingFinished.emit()
+        self.panel.reference_transcript.setPlainText("Verified exact spoken words.")
         selected_plan, selected_group, selected_id = self.panel.current_selection
         candidate = next(
             value
@@ -654,5 +651,4 @@ class CharacterVoicePanelTest(unittest.TestCase):
             old_candidate.reference_transcript, candidate.reference_transcript
         )
         self.assertTrue(self.panel.a_use.isEnabled())
-        self.assertTrue(changes)
         self.decisions.remember_many.assert_not_called()

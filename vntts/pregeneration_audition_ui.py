@@ -448,6 +448,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.a_play,
             self.a_original,
             self.preview_text,
+            self.reference_transcript,
         ):
             widget.installEventFilter(self)
         self._size_transient_controls()
@@ -470,23 +471,24 @@ class VoiceAuditionPanel(QGroupBox):
         self.a_original.clicked.connect(self._play_original)
         candidate_layout = QVBoxLayout(box)
         candidate_layout.addWidget(self.a_reason)
-        self.reference_transcript_hint = QLabel(
-            "An exact transcript can improve Qwen voice cloning. "
-            "Match the words in Original, or leave blank to use audio alone.",
-            wordWrap=True,
-        )
-        candidate_layout.addWidget(self.reference_transcript_hint)
-        self.reference_transcript = QLineEdit()
+        self.reference_transcript_label = QLabel("Reference transcript (optional)")
+        self.reference_transcript = QPlainTextEdit(tabChangesFocus=True)
+        self.reference_transcript_label.setBuddy(self.reference_transcript)
         self.reference_transcript.setAccessibleName(
-            "Exact reference transcript for Qwen"
+            self.reference_transcript_label.text()
         )
-        self.reference_transcript.setPlaceholderText("Reference transcript (optional)")
+        self.reference_transcript.setPlaceholderText(
+            "Leave blank to clone from audio alone"
+        )
+        self.reference_transcript.setWordWrapMode(
+            QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+        )
+        self.reference_transcript.setToolTip("Match the words you hear in Original.")
         self.reference_transcript.setAccessibleDescription(
-            self.reference_transcript_hint.text()
+            self.reference_transcript.toolTip()
         )
-        self.reference_transcript.editingFinished.connect(
-            self._reference_transcript_edited
-        )
+        self.reference_transcript.textChanged.connect(self._reference_transcript_edited)
+        candidate_layout.addWidget(self.reference_transcript_label)
         candidate_layout.addWidget(self.reference_transcript)
         return box
 
@@ -796,6 +798,9 @@ class VoiceAuditionPanel(QGroupBox):
     def _size_transient_controls(self) -> None:
         self.preview_text.setFixedHeight(
             self.preview_text.fontMetrics().lineSpacing() * 2 + 12
+        )
+        self.reference_transcript.setFixedHeight(
+            self.reference_transcript.fontMetrics().lineSpacing() * 4 + 12
         )
         for button in (self.a_play, self.a_original):
             button.setMinimumWidth(button.sizeHint().width())
@@ -1399,10 +1404,15 @@ class VoiceAuditionPanel(QGroupBox):
         if self.decision_runner.active or not self._candidate_entries:
             return
         candidate = self._current_entry()[0]
-        transcript = self.reference_transcript.text().strip()
+        transcript = self.reference_transcript.toPlainText().strip()
         if (candidate.reference_transcript or "") == transcript:
             return
-        self._cancel_preview_request()
+        was_saved_reference = self.matches_saved_voice(candidate)
+        preview = self._queued_preview_request or self._preview_request
+        if preview is not None and not preview.current_voice:
+            self._cancel_preview_request()
+        if "preview" in (self._playing_source, self._pending_playback_source):
+            self._stop_player()
         candidate = replace(candidate, reference_transcript=transcript)
 
         def updated(value: VoiceCandidate) -> VoiceCandidate:
@@ -1432,9 +1442,16 @@ class VoiceAuditionPanel(QGroupBox):
             for value, entry_choice, fallback in self._candidate_entries
         )
         self._previews.clear()
+        if self._preview_key(candidate) in self._preview_errors:
+            self._set_status("")
         self._preview_errors.clear()
-        self._restore_cached_previews()
-        self._show_current_candidate()
+        self._cache_cancel.set()
+        self.cache_runner.cancel()
+        if was_saved_reference != self.matches_saved_voice(candidate):
+            self._refresh_saved_reference()
+            self.selectionChanged.emit()
+            self.refresh_save_action()
+        self._text_refresh_timer.start()
 
     def _current_entry(self) -> CandidateEntry:
         return self._candidate_entries[self._candidate_offset]
@@ -1450,30 +1467,22 @@ class VoiceAuditionPanel(QGroupBox):
         self.candidate_voice_label.setText(_candidate_name(candidate))
         self.candidate_voice_label.show()
         with QSignalBlocker(self.reference_transcript):
-            self.reference_transcript.setText(candidate.reference_transcript or "")
+            self.reference_transcript.setPlainText(candidate.reference_transcript or "")
         reference_count = len(candidate.reference_sha256s)
         has_reference = self._candidate_has_reference(candidate)
         backend = self._require_plan().synthesis_backend
         uses_transcript = backend in {"qwen-tts", "fish-s2-pro"}
-        engine = "Fish S2 Pro" if backend == "fish-s2-pro" else "Qwen"
-        self.reference_transcript_hint.setText(
-            f"An exact transcript can improve {engine} voice cloning. "
-            "Match the words in Original, or leave blank to use audio alone."
-        )
-        self.reference_transcript.setAccessibleName(
-            f"Exact reference transcript for {engine}"
-        )
-        self.reference_transcript.setAccessibleDescription(
-            self.reference_transcript_hint.text()
-        )
-        self.reference_transcript.setVisible(uses_transcript and has_reference)
-        self.reference_transcript_hint.setVisible(uses_transcript and has_reference)
-        transcript = _reference_text(candidate, identify_source=True) or (
-            "Transcript unavailable. Use Original to listen to the recording."
-            if has_reference
-            else "No original reference."
-        )
-        self.a_reason.setText(transcript)
+        show_editor = uses_transcript and has_reference
+        self.reference_transcript.setVisible(show_editor)
+        self.reference_transcript_label.setVisible(show_editor)
+        self.a_reason.setVisible(not show_editor)
+        if not show_editor:
+            transcript = _reference_text(candidate, identify_source=True) or (
+                "Transcript unavailable. Use Original to listen to the recording."
+                if has_reference
+                else "No original reference."
+            )
+            self.a_reason.setText(transcript)
         self.a_play.setEnabled(bool(self._sample_text))
         self.a_original.setEnabled(has_reference)
         self._set_playing_source(None)
@@ -1935,12 +1944,15 @@ class VoiceAuditionPanel(QGroupBox):
         if current_voice:
             if self._current_voice != (plan, group, candidate):
                 return
-        elif (
-            plan is not self._plan
-            or not self._candidate_entries
-            or candidate != self._current_entry()[0]
-        ):
-            return
+        else:
+            if not self._candidate_entries:
+                return
+            selected = self._current_entry()[0]
+            if (candidate.source_id, candidate.reference_sha256s) != (
+                selected.source_id,
+                selected.reference_sha256s,
+            ):
+                return
         self._set_playing_source(None)
         guard = self._current_playback_guard if current_voice else self.playback_guard
         if error is None and guard is not None:

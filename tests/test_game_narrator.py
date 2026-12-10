@@ -515,13 +515,11 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "catalog", source="character:rhiannon")
         panel = dialog.voice_panel
         self.assertFalse(dialog._settings_dirty)
-        panel.reference_transcript.setText("The actual reference words.")
-        panel.reference_transcript.editingFinished.emit()
+        panel.reference_transcript.setPlainText("The actual reference words.")
         self.assertTrue(dialog._settings_dirty)
         self.assertTrue(panel.a_use.isEnabled())
         self.listen(dialog, original=True)
         panel.reference_transcript.clear()
-        panel.reference_transcript.editingFinished.emit()
         panel.a_original.click()
         self.drain()
         self.assertFalse(dialog._settings_dirty)
@@ -1395,9 +1393,10 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor(settings=settings)
         self.select(dialog, "catalog", role="Aderyn", source="character:rhiannon")
         panel = dialog.voice_panel
-        self.assertEqual(panel.reference_transcript.text(), "Existing reference words.")
+        self.assertEqual(
+            panel.reference_transcript.toPlainText(), "Existing reference words."
+        )
         panel.reference_transcript.clear()
-        panel.reference_transcript.editingFinished.emit()
         self.assertEqual(
             panel.current_selection[1].candidates[0].reference_transcript, ""
         )
