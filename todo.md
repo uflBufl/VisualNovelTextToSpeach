@@ -17,14 +17,6 @@
 - [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.
 
-### Story voice selection
-
-- [ ] Review the current Stories screens and design how a user can reselect a
-      character's voice from the story selection screen. Decide which paths to
-      support for new stories, unfinished generation, and completed audio.
-      Reuse existing controls where they fit and keep the story selection
-      screen uncluttered.
-
 ## Active - Support 31 Reading and recorder defects
 
 Evidence: `vntts-support (31).zip` and diagnostic session

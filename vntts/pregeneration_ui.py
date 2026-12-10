@@ -833,14 +833,14 @@ class OfflineAudioPreparationDialog(QDialog):
         return selection_actions
 
     def _build_story_selection_status(self) -> None:
-        self.prepare_again = QPushButton("Regenerate audio")
-        set_action_icon(self.prepare_again, "wand-sparkles")
-        self.prepare_again.setAccessibleName("Regenerate audio for selected stories")
-        self.prepare_again.setAccessibleDescription(
-            "Apply current voice defaults only to checked stories, reusing matching recordings and saved voice choices"
+        self.edit_story_voices = QPushButton("Edit voices…")
+        set_action_icon(self.edit_story_voices, "settings")
+        self.edit_story_voices.setAccessibleName("Edit voices for selected stories")
+        self.edit_story_voices.setToolTip(
+            "Review voices and see how many lines need new audio for the selected stories."
         )
-        self.prepare_again.clicked.connect(self._prepare_again_requested)
-        self.prepare_again.hide()
+        self.edit_story_voices.clicked.connect(self._edit_story_voices_requested)
+        self.edit_story_voices.hide()
         self.selection_notice = InlineNotice()
         self.selection_status = self.selection_notice.label
         self.selection_status.setAccessibleName("Preparation error")
@@ -1331,7 +1331,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.play_ready_button.hide()
         self.buttons.addButton(
-            self.prepare_again, QDialogButtonBox.ButtonRole.ActionRole
+            self.edit_story_voices, QDialogButtonBox.ButtonRole.ActionRole
         )
         cancel_button = self.buttons.addButton(
             "Cancel", QDialogButtonBox.ButtonRole.RejectRole
@@ -2263,7 +2263,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.pocket_setup.setEnabled(True)
         self.selection_panel.hide()
         self._set_progress_visible(False)
-        self.prepare_again.hide()
+        self.edit_story_voices.hide()
         self.voice_confirmation.show()
         self._populate_narrator_choices(choices)
         self.continue_button.setText("Generate audio")
@@ -3157,7 +3157,7 @@ class OfflineAudioPreparationDialog(QDialog):
             not loading or (not self._content and not self.importing)
         )
         if loading and self._content and not self.importing:
-            self.prepare_again.hide()
+            self.edit_story_voices.hide()
             self.continue_button.setEnabled(False)
             return
         if loading:
@@ -3170,7 +3170,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.selection_panel.setEnabled(not loading)
         self.continue_button.show()
         if loading:
-            self.prepare_again.hide()
+            self.edit_story_voices.hide()
             self.continue_button.setEnabled(False)
         else:
             self._selection_changed()
@@ -3569,7 +3569,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _show_phase(self, phase: str, detail: str, cancel_consequence: str) -> None:
         self._clear_resume_error()
-        self.prepare_again.hide()
+        self.edit_story_voices.hide()
         self.voice_confirmation.hide()
         self.pocket_setup.hide()
         self.selection_panel.hide()
@@ -3683,7 +3683,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._selection_changed()
         if self._generation_configuration is not None and not self.has_pending_work():
             self.selection_panel.hide()
-            self.prepare_again.hide()
+            self.edit_story_voices.hide()
             self.continue_button.setText("Resume generation")
             set_action_icon(self.continue_button, "wand-sparkles")
             self.progress_change_selection.show()
@@ -5036,7 +5036,8 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_phase_detail("")
             self.selection_line_count.clear()
             self.continue_button.setEnabled(False)
-            self.prepare_again.setEnabled(False)
+            self.edit_story_voices.setEnabled(False)
+            self.edit_story_voices.hide()
             self._story_check_timer.stop()
             return
         content = self.current_content()
@@ -5057,13 +5058,20 @@ class OfflineAudioPreparationDialog(QDialog):
         self._story_check_timer.start(0)
         can_read = self._can_start_reading()
         saved_manifest = self._saved_manifest_for_selection()
-        self.prepare_again.setVisible(
-            (can_read or saved_manifest is not None)
+        has_story_progress = any(
+            self.stories.item(row).checkState(0) == Qt.CheckState.Checked
+            and self.stories.item(row).data(0, Qt.ItemDataRole.UserRole + 2)
+            != "not_started"
+            for row in range(self.stories.count())
+        )
+        self.edit_story_voices.setVisible(
+            content is not None
+            and (can_read or saved_manifest is not None or has_story_progress)
             and not self.selection_panel.isHidden()
             and self._pack_result is None
             and not self._awaiting_voice_confirmation
         )
-        self.prepare_again.setEnabled(
+        self.edit_story_voices.setEnabled(
             bool(selected)
             and not self._voice_editor_open
             and not self.has_pending_work()
@@ -5071,7 +5079,9 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         if self._pack_result is None and not self._awaiting_voice_confirmation:
             self.continue_button.setText(
-                self._selection_action_label(selected, can_read, saved_manifest)
+                self._selection_action_label(
+                    selected, can_read, saved_manifest, has_story_progress
+                )
             )
             set_action_icon(
                 self.continue_button,
@@ -5103,17 +5113,13 @@ class OfflineAudioPreparationDialog(QDialog):
         selected: tuple[str, ...],
         can_read: bool,
         saved_manifest: Path | None,
+        has_story_progress: bool,
     ) -> str:
         if can_read:
             return "Start reading"
         if saved_manifest is not None:
             return "View results"
-        if any(
-            self.stories.item(row).checkState(0) == Qt.CheckState.Checked
-            and self.stories.item(row).data(0, Qt.ItemDataRole.UserRole + 2)
-            != "not_started"
-            for row in range(self.stories.count())
-        ):
+        if has_story_progress:
             return "Resume generation"
         if not selected:
             return "Choose a story"
@@ -5185,13 +5191,9 @@ class OfflineAudioPreparationDialog(QDialog):
             ),
         )
         self.story_context.setToolTip("\n".join(titles))
-        self.prepare_again.setToolTip(
-            "Existing recordings keep their recorded voice and model. "
-            "Current defaults apply only to checked stories."
-        )
 
-    def _prepare_again_requested(self) -> None:
-        self._story_action("prepare-again")
+    def _edit_story_voices_requested(self) -> None:
+        self._story_action("edit-voices")
         if self._voice_editor_open or self._preparation_catalog_error is not None:
             return
         if self.has_pending_work() or not self._save_story_selection_drafts():
@@ -6097,7 +6099,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.clear_story_selection_button.setEnabled(
             enabled and bool(self.selected_story_ids())
         )
-        self.prepare_again.setEnabled(
+        self.edit_story_voices.setEnabled(
             can_change
             and bool(self.selected_story_ids())
             and self._generation_engine_available()
