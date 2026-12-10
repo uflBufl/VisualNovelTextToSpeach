@@ -9,6 +9,9 @@ from unittest.mock import Mock, patch
 
 import vntts.pregeneration_audition as audition_module
 from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
+from tests.voice_manifest_fixtures import write_manifest
+from vntts.fish_model import MODEL_IDENTITY
+from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -717,6 +720,44 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 ).reused
             )
             self.assertEqual(len(backend.requests), 2)
+
+    def test_reopening_narrator_preview_reuses_the_loaded_fish_model(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = "character:rhiannon"
+            settings = AppSettings(speech_backend="fish-s2-pro")
+            manifest = write_manifest(root / "voices", rhiannon=clean_wav_bytes())
+            saved = write_manifest(
+                root / "saved", rhiannon=clean_wav_bytes(seconds=2.0)
+            )
+            narrator = narrator_preview_plan(settings, manifest, source, "Narrator.")
+            story = replace(
+                narrator_preview_plan(settings, saved, source, "Narrator."),
+                synthesis_model=MODEL_IDENTITY,
+            )
+            backend = FakeBackend("fish-s2-pro")
+            factory = Mock(return_value=backend)
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=factory
+            )
+            owner = VoiceAuditionCoordinator(service)
+            self.addCleanup(owner.close)
+
+            session = owner.session()
+            first = session.generate(story, story.groups[0], source)
+            session.close()
+            reopened = owner.session()
+            second = reopened.generate(narrator, narrator.groups[0], source)
+
+            factory.assert_called_once()
+            self.assertNotEqual(first.identity, second.identity)
+            self.assertFalse(second.reused)
+            registry = backend.registry
+            assert registry is not None
+            self.assertEqual(
+                registry.voices["rhiannon"].references[0],
+                manifest.parent / "references" / "rhiannon.wav",
+            )
 
     def test_foreground_waits_for_running_preparation_then_precedes_pending_background(
         self,

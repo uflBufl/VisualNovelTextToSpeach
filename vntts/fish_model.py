@@ -50,11 +50,16 @@ def _digest(path: Path, _identity: tuple[int, ...]) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
+def fish_model_source(source: str | None) -> str:
+    """Use one source key for the pinned model and preserve explicit paths."""
+    return MODEL_REPO if not source or source == MODEL_IDENTITY else source
+
+
 def fish_model_directory(source: str | None = None, *, verify: bool = True) -> Path:
     """Resolve the supported pinned model or an identical user-supplied local copy."""
     from vntts.speech_catalog import cached_remote_model
 
-    source = MODEL_REPO if not source or source == MODEL_IDENTITY else source
+    source = fish_model_source(source)
     local_directory = Path(source).expanduser()
     directory: Path | None = local_directory
     if not local_directory.is_dir():

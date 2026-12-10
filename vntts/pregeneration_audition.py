@@ -59,6 +59,7 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
+from vntts.fish_model import fish_model_source
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
@@ -223,7 +224,7 @@ class BackendConfig(NamedTuple):
     ) -> BackendConfig:
         return cls(
             backend,
-            model,
+            fish_model_source(model) if backend == "fish-s2-pro" else model,
             speech_model_language(backend, language),
             speech_model_profile(backend, profile)
             if backend == "fish-s2-pro"
