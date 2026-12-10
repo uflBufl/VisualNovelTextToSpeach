@@ -8,7 +8,7 @@ from vntts.fish_context import fish_context_instructions, validate_fish_instruct
 
 
 class FishContextTests(unittest.TestCase):
-    def test_graph_neighbors_use_spoken_lines_and_follow_successors(self):
+    def test_previous_lines_follow_story_order_and_skip_cue_only_lines(self):
         topology = {
             "1": ("2",),
             "2": ("27",),
@@ -25,20 +25,27 @@ class FishContextTests(unittest.TestCase):
                 _line("27", "Narrator", "The crowd goes quiet."),
                 _line("68", "Hedone", "[whisper] *gasp* Turn away."),
                 _line("70", "Narcissus", "My name is Narcissus."),
-                _line("124", "Narcissus", "Narcissus."),
+                _line("124", "Narcissus", "[shouting] Narcissus! *gasp*"),
             ),
         )
 
         self.assertNotIn("2", instructions)
+        self.assertNotIn("124", instructions)
+        self.assertNotIn("1", instructions)
         self.assertTrue(
             instructions["68"].endswith(
                 "Previous lines:\nNarcissus: First line.\n"
-                "Narrator: The crowd goes quiet.\nFollowing lines:\n"
-                "Narcissus: Narcissus.\nNarcissus: My name is Narcissus."
+                "Narrator: The crowd goes quiet."
             )
         )
-        self.assertNotIn("[whisper]", instructions["27"])
-        self.assertIn("Hedone: Turn away.", instructions["27"])
+        self.assertTrue(
+            instructions["70"].endswith(
+                "Previous lines:\nHedone: Turn away.\nNarcissus: Narcissus!"
+            )
+        )
+        self.assertTrue(
+            all("Following lines:" not in value for value in instructions.values())
+        )
 
     def test_choice_and_merge_do_not_choose_a_branch(self):
         topology = {
@@ -51,14 +58,19 @@ class FishContextTests(unittest.TestCase):
         }
         instructions = fish_context_instructions(
             _plan(topology, choice="choice"),
-            [_line(key, "Narrator", key) for key in topology if key != "choice"],
+            [
+                _line(key, "Narrator", f"At {key}.")
+                for key in topology
+                if key != "choice"
+            ],
         )
 
         self.assertNotIn("start", instructions)
         self.assertNotIn("right", instructions["left"])
-        self.assertIn("Narrator: start", instructions["left"])
+        self.assertIn("Narrator: At start.", instructions["left"])
+        self.assertNotIn("merge", instructions)
         self.assertTrue(
-            instructions["merge"].endswith("Following lines:\nNarrator: ending")
+            instructions["ending"].endswith("Previous lines:\nNarrator: At merge.")
         )
 
     def test_context_is_bounded_and_excludes_model_control_tokens(self):

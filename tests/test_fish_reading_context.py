@@ -103,7 +103,7 @@ class FishReadingContextTests(unittest.TestCase):
                 live_sequence_mode="off",
             )
             controller.live_sequence_plan_factory = Mock(return_value=plan)
-            line = preloader.line_for_id("synthetic:chapter-1:1")
+            line = preloader.line_for_id("synthetic:chapter-1:3")
             for _ in range(2):
                 controller._prepare_live_dialogue(
                     backend, line.speaker, line.text, line.line_id
@@ -177,7 +177,7 @@ class FishReadingContextTests(unittest.TestCase):
                 Path(temporary)
             )
             controller.live_sequence_plan = None
-            line = preloader.line_for_id("synthetic:chapter-1:1")
+            line = preloader.line_for_id("synthetic:chapter-1:3")
             source = SimpleNamespace(
                 context_plan=plan,
                 preloader=preloader,

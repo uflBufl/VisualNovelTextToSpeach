@@ -1,9 +1,5 @@
 # TODO
 
-## Fish S2 Pro dialogue context
-
-- [ ] Compare previous-only and surrounding context by listening to the labeled Fish clips, then check short names with the same references and seeds in another scene before changing how much lookahead the app uses.
-
 ## Core Audio playback buffer
 
 - [ ] During a user-driven AirPods session, verify the HAL buffer for 44.1 kHz announcements and 48 kHz story playback, then check for complete dropouts in Reading with game audio and background voice generation.
