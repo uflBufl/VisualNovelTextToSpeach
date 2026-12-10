@@ -1620,6 +1620,10 @@ class GameNarratorTest(unittest.TestCase):
         manifest.write_text(json.dumps(document))
         session = SimpleNamespace(
             identity="d" * 64,
+            reference_durations=lambda: {
+                "character:alternate": 9.0,
+                selected_source: 18.1,
+            },
             references=tuple(
                 SimpleNamespace(
                     source_id=source_id,
@@ -1659,6 +1663,13 @@ class GameNarratorTest(unittest.TestCase):
                 self.assertTrue(panel.reference_table.isVisible())
                 self.assertEqual(
                     panel.reference_model.rowCount(), len(session.references)
+                )
+                self.assertEqual(
+                    {
+                        panel.reference_model.index(row, ReferenceColumn.LENGTH).data()
+                        for row in range(panel.reference_model.rowCount())
+                    },
+                    {"9.0 s", "18.1 s"},
                 )
                 self.importer.open_game_voice_references.assert_called_once()
                 self.importer.prepare_game_voice_reference.assert_not_called()

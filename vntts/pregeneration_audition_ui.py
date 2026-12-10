@@ -1230,6 +1230,17 @@ class VoiceAuditionPanel(QGroupBox):
             )
             self.reference_table.setCurrentIndex(selected)
 
+    def show_reference_durations(self, durations: dict[str, float]) -> None:
+        with QSignalBlocker(self.reference_table.selectionModel()):
+            for index, (candidate, _choice, _narrator) in enumerate(
+                self._candidate_entries
+            ):
+                duration = durations.get(candidate.source_id)
+                if duration is not None:
+                    item = self.reference_model.item(index, ReferenceColumn.LENGTH)
+                    item.setText(f"{duration:.1f} s")
+                    item.setData(duration, Qt.ItemDataRole.UserRole + 1)
+
     def _reference_row_selected(
         self, index: QModelIndex, _previous: QModelIndex
     ) -> None:

@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable
+import struct
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cached_property
+from io import BufferedReader
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -16,6 +19,7 @@ from durable_file import atomic_write_json
 from r1999extractor.playable_voice import validate_bank_index_document
 from r1999extractor.player_voice_cache import player_voice_cache
 from r1999extractor.reverse1999_index import (
+    Reverse1999IndexError,
     bank_external_media_root,
     bank_source_path,
 )
@@ -42,6 +46,7 @@ from vntts.content_revision import SourceSignature, source_signature
 from vntts.path_safety import (
     contained_no_replace_destination,
     contained_regular_file,
+    open_regular_binary,
     read_regular_bytes,
 )
 from vntts.reference_quality import analyze_reference_bytes
@@ -51,6 +56,86 @@ def _identity(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+def _chunks(
+    source: BufferedReader, start: int, end: int, *, word_aligned: bool = False
+) -> Iterator[tuple[bytes, int, int]]:
+    while start + 8 <= end:
+        source.seek(start)
+        header = source.read(8)
+        if len(header) != 8:
+            return
+        name, size = struct.unpack("<4sI", header)
+        offset = start + 8
+        if offset + size > end:
+            return
+        yield name, offset, size
+        start = offset + size + (size % 2 if word_aligned else 0)
+
+
+def _wem_duration(source: BufferedReader, start: int, size: int) -> float | None:
+    if size < 12:
+        return None
+    source.seek(start)
+    header = source.read(12)
+    if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+        return None
+    end = start + 8 + struct.unpack_from("<I", header, 4)[0]
+    if end > start + size:
+        return None
+    rate = encoding = block_align = samples = 0
+    for name, offset, length in _chunks(source, start + 12, end, word_aligned=True):
+        if name == b"fmt " and length >= 16:
+            source.seek(offset)
+            fmt = source.read(min(length, 28))
+            if len(fmt) < 16:
+                return None
+            encoding, _channels, rate, _bitrate, block_align = struct.unpack_from(
+                "<HHIIH", fmt
+            )
+            # Modern Wwise Vorbis stores the sample count inside the fmt extension.
+            if encoding == 0xFFFF and length == 66 and len(fmt) == 28:
+                samples = struct.unpack_from("<I", fmt, 24)[0]
+        elif name == b"vorb" and length >= 4:
+            source.seek(offset)
+            count = source.read(4)
+            if len(count) == 4:
+                samples = int.from_bytes(count, "little")
+        elif name == b"data" and encoding == 1 and block_align:
+            samples = length // block_align
+        if rate and samples and encoding in (1, 0xFFFF):
+            return samples / rate
+    return None
+
+
+def _embedded_durations(path: Path, media_ids: set[int]) -> dict[int, float]:
+    if not media_ids:
+        return {}
+    with open_regular_binary(path) as source:
+        sections = {
+            name: (offset, size)
+            for name, offset, size in _chunks(
+                source, 0, os.fstat(source.fileno()).st_size
+            )
+        }
+        if b"DIDX" not in sections or b"DATA" not in sections:
+            return {}
+        directory, directory_size = sections[b"DIDX"]
+        start, size = sections[b"DATA"]
+        if directory_size % 12:
+            return {}
+        source.seek(directory)
+        entries = source.read(directory_size)
+        if len(entries) != directory_size:
+            return {}
+        return {
+            media_id: duration
+            for media_id, offset, length in struct.iter_unpack("<III", entries)
+            if media_id in media_ids
+            and offset + length <= size
+            and (duration := _wem_duration(source, start + offset, length)) is not None
+        }
 
 
 @dataclass(frozen=True)
@@ -187,6 +272,71 @@ class GameVoiceReferenceSession:
             raise StoryVoiceCandidateError(
                 "Game reference catalog changed. Reload the voices."
             )
+
+    def reference_durations(self) -> dict[str, float]:
+        """Read exact source duration metadata independently of voice preparation."""
+        self._validate_inputs()
+        index = self._index
+        banks = {bank["filename"].casefold(): bank for bank in index["banks"]}
+        grouped: dict[str, list[tuple[str, tuple[StoryVoiceLine, ...]]]] = {}
+        for source_id, lines in self._lines.items():
+            grouped.setdefault(lines[0].source_bank.casefold(), []).append(
+                (source_id, lines)
+            )
+        durations = {}
+        for name, references in grouped.items():
+            bank = banks.get(name)
+            if bank is None:
+                continue
+            try:
+                bank_path = bank_source_path(index, bank)
+                installed = bank_path.stat()
+            except OSError, Reverse1999IndexError:
+                continue
+            if (installed.st_size, installed.st_mtime_ns) != (
+                bank["size"],
+                bank["mtime_ns"],
+            ):
+                continue
+            embedded_ids = set(bank.get("embedded_media_ids", ()))
+            routes = {route["event_id"]: route for route in bank.get("events", ())}
+            embedded = {}
+            for source_id, lines in references:
+                media_id = lines[0].source_media_ids[0]
+                events = [
+                    routes.get(wwise_event_id(line.source_event), {}) for line in lines
+                ]
+                if any(event.get("media_ids") != [media_id] for event in events):
+                    continue
+                modes = {
+                    media_id not in embedded_ids
+                    or media_id in event.get("streamed_media_ids", ())
+                    for event in events
+                }
+                if modes == {False}:
+                    embedded[media_id] = source_id
+                elif modes == {True}:
+                    with suppress(OSError, ValueError, Reverse1999IndexError):
+                        path = contained_regular_file(
+                            bank_external_media_root(index, bank),
+                            f"{media_id}.wem",
+                            "Game recording",
+                        )
+                        with open_regular_binary(path) as media:
+                            duration = _wem_duration(
+                                media, 0, os.fstat(media.fileno()).st_size
+                            )
+                        if duration is not None:
+                            durations[source_id] = duration
+            if embedded:
+                with suppress(OSError):
+                    timings = _embedded_durations(bank_path, set(embedded))
+                    durations.update(
+                        (embedded[media_id], value)
+                        for media_id, value in timings.items()
+                    )
+        self._validate_inputs()
+        return durations
 
     def prepare(
         self,

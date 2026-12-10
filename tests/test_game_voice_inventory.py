@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import struct
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -120,6 +121,52 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             side_effect=AssertionError("repeated full catalog scan"),
         ):
             self.assertEqual(self.session().references, session.references)
+
+    def test_duration_uses_wem_headers_and_ignores_streamed_prefetch(self):
+        def chunk(name, data):
+            return struct.pack("<4sI", name, len(data)) + data
+
+        def wem(samples):
+            fmt = bytearray(66)
+            struct.pack_into("<HHI", fmt, 0, 0xFFFF, 1, 24_000)
+            struct.pack_into("<I", fmt, 24, samples)
+            return chunk(b"RIFF", b"WAVE" + chunk(b"fmt ", fmt))
+
+        local = wem(432_000)
+        prefetch = wem(24_000)
+        entries = struct.pack(
+            "<IIIIII", 11, 0, len(local), 22, len(local), len(prefetch)
+        )
+        self.bank.write_bytes(
+            chunk(b"DIDX", entries) + chunk(b"DATA", local + prefetch)
+        )
+        self.rows.append(self.line("playable-voice:1:main:2", 2, 22))
+        self.write_inputs()
+        index_path = self.output / "english-bank-index.json"
+        index = json.loads(index_path.read_text())
+        bank = index["banks"][0]
+        bank["media_directory"] = "Media"
+        bank["events"][1]["streamed_media_ids"] = [22]
+        index_path.write_text(json.dumps(index))
+        media = self.root / "Media"
+        media.mkdir()
+        (media / "22.wem").write_bytes(wem(192_000))
+
+        session = self.session()
+        with (
+            patch("vntts.game_voice_inventory.snapshot_bank") as snapshot,
+            patch("vntts.game_voice_inventory.decode_reference_data") as decode,
+        ):
+            durations = session.reference_durations()
+        self.assertEqual(
+            {
+                reference.line_ids[0]: durations[reference.source_id]
+                for reference in session.references
+            },
+            {"playable-voice:1:main:1": 18.0, "playable-voice:1:main:2": 8.0},
+        )
+        snapshot.assert_not_called()
+        decode.assert_not_called()
 
     def test_selected_only_decode_and_digest_bound_reuse(self):
         self.rows.append(self.line("playable-voice:1:main:2", 2, 22))
