@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from vntts_artifacts import VoiceGenerationQueue
@@ -37,6 +37,7 @@ class MissingVoicePolicyError(ValueError):
 class MissingVoicePolicy:
     mode: str = BLOCK_MISSING_VOICE
     roles: tuple[str, ...] = ()
+    _role_keys: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.mode not in MISSING_VOICE_POLICY_MODES:
@@ -71,6 +72,7 @@ class MissingVoicePolicy:
                 f"{self.mode} policy must not contain an exact role list"
             )
         object.__setattr__(self, "roles", canonical)
+        object.__setattr__(self, "_role_keys", frozenset(normalized))
 
     @classmethod
     def from_document(cls, value: object) -> MissingVoicePolicy:
@@ -102,12 +104,12 @@ class MissingVoicePolicy:
         }
 
     def applies_to(self, role: object) -> bool:
+        if self.mode == BLOCK_MISSING_VOICE:
+            return False
         key = normalize_character_name(str(role or ""))
         if self.mode == NARRATOR_ALL_UNRESOLVED:
             return bool(key) and key != "narrator"
-        if self.mode != NARRATOR_ROLES:
-            return False
-        return any(normalize_character_name(value) == key for value in self.roles)
+        return key in self._role_keys
 
 
 def generation_voice_configured(
