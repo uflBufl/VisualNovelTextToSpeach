@@ -412,6 +412,7 @@ class PregenerationInputStore:
                     **(
                         {
                             "fish_audio_events": 1,
+                            "fish_context_version": FISH_CONTEXT_VERSION,
                             "fish_context_sha256": context.sha256,
                             "fish_context_plan_sha256": context.plan_sha256,
                         }
@@ -587,7 +588,11 @@ def _write_projected_story(
 
 
 def _fish_context_snapshot(
-    plan_path: Path, story_path: Path, expected_sha256: str | None = None
+    plan_path: Path,
+    story_path: Path,
+    expected_sha256: str | None = None,
+    *,
+    apply_context_policy: bool = True,
 ) -> _FishGenerationContext:
     plan_payload = read_regular_bytes(plan_path)
     if (
@@ -599,9 +604,15 @@ def _fish_context_snapshot(
     sequence = load_live_sequence_snapshot(
         plan_path, story_path, plan_payload, story_payload
     )
-    story = load_story_index_snapshot(story_path, story_payload)
+    instructions = (
+        fish_context_instructions(
+            sequence, load_story_index_snapshot(story_path, story_payload).records
+        )
+        if apply_context_policy
+        else {}
+    )
     return _FishGenerationContext(
-        fish_context_instructions(sequence, story.records),
+        instructions,
         plan_payload,
         sequence.source_extract_sha256,
     )
@@ -1711,20 +1722,40 @@ def _load_existing(
                 raise ValueError(f"{name.replace('_', ' ')} changed")
         context_sha256 = document.get("fish_context_sha256")
         plan_sha256 = document.get("fish_context_plan_sha256")
+        # V1 bound its exact prompts to the queue without a separate version field.
+        context_version = document.get("fish_context_version", 1)
+        if context_sha256 is not None and (
+            not isinstance(context_sha256, str)
+            or not is_lowercase_sha256(context_sha256)
+            or context_version not in {1, FISH_CONTEXT_VERSION}
+        ):
+            raise ValueError("Fish scene context identity is invalid")
+        historical_context = (
+            context_sha256 is not None and context_version != FISH_CONTEXT_VERSION
+        )
         context = _FishGenerationContext({})
         if plan_sha256 is not None:
             if not isinstance(plan_sha256, str) or not is_lowercase_sha256(plan_sha256):
                 raise ValueError("Fish scene sequence identity is invalid")
             context = _fish_context_snapshot(
-                directory / "live-sequence.json", paths["story_index"], plan_sha256
+                directory / "live-sequence.json",
+                paths["story_index"],
+                plan_sha256,
+                apply_context_policy=not historical_context,
             )
-        if context_sha256 is not None and context_sha256 != context.sha256:
+        if (
+            context_sha256 is not None
+            and not historical_context
+            and context_sha256 != context.sha256
+        ):
             raise ValueError("Fish scene context identity changed")
         for item in queue.items:
             instruction = validate_fish_instruction(
                 item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
             )
-            if instruction != context.instructions.get(item.line_id):
+            if not historical_context and instruction != context.instructions.get(
+                item.line_id
+            ):
                 raise ValueError("Fish scene queue context changed")
         roles = document.get("narrator_fallback_roles")
         if not isinstance(roles, list) or not all(

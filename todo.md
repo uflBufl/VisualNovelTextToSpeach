@@ -1,9 +1,5 @@
 # TODO
 
-## Fish S2 Pro dialogue context
-
-- [ ] Compare previous-only and surrounding context by listening to the labeled Fish clips, then check short names with the same references and seeds in another scene before changing how much lookahead the app uses.
-
 ## Reader-first desktop experience
 
 ### First audible line

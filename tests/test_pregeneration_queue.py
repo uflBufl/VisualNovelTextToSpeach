@@ -45,6 +45,7 @@ from vntts.authoring.generation_state import (
     load_stable_generation_queue,
 )
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
+from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, FISH_CONTEXT_VERSION
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import state_path as generation_state_path
 from vntts.pregeneration_pack import (
@@ -231,6 +232,40 @@ def write_manifest(root):
         encoding="utf-8",
     )
     return path
+
+
+def write_context_sequence(story_index, output, bundle):
+    order = ["rhiannon", "original", "unknown", "hotelier"]
+    events = [
+        {
+            "event_id": f"event:{index}",
+            "sequence": index,
+            "kind": "speech",
+            "line_id": line_id,
+            "control": "automatic" if index < len(order) else "terminal",
+            "successors": [f"event:{index + 1}"] if index < len(order) else [],
+        }
+        for index, line_id in enumerate(order, 1)
+    ]
+    return write_live_sequence_plan(
+        output,
+        {
+            "schema": "vntts.live-sequence-plan",
+            "schema_version": 1,
+            "game_id": "reverse1999",
+            "producer": {"name": "fixture", "version": "1"},
+            "story_index_sha256": sha256_file(story_index),
+            "source_extract_sha256": sha256_file(bundle),
+            "chapters": [
+                {
+                    "chapter": "1",
+                    "entry_event_ids": ["event:1"],
+                    "events": events,
+                }
+            ],
+        },
+        story_index,
+    )
 
 
 def add_semantic_evidence(story_path):
@@ -2312,10 +2347,12 @@ class PregenerationInputStoreTest(unittest.TestCase):
             story = load_story_index_document(story_path)
             bundle = root / "source-bundle.json"
             bundle.write_text("source bundle", encoding="utf-8")
+            records = [record.to_record() for record in story.records]
+            records[0]["text"] = "Original line."
             write_story_index_document(
                 story_path,
                 {**story.metadata, "source_bundle": str(bundle)},
-                [record.to_record() for record in story.records],
+                records,
             )
             jobs = PregenerationJobStore(root / "jobs")
             job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
@@ -2333,39 +2370,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             store = PregenerationInputStore(jobs)
 
             def publish_sequence(story_index, output, **_options):
-                order = ["rhiannon", "original", "unknown", "hotelier"]
-                events = [
-                    {
-                        "event_id": f"event:{index}",
-                        "sequence": index,
-                        "kind": "speech",
-                        "line_id": line_id,
-                        "control": "automatic" if index < len(order) else "terminal",
-                        "successors": [f"event:{index + 1}"]
-                        if index < len(order)
-                        else [],
-                    }
-                    for index, line_id in enumerate(order, 1)
-                ]
-                return write_live_sequence_plan(
-                    output,
-                    {
-                        "schema": "vntts.live-sequence-plan",
-                        "schema_version": 1,
-                        "game_id": "reverse1999",
-                        "producer": {"name": "fixture", "version": "1"},
-                        "story_index_sha256": sha256_file(story_index),
-                        "source_extract_sha256": sha256_file(bundle),
-                        "chapters": [
-                            {
-                                "chapter": "1",
-                                "entry_event_ids": ["event:1"],
-                                "events": events,
-                            }
-                        ],
-                    },
-                    story_index,
-                )
+                return write_context_sequence(story_index, output, bundle)
 
             with patch(
                 "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
@@ -2392,14 +2397,25 @@ class PregenerationInputStoreTest(unittest.TestCase):
             ):
                 prepared = store.materialize(job, plan)
             self.assertNotEqual(prepared.identity, without_context.identity)
-            self.assertFalse(generation_state_path(prepared.output_directory).exists())
+            reused = load_generation_state(
+                generation_state_path(prepared.output_directory), prepared.queue
+            )
+            self.assertEqual(
+                {item["line_id"] for item in reused["items"].values()}, {"rhiannon"}
+            )
             queue = VoiceGenerationQueue.load(prepared.queue)
             by_line = {item.line_id: item for item in queue.items}
             instruction = by_line["original"].document["vntts.fish_context_instruction"]
             self.assertIn(
                 "Previous lines:\nAderyn: Generate with Rhiannon.", instruction
             )
-            self.assertIn("Following lines:\n???: Narrator role.", instruction)
+            self.assertNotIn("Following lines:", instruction)
+            self.assertEqual(
+                load_generation_input_metadata(prepared.directory)[
+                    "fish_context_version"
+                ],
+                FISH_CONTEXT_VERSION,
+            )
             self.assertTrue((prepared.directory / "live-sequence.json").is_file())
             bundle.unlink()
             with patch(
@@ -2413,6 +2429,140 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 PregenerationQueueError, "Fish sequence changed"
             ):
                 store.load_for_review(job.job_id, prepared.identity)
+
+    def test_historical_fish_context_resumes_exact_prompts_and_reuses_only_its_graph(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story_path = write_content(root / "content")
+            story = load_story_index_document(story_path)
+            bundle = root / "source-bundle.json"
+            bundle.write_text("source bundle", encoding="utf-8")
+            records = [record.to_record() for record in story.records]
+            records[0]["text"] = "Original line."
+            records[3]["text"] = "Narcissus."
+            write_story_index_document(
+                story_path,
+                {**story.metadata, "source_bundle": str(bundle)},
+                records,
+            )
+            jobs = PregenerationJobStore(root / "jobs")
+            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
+            manifest = write_manifest(root / "voices")
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(
+                library,
+                CharacterVoiceRegistry.from_file(manifest),
+                "Narrator",
+                "character:centurion",
+            )
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
+            )
+            store = PregenerationInputStore(jobs)
+            frozen_prompt = (
+                "Previous lines:\nOld context.\nFollowing lines:\nFuture context."
+            )
+            frozen_instructions = {
+                line_id: frozen_prompt
+                for line_id in ("original", "rhiannon", "unknown", "hotelier")
+            }
+            with (
+                patch("vntts.pregeneration_queue.FISH_CONTEXT_VERSION", 1),
+                patch(
+                    "vntts.pregeneration_queue.fish_context_instructions",
+                    return_value=frozen_instructions,
+                ),
+                patch(
+                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                    side_effect=lambda story_index, output, **_options: (
+                        write_context_sequence(story_index, output, bundle)
+                    ),
+                ),
+            ):
+                historical = store.materialize(job, plan)
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.model_name = plan.synthesis_model
+            options = {
+                "provider": plan.synthesis_backend,
+                "model": plan.synthesis_model,
+                "generation_profile": plan.synthesis_profile,
+                "retries": 0,
+                "control_files": {"voice_manifest": historical.voice_manifest},
+            }
+            generated = run_bulk_generation(
+                historical.queue, historical.output_directory, renderer, **options
+            )
+            self.assertTrue(
+                all(
+                    request.instruction == frozen_prompt
+                    for request in renderer.requests
+                )
+            )
+            historical_queue_sha256 = sha256_file(historical.queue)
+            document = load_generation_input_metadata(historical.directory)
+            for explicit_version in (True, False):
+                saved = dict(document)
+                if not explicit_version:
+                    saved.pop("fish_context_version")
+                with (
+                    closing(sqlite3.connect(jobs.catalog.path)) as connection,
+                    connection,
+                ):
+                    connection.execute(
+                        "UPDATE generation_inputs SET payload = ? WHERE directory = ?",
+                        (json.dumps(saved), str(historical.directory.resolve())),
+                    )
+                with patch(
+                    "vntts.pregeneration_queue.fish_context_instructions",
+                    side_effect=AssertionError(
+                        "historical prompts must remain immutable"
+                    ),
+                ):
+                    self.assertEqual(
+                        store.load_for_review(job.job_id, historical.identity),
+                        historical,
+                    )
+                state = load_generation_state(generated.state, historical.queue)
+                self.assertTrue(
+                    all(value["prompt_applied"] for value in state["items"].values())
+                )
+            renderer.requests.clear()
+            run_bulk_generation(
+                historical.queue, historical.output_directory, renderer, **options
+            )
+            self.assertFalse(renderer.requests)
+
+            with patch(
+                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                side_effect=AssertionError("the historical graph is safe to reuse"),
+            ):
+                current = store.materialize(job, plan)
+            self.assertNotEqual(current.identity, historical.identity)
+            self.assertNotEqual(current.queue_sha256, historical.queue_sha256)
+            self.assertFalse(generation_state_path(current.output_directory).exists())
+            current_document = load_generation_input_metadata(current.directory)
+            self.assertEqual(
+                current_document["fish_context_version"], FISH_CONTEXT_VERSION
+            )
+            self.assertNotEqual(
+                current_document["fish_context_sha256"], document["fish_context_sha256"]
+            )
+            queue = VoiceGenerationQueue.load(current.queue)
+            by_line = {item.line_id: item for item in queue.items}
+            self.assertNotIn(
+                FISH_CONTEXT_INSTRUCTION_FIELD, by_line["unknown"].document
+            )
+            self.assertNotIn(
+                "Following lines:",
+                by_line["original"].document[FISH_CONTEXT_INSTRUCTION_FIELD],
+            )
+            self.assertEqual(sha256_file(historical.queue), historical_queue_sha256)
+            self.assertEqual(
+                store.load_for_review(job.job_id, current.identity), current
+            )
 
     @pocket_model_readiness(True)
     def test_materializes_one_voice_despite_portrait_and_bank_variants(self):

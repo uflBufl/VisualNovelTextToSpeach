@@ -12,7 +12,7 @@ from vntts_artifacts.live_sequence import LiveSequenceEvent, LiveSequencePlan
 from vntts.authoring.audio_events import spoken_text_for_tts
 from vntts.dialog import is_symbol_only_text
 
-FISH_CONTEXT_VERSION = 1
+FISH_CONTEXT_VERSION = 2
 FISH_CONTEXT_INSTRUCTION_FIELD = "vntts.fish_context_instruction"
 MAX_FISH_INSTRUCTION_LENGTH = 1800
 
@@ -24,6 +24,7 @@ _PROMPT = (
 )
 _BRACKETED_DIRECTIONS = re.compile(r"\[[^\[\]\n]+\]")
 _MODEL_TOKENS = re.compile(r"<\|[^<>\n]*\|>")
+_WORD_PATTERN = re.compile(r"[^\W_]+(?:[-'’][^\W_]+)*")
 
 
 class ContextLine(Protocol):
@@ -53,8 +54,9 @@ def validate_fish_instruction(value: object) -> str | None:
 def fish_context_instructions(
     plan: LiveSequencePlan, lines: Iterable[ContextLine]
 ) -> dict[str, str]:
-    """Use explicit sequence edges and stop where the path cannot be inferred."""
+    """Use previous dialogue on a unique story path for targets with multiple words."""
     dialogue: dict[str, str] = {}
+    targets: list[str] = []
     for line in lines:
         if line.line_id is None or line.line_id not in plan.event_id_by_line_id:
             continue
@@ -65,30 +67,24 @@ def fish_context_instructions(
             dialogue[line.line_id] = (
                 f"{_shorten(line.speaker, 64) or 'Narrator'}: {text}"
             )
+            if len(_WORD_PATTERN.findall(text)) > 1:
+                targets.append(line.line_id)
 
     predecessors: dict[str, list[str]] = {}
-    successors: dict[str, tuple[str, ...]] = {}
     for event in plan.events.values():
         for successor in event.successors:
             predecessors.setdefault(successor, []).append(event.event_id)
-        if event.kind not in {"choice", "wait"} and event.control != "manual":
-            successors[event.event_id] = event.successors
 
     instructions: dict[str, str] = {}
-    for line_id in dialogue:
+    for line_id in targets:
         event = plan.events[plan.event_id_by_line_id[line_id]]
         if event.kind != "speech":
             continue
         previous = _neighbors(plan, event, predecessors, dialogue)
-        following = _neighbors(plan, event, successors, dialogue)
-        if not (previous or following):
-            continue
-        sections = [_PROMPT]
         if previous:
-            sections.extend(("Previous lines:", *reversed(previous)))
-        if following:
-            sections.extend(("Following lines:", *following))
-        instructions[line_id] = "\n".join(sections)
+            instructions[line_id] = "\n".join(
+                (_PROMPT, "Previous lines:", *reversed(previous))
+            )
     return instructions
 
 
