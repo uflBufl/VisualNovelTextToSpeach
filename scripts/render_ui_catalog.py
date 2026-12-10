@@ -3299,7 +3299,7 @@ def _render_stories(
                     ),
                 ),
             )
-            saved = replace(
+            saved_voice_group = replace(
                 plan.groups[0],
                 group_id="saved-centurion",
                 character="Centurion",
@@ -3307,7 +3307,7 @@ def _render_stories(
                 line_ids=("chapter-8:14",),
                 resolution="saved-player-decision",
             )
-            plan = replace(plan, groups=(*plan.groups, saved))
+            plan = replace(plan, groups=(*plan.groups, saved_voice_group))
             if state in {"confirmation-portraits", "confirmation-mixed-portraits"}:
                 portraits = []
                 for index, group in enumerate(plan.groups):
