@@ -69,6 +69,10 @@ def _engine_model_identity(
         from vntts.zonos_model import MODEL_REPO
 
         model = MODEL_REPO
+    elif backend == "fish-s2-pro":
+        from vntts.fish_model import MODEL_REPO
+
+        model = MODEL_REPO
     elif backend == "qwen-tts":
         from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
 

@@ -148,6 +148,7 @@ speech_backends = frozenset(
         "qwen-tts",
         "pocket-tts",
         "zonos3-mini",
+        "fish-s2-pro",
     }
 )
 speaker_announcement_modes = {
@@ -702,7 +703,7 @@ class AppSettings:
             live_model_selected=True,
             speech_backend=backend,
             tts_model=model,
-            tts_profile="default" if backend == "pocket-tts" else "stable",
+            tts_profile=speech_model_profile(backend, "stable"),
         )
 
     def game_content(self) -> dict[str, str | None]:

@@ -40,6 +40,13 @@ from vntts.audio_output import (
     stream_underflowed,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
+from vntts.fish_backend import (
+    FISH_MODEL_IDENTITY,
+    FISH_NARRATOR,
+    FishTTSVoiceRouterBackend,
+)
+from vntts.fish_context import validate_fish_instruction
+from vntts.fish_model import MODEL_REPO as FISH_MODEL_REPO
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
@@ -166,6 +173,14 @@ _REQUIRED_MODULES = {
         if sys.platform == "win32"
         else ("mlx.core", "mlx_audio", "transformers", "tokenizers", "safetensors")
     ),
+    "fish-s2-pro": _COMMON_REQUIRED_MODULES
+    + (
+        "mlx.core",
+        "mlx_audio.tts.models.fish_qwen3_omni",
+        "transformers",
+        "tokenizers",
+        "safetensors",
+    ),
     "zonos3-mini": _COMMON_REQUIRED_MODULES
     + (
         "mlx.core",
@@ -186,6 +201,7 @@ _BACKEND_CLASSES: dict[
     "chatterbox-nano": ChatterboxNanoVoiceRouterBackend,
     "moss-tts": MossTTSVoiceRouterBackend,
     "qwen-tts": QwenTTSVoiceRouterBackend,
+    "fish-s2-pro": FishTTSVoiceRouterBackend,
     "zonos3-mini": ZonosTTSVoiceRouterBackend,
     "moss-tts-delay": MossTTSDelayVoiceRouterBackend,
 }
@@ -289,6 +305,15 @@ def _required_text(document: Mapping[str, object], field: str) -> str:
     if not isinstance(value, str):
         raise TTSConfigurationError(f"Speech worker {field} must be text")
     return value
+
+
+def _fish_instruction(backend: str, value: object) -> str | None:
+    if value is not None and backend != "fish-s2-pro":
+        raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
+    try:
+        return validate_fish_instruction(value)
+    except ValueError as error:
+        raise TTSConfigurationError(str(error)) from error
 
 
 _ASSET_COUNTS = (
@@ -968,7 +993,7 @@ def worker_main(
                     )
                 options[key] = Path(value).expanduser().resolve()
         if (
-            backend_name in {"moss-tts", "qwen-tts", "zonos3-mini"}
+            backend_name in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
             and document.get("asset_progress") is True
         ):
 
@@ -1045,6 +1070,9 @@ def worker_main(
                         ),
                         cache_policy=SynthesisCachePolicy(
                             _required_text(command, "cache_policy")
+                        ),
+                        instruction=_fish_instruction(
+                            backend_name, command.get("instruction")
                         ),
                     )
                     if command_type == "synthesis-key":
@@ -1199,6 +1227,7 @@ class IsolatedSpeechBackend:
             "chatterbox-nano": "Chatterbox default",
             "moss-tts": "MOSS reference voice",
             "qwen-tts": "Qwen reference voice",
+            "fish-s2-pro": FISH_NARRATOR,
             "zonos3-mini": ZONOS_AUTO_SPEAKER,
             "moss-tts-delay": "MOSS Delay reference voice",
         }[backend]
@@ -1217,16 +1246,18 @@ class IsolatedSpeechBackend:
             "expressive"
             if backend == "moss-tts-delay"
             else "stable"
-            if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}
+            if backend in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
             else "default"
         )
         if backend == "pocket-tts":
             self.generation_profile = "default"
-        elif backend == "zonos3-mini":
+        elif backend in {"zonos3-mini", "fish-s2-pro"}:
             self.generation_profile = "stable"
         self.model_name = str(worker_options.get("model_name") or backend)
         if backend == "zonos3-mini":
             self.model_identity = ZONOS_MODEL_IDENTITY
+        elif backend == "fish-s2-pro":
+            self.model_identity = FISH_MODEL_IDENTITY
         if backend == "pocket-tts":
             from vntts.pocket_model import (
                 POCKET_DEFAULT_MODEL,
@@ -1572,7 +1603,8 @@ class IsolatedSpeechBackend:
                 "runtime_site": str(self.runtime_site),
                 "registry": _serialize_registry(self.registry),
                 "options": options,
-                "asset_progress": self.name in {"moss-tts", "qwen-tts", "zonos3-mini"}
+                "asset_progress": self.name
+                in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
                 and self.startup_progress is not None,
                 "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
             },
@@ -1700,7 +1732,13 @@ class IsolatedSpeechBackend:
             return {"model_path": str(path.resolve())}
         for key, value in self.worker_options.items():
             values[key] = str(value) if isinstance(value, Path) else value
-        if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini"}:
+        if self.name in {
+            "moss-tts",
+            "moss-tts-delay",
+            "qwen-tts",
+            "zonos3-mini",
+            "fish-s2-pro",
+        }:
             values["generation_profile"] = self.generation_profile
         if self.name == "zonos3-mini":
             # Runtime setup does not authorize downloading model weights.
@@ -1843,6 +1881,7 @@ class IsolatedSpeechBackend:
             seed=request.seed,
             generation_profile=request.generation_profile,
             cache_policy=SynthesisCachePolicy(request.cache_policy).value,
+            instruction=request.instruction,
             cancellation=lambda: (
                 self._stop_requested.is_set() or request.cancellation_requested()
             ),
@@ -1977,6 +2016,11 @@ class IsolatedSpeechBackend:
                 "seed": request.seed,
                 "generation_profile": request.generation_profile,
                 "cache_policy": SynthesisCachePolicy(request.cache_policy).value,
+                **(
+                    {"instruction": request.instruction}
+                    if request.instruction is not None
+                    else {}
+                ),
             },
         )
         chunks: list[NDArray[np.float32]] = []
@@ -2084,8 +2128,12 @@ class IsolatedSpeechBackend:
         self.last_audio_source = f"{self.name}:{result.diagnostics.cache_source}"
         self.last_generation_limited = result.completion is SynthesisCompletion.LIMITED
 
-    def prepare_playback(self, character: str, text: str) -> PreparedPlayback:
-        return self._prepare_playback(character, text)
+    def prepare_playback(
+        self, character: str, text: str, *, instruction: str | None = None
+    ) -> PreparedPlayback:
+        return self._prepare_playback(
+            character, text, instruction=_fish_instruction(self.name, instruction)
+        )
 
     def prepare_playback_with_voice(
         self, character: str, text: str, voice: CharacterVoice
@@ -2095,7 +2143,12 @@ class IsolatedSpeechBackend:
         return self._prepare_playback(character, text, voice_override=voice)
 
     def _prepare_playback(
-        self, character: str, text: str, *, voice_override: CharacterVoice | None = None
+        self,
+        character: str,
+        text: str,
+        *,
+        voice_override: CharacterVoice | None = None,
+        instruction: str | None = None,
     ) -> PreparedPlayback:
         voice_key = normalize_character_name(character) or "narrator"
         voice_reference_id = None
@@ -2117,6 +2170,7 @@ class IsolatedSpeechBackend:
             cache_policy=SynthesisCachePolicy.USE,
             voice_reference_id=voice_reference_id,
             voice_source=voice_source,
+            instruction=instruction,
         )
         return PreparedPlayback(payload, None, None, None, f"live:{self.name}")
 
@@ -2162,6 +2216,7 @@ class IsolatedSpeechBackend:
                     or (playback_guard is not None and not playback_guard())
                 ),
                 cache_policy=prepared.payload.cache_policy,
+                instruction=prepared.payload.instruction,
             )
             rendered = (
                 self.render(request)
@@ -2459,11 +2514,12 @@ class IsolatedSpeechBackend:
         self.speed = validate_speed(speed)
 
     def set_generation_profile(self, profile: object) -> bool:
-        if self.name == "zonos3-mini":
+        if self.name in {"zonos3-mini", "fish-s2-pro"}:
             profile = "stable"
         profile = (
             str(profile).strip().casefold()
-            if self.name in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini"}
+            if self.name
+            in {"moss-tts", "moss-tts-delay", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
             else "default"
         )
         changed = profile != self.generation_profile
@@ -2862,6 +2918,14 @@ def create_zonos_worker_backend(
     return _isolated_backend_constructor("zonos3-mini", registry, **options)
 
 
+def create_fish_worker_backend(
+    registry: CharacterVoiceRegistry, **options: object
+) -> IsolatedSpeechBackend:
+    if options.get("model_name") in (None, FISH_MODEL_IDENTITY):
+        options["model_name"] = FISH_MODEL_REPO
+    return _isolated_backend_constructor("fish-s2-pro", registry, **options)
+
+
 def create_moss_delay_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
 ) -> IsolatedSpeechBackend:
@@ -2873,6 +2937,7 @@ for _factory in (
     create_chatterbox_worker_backend,
     create_moss_worker_backend,
     create_qwen_worker_backend,
+    create_fish_worker_backend,
     create_zonos_worker_backend,
     create_moss_delay_worker_backend,
 ):
@@ -2883,6 +2948,7 @@ for _factory in (
     create_pocket_worker_backend,
     create_chatterbox_worker_backend,
     create_qwen_worker_backend,
+    create_fish_worker_backend,
     create_zonos_worker_backend,
     create_moss_delay_worker_backend,
 ):

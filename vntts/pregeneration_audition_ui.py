@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.authoring.audio_events import voice_sample_text
 from vntts.authoring.pcm_playback import PcmPlaybackError
 from vntts.document_identity import sha256_file
 from vntts.inline_notice import NoticeFrame
@@ -597,7 +598,9 @@ class VoiceAuditionPanel(QGroupBox):
             self._current_voice = plan, group, candidate
             self.current_voice_label.setText(_candidate_name(candidate))
             if self._sample_text is None:
-                self._sample_text = group.sample_text.strip() or (
+                self._sample_text = voice_sample_text(
+                    group.sample_text, plan.synthesis_backend
+                ).strip() or (
                     COMPARISON_PREVIEW_TEXT
                     if plan.synthesis_language in {None, "en", "English"}
                     else ""
@@ -1253,7 +1256,7 @@ class VoiceAuditionPanel(QGroupBox):
                 or candidate.source_speaker == saved.source_speaker
             )
             and (
-                backend != "qwen-tts"
+                backend not in {"qwen-tts", "fish-s2-pro"}
                 or (candidate.reference_transcript or "").strip()
                 == (saved.reference_transcript or "").strip()
             )
@@ -1294,11 +1297,15 @@ class VoiceAuditionPanel(QGroupBox):
                 key=lambda text: (text.casefold(), text),
             ),
         ]
+        backend = self._require_plan().synthesis_backend
+        phrases = [
+            voice_sample_text(text, backend).strip()
+            for text in phrases
+            if text and text.strip()
+        ]
         self._game_phrases = tuple(
             dict.fromkeys(
-                text.strip()
-                for text in phrases
-                if text and text.strip() and text.strip() != COMPARISON_PREVIEW_TEXT
+                text for text in phrases if text and text != COMPARISON_PREVIEW_TEXT
             )
         )
         self._sample_text = (
@@ -1435,9 +1442,21 @@ class VoiceAuditionPanel(QGroupBox):
             self.reference_transcript.setText(candidate.reference_transcript or "")
         reference_count = len(candidate.reference_sha256s)
         has_reference = self._candidate_has_reference(candidate)
-        qwen = self._require_plan().synthesis_backend == "qwen-tts"
-        self.reference_transcript.setVisible(qwen and has_reference)
-        self.reference_transcript_hint.setVisible(qwen and has_reference)
+        backend = self._require_plan().synthesis_backend
+        uses_transcript = backend in {"qwen-tts", "fish-s2-pro"}
+        engine = "Fish S2 Pro" if backend == "fish-s2-pro" else "Qwen"
+        self.reference_transcript_hint.setText(
+            f"An exact transcript can improve {engine} voice cloning. "
+            "Match the words in Original, or leave blank to use audio alone."
+        )
+        self.reference_transcript.setAccessibleName(
+            f"Exact reference transcript for {engine}"
+        )
+        self.reference_transcript.setAccessibleDescription(
+            self.reference_transcript_hint.text()
+        )
+        self.reference_transcript.setVisible(uses_transcript and has_reference)
+        self.reference_transcript_hint.setVisible(uses_transcript and has_reference)
         transcript = _reference_text(candidate, identify_source=True) or (
             "Transcript unavailable. Use Original to listen to the recording."
             if has_reference
@@ -1449,7 +1468,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._set_playing_source(None)
         self.a_original.setToolTip(
             "Listen to the first original reference; generation uses the full reference set."
-            if reference_count > 1 and not qwen
+            if reference_count > 1 and not uses_transcript
             else "Listen to the original reference used for this voice."
             if has_reference
             else "This voice has no recorded reference."

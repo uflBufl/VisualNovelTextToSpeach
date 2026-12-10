@@ -31,6 +31,7 @@ from vntts_artifacts.voice_manifest import (
 from vntts.authoring.audio_events import (
     AUDIO_EVENT_PLAN_FIELD,
     audio_event_plan_for_record,
+    fish_audio_event_renderable,
 )
 from vntts.authoring.delivery import (
     DELIVERY_ANNOTATION_VERSION,
@@ -263,7 +264,14 @@ def plan_generation_queue(
         entry = voice_index.get(normalize_character_name(requested_character))
         voice_character = entry.character if entry is not None else requested_character
         if action == "generate":
-            if audio_event_plan is not None:
+            if audio_event_plan is not None and not (
+                backend == "fish-s2-pro"
+                and fish_audio_event_renderable(record)
+                and not (
+                    record.source_audio_status == "available"
+                    and record.line_id in authoritative_source_lines
+                )
+            ):
                 audio_event_composition += 1
             elif (
                 voice_ready(entry)

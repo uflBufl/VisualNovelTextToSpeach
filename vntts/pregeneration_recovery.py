@@ -543,7 +543,10 @@ def _ordered_generation_queue_ids(
             for item in queue.items
             if item.action == "generate"
             and item.queue_id not in omissions
-            and (item.queue_id in projections or is_spoken_queue_item(item))
+            and (
+                item.queue_id in projections
+                or is_spoken_queue_item(item, backend=voice_plan.synthesis_backend)
+            )
             and has_voice(item)
         )
     except (

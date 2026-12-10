@@ -24,7 +24,11 @@ from vntts.speech_backend import (
 )
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.synthesis import SynthesisRequest
-from vntts.voices import CharacterVoiceRegistry, resolve_required_voice_reference
+from vntts.voices import (
+    CharacterVoiceRegistry,
+    reference_transcript_for_source,
+    resolve_required_voice_reference,
+)
 
 QWEN_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 QWEN_REVISION = "e7dd0585652209fa0d7783659aad4e8a324de11c"
@@ -328,33 +332,8 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         ):
             transcript = (voice.reference_transcript or "").strip() or None
         else:
-            transcript = self._reference_transcript(source)
+            transcript = reference_transcript_for_source(self.registry, source)
         return self._reference_conditioning(voice_key, source, transcript)
-
-    def _reference_transcript(
-        self, source: Path, *, voice_key: str | None = None
-    ) -> str | None:
-        candidates = [
-            voice
-            for voice in (
-                *self.registry.unique_voices(),
-                *(
-                    voice
-                    for voice in self.registry.assignments.values()
-                    if voice is not None
-                ),
-            )
-            if voice.references
-            and Path(voice.references[0]).expanduser().resolve() == source
-        ]
-        preferred = [voice for voice in candidates if voice.speaker == voice_key]
-        transcripts = {
-            voice.reference_transcript.strip()
-            for voice in preferred or candidates
-            if voice.reference_transcript and voice.reference_transcript.strip()
-        }
-        # Ambiguous metadata cannot safely condition an exact reference transcript.
-        return next(iter(transcripts)) if len(transcripts) == 1 else None
 
     def _reference_conditioning(
         self, voice_key: str, source: Path, transcript: str | None
@@ -380,7 +359,9 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
     ) -> str:
         # Legacy callers do not carry the selected voice's resolved binding.
         source = source.expanduser().resolve()
-        transcript = self._reference_transcript(source, voice_key=voice_key)
+        transcript = reference_transcript_for_source(
+            self.registry, source, voice_key=voice_key
+        )
         conditioning = self._reference_conditioning(voice_key, source, transcript)
         return self._persistent_conditioning_key(
             conditioning,

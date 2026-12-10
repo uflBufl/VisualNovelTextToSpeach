@@ -1,4 +1,4 @@
-"""Prepare a fail-closed Reverse: 1999 live-sequence plan for selected chapters."""
+"""Prepare a verified Reverse: 1999 live-sequence plan for selected chapters."""
 
 from __future__ import annotations
 
@@ -81,8 +81,9 @@ def prepare_reverse1999_sequence(
     cancellation: Cancellation | None = None,
     command: Sequence[str] | None = None,
     popen_factory: PopenFactory = subprocess.Popen,
+    require_automatic: bool = True,
 ) -> LiveSequencePlan:
-    """Reuse or atomically publish a fully automatic selected-chapter plan."""
+    """Reuse or atomically publish a selected-chapter plan."""
     _raise_if_cancelled(cancellation)
     story_index = _required_file(story_index, "Story index")
     source_bundle = _required_file(source_bundle, "Story source bundle")
@@ -91,9 +92,13 @@ def prepare_reverse1999_sequence(
     source_sha256 = _checksum(source_bundle, "Story source bundle")
 
     try:
-        return _validated_plan(output, story_index, source_sha256, selected)
+        existing = _validated_plan(output, story_index, source_sha256, selected)
     except PreparedSequenceError:
         pass
+    else:
+        if require_automatic:
+            _validate_automatic_plan(existing)
+        return existing
 
     publisher = (
         tuple(command) if command is not None else reverse1999_live_sequence_command()
@@ -124,7 +129,9 @@ def prepare_reverse1999_sequence(
                 "Story source bundle changed while sequence was prepared.",
                 reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
             )
-        _validated_plan(candidate, story_index, source_sha256, selected)
+        plan = _validated_plan(candidate, story_index, source_sha256, selected)
+        if require_automatic:
+            _validate_automatic_plan(plan)
         _raise_if_cancelled(cancellation)
         os.replace(candidate, output)
     return _validated_plan(output, story_index, source_sha256, selected)
@@ -137,6 +144,7 @@ def prepare_sequence_for_prepared_story(
     cancellation: Cancellation | None = None,
     command: Sequence[str] | None = None,
     popen_factory: PopenFactory = subprocess.Popen,
+    require_automatic: bool = True,
 ) -> LiveSequencePlan:
     """Prepare an exact Reverse: 1999 plan using only prepared-story inputs."""
     _raise_if_cancelled(cancellation)
@@ -169,6 +177,7 @@ def prepare_sequence_for_prepared_story(
         cancellation=cancellation,
         command=command,
         popen_factory=popen_factory,
+        require_automatic=require_automatic,
     )
 
 
@@ -200,6 +209,10 @@ def _validated_plan(
             "Live-sequence plan does not cover exactly the selected chapters.",
             reason=SequenceUnavailableReason.INCOMPLETE_COVERAGE,
         )
+    return plan
+
+
+def _validate_automatic_plan(plan: LiveSequencePlan) -> None:
     for event in plan.events.values():
         if event.control == "manual":
             raise PreparedSequenceError(
@@ -211,7 +224,6 @@ def _validated_plan(
                 f"Live-sequence plan has no unique successor at {event.event_id!r}.",
                 reason=SequenceUnavailableReason.NONLINEAR,
             )
-    return plan
 
 
 def _run(

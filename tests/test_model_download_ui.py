@@ -833,6 +833,35 @@ class ModelDownloadUITest(unittest.TestCase):
                 setup._download(Event())
             self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
+    def test_fish_catalogue_prepares_shared_setup_and_checks_installed_assets(self):
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        setup.runner.thread_pool = ManualThreadPool()
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={"fish-s2-pro": ("Fish S2 Pro", None)},
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_ready", return_value=False
+            ) as ready,
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+        ):
+            self.assertEqual(setup.ready_models(), {})
+            ready.return_value = True
+            self.assertEqual(setup.ready_models(), {"fish-s2-pro": "Fish S2 Pro"})
+            ready.return_value = False
+            owner = QDialog()
+            panel = ModelCatalogPanel(setup, owner)
+            with patch.object(setup, "open_dialog"):
+                panel.rows["fish-s2-pro"][1].click()
+            self.assertEqual(setup.backend, "fish-s2-pro")
+            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+                setup._download(Event())
+            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", None))
+
     def test_models_navigation_uses_settings_receiver_without_a_standalone_dialog(self):
         setup = self.make_setup()
         requested = Mock()

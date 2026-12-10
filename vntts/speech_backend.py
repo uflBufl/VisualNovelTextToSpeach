@@ -294,6 +294,7 @@ class _MossVoiceConditioning:
     source: Path | None
     cache_identity: str
     reference_transcript: str | None = None
+    instruction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -301,7 +302,7 @@ class MossTTSPreparedSpeech:
     voice_key: str
     prompt_audio_codes: object
     text: str
-    cache_key: tuple[str, str, str, int | None]
+    cache_key: tuple[str, str, str, int | None, str | None]
     persistent_cache_key: str | None
     max_tokens: int
     max_audio_seconds: float
@@ -1971,9 +1972,9 @@ class MossTTSVoiceRouterBackend:
         self.last_audio_source: str | None = None
         self.last_generation_limited = False
         self.last_generated_audio: AudioArray | None = None
-        self.audio_cache: BoundedCache[tuple[str, str, str, int | None], AudioArray] = (
-            BoundedCache(audio_cache_size)
-        )
+        self.audio_cache: BoundedCache[
+            tuple[str, str, str, int | None, str | None], AudioArray
+        ] = BoundedCache(audio_cache_size)
         self.persistent_audio_cache = PersistentAudioCache(
             persistent_audio_cache_directory
             or get_local_data_directory() / "audio-cache" / self.name,
@@ -2054,12 +2055,15 @@ class MossTTSVoiceRouterBackend:
         self.last_audio_source = prepared.audio_source
         return prepared.payload
 
-    def prepare_playback(self, character: str, text: str) -> PreparedPlayback:
+    def prepare_playback(
+        self, character: str, text: str, *, instruction: str | None = None
+    ) -> PreparedPlayback:
         payload = self._prepare_request(
             SynthesisRequest(
                 voice=character,
                 text=text,
                 generation_profile=self.generation_profile,
+                instruction=instruction,
             )
         )
         first_audio_ms = 0.0 if payload.cached_audio is not None else None
@@ -2102,7 +2106,7 @@ class MossTTSVoiceRouterBackend:
 
     def synthesis_key(self, request: SynthesisRequest) -> str:
         spoken_text, profile, options, _policy = self._validate_render_request(request)
-        conditioning = self._resolve_conditioning(request.voice)
+        conditioning = self._conditioning_for_request(request)
         return self._persistent_conditioning_key(
             conditioning,
             spoken_text,
@@ -2115,10 +2119,16 @@ class MossTTSVoiceRouterBackend:
         spoken_text, profile, generation_options, cache_policy = (
             self._validate_render_request(request)
         )
-        conditioning = self._resolve_conditioning(request.voice)
+        conditioning = self._conditioning_for_request(request)
         voice_key = conditioning.voice_key
         max_tokens, max_audio_seconds = moss_generation_limits(spoken_text)
-        cache_key = conditioning.cache_identity, spoken_text, profile, request.seed
+        cache_key = (
+            conditioning.cache_identity,
+            spoken_text,
+            profile,
+            request.seed,
+            conditioning.instruction,
+        )
         persistent_key = (
             self._persistent_conditioning_key(
                 conditioning,
@@ -2763,6 +2773,16 @@ class MossTTSVoiceRouterBackend:
     def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
         voice_key, source = self._resolve_voice_source(character)
         return _MossVoiceConditioning(voice_key, source, voice_key)
+
+    def _conditioning_for_request(
+        self, request: SynthesisRequest
+    ) -> _MossVoiceConditioning:
+        conditioning = self._resolve_conditioning(request.voice)
+        if request.instruction is None:
+            return conditioning
+        if self.name != "fish-s2-pro":
+            raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
+        return replace(conditioning, instruction=request.instruction)
 
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: _MossVoiceConditioning

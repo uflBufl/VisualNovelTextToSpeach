@@ -49,6 +49,7 @@ from vntts.ocr_assets import RecognitionFilesUnavailable, recognition_repair_hin
 from vntts.ocr_backend import OCRBackend
 from vntts.ocr_corrections import OCRCorrectionDictionary
 from vntts.ocr_worker import recognize_dialog_image_result
+from vntts.playback import spoken_text_for_backend
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 from vntts.window_capture import (
@@ -1051,7 +1052,10 @@ def read_dialog(
         print(f"Captured dialog with text:\n{text}")
 
         if speech_handler is None:
-            speak_dialog(text, lambda value: voice_router.speak(character, value))
+            speak_dialog(
+                spoken_text_for_backend(text, voice_router),
+                lambda value: voice_router.speak(character, value),
+            )
         else:
             speech_handler(character, text)
 

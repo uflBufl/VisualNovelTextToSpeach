@@ -330,7 +330,12 @@ def _inspect_workspace_from_read(
         item.action == "resolve_audio" and item.queue_id not in audio_event_ids
         for item in queue.items
     )
-    spoken = [item for item in candidates if is_spoken_queue_item(item)]
+    run_config = workspace["run_config"]
+    assert isinstance(run_config, dict)
+    backend = _optional_text(run_config.get("backend"))
+    spoken = [
+        item for item in candidates if is_spoken_queue_item(item, backend=backend)
+    ]
     spoken_ids = {item.queue_id for item in spoken}
     reviewable_ids = spoken_ids | audio_event_ids
     relevant = {
@@ -861,12 +866,15 @@ def _inspect_generation_readiness_from_read(
     if state_items is None:
         state_items = {} if state is None else _inspection_state_items(state)
     control_workspace = workspace if control_workspace is None else control_workspace
+    run_config = control_workspace["run_config"]
+    assert isinstance(run_config, dict)
     selected = _selected_queue_ids(queue, queue_ids)
     candidates, pending, failed = _generation_candidates(
         queue,
         selected,
         state_items,
         projection_ids,
+        backend=_optional_text(run_config.get("backend")),
         regenerate_existing=regenerate_existing,
     )
     manifest = summary.voice_manifest
@@ -920,6 +928,7 @@ def _generation_candidates(
     state_items: Mapping[str, object],
     projection_ids: set[str],
     *,
+    backend: str | None = None,
     regenerate_existing: bool,
 ) -> tuple[list[VoiceGenerationQueueItem], int, int]:
     candidates: list[VoiceGenerationQueueItem] = []
@@ -929,7 +938,8 @@ def _generation_candidates(
         if selected is not None and item.queue_id not in selected:
             continue
         if item.action != "generate" or not (
-            is_spoken_queue_item(item) or item.queue_id in projection_ids
+            is_spoken_queue_item(item, backend=backend)
+            or item.queue_id in projection_ids
         ):
             continue
         result = state_items.get(item.queue_id)
@@ -1423,6 +1433,7 @@ def generation_command(
         "chatterbox-nano",
         "moss-tts",
         "qwen-tts",
+        "fish-s2-pro",
         "zonos3-mini",
     }:
         raise AuthoringWorkbenchError(f"Unsupported generation backend: {backend!r}")

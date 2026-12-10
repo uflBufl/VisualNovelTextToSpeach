@@ -207,6 +207,7 @@ class OnboardingDiagnostics:
             "moss-tts",
             "qwen-tts",
             "zonos3-mini",
+            "fish-s2-pro",
         } and not (
             settings.speech_backend == "moss-tts"
             and moss_cpp_requested(settings.tts_model)
@@ -455,6 +456,7 @@ class OnboardingDiagnostics:
             "moss-tts": "MOSS-TTS runtime",
             "qwen-tts": "Qwen3-TTS runtime",
             "zonos3-mini": "ZONOS3-Mini runtime",
+            "fish-s2-pro": "Fish S2 Pro runtime",
         }.get(settings.speech_backend)
         if isolated_runtime is not None:
             name = isolated_runtime

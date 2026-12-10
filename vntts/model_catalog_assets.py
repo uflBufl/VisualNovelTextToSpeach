@@ -50,6 +50,10 @@ def _eligible_snapshots(
             from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
 
             snapshots = {(MODEL_REPO, MODEL_REVISION)}
+        elif backend == "fish-s2-pro":
+            from vntts.fish_model import MODEL_REPO, MODEL_REVISION
+
+            snapshots = {(MODEL_REPO, MODEL_REVISION)}
         elif backend == "qwen-tts":
             snapshots = {
                 (QWEN_MODEL, QWEN_REVISION),

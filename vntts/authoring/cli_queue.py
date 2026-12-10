@@ -39,6 +39,7 @@ def configure_parsers(
                 "chatterbox-nano",
                 "moss-tts",
                 "qwen-tts",
+                "fish-s2-pro",
                 "coqui-xtts",
                 "zonos3-mini",
             ),

@@ -7,6 +7,8 @@ from unittest.mock import patch
 from vntts.release_backends import (
     packaged_speech_backend_available,
     speech_backend_options,
+    speech_model_profile,
+    speech_model_selection,
 )
 
 
@@ -23,6 +25,7 @@ class ReleaseBackendsTest(unittest.TestCase):
                 "moss-tts",
                 "qwen-tts",
                 "zonos3-mini",
+                "fish-s2-pro",
             ],
         )
 
@@ -65,6 +68,38 @@ class ReleaseBackendsTest(unittest.TestCase):
                         packaged_speech_backend_available("zonos3-mini", root),
                         supported,
                     )
+
+    def test_fish_uses_apple_silicon_and_requires_runtime_in_bundle(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "speech-runtimes/fish-s2-pro").mkdir(parents=True)
+            for system, arch, supported in (
+                ("darwin", "arm64", True),
+                ("darwin", "x86_64", False),
+                ("win32", "AMD64", False),
+                ("linux", "aarch64", False),
+            ):
+                with (
+                    self.subTest(system=system, arch=arch),
+                    patch("vntts.release_backends.sys.platform", system),
+                    patch("vntts.release_backends.platform.machine", return_value=arch),
+                ):
+                    self.assertEqual(
+                        packaged_speech_backend_available("fish-s2-pro"), supported
+                    )
+                    self.assertFalse(
+                        packaged_speech_backend_available("fish-s2-pro", root / "empty")
+                    )
+                    self.assertEqual(
+                        packaged_speech_backend_available("fish-s2-pro", root),
+                        supported,
+                    )
+
+    def test_fish_selection_drops_stale_custom_model_and_uses_own_profile(self):
+        self.assertEqual(
+            speech_model_selection("fish-s2-pro", "old-model"), ("fish-s2-pro", None)
+        )
+        self.assertEqual(speech_model_profile("fish-s2-pro", "expressive"), "stable")
 
     def test_frozen_apple_chatterbox_requires_the_bundled_runtime(self):
         with (

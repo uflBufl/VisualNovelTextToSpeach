@@ -6,7 +6,7 @@ import copy
 import hashlib
 import io
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter, process_time
@@ -39,7 +39,11 @@ from vntts.audio_store import (
     link_shared_audio,
 )
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    audio_event_plan_for_record,
+    fish_audio_event_renderable,
+)
 from vntts.authoring.generation_lease import GenerationLease, process_is_alive
 from vntts.authoring.generation_state import (
     AUDIO_EVENT_OMISSION_REASON,
@@ -70,6 +74,12 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
+from vntts.fish_context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    FISH_CONTEXT_VERSION,
+    fish_context_instructions,
+    validate_fish_instruction,
+)
 from vntts.generation_database import (
     read_state,
     require_registered_output,
@@ -78,6 +88,7 @@ from vntts.generation_database import (
 from vntts.generation_database import (
     state_path as generation_state_path,
 )
+from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration_setup import (
     PregenerationJob,
@@ -87,6 +98,11 @@ from vntts.pregeneration_setup import (
 )
 from vntts.pregeneration_voices import VoiceGroup, VoicePlan
 from vntts.preparation_catalog import PreparationCatalog
+from vntts.prepared_sequence import (
+    PreparedSequenceCancelled,
+    PreparedSequenceError,
+    prepare_sequence_for_prepared_story,
+)
 from vntts.recording_index import RecordingIndex
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
@@ -150,6 +166,7 @@ class PregenerationInput:
     audio_event_projection_queue_ids: tuple[str, ...] = ()
     audio_event_omission_queue_ids: tuple[str, ...] = ()
     source_audio_semantic_evidence: Path | None = None
+    fish_context_plan_sha256: str | None = None
 
     @property
     def progress_items(self) -> int:
@@ -158,6 +175,31 @@ class PregenerationInput:
     @property
     def output_directory(self) -> Path:
         return Path(self.directory).parent / f"generation-output-{self.identity[:16]}"
+
+
+@dataclass(frozen=True)
+class _FishGenerationContext:
+    instructions: dict[str, str]
+    plan_payload: bytes | None = None
+    source_sha256: str | None = None
+
+    @property
+    def plan_sha256(self) -> str | None:
+        return (
+            hashlib.sha256(self.plan_payload).hexdigest()
+            if self.plan_payload is not None
+            else None
+        )
+
+    @property
+    def sha256(self) -> str:
+        return canonical_document_sha256(
+            {
+                "version": FISH_CONTEXT_VERSION,
+                "plan_sha256": self.plan_sha256,
+                "instructions": self.instructions,
+            }
+        )
 
 
 class PregenerationInputStore:
@@ -221,7 +263,20 @@ class PregenerationInputStore:
         phase_started, cpu_started = perf_counter(), process_time()
         selected = _selected_records(story, job.selected_line_ids)
         effective = _effective_voice_routes(plan, registry)
-        identity = _generation_input_identity(job, plan)
+        context = (
+            _prepare_fish_generation_context(
+                self.job_store.directory_for(job.job_id),
+                story,
+                selected,
+                effective,
+                cancellation,
+            )
+            if plan.synthesis_backend == "fish-s2-pro"
+            else None
+        )
+        identity = _generation_input_identity(
+            job, plan, fish_context_sha256=context.sha256 if context else None
+        )
         _record_input_phase("identity", phase_started, cpu_started)
         transcripts = {
             character: voice.reference_transcript if voice else None
@@ -269,6 +324,12 @@ class PregenerationInputStore:
                 semantic_evidence = _write_projected_story(
                     staging, story_path, story, selected, effective
                 )
+                if context is not None and context.plan_payload is not None:
+                    context_path = staging / "live-sequence.json"
+                    context_path.write_bytes(context.plan_payload)
+                    verified_context = _fish_context_snapshot(context_path, story_path)
+                    if verified_context != context:
+                        raise PregenerationQueueError("Fish scene context changed")
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
                 voices = _write_effective_voices(staging, effective)
@@ -299,10 +360,29 @@ class PregenerationInputStore:
                     unknown_action="resolve_audio",
                     generated_at=job.created_at,
                 )
+                if context is not None:
+                    queue_plan = replace(
+                        queue_plan,
+                        items=tuple(
+                            {
+                                **item,
+                                **(
+                                    {
+                                        FISH_CONTEXT_INSTRUCTION_FIELD: context.instructions[
+                                            str(item["line_id"])
+                                        ]
+                                    }
+                                    if item["line_id"] in context.instructions
+                                    else {}
+                                ),
+                            }
+                            for item in queue_plan.items
+                        ),
+                    )
                 publish_generation_queue(queue_plan, queue_path)
                 queue = VoiceGenerationQueue.load(queue_path)
                 projection_ids, omission_ids, ready_items = _generation_queue_routes(
-                    queue, effective
+                    queue, effective, backend=plan.synthesis_backend
                 )
                 _record_input_phase(
                     "queue-build",
@@ -315,7 +395,7 @@ class PregenerationInputStore:
                 )
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
-                document = {
+                document: dict[str, object] = {
                     "schema_version": generation_input_schema_version,
                     "identity": identity,
                     "job_id": job.job_id,
@@ -329,6 +409,16 @@ class PregenerationInputStore:
                     "narrator_fallback_roles": list(effective["narrator_roles"]),
                     "audio_event_projection_queue_ids": list(projection_ids),
                     "audio_event_omission_queue_ids": list(omission_ids),
+                    **(
+                        {
+                            "fish_audio_events": 1,
+                            "fish_context_sha256": context.sha256,
+                            "fish_context_plan_sha256": context.plan_sha256,
+                        }
+                        if plan.synthesis_backend == "fish-s2-pro"
+                        and context is not None
+                        else {}
+                    ),
                     "source_audio_semantic_evidence_sha256": (
                         None
                         if semantic_evidence is None
@@ -496,6 +586,90 @@ def _write_projected_story(
     return semantic_evidence
 
 
+def _fish_context_snapshot(
+    plan_path: Path, story_path: Path, expected_sha256: str | None = None
+) -> _FishGenerationContext:
+    plan_payload = read_regular_bytes(plan_path)
+    if (
+        expected_sha256 is not None
+        and hashlib.sha256(plan_payload).hexdigest() != expected_sha256
+    ):
+        raise PregenerationQueueError("Prepared Fish sequence changed")
+    story_payload = read_regular_bytes(story_path)
+    sequence = load_live_sequence_snapshot(
+        plan_path, story_path, plan_payload, story_payload
+    )
+    story = load_story_index_snapshot(story_path, story_payload)
+    return _FishGenerationContext(
+        fish_context_instructions(sequence, story.records),
+        plan_payload,
+        sequence.source_extract_sha256,
+    )
+
+
+def _prepare_fish_generation_context(
+    root: Path,
+    story: StoryIndexDocument,
+    selected: Sequence[StoryIndexRecord],
+    effective: EffectiveVoiceRoutes,
+    cancellation: _Cancellation | None,
+) -> _FishGenerationContext:
+    """Retry unavailable sequence preparation, reusing verified immutable plans."""
+    root.mkdir(parents=True, exist_ok=True)
+    saved: list[tuple[Path, dict[str, object]]] = []
+    for candidate in sorted(root.glob("generation-input-*")):
+        try:
+            document = load_generation_input_metadata(candidate)
+        except OSError, ValueError:
+            continue
+        if document.get("fish_context_plan_sha256") is not None:
+            saved.append((candidate, document))
+    source_bundle = story.metadata.get("source_bundle")
+    source_sha256 = None
+    if isinstance(source_bundle, str) and source_bundle.strip():
+        try:
+            source_sha256 = sha256_file(Path(source_bundle).expanduser())
+        except OSError:
+            pass
+    if not saved and source_sha256 is None:
+        return _FishGenerationContext({})
+    with staged_directory(root, prefix=".fish-context-") as staging:
+        story_path = staging / "story-index.jsonl"
+        _write_projected_story(staging, story_path, story, selected, effective)
+        story_sha256 = sha256_file(story_path)
+        for directory, document in saved:
+            if document.get("story_index_sha256") != story_sha256:
+                continue
+            expected = document.get("fish_context_plan_sha256")
+            if not isinstance(expected, str) or not is_lowercase_sha256(expected):
+                raise PregenerationQueueError(
+                    "Prepared Fish sequence identity is invalid"
+                )
+            context = _fish_context_snapshot(
+                directory / "live-sequence.json", story_path, expected
+            )
+            if source_sha256 is None or context.source_sha256 == source_sha256:
+                return context
+        plan_path = staging / "live-sequence.json"
+        try:
+            prepare_sequence_for_prepared_story(
+                story_path,
+                plan_path,
+                cancellation=cancellation,
+                require_automatic=False,
+            )
+        except PreparedSequenceCancelled as error:
+            raise PregenerationQueueCancelled(str(error)) from error
+        except PreparedSequenceError:
+            return _FishGenerationContext({})
+        context = _fish_context_snapshot(plan_path, story_path)
+        if source_sha256 is not None and context.source_sha256 != source_sha256:
+            raise PregenerationQueueError(
+                "Fish scene source changed during preparation"
+            )
+        return context
+
+
 def _reuse_completed_audio(
     current: PregenerationInput,
     queue: VoiceGenerationQueue,
@@ -651,6 +825,13 @@ def _select_reusable_recordings(
                     or result.get("status") not in {"generated", "approved"}
                     or "audio_event_composition" in result
                     or not _generation_controls_match(result, plan)
+                    or (
+                        plan.synthesis_backend == "fish-s2-pro"
+                        and item.queue_id
+                        not in current.audio_event_projection_queue_ids
+                        and fish_audio_event_renderable(item)
+                        and result.get("text_transform") != FISH_AUDIO_EVENTS_TRANSFORM
+                    )
                 ):
                     continue
                 requested = synthesis_character_for_line(
@@ -1104,13 +1285,27 @@ def _selected_records(
     return records
 
 
-def _generation_input_identity(job: PregenerationJob, plan: VoicePlan) -> str:
+def _generation_input_identity(
+    job: PregenerationJob,
+    plan: VoicePlan,
+    *,
+    fish_context_sha256: str | None = None,
+) -> str:
     return canonical_document_sha256(
         {
             "generation_input_schema_version": generation_input_schema_version,
             "job_id": job.job_id,
             "story_index_sha256": job.story_index_sha256,
             "selected_line_ids": list(job.selected_line_ids),
+            **(
+                {
+                    "fish_audio_events": 1,
+                    "fish_context_version": FISH_CONTEXT_VERSION,
+                    "fish_context_sha256": fish_context_sha256,
+                }
+                if plan.synthesis_backend == "fish-s2-pro"
+                else {}
+            ),
             "groups": [
                 {
                     "group_id": group.group_id,
@@ -1303,7 +1498,10 @@ def _embedded_voice(group: VoiceGroup, plan: VoicePlan) -> str | None:
 
 
 def _generation_queue_routes(
-    queue: VoiceGenerationQueue, effective: EffectiveVoiceRoutes
+    queue: VoiceGenerationQueue,
+    effective: EffectiveVoiceRoutes,
+    *,
+    backend: str | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], int]:
     roles = set(effective["routes"]) | set(effective["narrator_roles"])
     projections: list[str] = []
@@ -1313,8 +1511,10 @@ def _generation_queue_routes(
         plan = audio_event_plan_for_record(item)
         spoken = False
         if isinstance(plan, dict) and plan.get("requires_composition"):
-            spoken = bool(plan.get("spoken_text"))
-            (projections if spoken else omissions).append(item.queue_id)
+            fish_cues = backend == "fish-s2-pro" and fish_audio_event_renderable(item)
+            spoken = fish_cues or bool(plan.get("spoken_text"))
+            if not fish_cues:
+                (projections if spoken else omissions).append(item.queue_id)
         if (
             item.action == "generate"
             and (spoken or not isinstance(plan, dict))
@@ -1426,9 +1626,13 @@ def _validate_input_publication(
         ("voice_manifest", "voice-manifest.json"),
         ("queue", "queue.jsonl"),
         ("source_audio_semantic_evidence", "source-audio-semantic-evidence.json"),
+        ("fish_context_plan", "live-sequence.json"),
     ):
         expected = document.get(f"{name}_sha256")
-        if name == "source_audio_semantic_evidence" and expected is None:
+        if (
+            name in {"source_audio_semantic_evidence", "fish_context_plan"}
+            and expected is None
+        ):
             continue
         if sha256_file(assets / suffix) != expected:
             raise ValueError(f"Generation input {name} changed")
@@ -1505,6 +1709,23 @@ def _load_existing(
             digest = queue_sha256 if name == "queue" else sha256_file(path)
             if digest != document.get(f"{name}_sha256"):
                 raise ValueError(f"{name.replace('_', ' ')} changed")
+        context_sha256 = document.get("fish_context_sha256")
+        plan_sha256 = document.get("fish_context_plan_sha256")
+        context = _FishGenerationContext({})
+        if plan_sha256 is not None:
+            if not isinstance(plan_sha256, str) or not is_lowercase_sha256(plan_sha256):
+                raise ValueError("Fish scene sequence identity is invalid")
+            context = _fish_context_snapshot(
+                directory / "live-sequence.json", paths["story_index"], plan_sha256
+            )
+        if context_sha256 is not None and context_sha256 != context.sha256:
+            raise ValueError("Fish scene context identity changed")
+        for item in queue.items:
+            instruction = validate_fish_instruction(
+                item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
+            )
+            if instruction != context.instructions.get(item.line_id):
+                raise ValueError("Fish scene queue context changed")
         roles = document.get("narrator_fallback_roles")
         if not isinstance(roles, list) or not all(
             isinstance(value, str) and value.strip() for value in roles
@@ -1514,7 +1735,13 @@ def _load_existing(
             raise ValueError("narrator fallback roles changed")
         # Review binds to the published input, independent of today's voice choices.
         projection_ids, omission_ids, expected_ready = (
-            _generation_queue_routes(queue, effective)
+            _generation_queue_routes(
+                queue,
+                effective,
+                backend=(
+                    "fish-s2-pro" if document.get("fish_audio_events") == 1 else None
+                ),
+            )
             if effective is not None
             else (None, None, None)
         )
@@ -1581,6 +1808,7 @@ def _load_existing(
                 "audio_event_omission_queue_ids"
             ],
             source_audio_semantic_evidence=semantic_path,
+            fish_context_plan_sha256=plan_sha256,
         )
         return prepared, queue
     except (BulkGenerationError, OSError, TypeError, ValueError) as error:

@@ -39,7 +39,12 @@ from vntts.audio_output import (
     resolve_audio_output,
     write_pcm_chunks,
 )
-from vntts.authoring.audio_events import plan_inline_audio_events
+from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    fish_audio_event_text,
+    plan_inline_audio_events,
+    spoken_text_for_tts,
+)
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
@@ -52,6 +57,7 @@ from vntts.playback import (
     SilentPlayback,
     outcome_for_prepared,
     prepare_silent_playback,
+    prepare_spoken_text,
     replay_audio_capture_context,
 )
 from vntts.playback import (
@@ -112,6 +118,7 @@ class PreparedGeneratedAudio:
     recorded_voice: RecordedVoice | None = None
     audio_path: Path | None = None
     audio_sha256: str | None = None
+    audio_events_rendered: bool = False
 
 
 @dataclass(frozen=True)
@@ -221,6 +228,7 @@ class PendingGeneratedAudioRoute:
     first_audio_ms: float | None = None
     cache_source: str | None = "generation-in-progress"
     source_audio_lead_deadline: float | None = None
+    native_audio_events_available: bool = False
 
 
 @dataclass(frozen=True)
@@ -559,6 +567,13 @@ class GeneratedAudioLibrary:
         with self.reload_lock:
             return self._entry(line_id, text_sha256) is not None
 
+    def has_rendered_audio_events(self, line_id: str, text_sha256: str) -> bool:
+        """Distinguish cue-inclusive Fish recordings from older speech projections."""
+        self._reload_if_changed()
+        with self.reload_lock:
+            entry = self._entry(line_id, text_sha256)
+        return _entry_renders_audio_events(entry)
+
     def _entry(self, line_id: str, text_sha256: str) -> GeneratedAudioEntryLike | None:
         if not isinstance(line_id, str) or not isinstance(text_sha256, str):
             return None
@@ -634,6 +649,15 @@ def _warn_generated_audio(_entry: GeneratedAudioEntryLike, message: str) -> None
     logging.getLogger(__name__).warning(message)
 
 
+def _entry_renders_audio_events(entry: GeneratedAudioEntryLike | None) -> bool:
+    document = getattr(entry, "document", None)
+    return (
+        isinstance(document, dict)
+        and document.get("provider") == "fish-s2-pro"
+        and document.get("text_transform") == FISH_AUDIO_EVENTS_TRANSFORM
+    )
+
+
 def _prepare_generated_audio(
     entry: GeneratedAudioEntryLike,
     *,
@@ -676,6 +700,7 @@ def _prepare_generated_audio(
         recorded_voice=recorded_voice_identity(entry),
         audio_path=entry.audio,
         audio_sha256=entry.audio_sha256,
+        audio_events_rendered=_entry_renders_audio_events(entry),
     )
     return prepared, "generated-audio-entry-ready"
 
@@ -1068,7 +1093,6 @@ class GeneratedAudioFallbackBackend:
             line is not None
             and line.source_audio_status == "available"
             and line.source_audio_authoritative
-            and source_audio_completion is not None
             and line.source_audio_completeness == "partial"
         )
         if line is not None and line.has_original_speech:
@@ -1101,6 +1125,11 @@ class GeneratedAudioFallbackBackend:
             source_audio_partial
             and line is not None
             and _allows_partial_source_audio_lead(line.text)
+        )
+        native_audio_events_available = (
+            source_audio_partial
+            and line is not None
+            and fish_audio_event_text(line.text) != line.text
         )
         lead_seconds = (source_audio_wait or 0.0) if source_audio_leading else 0.0
         lead_deadline = source_audio_deadline if source_audio_leading else None
@@ -1135,6 +1164,7 @@ class GeneratedAudioFallbackBackend:
                 "audio-event-omission-authorized",
             )
             return AudioEventOmissionRoute(omission, trace)
+        generated_cue_conflict = False
         if (
             prepared_audio is not None
             and not voice_overridden
@@ -1142,6 +1172,14 @@ class GeneratedAudioFallbackBackend:
             and self.speed == 1.0
         ):
             reserved, artifact_preflight_state = prepared_audio.load()
+            if (
+                native_audio_events_available
+                and reserved is not None
+                and reserved.audio_events_rendered
+            ):
+                generated_cue_conflict = True
+                reserved = None
+                artifact_preflight_state = "generated-audio-duplicates-native-cue"
             if reserved is not None:
                 return GeneratedAudioRoute(
                     reserved,
@@ -1179,6 +1217,14 @@ class GeneratedAudioFallbackBackend:
                             line.text_sha256,
                         )
                     )
+            if (
+                native_audio_events_available
+                and prepared is not None
+                and prepared.audio_events_rendered
+            ):
+                generated_cue_conflict = True
+                prepared = None
+                artifact_preflight_state = "generated-audio-duplicates-native-cue"
             if prepared is not None:
                 trace = AudioRouteTrace(
                     None,
@@ -1226,12 +1272,13 @@ class GeneratedAudioFallbackBackend:
             and self.library is not None
             and self.library.runtime_progress
             and not voice_overridden
+            and not generated_cue_conflict
             and live_fallback is None
         ):
             return PendingGeneratedAudioRoute(
                 line.line_id,
                 line.text_sha256,
-                text,
+                spoken_text_for_tts(text) if source_audio_partial else text,
                 synthesis_character(character),
                 AudioRouteTrace(
                     None,
@@ -1247,8 +1294,11 @@ class GeneratedAudioFallbackBackend:
                     if source_audio_leading and lead_deadline is None
                     else lead_deadline
                 ),
+                native_audio_events_available=native_audio_events_available,
             )
         line_id = line.line_id if line is not None else None
+        if source_audio_partial:
+            text = spoken_text_for_tts(text)
         if live_fallback is not None:
             return self._live_fallback_route(
                 live_fallback,
@@ -1290,7 +1340,7 @@ class GeneratedAudioFallbackBackend:
         source_audio_lead_seconds: float = 0.0,
         source_audio_lead_deadline: float | None = None,
     ) -> LiveTTSRoute:
-        prepared = prepare_silent_playback(text)
+        text, prepared = prepare_spoken_text(text, backend=self.live_backend)
         if prepared is None:
             if self.live_backend is None:
                 raise LiveSpeechRequired(trace)
@@ -1329,10 +1379,21 @@ class GeneratedAudioFallbackBackend:
             if not isinstance(spoken_text, str):
                 raise ValueError("Generated-audio event projection text is missing")
             text = spoken_text
-        prepared = prepare_silent_playback(text)
+            prepared = prepare_silent_playback(text)
+        else:
+            text, prepared = prepare_spoken_text(text, backend=self.live_backend)
         if prepared is None:
-            prepared = self.live_backend.prepare_playback(
-                decision.requested_voice_character, text
+            prepared = (
+                self.prepare_live_dialogue(
+                    self.live_backend,
+                    decision.requested_voice_character,
+                    text,
+                    trace.line_id,
+                )
+                if self.prepare_live_dialogue is not None
+                else self.live_backend.prepare_playback(
+                    decision.requested_voice_character, text
+                )
             )
         return LiveFallbackRoute(
             prepared,
@@ -1470,6 +1531,21 @@ class GeneratedAudioFallbackBackend:
         prepared, _state = self.library.find_with_preflight(
             route.line_id, route.text_sha256
         )
+        if (
+            prepared is not None
+            and route.native_audio_events_available
+            and prepared.audio_events_rendered
+        ):
+            return self._live_tts_route(
+                route.synthesis_character,
+                route.text,
+                replace(
+                    route.trace,
+                    fallback_reason="generated-audio-duplicates-native-cue",
+                ),
+                source_audio_lead_seconds=self._remaining_source_audio_lead(route),
+                source_audio_lead_deadline=route.source_audio_lead_deadline,
+            )
         if prepared is not None:
             return GeneratedAudioRoute(
                 prepared,

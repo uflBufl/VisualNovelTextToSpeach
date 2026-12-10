@@ -416,6 +416,34 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.reference_model.item(0, 0).icon().isNull())
             self.assertFalse(panel.reference_model.item(0, 0).font().bold())
 
+    def test_fish_reference_transcript_edits_change_saved_voice_conditioning(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            candidate = group.candidate_inventory[0]
+            saved = replace(candidate, source_id="saved-alias")
+            saved_group = replace(
+                group,
+                source_id=saved.source_id,
+                candidates=(saved,),
+                candidate_inventory=(saved,),
+                narrator_candidate=None,
+            )
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
+            panel.start(plan, group_id=group.group_id)
+            self.assertFalse(panel.reference_transcript.isHidden())
+            self.assertIn("Fish S2 Pro", panel.reference_transcript_hint.text())
+            self.assertTrue(panel.current_voice_box.isHidden())
+            panel.reference_transcript.setText("Different exact words")
+            panel._reference_transcript_edited()
+            self.assertFalse(panel.current_voice_box.isHidden())
+            self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
+
     def test_saved_reference_stays_marked_when_preview_configuration_differs(self):
         with TemporaryDirectory() as directory:
             plan, group, _manifest = ambiguous_fixture(Path(directory))
@@ -1246,6 +1274,120 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             service.generate.assert_not_called()
             player.play_bytes.assert_not_called()
             decisions.remember_many.assert_not_called()
+
+    def test_game_phrases_omit_cues_without_changing_source_or_custom_text(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            canonical = "*whimper* ... Doris ..."
+            candidates = tuple(
+                replace(
+                    candidate,
+                    source_excerpts=("*sigh*", canonical, "Hello. *gasp*"),
+                    reference_transcript="*gurgle*",
+                )
+                for candidate in group.candidates
+            )
+            group = replace(
+                group,
+                sample_text="*whimper*",
+                alternate_sample_text=canonical,
+                candidates=candidates,
+                candidate_inventory=candidates,
+            )
+            service, player, pool = Mock(), Mock(), ManualThreadPool()
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=service, player=player, thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+
+            self.assertEqual(panel.preview_text.toPlainText(), "... Doris...")
+            self.assertEqual(panel._game_phrases, ("... Doris...", "Hello."))
+            panel.game_phrase_button.click()
+            self.assertEqual(panel.preview_text.toPlainText(), "Hello.")
+            panel.game_phrase_button.click()
+            self.assertEqual(panel.preview_text.toPlainText(), "... Doris...")
+            custom = "My editable phrase. *sigh*"
+            panel.preview_text.setPlainText(custom)
+            self.assertEqual(panel.preview_text.toPlainText(), custom)
+            self.assertEqual(group.sample_text, "*whimper*")
+            self.assertEqual(group.alternate_sample_text, canonical)
+            self.assertEqual(candidates[0].reference_transcript, "*gurgle*")
+            self.assertEqual(pool.tasks, [])
+            service.generate.assert_not_called()
+            player.play_bytes.assert_not_called()
+
+    def test_fish_game_phrases_keep_cues_with_dialogue(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            group = replace(
+                group,
+                sample_text="*panting*",
+                alternate_sample_text="*whimper* ... Doris ...",
+            )
+            plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
+            panel = VoiceAuditionPanel(Mock(), preview_service=Mock(), player=Mock())
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+
+            panel.start(plan, group_id=group.group_id)
+
+            self.assertEqual(
+                panel.preview_text.toPlainText(), "[whimper] ... Doris ..."
+            )
+            self.assertNotIn("[panting]", panel._game_phrases)
+
+    def test_cue_only_game_text_uses_editable_comparison_fallback(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            candidates = tuple(
+                replace(
+                    candidate,
+                    source_excerpts=("*gasp*",),
+                    reference_transcript="*tsk*",
+                )
+                for candidate in group.candidates
+            )
+            group = replace(
+                group,
+                sample_text="*whimper*",
+                alternate_sample_text="*sigh*",
+                candidates=candidates,
+                candidate_inventory=candidates,
+            )
+            panel = VoiceAuditionPanel(Mock(), preview_service=Mock(), player=Mock())
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+            self.assertEqual(panel.preview_text.toPlainText(), COMPARISON_PREVIEW_TEXT)
+            self.assertFalse(panel.game_phrase_button.isEnabled())
+            panel.preview_text.setPlainText("My own phrase.")
+            self.assertEqual(panel.preview_text.toPlainText(), "My own phrase.")
+
+    def test_current_voice_preview_omits_cues_from_default_phrase(self):
+        for canonical, expected in (
+            ("*whimper* ... Doris ...", "... Doris..."),
+            ("*whimper*", COMPARISON_PREVIEW_TEXT),
+        ):
+            with self.subTest(canonical=canonical), TemporaryDirectory() as directory:
+                plan, group, _manifest = ambiguous_fixture(Path(directory))
+                group = replace(
+                    group,
+                    source_id=group.candidates[0].source_id,
+                    sample_text=canonical,
+                )
+                panel = VoiceAuditionPanel(
+                    Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+                )
+                self.addCleanup(panel.deleteLater)
+                self.addCleanup(panel.shutdown)
+                panel.set_current_voice(replace(plan, groups=(group,)), "Saved voice")
+                self.assertEqual(panel.preview_text.toPlainText(), expected)
+                panel.preview_text.setPlainText("My own phrase.")
+                panel.set_current_voice(replace(plan, groups=(group,)), "Saved voice")
+                self.assertEqual(panel.preview_text.toPlainText(), "My own phrase.")
+                self.assertEqual(group.sample_text, canonical)
 
     def test_new_reference_context_resets_game_phrase_but_keeps_custom_comparison(self):
         with TemporaryDirectory() as directory:

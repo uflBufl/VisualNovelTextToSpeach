@@ -1511,6 +1511,62 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 [request.text for request in backend.requests], list(phrases)
             )
 
+    def test_inline_cues_are_omitted_from_synthesis_and_share_dialogue_cache(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            canonical = "*whimper* ... Doris ... *gasp*"
+            group = replace(group, sample_text=canonical)
+            plan = replace(plan, groups=(group,))
+            backend = FakeBackend("moss-tts")
+            service = VoiceAuditionPreviewService(
+                root / "auditions", backend_factory=lambda *_args, **_kwargs: backend
+            )
+            self.addCleanup(service.close)
+            source = group.candidates[0].source_id
+
+            preview = service.generate(plan, group, source)
+
+            self.assertEqual(preview.text, "... Doris...")
+            self.assertEqual(
+                [request.text for request in backend.requests], ["... Doris..."]
+            )
+            self.assertTrue(
+                service.has_cached_preview(plan, group, source, text=canonical)
+            )
+            self.assertEqual(
+                service.lookup(plan, group, source, text="... Doris..."),
+                replace(preview, reused=True),
+            )
+            self.assertEqual(group.sample_text, canonical)
+            self.assertEqual(plan.groups[0].sample_text, canonical)
+
+    def test_fish_preview_converts_mixed_and_explicit_cue_only_text(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            plan = replace(
+                plan, synthesis_backend="fish-s2-pro", synthesis_profile="stable"
+            )
+            backend = FakeBackend("fish-s2-pro")
+            service = VoiceAuditionPreviewService(
+                root / "auditions", backend_factory=lambda *_args, **_kwargs: backend
+            )
+            self.addCleanup(service.close)
+            source = group.candidates[0].source_id
+
+            for authored, rendered in (
+                ("*whimper* ... Doris ... *gasp*", "[whimper] ... Doris ... [gasp]"),
+                ("*panting*", "[panting]"),
+            ):
+                preview = service.generate(plan, group, source, text=authored)
+                self.assertEqual(preview.text, rendered)
+                self.assertEqual(backend.requests[-1].text, rendered)
+                self.assertEqual(
+                    service.lookup(plan, group, source, text=rendered),
+                    replace(preview, reused=True),
+                )
+
     def test_empty_and_non_text_preview_requests_are_rejected_before_render(self):
         with TemporaryDirectory() as directory:
             plan, group, _manifest = ambiguous_fixture(Path(directory))
@@ -1519,7 +1575,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 Path(directory) / "auditions", backend_factory=factory
             )
             self.addCleanup(service.close)
-            for text in ("", " \n ", 17):
+            for text in ("", " \n ", 17, "*whimper*", "*gasp* *gurgle*"):
                 with self.subTest(text=text):
                     for request in (
                         service.generate,

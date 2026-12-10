@@ -147,7 +147,7 @@ from vntts.prepared_sequence_status import (
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
 from vntts.reference_quality import cloning_duration_rejection_reason
-from vntts.release_backends import speech_model_selection
+from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
@@ -2019,7 +2019,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.settings = self.settings.updated(
             offline_speech_backend=backend,
             offline_tts_model=model,
-            offline_tts_profile="default" if backend == "pocket-tts" else "stable",
+            offline_tts_profile=speech_model_profile(backend, "stable"),
         )
         self._voice_plan = None
         self._update_pocket_setup_visibility()
@@ -3500,13 +3500,17 @@ class OfflineAudioPreparationDialog(QDialog):
         if not state_path.is_file():
             return None
         sequence = self._sequence_handoff_result()
+        context_plan = (
+            generation_input.directory / "live-sequence.json"
+            if generation_input.fish_context_plan_sha256 is not None
+            else None
+        )
+        reading_plan = sequence.plan or context_plan
         return self.settings.updated(
             game_pack=None,
             story_index=str(generation_input.story_index),
             voice_manifest=str(generation_input.voice_manifest),
-            live_sequence_plan=(
-                str(sequence.plan) if sequence.plan is not None else None
-            ),
+            live_sequence_plan=str(reading_plan) if reading_plan is not None else None,
             live_sequence_mode=(
                 "audio-auto"
                 if sequence.plan is not None and self.settings.auto_advance_enabled

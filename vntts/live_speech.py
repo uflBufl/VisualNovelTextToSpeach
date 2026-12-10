@@ -6,7 +6,7 @@ from vntts.playback import (
     PlaybackOutcome,
     PlaybackStatus,
     PreparedPlayback,
-    prepare_silent_playback,
+    prepare_spoken_text,
 )
 from vntts.playback import TypedPlaybackBackend as TypedPlaybackBackend
 from vntts.services.tts_engine import (
@@ -22,7 +22,8 @@ def play_typed_text(
     text: str,
     playback_guard: Callable[[], bool] | None = None,
 ) -> bool:
-    if prepare_silent_playback(text) is not None:
+    text, silent = prepare_spoken_text(text, backend=backend)
+    if silent is not None:
         return playback_guard is None or playback_guard()
     prepared = backend.prepare_playback(character, text)
     if not isinstance(prepared, PreparedPlayback):

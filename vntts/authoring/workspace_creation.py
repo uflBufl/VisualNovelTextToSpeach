@@ -38,11 +38,16 @@ from vntts.authoring.audio_event_workspace import (
     composition_item_ledger,
     validate_audio_event_composition_workspace,
 )
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    audio_event_plan_for_record,
+)
 from vntts.authoring.bulk_generation import (
     NO_PROMPT_SHA256,
     BulkGenerationError,
     JsonDocument,
+    fish_generation_text,
+    generation_item_instruction,
     load_generation_state,
     normalize_short_trailing_ellipsis,
     sha256_control_path,
@@ -492,14 +497,29 @@ def _resume_run_config(
     repair_policy: FailureRepairPolicy,
     projection_ids: Sequence[str],
 ) -> JsonDocument:
-    if backend == "zonos3-mini":
-        from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+    if backend in {"zonos3-mini", "fish-s2-pro"}:
+        if backend == "fish-s2-pro":
+            from vntts.fish_backend import FISH_MODEL_IDENTITY
+            from vntts.fish_model import MODEL_REPO
 
-        if model not in (None, "zonos3-mini", ZONOS_MODEL, ZONOS_MODEL_IDENTITY):
-            raise AuthoringWorkbenchError(f"ZONOS3-Mini uses {ZONOS_MODEL}")
+            label, model_repo, pinned_model = (
+                "Fish S2 Pro",
+                MODEL_REPO,
+                FISH_MODEL_IDENTITY,
+            )
+        else:
+            from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+
+            label, model_repo, pinned_model = (
+                "ZONOS3-Mini",
+                ZONOS_MODEL,
+                ZONOS_MODEL_IDENTITY,
+            )
+        if model not in (None, backend, model_repo, pinned_model):
+            raise AuthoringWorkbenchError(f"{label} uses {model_repo}")
         if generation_profile not in (None, "stable"):
-            raise AuthoringWorkbenchError("ZONOS3-Mini supports the stable profile")
-        model, generation_profile = ZONOS_MODEL_IDENTITY, "stable"
+            raise AuthoringWorkbenchError(f"{label} supports the stable profile")
+        model, generation_profile = pinned_model, "stable"
     config: JsonDocument = {
         "backend": _optional_text(backend),
         "model": _optional_text(model),
@@ -2389,6 +2409,13 @@ def _validate_full_carry_forward_item(
         ),
         "synthesis_provenance_sha256": source_provenance,
     }
+    instruction = generation_item_instruction(
+        queue_item, str(run_config.get("backend") or "")
+    )
+    expected["prompt_sha256"] = hashlib.sha256(
+        (instruction or "").encode("utf-8")
+    ).hexdigest()
+    expected["prompt_applied"] = instruction is not None
     projection_values = run_config.get("audio_event_spoken_projection_queue_ids")
     projection_ids = (
         {value for value in projection_values if isinstance(value, str)}
@@ -2405,6 +2432,9 @@ def _validate_full_carry_forward_item(
             )
         synthesis_text = plan["spoken_text"]
         text_transform = "audio-event-spoken-projection-v1"
+    elif run_config.get("backend") == "fish-s2-pro":
+        synthesis_text = fish_generation_text(synthesis_text)
+        text_transform = FISH_AUDIO_EVENTS_TRANSFORM
     elif run_config.get("backend") in {"moss-tts", "qwen-tts"}:
         synthesis_text = normalize_short_trailing_ellipsis(synthesis_text)
         text_transform = "short-trailing-ellipsis-v1"
@@ -2484,9 +2514,13 @@ def _workspace_generation_provenance(
                 "audio-event-spoken-projection-v1"
                 if projection_ids
                 else (
-                    "short-trailing-ellipsis-v1"
-                    if backend in {"moss-tts", "qwen-tts"}
-                    else None
+                    FISH_AUDIO_EVENTS_TRANSFORM
+                    if backend == "fish-s2-pro"
+                    else (
+                        "short-trailing-ellipsis-v1"
+                        if backend in {"moss-tts", "qwen-tts"}
+                        else None
+                    )
                 )
             ),
             **synthesis_configuration,

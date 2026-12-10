@@ -1,0 +1,202 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from tests.story_fixtures import write_synthetic_game_pack
+from tests.test_live_sequence import plan_input, write_story
+from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.controller import AppController
+from vntts.fish_context import fish_context_instructions
+from vntts.generated_audio import (
+    GeneratedAudioFallbackBackend,
+    LiveFallbackDecision,
+    PendingGeneratedAudioRoute,
+)
+from vntts.live import SpeechChunk
+from vntts.live_sequence import write_live_sequence_plan
+from vntts.playback import PreparedPlayback
+from vntts.prepared_audio_discovery import (
+    PreparedAudioSnapshot,
+    discover_prepared_audio,
+)
+from vntts.settings import AppSettings
+from vntts.speech_backend_contract import SpeechBackendCapabilities
+
+
+class FishReadingContextTests(unittest.TestCase):
+    def controller(self, root):
+        story = root / "story-index.jsonl"
+        path = root / "live-sequence-plan.json"
+        write_story(story)
+        plan = write_live_sequence_plan(path, plan_input(), story)
+        preloader = ChapterVoicePreloader.load_optional(story)
+        controller = AppController(
+            AppSettings(),
+            chapter_voice_preloader=preloader,
+            status_handler=Mock(),
+            error_handler=Mock(),
+        )
+        controller.live_sequence_plan = plan
+        backend = SimpleNamespace(
+            name="fish-s2-pro",
+            capabilities=SpeechBackendCapabilities(True, True, True),
+            model_name="fish-s2-pro",
+            generation_profile="default",
+            prepare_playback=Mock(
+                return_value=PreparedPlayback(object(), 0, 0, None, "live:fish")
+            ),
+            materialize_prepared=lambda audio, **_kwargs: audio,
+        )
+        controller.speech_backend = backend
+        return controller, backend, path, plan, preloader
+
+    def test_prefetch_and_visible_line_share_the_exact_context(self):
+        with TemporaryDirectory() as temporary:
+            controller, backend, _path, plan, preloader = self.controller(
+                Path(temporary)
+            )
+            line = preloader.line_for_id("synthetic:chapter-1:3")
+            expected = fish_context_instructions(plan, preloader.dialogue)[line.line_id]
+            self.assertEqual(
+                controller._prepare_sequence_successor_audio(backend, line), "prepared"
+            )
+            controller._prepare_live_chunk(
+                SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
+            )
+            self.assertEqual(
+                backend.prepare_playback.call_args_list,
+                [unittest.mock.call(line.speaker, line.text, instruction=expected)] * 2,
+            )
+            controller.error_handler.assert_not_called()
+
+    def test_generic_and_partial_text_and_other_engines_stay_contextless(self):
+        with TemporaryDirectory() as temporary:
+            controller, backend, _path, _plan, preloader = self.controller(
+                Path(temporary)
+            )
+            line = preloader.line_for_id("synthetic:chapter-1:1")
+            for text, line_id, engine in (
+                (line.text, None, "fish-s2-pro"),
+                ("First", line.line_id, "fish-s2-pro"),
+                (line.text, "missing", "fish-s2-pro"),
+                (line.text, line.line_id, "moss-tts"),
+            ):
+                with self.subTest(text=text, line_id=line_id, engine=engine):
+                    backend.name = engine
+                    backend.prepare_playback.reset_mock()
+                    controller._prepare_live_dialogue(
+                        backend, line.speaker, text, line_id
+                    )
+                    backend.prepare_playback.assert_called_once_with(line.speaker, text)
+
+    def test_context_works_with_sequence_playback_disabled_and_is_loaded_once(self):
+        with TemporaryDirectory() as temporary:
+            controller, backend, path, plan, preloader = self.controller(
+                Path(temporary)
+            )
+            controller.live_sequence_plan = None
+            controller.settings = controller.settings.updated(
+                story_index=str(path.parent / "story-index.jsonl"),
+                live_sequence_plan=str(path),
+                live_sequence_mode="off",
+            )
+            controller.live_sequence_plan_factory = Mock(return_value=plan)
+            line = preloader.line_for_id("synthetic:chapter-1:1")
+            for _ in range(2):
+                controller._prepare_live_dialogue(
+                    backend, line.speaker, line.text, line.line_id
+                )
+            self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
+            controller.live_sequence_plan_factory.assert_called_once()
+            self.assertIsNone(controller.live_sequence_plan)
+
+    def test_pending_and_explicit_fallback_use_the_same_context_callback(self):
+        with TemporaryDirectory() as temporary:
+            controller, live, _path, plan, preloader = self.controller(Path(temporary))
+            line = preloader.line_for_id("synthetic:chapter-1:3")
+            expected = fish_context_instructions(plan, preloader.dialogue)[line.line_id]
+            library = Mock(runtime_progress=True)
+            library.find_audio_event_omission.return_value = None
+            library.find_with_preflight.return_value = None, "not-found"
+            library.find_live_fallback.return_value = None
+            backend = GeneratedAudioFallbackBackend(
+                live, library, preloader, audio_output=Mock()
+            )
+            backend.prepare_live_dialogue = controller._prepare_live_dialogue
+            route = backend.prepare_route(line.speaker, line.text, line_id=line.line_id)
+            self.assertIsInstance(route, PendingGeneratedAudioRoute)
+            decision = LiveFallbackDecision(
+                "vntts.authoring-live-fallback-decision",
+                1,
+                "generated_audio_rejected",
+                "fish-s2-pro",
+                "fish-s2-pro",
+                "default",
+                "queue",
+                line.line_id,
+                line.text_sha256,
+                line.speaker,
+                "Narrator",
+                None,
+                "now",
+                "a" * 64,
+            )
+            library.find_live_fallback.return_value = decision
+            backend.resolved_pending_route(route)
+            backend.prepare_route(line.speaker, line.text, line_id=line.line_id)
+            self.assertEqual(
+                live.prepare_playback.call_args_list,
+                [unittest.mock.call("Narrator", line.text, instruction=expected)] * 2,
+            )
+
+    def test_discovered_pack_admits_context_plan_and_ignores_changed_component(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, line_id, _text, digest, _wav = write_synthetic_game_pack(
+                root, include_sequence=True
+            )
+            source = discover_prepared_audio(game_pack=pack).sources[0]
+            self.assertIsNotNone(source.context_plan)
+            library = PreparedAudioSnapshot((source,)).library_for(lambda _entry: True)
+            self.assertFalse(library.has_rendered_audio_events(line_id, digest))
+            sequence = root / "live-sequence.json"
+            sequence.write_text(sequence.read_text() + "\n")
+            warnings = []
+            source = discover_prepared_audio(
+                game_pack=pack, warn=warnings.append
+            ).sources[0]
+            self.assertIsNone(source.context_plan)
+            self.assertTrue(source.library.has_entry(line_id, digest))
+            self.assertTrue(any("context" in message for message in warnings))
+
+    def test_discovered_context_requires_one_current_story_revision(self):
+        with TemporaryDirectory() as temporary:
+            controller, backend, _path, plan, preloader = self.controller(
+                Path(temporary)
+            )
+            controller.live_sequence_plan = None
+            line = preloader.line_for_id("synthetic:chapter-1:1")
+            source = SimpleNamespace(
+                context_plan=plan,
+                preloader=preloader,
+                scope=("synthetic", "revision"),
+                content_sha256="revision",
+            )
+            controller.prepared_audio_snapshot = PreparedAudioSnapshot((source,))
+            controller._prepare_live_dialogue(
+                backend, line.speaker, line.text, line.line_id
+            )
+            self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
+            backend.prepare_playback.reset_mock()
+            conflicting = SimpleNamespace(
+                **{**vars(source), "scope": ("synthetic", "other")}
+            )
+            controller.prepared_audio_snapshot = PreparedAudioSnapshot(
+                (source, conflicting)
+            )
+            controller._prepare_live_dialogue(
+                backend, line.speaker, line.text, line.line_id
+            )
+            backend.prepare_playback.assert_called_once_with(line.speaker, line.text)

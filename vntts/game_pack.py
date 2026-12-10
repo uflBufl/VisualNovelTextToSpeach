@@ -23,6 +23,7 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
+from vntts.prepared_sequence_status import reason_from_extension
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
@@ -56,12 +57,19 @@ class GamePackImport:
             if preserve_external_sequence
             else None
         )
+        sequence_reason = (
+            reason_from_extension(self.pack.extensions.get("vntts.self-service"))
+            if self.live_sequence_plan is not None
+            else None
+        )
         return settings.updated(
             game_pack=str(self.pack.manifest_path),
             story_index=str(self.story_index),
             live_sequence_plan=sequence_plan,
             live_sequence_mode=(
-                settings.live_sequence_mode if sequence_plan is not None else "off"
+                settings.live_sequence_mode
+                if sequence_plan is not None and sequence_reason is None
+                else "off"
             ),
             voice_manifest=str(self.voice_manifest),
             generated_audio_manifest=(

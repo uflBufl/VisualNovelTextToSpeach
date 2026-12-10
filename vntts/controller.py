@@ -19,7 +19,11 @@ from PIL import Image
 
 from vntts.audio_lifecycle import audio_lifecycle_context
 from vntts.audio_output import AudioDeviceChangedError, PcmAdmissionRejected
-from vntts.authoring.audio_events import plan_inline_audio_events
+from vntts.authoring.audio_events import (
+    fish_audio_event_text,
+    plan_inline_audio_events,
+    spoken_text_for_tts,
+)
 from vntts.auto_advance import DialogueAdvancer
 from vntts.auto_advance_policy import auto_advance_allowed
 from vntts.caption_layout import select_caption
@@ -59,6 +63,7 @@ from vntts.dialog_capture import (
     recognize_live_frame,
     report_runtime_error,
 )
+from vntts.fish_context import fish_context_instructions
 from vntts.game_reading_content import GameReadingContent
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
@@ -92,6 +97,8 @@ from vntts.live import (
 )
 from vntts.live_sequence import (
     LiveSequenceEvent,
+    LiveSequencePlan,
+    LiveSequencePlanError,
     StoryCursor,
     StoryCursorError,
     StoryCursorSnapshot,
@@ -125,8 +132,9 @@ from vntts.playback import (
     ReplayAudio,
     SilentPlayback,
     outcome_for_prepared,
-    prepare_silent_playback,
+    prepare_spoken_text,
     replay_audio_capture_context,
+    spoken_text_for_backend,
 )
 from vntts.playback_observer import observe_playback_start
 from vntts.pocket_model import pocket_model_ready
@@ -164,6 +172,7 @@ from vntts.speech_backend import (
 from vntts.speech_backend_contract import SpeechBackend
 from vntts.speech_worker import (
     create_chatterbox_worker_backend,
+    create_fish_worker_backend,
     create_moss_worker_backend,
     create_pocket_worker_backend,
     create_qwen_worker_backend,
@@ -260,6 +269,12 @@ class _VoiceRouter(Protocol):
     registry: CharacterVoiceRegistry
 
     def warm_up(self, *, progress: Callable[[int, int, str], None]) -> int: ...
+
+
+class _ContextualSpeechBackend(Protocol):
+    def prepare_playback(
+        self, character: str, text: str, *, instruction: str
+    ) -> PreparedPlayback: ...
 
 
 class _CaptureTarget(Protocol):
@@ -527,7 +542,10 @@ def create_dialog_read_scheduler(
         if speech_handler is not None:
             return speech_handler(character, text)
         speak = getattr(voice_router, "speak")
-        speak_dialog(text, lambda value: speak(character, value))
+        speak_dialog(
+            spoken_text_for_backend(text, voice_router),
+            lambda value: speak(character, value),
+        )
         return None
 
     def submit(guarded_deliver: Callable[[str, str], object]) -> _DialogReadFuture:
@@ -672,6 +690,7 @@ class AppController:
         moss_backend_factory: Callable[..., object] = create_moss_worker_backend,
         qwen_backend_factory: Callable[..., object] = create_qwen_worker_backend,
         zonos_backend_factory: Callable[..., object] = create_zonos_worker_backend,
+        fish_backend_factory: Callable[..., object] = create_fish_worker_backend,
         pocket_backend_factory: Callable[..., object] = create_pocket_worker_backend,
         speech_backpressure_factory: Callable[
             ..., _SpeechBackpressure
@@ -717,6 +736,7 @@ class AppController:
         self.moss_backend_factory = moss_backend_factory
         self.qwen_backend_factory = qwen_backend_factory
         self.zonos_backend_factory = zonos_backend_factory
+        self.fish_backend_factory = fish_backend_factory
         self.pocket_backend_factory = pocket_backend_factory
         self.speech_backpressure_factory = speech_backpressure_factory
         self.dialog_read_scheduler_factory = create_dialog_read_scheduler
@@ -770,6 +790,10 @@ class AppController:
         )
         self.unknown_speaker_handler = unknown_speaker_handler
         self.error_handler = error_handler
+        self._fish_context_cache: dict[tuple[int, int], dict[str, str]] = {}
+        self._fish_settings_context: (
+            tuple[object, object, LiveSequencePlan | None] | None
+        ) = None
         self._initialize_live_sequence_state()
         self.capture_target = self._create_capture_target()
         self.live_dialog_layout = DialogLayoutSession()
@@ -1395,7 +1419,97 @@ class AppController:
                             voice_label=f"{voice.source_character or voice.character}; voice ID: {voice.speaker}",
                         )
                     break
+        if backend.name == "fish-s2-pro":
+            instruction = self._fish_context_instruction(text, line_id)
+            if instruction is not None:
+                return cast(_ContextualSpeechBackend, backend).prepare_playback(
+                    character, text, instruction=instruction
+                )
         return backend.prepare_playback(character, text)
+
+    def _fish_context_instruction(self, text: str, line_id: str | None) -> str | None:
+        if line_id is None:
+            return None
+        with self.story_cursor_lock:
+            preloader = self.chapter_voice_preloader
+            line = preloader.line_for_id(line_id)
+            if line is None or text not in {
+                line.text,
+                spoken_text_for_tts(line.text),
+                fish_audio_event_text(line.text),
+            }:
+                return None
+            plan = self.live_sequence_plan
+            if (
+                plan is None
+                and self.settings.live_sequence_plan
+                and self.settings.story_index
+            ):
+                cached = self._fish_settings_context
+                if cached is None or cached[:2] != (self.settings, preloader):
+                    try:
+                        loaded = self.live_sequence_plan_factory(
+                            self.settings.live_sequence_plan, self.settings.story_index
+                        )
+                        plan = loaded if isinstance(loaded, LiveSequencePlan) else None
+                    except OSError, ValueError, LiveSequencePlanError:
+                        plan = None
+                    self._fish_settings_context = self.settings, preloader, plan
+                else:
+                    plan = cached[2]
+            if isinstance(plan, LiveSequencePlan):
+                return self._fish_context_for_line(plan, preloader, line)
+            snapshot = self.prepared_audio_snapshot
+            if snapshot is None:
+                return None
+            sources = [
+                source
+                for source in snapshot.sources
+                if source.context_plan is not None
+                and (candidate := source.preloader.line_for_id(line_id)) is not None
+                and (candidate.speaker, candidate.text, candidate.text_sha256)
+                == (line.speaker, line.text, line.text_sha256)
+            ]
+            catalog = self._reading_catalog_for(line)
+            if catalog is not None:
+                sources = [
+                    source
+                    for source in sources
+                    if source.content_sha256 == catalog.revision.source_sha256
+                ]
+            if len({source.scope for source in sources}) != 1:
+                return None
+            contexts = {
+                self._fish_context_for_line(source.context_plan, source.preloader, line)
+                for source in sources
+                if source.context_plan is not None
+            }
+            return next(iter(contexts)) if len(contexts) == 1 else None
+
+    def _fish_context_for_line(
+        self,
+        plan: LiveSequencePlan,
+        preloader: ChapterVoicePreloader,
+        line: ChapterDialogue,
+    ) -> str | None:
+        key = id(plan), id(preloader)
+        contexts = self._fish_context_cache.get(key)
+        if contexts is None:
+            rows = []
+            for event in plan.events.values():
+                if not event.line_id or plan.event_for_line(event.line_id) != event:
+                    continue
+                candidate = preloader.line_for_id(event.line_id)
+                if (
+                    candidate is not None
+                    and candidate.chapter == event.chapter
+                    and candidate.text_sha256
+                    == sha256(candidate.text.encode("utf-8")).hexdigest()
+                ):
+                    rows.append(candidate)
+            contexts = fish_context_instructions(plan, rows)
+            self._fish_context_cache[key] = contexts
+        return contexts.get(line.line_id or "")
 
     def _reading_catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
         snapshot = self.prepared_audio_snapshot
@@ -1535,6 +1649,7 @@ class AppController:
                 )
             ):
                 return
+            self._fish_context_cache.clear()
             self.prepared_audio_snapshot = snapshot
             self.prepared_audio_inventory = inventory
             self.reading_content.retain_catalogs(snapshot.catalogs)
@@ -2504,7 +2619,13 @@ class AppController:
             return None
         assert candidate.line_id is not None and candidate.text_sha256 is not None
         event = events[candidate]
-        if not event.spoken_text:
+        if (
+            not event.spoken_text
+            and library.has_rendered_audio_events(
+                candidate.line_id, candidate.text_sha256
+            )
+            is not True
+        ):
             return (
                 (candidate, match)
                 if library.find_audio_event_omission(
@@ -2804,6 +2925,8 @@ class AppController:
             return self._load_live_sequence_plan_locked()
 
     def _load_live_sequence_plan_locked(self) -> bool:
+        self._fish_context_cache.clear()
+        self._fish_settings_context = None
         self.live_sequence_plan = None
         self.story_cursor = None
         reason_context = (
@@ -4327,13 +4450,13 @@ class AppController:
             prepared = route.prepared
             materialize = _live_materializer(backend)
         else:
-            prepared = prepare_silent_playback(line.text)
+            spoken_text, prepared = prepare_spoken_text(line.text, backend=backend)
             materialize = _live_materializer(backend)
             if prepared is None:
                 if materialize is None:
                     raise TypeError("Live backend cannot materialize prepared audio")
                 prepared = self._prepare_live_dialogue(
-                    backend, line.speaker, line.text, line.line_id
+                    backend, line.speaker, spoken_text, line.line_id
                 )
         audio = _materialize_live_audio(
             prepared, materialize, lambda: not self.game_focused
@@ -4550,7 +4673,12 @@ class AppController:
         live_preflight: bool = False,
     ) -> bool:
         key = normalize_character_name(character)
-        if not key or is_narrator(character) or self.voice_router is None:
+        if (
+            not key
+            or is_narrator(character)
+            or self.voice_router is None
+            or (text and not spoken_text_for_backend(text, self.speech_backend))
+        ):
             return False
         assignments = getattr(self.voice_router.registry, "assignments", {})
         if isinstance(assignments, dict) and key in assignments:
@@ -4583,6 +4711,8 @@ class AppController:
         )
 
     def _observation_needs_live_voice(self, character: str, text: str) -> bool:
+        if not spoken_text_for_backend(text, self.speech_backend):
+            return False
         check = getattr(self.speech_backend, "needs_live_voice_for_observation", None)
         return not (callable(check) and check(character, text) is False)
 
@@ -5264,12 +5394,14 @@ class AppController:
                     else prepare_route(chunk.character, chunk.text)
                 )
             elif callable(prepare_playback):
-                prepared = prepare_silent_playback(chunk.text)
+                spoken_text, prepared = prepare_spoken_text(
+                    chunk.text, backend=self.speech_backend
+                )
                 if prepared is None:
                     prepared = self._prepare_live_dialogue(
                         cast(SpeechBackend, self.speech_backend),
                         chunk.character,
-                        chunk.text,
+                        spoken_text,
                         chunk.line_id,
                     )
             else:
@@ -5733,7 +5865,11 @@ class AppController:
         self, chunk: SpeechChunk, dialogue_route: object
     ) -> tuple[LiveTTSRoute | None, str | None]:
         mode = self.settings.effective_speaker_announcement_mode
-        if mode == "off" or chunk.ordinal not in {None, 1}:
+        if (
+            mode == "off"
+            or chunk.ordinal not in {None, 1}
+            or not spoken_text_for_tts(chunk.text)
+        ):
             return None, None
         visible_speaker = str(chunk.character or "Narrator").strip() or "Narrator"
         announcement_speaker = self._speaker_announcement_candidate(
@@ -6034,7 +6170,7 @@ class AppController:
         if isinstance(prepared, PreparedPlayback):
             prepared = prepared.payload
         if isinstance(prepared, SilentPlayback):
-            return "No speech (symbols)"
+            return "No spoken text"
         if isinstance(prepared, PreparedSourceAudioPassThrough):
             completion = (
                 f", completion {prepared.completion_seconds:.2f}s"

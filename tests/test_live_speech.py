@@ -46,6 +46,19 @@ class TypedLiveSpeechTests(unittest.TestCase):
                 backend.prepare_playback.assert_called_once_with("Ada", text)
                 backend.play_prepared.assert_called_once()
 
+    def test_fish_receives_pure_and_mixed_cues_in_native_syntax(self):
+        for source, expected in (
+            ("*gasp*", "[gasp]"),
+            ("*whimper* ... Doris ...", "[whimper] ... Doris ..."),
+        ):
+            with self.subTest(source=source):
+                backend = Mock(
+                    wraps=StubBackend(PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0))
+                )
+                backend.name = "fish-s2-pro"
+                self.assertTrue(play_typed_text(backend, "Ada", source))
+                backend.prepare_playback.assert_called_once_with("Ada", expected)
+
     def test_completed_and_interrupted_outcomes_remain_distinct(self):
         self.assertTrue(
             play_typed_text(

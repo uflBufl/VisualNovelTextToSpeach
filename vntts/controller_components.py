@@ -302,6 +302,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano": "Loading Chatterbox Nano...",
                 "moss-tts": "Loading MOSS-TTS...",
                 "qwen-tts": "Loading Qwen3-TTS...",
+                "fish-s2-pro": "Loading Fish S2 Pro...",
                 "zonos3-mini": "Loading ZONOS3-Mini...",
                 "pocket-tts": "Loading Pocket TTS...",
             }[controller.settings.speech_backend]
@@ -351,6 +352,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano",
                 "moss-tts",
                 "qwen-tts",
+                "fish-s2-pro",
                 "zonos3-mini",
                 "pocket-tts",
             }:
@@ -374,6 +376,7 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano": controller.chatterbox_backend_factory,
                 "moss-tts": controller.moss_backend_factory,
                 "qwen-tts": controller.qwen_backend_factory,
+                "fish-s2-pro": controller.fish_backend_factory,
                 "zonos3-mini": controller.zonos_backend_factory,
                 "pocket-tts": controller.pocket_backend_factory,
             }[controller.settings.speech_backend]
@@ -424,6 +427,8 @@ class RuntimeLifecycleComponent:
                 controller.settings.speech_backend == "pocket-tts"
                 and controller.settings.effective_tts_model
             ):
+                backend_options["model_name"] = controller.settings.effective_tts_model
+            elif controller.settings.speech_backend == "fish-s2-pro":
                 backend_options["model_name"] = controller.settings.effective_tts_model
             elif controller.settings.speech_backend in {"qwen-tts", "zonos3-mini"}:
                 backend_options["generation_profile"] = "stable"

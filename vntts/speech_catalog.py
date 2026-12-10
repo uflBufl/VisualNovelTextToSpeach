@@ -17,6 +17,24 @@ from vntts.application_directories import get_local_data_directory
 from vntts.asset_integrity import AssetError, asset_manifest_name
 from vntts.coqui_models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
 from vntts.coqui_models import DEFAULT_XTTS as DEFAULT_XTTS
+from vntts.fish_model import (
+    LICENSE_URL as FISH_LICENSE_URL,
+)
+from vntts.fish_model import (
+    MODEL_FILES as FISH_MODEL_FILES,
+)
+from vntts.fish_model import (
+    MODEL_IDENTITY as FISH_MODEL_IDENTITY,
+)
+from vntts.fish_model import (
+    MODEL_REPO as DEFAULT_FISH,
+)
+from vntts.fish_model import (
+    MODEL_REVISION as FISH_REVISION,
+)
+from vntts.fish_model import (
+    fish_model_directory,
+)
 from vntts.huggingface_assets import (
     AssetProgress,
     inspect_snapshot,
@@ -46,6 +64,7 @@ CHATTERBOX_CONDITIONALS_SHA256 = (
 )
 DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
 PINNED_REVISIONS = {
+    DEFAULT_FISH: FISH_REVISION,
     CHATTERBOX_REPO: "71ccd1d0081b430592cea481f4307e764e07bc64",
     DEFAULT_MOSS: "d6bd9f7d63d0416fc89e3db7c05766060395e9d2",
     "shraey/MOSS-Audio-Tokenizer-v2-MLX-int8": "adcbaf63992be657d29a1a90c5900edac3519077",
@@ -68,6 +87,7 @@ MODEL_PATTERNS = [
 
 # Published file sizes admit matching snapshots installed before catalogue metadata.
 PINNED_FILES = {
+    DEFAULT_FISH: FISH_MODEL_FILES,
     "ResembleAI/chatterbox-nano": {
         "added_tokens.json": 418,
         "conds.pt": 169454,
@@ -279,6 +299,20 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
                 "4.25 GiB with reference voices. Synthesis may use additional memory.",
             ),
         )
+    if backend == "fish-s2-pro":
+        return SpeechModelDetails(
+            "80+ languages",
+            "Apple Silicon (MLX)",
+            f"~{sum(FISH_MODEL_FILES.values()) / 1e9:.1f} GB",
+            "None",
+            "Included",
+            voice_notes=(
+                "Reference recording with optional transcript. Supports emotion and sound tags. "
+                "Built with Fish Audio. Fish Audio Research License: research and "
+                "non-commercial use are free; commercial use requires a separate license. "
+                f"{FISH_LICENSE_URL}"
+            ),
+        )
     if backend == "moss-tts":
         native = moss_cpp_requested(model_name)
         hardware, size = (
@@ -305,7 +339,11 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
 def speech_catalog_entries(
     settings: "AppSettings | None" = None,
 ) -> dict[str, tuple[str, str | None]]:
-    models = {"coqui-xtts": DEFAULT_XTTS, "moss-tts": DEFAULT_MOSS}
+    models = {
+        "coqui-xtts": DEFAULT_XTTS,
+        "moss-tts": DEFAULT_MOSS,
+        "fish-s2-pro": DEFAULT_FISH,
+    }
     if settings is not None:
         if settings.offline_speech_backend in models and settings.offline_tts_model:
             models[settings.offline_speech_backend] = settings.offline_tts_model
@@ -507,6 +545,12 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
     if backend is None or not packaged_speech_backend_available(backend):
         return False
     try:
+        if backend == "fish-s2-pro":
+            from vntts.speech_worker import resolve_speech_runtime_paths
+
+            resolve_speech_runtime_paths(backend)
+            fish_model_directory(model_name, verify=False)
+            return True
         if backend == "zonos3-mini":
             from vntts.speech_worker import resolve_speech_runtime_paths
             from vntts.zonos_model import MODEL_REPO, zonos_files_match_record
@@ -572,7 +616,11 @@ def _prepare_remote(
     if not revision:
         raise TTSConfigurationError("The model revision could not be resolved.")
     patterns = (
-        list(_chatterbox_files()) if source == CHATTERBOX_REPO else MODEL_PATTERNS
+        list(_chatterbox_files())
+        if source == CHATTERBOX_REPO
+        else list(FISH_MODEL_FILES)
+        if source == DEFAULT_FISH
+        else MODEL_PATTERNS
     )
     snapshot = inspect_snapshot(
         source,
@@ -675,6 +723,20 @@ def prepare_configured_speech(
                 resolve_speech_runtime_paths(backend)
             if cached_chatterbox_model() is None:
                 _prepare_remote(CHATTERBOX_REPO, cancelled, progress, whole_model=True)
+        elif backend == "fish-s2-pro":
+            ensure_speech_runtime(
+                backend,
+                cancellation=cancelled,
+                progress=lambda text: progress(AssetProgress("runtime", text)),
+            )
+            source = (
+                DEFAULT_FISH
+                if model_name in {None, FISH_MODEL_IDENTITY}
+                else model_name
+            )
+            if source == DEFAULT_FISH:
+                _prepare_remote(source, cancelled, progress, whole_model=True)
+            fish_model_directory(source)
         elif backend == "moss-tts":
             ensure_speech_runtime(
                 backend,
@@ -762,6 +824,12 @@ def configured_speech_removable(backend: str, model_name: str | None = None) -> 
 
 
 def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, str]]:
+    if backend == "fish-s2-pro":
+        return (
+            {(DEFAULT_FISH, FISH_REVISION)}
+            if model_name in {None, DEFAULT_FISH, FISH_MODEL_IDENTITY}
+            else set()
+        )
     if backend == "zonos3-mini":
         from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
 

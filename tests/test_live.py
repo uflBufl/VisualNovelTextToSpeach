@@ -1066,6 +1066,13 @@ class AdaptiveSpeechBackpressureTest(unittest.TestCase):
 
 
 class IncrementalDialogTrackerTest(unittest.TestCase):
+    def test_punctuation_inside_a_sound_cue_does_not_split_the_cue(self):
+        tracker = self.create_tracker()
+        text = "*whimper. Sob* Doris!"
+        tracker.observe("Ada", text)
+
+        self.assertEqual(tracker.observe("Ada", text), [SpeechChunk(1, "Ada", text)])
+
     def test_equivalent_ocr_after_early_story_audio_allows_auto_advance(self):
         cases = (
             (

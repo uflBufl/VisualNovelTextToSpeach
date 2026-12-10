@@ -89,7 +89,7 @@ def runtime_installation_available(backend: str) -> bool:
         or backend == "pocket-tts"
         and pocket_host
         or (
-            backend in {"moss-tts", "zonos3-mini"}
+            backend in {"moss-tts", "fish-s2-pro", "zonos3-mini"}
             and sys.platform == "darwin"
             and machine in {"arm64", "aarch64"}
         )
@@ -209,6 +209,7 @@ def _install_runtime_generation(
             device = {
                 "pocket-tts": "CPU",
                 "moss-tts": "Apple Silicon",
+                "fish-s2-pro": "Apple Silicon",
                 "zonos3-mini": "Apple Silicon",
                 "chatterbox-nano": "Apple Silicon",
                 "qwen-tts": "NVIDIA CUDA",
@@ -216,6 +217,7 @@ def _install_runtime_generation(
             label = {
                 "pocket-tts": "Pocket TTS",
                 "moss-tts": "MOSS-TTS",
+                "fish-s2-pro": "Fish S2 Pro",
                 "zonos3-mini": "ZONOS3-Mini",
                 "chatterbox-nano": "Chatterbox Nano",
                 "qwen-tts": "Qwen3-TTS",

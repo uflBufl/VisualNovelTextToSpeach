@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
+from vntts.authoring.audio_events import fish_audio_event_text, spoken_text_for_tts
 from vntts.dialog import is_symbol_only_text
 from vntts.synthesis import (
     SynthesisChunkStream,
@@ -34,7 +35,7 @@ class PlaybackStatus(str, Enum):
 
 @dataclass(frozen=True)
 class SilentPlayback:
-    """Recognized symbols whose TTS route has no spoken words."""
+    """Recognized text whose TTS route has no spoken words."""
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,26 @@ def prepare_silent_playback(text: str) -> PreparedPlayback | None:
     if not is_symbol_only_text(text):
         return None
     return PreparedPlayback(SilentPlayback(), 0.0, None, "symbol-only", "silence")
+
+
+def spoken_text_for_backend(text: str, backend: object | None) -> str:
+    """Keep inline events only for the engine that accepts their native syntax."""
+    name = getattr(backend, "name", None)
+    if isinstance(name, str) and name.rsplit("+", 1)[-1] == "fish-s2-pro":
+        return fish_audio_event_text(text)
+    return spoken_text_for_tts(text)
+
+
+def prepare_spoken_text(
+    text: str, *, backend: object | None = None
+) -> tuple[str, PreparedPlayback | None]:
+    """Project dialogue for its engine and complete text with no renderable audio."""
+    spoken = spoken_text_for_backend(text, backend)
+    if not spoken:
+        return spoken, PreparedPlayback(
+            SilentPlayback(), 0.0, None, "audio-event-only", "silence"
+        )
+    return spoken, prepare_silent_playback(spoken)
 
 
 @dataclass(frozen=True)

@@ -67,11 +67,23 @@ CHATTERBOX_MLX_PROBE_MODULES = (
     "vntts.speech_worker_bootstrap",
 )
 
+FISH_PROBE_MODULES = (
+    "durable_file",
+    "mlx.core",
+    "mlx_audio.tts.models.fish_qwen3_omni.fish_speech",
+    "numpy",
+    "platformdirs",
+    "scipy",
+    "vntts",
+    "vntts_artifacts",
+)
+
 RELEASE_PROBES = {
     BACKEND: PROBE_MODULES,
     "qwen-tts": QWEN_PROBE_MODULES,
     "zonos3-mini": ZONOS_PROBE_MODULES,
     "chatterbox-nano": CHATTERBOX_MLX_PROBE_MODULES,
+    "fish-s2-pro": FISH_PROBE_MODULES,
 }
 
 
@@ -373,7 +385,7 @@ def stage_speech_runtime(
         raise ValueError(f"Unsupported release runtime {backend}")
     if backend == "qwen-tts" and platform_name != "win32":
         raise ValueError("The Qwen release runtime currently supports Windows only")
-    if backend in {"zonos3-mini", "chatterbox-nano"} and (
+    if backend in {"zonos3-mini", "chatterbox-nano", "fish-s2-pro"} and (
         platform_name != "darwin" or platform.machine().casefold() != "arm64"
     ):
         raise ValueError(f"The {backend} release runtime requires Apple Silicon")
@@ -502,6 +514,11 @@ def stage_speech_runtime(
                 project_root,
             ),
         )
+    if backend == "fish-s2-pro":
+        notices = runtime_root / "third-party-licenses" / "fish-audio"
+        notices.mkdir(parents=True, exist_ok=True)
+        for name in ("LICENSE.md", "Notice"):
+            copy_regular_file(backend_project / name, notices / name)
     _prune_runtime_entrypoints(
         managed_root,
         managed_interpreter,

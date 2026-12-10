@@ -1,0 +1,9 @@
+This model is licensed under the Fish Audio Research License, Copyright © 39 AI, INC. All Rights Reserved.
+
+Built with Fish Audio
+
+The optional Fish S2 Pro weights are downloaded separately from
+https://huggingface.co/mlx-community/fish-audio-s2-pro-8bit
+The MLX community conversion uses 8-bit quantized weights.
+Research and non-commercial use are free. Commercial use requires a separate license from Fish Audio.
+See LICENSE.md in this directory for the full agreement.

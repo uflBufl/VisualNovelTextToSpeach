@@ -8639,6 +8639,31 @@ class MainTest(unittest.TestCase):
         self.assertIsNotNone(prepared.speaker_announcement)
         self.assertEqual(backend.prepare_calls, [("Narrator", "Ada.")])
 
+    def test_nonverbal_cue_skips_announcement_and_mixed_line_speaks_only_dialogue(self):
+        offered = Mock()
+        controller = AppController(
+            AppSettings(speaker_announcement_mode="all-speakers"),
+            status_handler=Mock(),
+            error_handler=Mock(),
+            unknown_speaker_handler=offered,
+        )
+        backend = RecordingAnnouncementBackend()
+        controller.speech_backend = backend
+        controller.voice_router = Mock(registry=CharacterVoiceRegistry())
+        cue = SpeechChunk(1, "Ada", "*whimper*", ordinal=1)
+        mixed = SpeechChunk(2, "Ada", "*whimper* ... Doris ...", ordinal=1)
+
+        silent = controller._prepare_live_chunk(cue)
+        self.assertIsInstance(silent.payload, SilentPlayback)
+        self.assertEqual(backend.prepare_calls, [])
+        offered.assert_not_called()
+        prepared = controller._prepare_live_chunk(mixed)
+        self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
+        self.assertEqual(
+            backend.prepare_calls, [("Ada", "... Doris..."), ("Narrator", "Ada.")]
+        )
+        controller.error_handler.assert_not_called()
+
     def _retained_playback_lease(self, kind, backend, registry, root):
         backend.capabilities = SpeechBackendCapabilities(True, False, True)
         if kind == "worker":

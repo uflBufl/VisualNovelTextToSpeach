@@ -5007,6 +5007,112 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             ):
                 load_generation_state(result.state, queue)
 
+    def test_fish_renders_asterisk_events_with_canonical_identity_and_provenance(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pure = queue_item("pure-fish", text="*whimper*")
+            mixed = queue_item("mixed-fish", text="*panting* Wait...")
+            native = queue_item("native-fish", text="*cough* Who is there?")
+            native["source_audio_completeness"] = "partial"
+            disabled = queue_item("disabled-fish", text="*sigh*")
+            disabled["speakable"] = False
+            queue = write_queue(root / "queue.jsonl", [pure, mixed, native, disabled])
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            result = run_bulk_generation(
+                queue,
+                root / "output",
+                renderer,
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                retries=0,
+                item_filter=lambda item: bulk_module.is_spoken_queue_item(
+                    item, backend="fish-s2-pro"
+                ),
+            )
+            state = load_generation_state(result.state, queue)
+            self.assertEqual(
+                [request.text for request in renderer.requests],
+                ["[whimper]", "[panting] Wait..."],
+            )
+            for item, prompt in ((pure, "[whimper]"), (mixed, "[panting] Wait...")):
+                generated = state["items"][item["queue_id"]]
+                self.assertEqual(generated["text_sha256"], item["text_sha256"])
+                self.assertEqual(generated["text_transform"], "fish-audio-events-v1")
+                self.assertEqual(
+                    generated["synthesis_text_sha256"],
+                    hashlib.sha256(prompt.encode()).hexdigest(),
+                )
+            state["items"][pure["queue_id"]]["synthesis_text_sha256"] = "0" * 64
+            replace_generation_state(result.state, state)
+            with self.assertRaisesRegex(
+                BulkGenerationError, "Fish audio-event text changed"
+            ):
+                load_generation_state(result.state, queue)
+
+    def test_fish_context_is_a_separate_bound_instruction(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item("fish-context", text="*gasp* Here I am.")
+            instruction = "Previous lines:\nHero: Where are you?"
+            item["vntts.fish_context_instruction"] = instruction
+            queue = write_queue(root / "queue.jsonl", [item])
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                retries=0,
+            )
+            request = renderer.requests[0]
+            self.assertEqual(request.text, "[gasp] Here I am.")
+            self.assertEqual(request.instruction, instruction)
+            state = load_generation_state(result.state, queue)
+            generated = state["items"][item["queue_id"]]
+            self.assertIs(generated["prompt_applied"], True)
+            self.assertEqual(
+                generated["prompt_sha256"],
+                hashlib.sha256(instruction.encode()).hexdigest(),
+            )
+            generated["prompt_sha256"] = bulk_module.NO_PROMPT_SHA256
+            replace_generation_state(result.state, state)
+            with self.assertRaisesRegex(
+                BulkGenerationError, "Fish context instruction changed"
+            ):
+                load_generation_state(result.state, queue)
+
+            other_renderer = SyntheticRenderer()
+            other_result = self.run_generation(queue, root / "other", other_renderer)
+            self.assertIsNone(other_renderer.requests[0].instruction)
+            other_state = load_generation_state(other_result.state, queue)
+            other_generated = other_state["items"][item["queue_id"]]
+            self.assertIs(other_generated["prompt_applied"], False)
+            self.assertEqual(
+                other_generated["prompt_sha256"], bulk_module.NO_PROMPT_SHA256
+            )
+
+    def test_fish_context_rejects_malformed_instruction_before_rendering(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item("bad-fish-context")
+            item["vntts.fish_context_instruction"] = {"text": "not a string"}
+            queue = write_queue(root / "queue.jsonl", [item])
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            with self.assertRaisesRegex(BulkGenerationError, "Invalid Fish context"):
+                run_bulk_generation(
+                    queue,
+                    root / "output",
+                    renderer,
+                    provider="fish-s2-pro",
+                    model="synthetic-v1",
+                    retries=0,
+                )
+            self.assertFalse(renderer.requests)
+
     def test_state_game_and_language_must_match_bound_queue(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

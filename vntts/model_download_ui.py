@@ -106,6 +106,7 @@ MODEL_NAMES = {
     COQUI_BACKEND: "XTTS (configured model)",
     "chatterbox-nano": "Chatterbox Nano",
     "zonos3-mini": "ZONOS3-Mini",
+    "fish-s2-pro": "Fish S2 Pro",
 }
 
 
@@ -320,7 +321,13 @@ class ModelSetup(QObject):
             and POCKET_BACKEND in self.models
             or (
                 backend
-                in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano", "zonos3-mini"}
+                in {
+                    MOSS_BACKEND,
+                    COQUI_BACKEND,
+                    "chatterbox-nano",
+                    "zonos3-mini",
+                    "fish-s2-pro",
+                }
                 and backend == self._configured_backend
                 and packaged_speech_backend_available(backend)
             )
@@ -380,7 +387,14 @@ class ModelSetup(QObject):
         if backend in POCKET_MODELS and self._repair_reason:
             return self._repair_verified
         if (
-            backend in {MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano", "zonos3-mini"}
+            backend
+            in {
+                MOSS_BACKEND,
+                COQUI_BACKEND,
+                "chatterbox-nano",
+                "zonos3-mini",
+                "fish-s2-pro",
+            }
             and backend == self._configured_backend
         ):
             # Configured setup is requested after a worker found missing or invalid
@@ -475,6 +489,7 @@ class ModelSetup(QObject):
             COQUI_BACKEND,
             "chatterbox-nano",
             "zonos3-mini",
+            "fish-s2-pro",
         }:
             if self._operation == "download":
                 if on_cancel is not None:
@@ -617,6 +632,7 @@ class ModelSetup(QObject):
             COQUI_BACKEND,
             "chatterbox-nano",
             "zonos3-mini",
+            "fish-s2-pro",
         }:
             self.runner.cancel()
             self._operation = None
@@ -642,6 +658,10 @@ class ModelSetup(QObject):
             callback(backend)
 
     def _inspect(self, backend: str) -> SnapshotSize:
+        if backend == "fish-s2-pro":
+            from vntts.fish_model import fish_assets_size
+
+            return fish_assets_size()
         if backend == "zonos3-mini":
             from vntts.zonos_model import zonos_assets_size
 
@@ -960,7 +980,7 @@ class ModelSetup(QObject):
                         status.reason or "Pocket model verification failed"
                     )
                 return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
-            if backend in {"chatterbox-nano", "zonos3-mini"}:
+            if backend in {"chatterbox-nano", "zonos3-mini", "fish-s2-pro"}:
                 from vntts.speech_catalog import prepare_configured_speech
 
                 prepare_configured_speech(
@@ -1047,6 +1067,7 @@ class ModelSetup(QObject):
                 COQUI_BACKEND,
                 "chatterbox-nano",
                 "zonos3-mini",
+                "fish-s2-pro",
             }:
                 self._ready = operation == "download"
             else:

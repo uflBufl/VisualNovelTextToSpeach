@@ -401,6 +401,50 @@ class PreparedSequenceTest(unittest.TestCase):
                     )
                 self.assertFalse(output.exists())
 
+    def test_context_accepts_branch_and_automatic_setup_preserves_its_saved_plan(self):
+        write_story(self.story, source_bundle=self.bundle)
+
+        def publish(arguments):
+            write_plan(
+                Path(arguments[arguments.index("--output") + 1]),
+                self.story,
+                self.bundle,
+                mode="branch",
+            )
+
+        def publisher(arguments, **_kwargs):
+            return FinishedPublisher(arguments, publish)
+
+        plan = prepare_sequence_for_prepared_story(
+            self.story,
+            self.output,
+            command=("publisher",),
+            popen_factory=publisher,
+            require_automatic=False,
+        )
+        self.assertEqual(plan.events["reverse1999:314501:event:1"].control, "manual")
+        saved = self.output.read_bytes()
+
+        with self.assertRaisesRegex(PreparedSequenceError, "manual boundary"):
+            prepare_sequence_for_prepared_story(
+                self.story,
+                self.output,
+                command=("publisher",),
+                popen_factory=publisher,
+            )
+        self.assertEqual(self.output.read_bytes(), saved)
+
+        unused_publisher = Mock()
+        reused = prepare_sequence_for_prepared_story(
+            self.story,
+            self.output,
+            command=("publisher",),
+            popen_factory=unused_publisher,
+            require_automatic=False,
+        )
+        self.assertEqual(reused, plan)
+        unused_publisher.assert_not_called()
+
     def test_rejects_malformed_publisher_output_without_replacing_output(self):
         def publish(arguments):
             Path(arguments[arguments.index("--output") + 1]).write_text(

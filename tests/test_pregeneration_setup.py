@@ -1564,6 +1564,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     "moss-tts",
                     "qwen-tts",
                     "zonos3-mini",
+                    "fish-s2-pro",
                 ],
             )
             dialog.engine_choice.setCurrentIndex(

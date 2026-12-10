@@ -32,6 +32,11 @@ from vntts.generated_audio import (
 )
 from vntts.generation_database import require_registered_output
 from vntts.generation_database import state_path as generation_state_path
+from vntts.live_sequence import (
+    LiveSequencePlan,
+    LiveSequencePlanError,
+    load_live_sequence_snapshot,
+)
 from vntts.path_safety import (
     contained_path,
     open_regular_text,
@@ -65,6 +70,7 @@ class PreparedAudioSource:
     voice_roles: Mapping[str, str] = field(default_factory=dict)
     story_sha256: str | None = None
     reference_sources: RecordedReferenceSources | None = None
+    context_plan: LiveSequencePlan | None = None
 
     @property
     def scope(self) -> tuple[str, str]:
@@ -324,6 +330,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
     def has_entry(self, line_id: str, text_sha256: str) -> bool:
         return bool(self._candidates(line_id, text_sha256))
 
+    def has_rendered_audio_events(self, line_id: str, text_sha256: str) -> bool:
+        return any(
+            library.has_rendered_audio_events(line_id, text_sha256)
+            for _entry, library in self._candidates(line_id, text_sha256)
+        )
+
     def reserve(self, line_id: str, text_sha256: str) -> GeneratedAudioReference | None:
         candidates = self._candidates(line_id, text_sha256)
         if not candidates:
@@ -485,12 +497,16 @@ def discover_prepared_audio(
         catalog_story_index: Path | None = None,
         voice_manifest: Path | None = None,
         voice_manifest_sha256: str | None = None,
+        live_sequence_plan: Path | None = None,
+        live_sequence_sha256: str | None = None,
     ) -> None:
         manifest = manifest.absolute()
         if manifest.suffix == ".sqlite3":
             require_registered_output(manifest.parent)
         if pack_manifest is None:
             watched.add(manifest)
+            if live_sequence_plan is not None:
+                watched.add(live_sequence_plan)
         if manifest in sources:
             return
         old = prior_sources.get(manifest.resolve())
@@ -502,6 +518,11 @@ def discover_prepared_audio(
             and (story_hash is None or old.story_sha256 == story_hash)
             and old.voice_manifest == voice_manifest
             and old.voice_manifest_sha256 == voice_manifest_sha256
+            and (
+                live_sequence_plan is None
+                or pack_manifest is not None
+                or manifest_unchanged(live_sequence_plan)
+            )
             and (pack_manifest is not None or manifest_unchanged(manifest))
             and (
                 queue_hash is None
@@ -565,6 +586,22 @@ def discover_prepared_audio(
             for entry in library.index.entries
         ):
             raise ValueError("Prepared audio does not belong to its story")
+        context_plan = None
+        if live_sequence_plan is not None and live_sequence_plan.is_file():
+            try:
+                sequence_payload = read_regular_bytes(live_sequence_plan)
+                story_payload = read_regular_bytes(story)
+                if (
+                    live_sequence_sha256 is not None
+                    and hashlib.sha256(sequence_payload).hexdigest()
+                    != live_sequence_sha256
+                ) or hashlib.sha256(story_payload).hexdigest() != actual_hash:
+                    raise ValueError("Prepared dialogue context checksum changed")
+                context_plan = load_live_sequence_snapshot(
+                    live_sequence_plan, story, sequence_payload, story_payload
+                )
+            except (OSError, ValueError, LiveSequencePlanError) as error:
+                warn(f"Prepared dialogue context ignored: {error}")
         sources[manifest] = PreparedAudioSource(
             canonical_game or game or game_name,
             content_hash or str(actual_hash),
@@ -579,6 +616,7 @@ def discover_prepared_audio(
             voice_roles,
             actual_hash,
             reference_sources,
+            context_plan,
         )
 
     def add_pack(
@@ -619,6 +657,15 @@ def discover_prepared_audio(
         voices, voice_hash = _bound_component(
             path.parent, components.get("voice_manifest")
         )
+        sequence_path = None
+        sequence_hash = None
+        if components.get("live_sequence_plan") is not None:
+            try:
+                sequence_path, sequence_hash = _bound_component(
+                    path.parent, components["live_sequence_plan"]
+                )
+            except (OSError, ValueError) as error:
+                warn(f"Prepared dialogue context ignored: {error}")
         add_source(
             story,
             manifest,
@@ -629,6 +676,8 @@ def discover_prepared_audio(
             catalog_story_index=catalog_story_index,
             voice_manifest=voices,
             voice_manifest_sha256=voice_hash,
+            live_sequence_plan=sequence_path,
+            live_sequence_sha256=sequence_hash,
         )
 
     def attempt(operation: Callable[[], object]) -> None:
@@ -716,6 +765,12 @@ def discover_prepared_audio(
                         str(input_job["catalog_story_index_sha256"]),
                         story_hash=str(metadata.get("story_index_sha256")),
                         queue_hash=str(metadata.get("queue_sha256")),
+                        live_sequence_plan=directory / "live-sequence.json",
+                        live_sequence_sha256=(
+                            str(metadata["fish_context_plan_sha256"])
+                            if metadata.get("fish_context_plan_sha256") is not None
+                            else None
+                        ),
                         catalog_story_index=Path(
                             str(
                                 input_job["source_story_index"]

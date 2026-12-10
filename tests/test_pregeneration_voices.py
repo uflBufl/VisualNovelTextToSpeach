@@ -794,6 +794,41 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertEqual(invalid_profile.speech_backend, "coqui-xtts")
         self.assertEqual(invalid_profile.tts_profile, "stable")
 
+    def test_self_service_uses_fish_profile_for_selected_offline_engine(self):
+        settings = resolve_pregeneration_settings(
+            AppSettings(
+                offline_speech_backend="fish-s2-pro",
+                offline_tts_model="obsolete-model",
+                offline_tts_profile="expressive",
+            )
+        )
+        self.assertEqual(settings.speech_backend, "fish-s2-pro")
+        self.assertIsNone(settings.effective_tts_model)
+        self.assertEqual(settings.tts_profile, "stable")
+
+    def test_fish_voice_plan_pins_model_for_reuse_and_generation(self):
+        from vntts.fish_backend import FISH_MODEL_IDENTITY
+        from vntts.pregeneration_queue import _generation_controls_match
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            settings = resolve_pregeneration_settings(
+                AppSettings(offline_speech_backend="fish-s2-pro")
+            )
+            plan = VoicePlanStore(jobs).create(
+                job, settings, manifest_path=write_manifest(root / "voices")
+            )
+            self.assertEqual(plan.synthesis_model, FISH_MODEL_IDENTITY)
+            controls = {
+                "provider": "fish-s2-pro",
+                "generation_profile": "stable",
+                "model": FISH_MODEL_IDENTITY,
+            }
+            self.assertTrue(_generation_controls_match(controls, plan))
+            controls["model"] = "older-fish-model"
+            self.assertFalse(_generation_controls_match(controls, plan))
+
     def test_self_service_drops_mlx_model_when_openmoss_is_required(self):
         with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True):
             settings = resolve_pregeneration_settings(
@@ -974,6 +1009,39 @@ class VoicePlanStoreTest(unittest.TestCase):
             self.assertEqual(rhiannon.alternate_sample_text, "Short.")
             self.assertNotIn("line:original", rhiannon.line_ids)
             self.assertTrue(jobs.catalog.has_plan(job.job_id))
+
+    @pocket_model_readiness(True)
+    def test_audition_samples_use_dialogue_and_preserve_story_cues(self):
+        for dialogue in ("*whimper* ... Doris ...", "*gurgle*"):
+            with self.subTest(dialogue=dialogue), TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = write_content(root / "content")
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in rows:
+                    if row.get("line_id") == "line:rhiannon:1":
+                        row["text"] = "*whimper*"
+                    elif row.get("line_id") == "line:rhiannon:2":
+                        row["text"] = dialogue
+                canonical = "\n".join(json.dumps(row) for row in rows) + "\n"
+                path.write_text(canonical)
+                jobs = PregenerationJobStore(root / "jobs")
+                job = jobs.create_or_resume(inspect_story_index(path), ("story",))
+
+                plan = VoicePlanStore(jobs).create(
+                    job, AppSettings(), manifest_path=write_manifest(root / "voices")
+                )
+
+                group = next(
+                    group for group in plan.groups if group.character == "Rhiannon"
+                )
+                self.assertEqual(
+                    group.sample_text,
+                    "... Doris..." if "Doris" in dialogue else "Voice preview.",
+                )
+                self.assertIsNone(group.alternate_sample_text)
+                self.assertEqual(group.line_ids, ("line:rhiannon:1", "line:rhiannon:2"))
+                self.assertEqual(path.read_text(), canonical)
+                self.assertEqual(Path(job.story_index).read_text(), canonical)
 
     @pocket_model_readiness(True)
     def test_explicit_person_link_groups_story_names_without_portrait_inference(self):

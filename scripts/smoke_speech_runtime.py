@@ -127,7 +127,7 @@ def check_runtime(
             report["worker_dependencies"] = probe_speech_runtime(backend, paths)
         except TTSConfigurationError as error:
             if not (
-                backend in {"moss-tts", "zonos3-mini"}
+                backend in {"moss-tts", "fish-s2-pro", "zonos3-mini"}
                 and allow_unavailable_metal
                 and "[metal::load_device] No Metal device available." in str(error)
             ):

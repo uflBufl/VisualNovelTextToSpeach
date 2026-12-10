@@ -72,6 +72,7 @@ from vntts.prepared_sequence_status import (
     SequenceUnavailableReason,
     reason_from_extension,
 )
+from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SEMANTIC_EVIDENCE_METHOD,
     SourceAudioSemanticEvidenceError,
@@ -168,6 +169,74 @@ class SavedStoryPackSelectionTest(unittest.TestCase):
 
 
 class OfflinePackPublisherTest(unittest.TestCase):
+    def test_publishes_fish_branch_graph_for_context_with_automatic_mode_disabled(self):
+        with TemporaryDirectory() as directory:
+            job, prepared, generated, _ = game_fixture(Path(directory))
+            plan_path = linear_plan(prepared.story_index, "reverse1999")
+            document = json.loads(plan_path.read_text(encoding="utf-8"))
+            events = document["chapters"][0]["events"]
+            branch = events[0]
+            branch["control"] = "manual"
+            branch["successors"].append("context-branch-terminal")
+            events.append(
+                {
+                    "event_id": "context-branch-terminal",
+                    "sequence": len(events) + 1,
+                    "kind": "transition",
+                    "control": "terminal",
+                    "successors": [],
+                }
+            )
+            write_live_sequence_plan(plan_path, document, prepared.story_index)
+            prepared = replace(
+                prepared, fish_context_plan_sha256=sha256_file(plan_path)
+            )
+            publisher = OfflinePackPublisher()
+            published = publisher.publish(job, prepared, generated)
+            imported = import_game_pack(published.manifest)
+            self.assertIsNotNone(imported.live_sequence_plan)
+            saved_plan = load_live_sequence_plan(
+                imported.live_sequence_plan, imported.story_index
+            )
+            self.assertEqual(saved_plan.events[branch["event_id"]].control, "manual")
+            self.assertEqual(
+                reason_from_extension(imported.pack.extensions["vntts.self-service"]),
+                SequenceUnavailableReason.MANUAL_BOUNDARY,
+            )
+            settings = imported.apply_to(AppSettings(live_sequence_mode="audio-auto"))
+            self.assertEqual(
+                settings.live_sequence_plan, str(imported.live_sequence_plan)
+            )
+            self.assertEqual(settings.live_sequence_mode, "off")
+            self.assertEqual(publisher.publish(job, prepared, generated), published)
+
+    def test_publishes_bound_fish_sequence_without_waiting_for_optional_ui_handoff(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            job, prepared, generated, _ = game_fixture(Path(directory))
+            plan = linear_plan(prepared.story_index, "reverse1999")
+            prepared = replace(prepared, fish_context_plan_sha256=sha256_file(plan))
+            publisher = OfflinePackPublisher()
+            published = publisher.publish(
+                job,
+                prepared,
+                generated,
+                sequence_unavailable_reason=SequenceUnavailableReason.NOT_READY,
+            )
+            self.assertIsNotNone(published.imported.live_sequence_plan)
+            self.assertIsNone(
+                reason_from_extension(
+                    published.imported.pack.extensions["vntts.self-service"]
+                )
+            )
+            self.assertEqual(publisher.publish(job, prepared, generated), published)
+            plan.write_bytes(plan.read_bytes() + b" ")
+            with self.assertRaisesRegex(
+                OfflinePackError, "Fish scene sequence changed"
+            ):
+                publisher.publish(job, prepared, generated)
+
     def test_legacy_adapter_and_explicit_imported_identity_publish_and_import(self):
         for provider, explicit_id, expected in (
             ("reverse1999", None, "reverse1999"),

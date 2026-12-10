@@ -110,7 +110,7 @@ class RuntimeSmokeTest(unittest.TestCase):
     ):
         from vntts.services.tts_engine import TTSConfigurationError
 
-        for backend in ("moss-tts", "zonos3-mini"):
+        for backend in ("moss-tts", "fish-s2-pro", "zonos3-mini"):
             with (
                 self.subTest(backend=backend),
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
@@ -167,6 +167,10 @@ class RuntimeSmokeTest(unittest.TestCase):
         )
         self.assertEqual(
             {row["os"] for row in rows if row["backend"] == "zonos3-mini"},
+            {"macos-15"},
+        )
+        self.assertEqual(
+            {row["os"] for row in rows if row["backend"] == "fish-s2-pro"},
             {"macos-15"},
         )
         setup_uv = next(

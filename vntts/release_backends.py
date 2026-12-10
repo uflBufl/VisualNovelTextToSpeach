@@ -18,6 +18,7 @@ SPEECH_BACKEND_LABELS = {
     "moss-tts": "MOSS-TTS Local v1.5",
     "qwen-tts": "Qwen3-TTS",
     "zonos3-mini": "ZONOS3-Mini",
+    "fish-s2-pro": "Fish S2 Pro",
 }
 
 POCKET_DEFAULT_MODEL = "english_2026-10"
@@ -38,7 +39,7 @@ def speech_model_selection(
 ) -> tuple[str, str | None]:
     if choice == POCKET_18M_MODEL:
         return "pocket-tts", POCKET_18M_MODEL
-    if choice in {"pocket-tts", "zonos3-mini"}:
+    if choice in {"pocket-tts", "zonos3-mini", "fish-s2-pro"}:
         return choice, None
     return choice, custom_model
 
@@ -46,7 +47,7 @@ def speech_model_selection(
 def speech_model_profile(backend: str, profile: str) -> str:
     if backend == "pocket-tts":
         return "default"
-    return "stable" if backend == "zonos3-mini" else profile
+    return "stable" if backend in {"zonos3-mini", "fish-s2-pro"} else profile
 
 
 def speech_model_language(backend: str, language: str | None) -> str | None:
@@ -63,7 +64,7 @@ def packaged_speech_backend_available(
     backend: str, bundle_root: PathInput | None = None
 ) -> bool:
     bundle_root = get_bundle_root() if bundle_root is None else bundle_root
-    if backend == "zonos3-mini":
+    if backend in {"zonos3-mini", "fish-s2-pro"}:
         return (
             sys.platform == "darwin"
             and platform.machine().casefold() == "arm64"

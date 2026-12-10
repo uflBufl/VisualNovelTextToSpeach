@@ -17,10 +17,12 @@ from vntts_artifacts import (
 from vntts_artifacts.voice_manifest import VoiceManifestEntry
 
 from vntts import generation_database
+from vntts.authoring.audio_events import FISH_AUDIO_EVENTS_TRANSFORM
 from vntts.authoring.bulk_generation import (
     BulkGenerationResult,
     GenerationProgressEvent,
     audio_event_spoken_projection,
+    fish_generation_text,
     is_spoken_queue_item,
     load_generation_state,
     normalize_short_trailing_ellipsis,
@@ -118,6 +120,7 @@ def _configure_generate_parser(
             "chatterbox-nano",
             "moss-tts",
             "qwen-tts",
+            "fish-s2-pro",
             "zonos3-mini",
             "coqui-xtts",
         ),
@@ -537,7 +540,7 @@ def _narrator_reference(
         return "alba"
     if arguments.backend == "zonos3-mini" and narrator_voice is None:
         return None
-    if arguments.backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
+    if arguments.backend in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}:
         raise BulkGenerationError(
             f"Narrator voice {arguments.narrator_character!r} has no reference"
         )
@@ -556,7 +559,9 @@ def _ready_spoken_item(
     queue_overrides: dict[str, str],
     reference_available: Callable[[Path], bool] = Path.is_file,
 ) -> bool:
-    if not (is_spoken_queue_item(item) or item.queue_id in projection_ids):
+    if not (
+        is_spoken_queue_item(item, backend=backend) or item.queue_id in projection_ids
+    ):
         return False
     requested = synthesis_character_for_line(item.speaker, item.voice_character)
     character = queue_overrides.get(
@@ -576,6 +581,8 @@ def _generation_text_transform(
 ) -> tuple[Callable[[str], str] | None, str | None]:
     if projection_ids:
         return audio_event_spoken_projection, "audio-event-spoken-projection-v1"
+    if backend == "fish-s2-pro":
+        return fish_generation_text, FISH_AUDIO_EVENTS_TRANSFORM
     if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
         return normalize_short_trailing_ellipsis, "short-trailing-ellipsis-v1"
     return None, None

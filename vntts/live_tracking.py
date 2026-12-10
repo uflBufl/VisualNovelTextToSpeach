@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from unicodedata import normalize
 from uuid import uuid4
 
+from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 
 if TYPE_CHECKING:
@@ -19,7 +20,13 @@ if TYPE_CHECKING:
 
 
 def _punctuation_boundaries(text: str, punctuation: str) -> Iterator[int]:
+    events = iter(plan_inline_audio_events(text).events if "*" in text else ())
+    event = next(events, None)
     for position, character in enumerate(text):
+        if event is not None and position == event["end"]:
+            event = next(events, None)
+        if event is not None and position >= event["start"]:
+            continue
         following = position + 1
         if character in punctuation and (
             following == len(text) or text[following].isspace()

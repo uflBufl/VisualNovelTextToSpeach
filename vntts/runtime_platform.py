@@ -7,6 +7,7 @@ RUNTIME_ENVIRONMENT_VARIABLES = {
     "pocket-tts": "VNTTS_POCKET_TTS_RUNTIME",
     "chatterbox-nano": "VNTTS_CHATTERBOX_RUNTIME",
     "moss-tts": "VNTTS_MOSS_RUNTIME",
+    "fish-s2-pro": "VNTTS_FISH_RUNTIME",
     "qwen-tts": "VNTTS_QWEN_RUNTIME",
     "zonos3-mini": "VNTTS_ZONOS_RUNTIME",
     "moss-tts-delay": "VNTTS_MOSS_DELAY_RUNTIME",

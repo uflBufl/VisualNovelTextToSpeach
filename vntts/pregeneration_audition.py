@@ -36,6 +36,7 @@ from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.authoring.audio_events import fish_audio_event_text, spoken_text_for_tts
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
@@ -64,7 +65,7 @@ from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import supports_generation_seed
 from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
 from vntts.reference_quality import analyze_reference_bytes
-from vntts.release_backends import speech_model_language
+from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.support import (
@@ -224,7 +225,9 @@ class BackendConfig(NamedTuple):
             backend,
             model,
             speech_model_language(backend, language),
-            profile,
+            speech_model_profile(backend, profile)
+            if backend == "fish-s2-pro"
+            else profile,
             # Pocket presets and clones share the currently installed model.
             pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(model),
             xtts_terms_accepted=backend == "coqui-xtts" and xtts_terms_accepted,
@@ -373,7 +376,7 @@ class VoiceAuditionPreviewService:
         candidate = _validate_request(plan, group, candidate_source_id)
         identity = preview_identity(
             candidate,
-            _preview_text(group, text),
+            _preview_text(group, text, plan.synthesis_backend),
             backend=plan.synthesis_backend,
             model=plan.synthesis_model,
             language=plan.synthesis_language,
@@ -398,7 +401,7 @@ class VoiceAuditionPreviewService:
         if self._closed:
             raise VoiceAuditionError("Voice audition service is closed")
         candidate = _validate_request(plan, group, candidate_source_id)
-        preview_text = _preview_text(group, text)
+        preview_text = _preview_text(group, text, plan.synthesis_backend)
         identity = preview_identity(
             candidate,
             preview_text,
@@ -487,7 +490,7 @@ class VoiceAuditionPreviewService:
             cancellation = _CombinedCancellation(self._cancel, cancel_event)
             _raise_if_cancelled(cancellation)
             candidate = _validate_request(plan, group, candidate_source_id)
-            preview_text = _preview_text(group, text)
+            preview_text = _preview_text(group, text, plan.synthesis_backend)
             identity = preview_identity(
                 candidate,
                 preview_text,
@@ -1022,10 +1025,17 @@ def _validate_request(
     return candidate
 
 
-def _preview_text(group: VoiceGroup, text: str | None) -> str:
+def _preview_text(group: VoiceGroup, text: str | None, backend: str) -> str:
     selected = group.sample_text if text is None else text
     if not isinstance(selected, str) or not selected.strip():
         raise VoiceAuditionError("Voice audition text is invalid")
+    selected = (
+        fish_audio_event_text(selected)
+        if backend == "fish-s2-pro"
+        else spoken_text_for_tts(selected)
+    )
+    if not selected.strip():
+        raise VoiceAuditionError("Voice audition text is invalid: no spoken dialogue")
     return selected
 
 
@@ -1228,6 +1238,10 @@ def preview_identity(
             from vntts.chatterbox_mlx_host import MODEL_IDENTITY
 
             document["model"] = MODEL_IDENTITY
+    if backend == "fish-s2-pro":
+        from vntts.fish_backend import FISH_MODEL_IDENTITY
+
+        document["model"] = FISH_MODEL_IDENTITY
     if backend == "zonos3-mini":
         from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 

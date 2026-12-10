@@ -659,6 +659,69 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 any(command[1:3] == ["pip", "install"] for command in commands)
             )
 
+    def test_fish_apple_stage_includes_license_and_keeps_weights_out(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.release_runtime.platform.machine", return_value="arm64"),
+            patch(
+                "vntts.release_runtime._probe_relocated_runtime", return_value={}
+            ) as probe,
+        ):
+            root = Path(directory).resolve()
+            project = root / "project"
+            recipe = project / "backends/fish-s2-pro"
+            recipe.mkdir(parents=True)
+            (recipe / "uv.lock").write_text("locked")
+            (recipe / "LICENSE.md").write_text("Fish Audio Research License")
+            (recipe / "Notice").write_text("Built with Fish Audio")
+            (project / "pyproject.toml").write_text("[project]")
+            destination = root / "speech-runtimes"
+            previous = destination / "pocket-tts"
+            previous.mkdir(parents=True)
+            (previous / "keep").write_bytes(b"existing runtime")
+
+            def run(command, **_options):
+                if command[1:3] == ["python", "install"]:
+                    managed = destination / "_python/cpython-3.14-test/bin/python3.14"
+                    managed.parent.mkdir(parents=True)
+                    managed.write_bytes(b"interpreter")
+                elif command[1] == "venv":
+                    runtime = Path(command[-1])
+                    (runtime / "bin").mkdir(parents=True)
+                    (runtime / "bin/python").write_bytes(b"venv")
+                    (runtime / "lib/python3.14/site-packages").mkdir(parents=True)
+                return SimpleNamespace(stdout="")
+
+            manifest = stage_speech_runtime(
+                project,
+                destination,
+                backend="fish-s2-pro",
+                append=True,
+                platform_name="darwin",
+                run=run,
+            )
+            self.assertEqual(json.loads(manifest.read_text())["backend"], "fish-s2-pro")
+            self.assertEqual((previous / "keep").read_bytes(), b"existing runtime")
+            notices = destination / "fish-s2-pro/third-party-licenses/fish-audio"
+            for name in ("LICENSE.md", "Notice"):
+                self.assertEqual(
+                    (notices / name).read_bytes(), (recipe / name).read_bytes()
+                )
+            self.assertFalse(list(destination.rglob("*.safetensors")))
+            self.assertEqual(probe.call_args.kwargs["backend"], "fish-s2-pro")
+            self.assertIn(
+                "mlx_audio.tts.models.fish_qwen3_omni.fish_speech",
+                probe.call_args.kwargs["probe_modules"],
+            )
+            with self.assertRaisesRegex(ValueError, "Apple Silicon"):
+                stage_speech_runtime(
+                    project,
+                    destination,
+                    backend="fish-s2-pro",
+                    platform_name="win32",
+                    run=run,
+                )
+
     def test_runtime_paths_are_platform_specific(self):
         root = Path("runtime")
 

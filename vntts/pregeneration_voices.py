@@ -32,6 +32,7 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.application_directories import resolve_data_reference
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.authoring.audio_events import voice_sample_text
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.publication import (
     AtomicPublicationError,
@@ -310,7 +311,7 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
         return settings.updated(
             tts_model=settings.effective_tts_model, tts_profile="default"
         )
-    if backend in {"qwen-tts", "zonos3-mini"}:
+    if backend in {"qwen-tts", "zonos3-mini", "fish-s2-pro"}:
         return settings.updated(
             tts_model=None,
             tts_profile="stable",
@@ -951,7 +952,7 @@ class VoicePlanStore:
             voice_manifest=str(manifest_path) if manifest_path else None,
             voice_manifest_sha256=manifest_sha256,
             synthesis_backend=settings.speech_backend,
-            synthesis_model=settings.effective_tts_model,
+            synthesis_model=controls["model"],
             synthesis_language=settings.effective_tts_language,
             synthesis_profile=controls["profile"],
             pocket_voice_cloning=bool(controls["pocket_voice_cloning"]),
@@ -1650,7 +1651,9 @@ class VoicePlanStore:
             and candidates[0].match_score >= 100
             else None
         )
-        sample_text, alternate_sample_text = _sample_texts(records)
+        sample_text, alternate_sample_text = _sample_texts(
+            records, settings.speech_backend
+        )
         return VoiceGroup(
             group_id=group_id,
             character=character,
@@ -3046,10 +3049,10 @@ def _optional_variant(value: object) -> str | None:
 
 def _sample_texts(
     records: Sequence[StoryIndexRecord],
+    backend: str,
 ) -> tuple[str, str | None]:
-    eligible = list(
-        dict.fromkeys(record.text.strip() for record in records if record.text.strip())
-    )
+    phrases = (voice_sample_text(record.text, backend).strip() for record in records)
+    eligible = list(dict.fromkeys(text for text in phrases if text))
     if not eligible:
         return "Voice preview.", None
     ranked = sorted(eligible, key=lambda value: (abs(len(value) - 90), len(value)))
@@ -3079,6 +3082,12 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         "narrator_speaker": settings.narrator_speaker,
         "narrator_reference": _path_identity(settings.tts_speaker_wav),
     }
+    if settings.speech_backend == "fish-s2-pro":
+        from vntts.fish_backend import FISH_MODEL_IDENTITY
+
+        controls["profile"] = settings.effective_tts_profile
+        controls["model"] = FISH_MODEL_IDENTITY
+        controls["model_identity"] = FISH_MODEL_IDENTITY
     if settings.speech_backend == "zonos3-mini":
         from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 

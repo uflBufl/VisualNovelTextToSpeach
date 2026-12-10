@@ -8,11 +8,13 @@ import re
 from dataclasses import dataclass
 from typing import TypedDict
 
+from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256
 
 AUDIO_EVENT_PLAN_FIELD = "vntts.authoring.audio_event_plan"
 AUDIO_EVENT_PLAN_SCHEMA = "vntts.authoring-audio-event-plan"
 AUDIO_EVENT_PLAN_VERSION = 1
+FISH_AUDIO_EVENTS_TRANSFORM = "fish-audio-events-v1"
 STORY_AUDIO_CUES_FIELD = "story_audio_cues"
 
 _MISSING = object()
@@ -31,6 +33,9 @@ _CUE_NUMBER_FIELDS = (
 )
 
 _STAGE_EVENT_PATTERN = re.compile(r"\*(?P<label>[^*\n]+)\*")
+_FISH_STAGE_EVENT_PATTERN = re.compile(
+    r"\*\*[^*\n]+\*\*|" + _STAGE_EVENT_PATTERN.pattern
+)
 _TSK_PATTERN = re.compile(r"^\s*(?P<token>tsk)(?:[.!…]+)?\s*$", re.IGNORECASE)
 _EVENT_DEFINITIONS = {
     "gasp": ("human-gasp", "sound-effect-model-candidate"),
@@ -121,6 +126,58 @@ def plan_inline_audio_events(text: object) -> AudioEventPlan:
             )
             spoken_text = ""
     return AudioEventPlan(text, spoken_text, tuple(events))
+
+
+def spoken_text_for_tts(text: str) -> str:
+    """Remove asterisk-delimited sound cues without rewriting ordinary dialogue."""
+    if "*" not in text:
+        return text
+    plan = plan_inline_audio_events(text)
+    if not plan.events:
+        return text
+    return "" if is_symbol_only_text(plan.spoken_text) else plan.spoken_text
+
+
+def fish_audio_event_text(text: str) -> str:
+    """Pass inline sound directions to Fish without changing the source text."""
+
+    def replace_event(match: re.Match[str]) -> str:
+        label = match["label"]
+        if label is None:
+            return match[0]
+        label = label.strip()
+        return f"[{label}]" if label else " "
+
+    return _FISH_STAGE_EVENT_PATTERN.sub(replace_event, text)
+
+
+def fish_audio_event_renderable(value: object) -> bool:
+    """Admit nonempty Fish directions without repeating authoritative native cues."""
+    document = value.document if hasattr(value, "document") else value
+    if not isinstance(document, dict):
+        raise ValueError("Audio-event source record must be an object")
+    if (
+        document.get("speakable") is False
+        or document.get("source_audio_completeness") == "partial"
+    ):
+        return False
+    text = document.get("text")
+    if not isinstance(text, str):
+        return False
+    transformed = fish_audio_event_text(text).strip()
+    return bool(
+        transformed
+        and transformed != text.strip()
+        and not is_symbol_only_text(transformed)
+    )
+
+
+def voice_sample_text(text: str, backend: str) -> str:
+    """Keep automatically suggested voice samples anchored in spoken dialogue."""
+    speech = spoken_text_for_tts(text)
+    return (
+        fish_audio_event_text(text) if speech and backend == "fish-s2-pro" else speech
+    )
 
 
 def audio_event_plan_document(
@@ -272,11 +329,16 @@ __all__ = [
     "AUDIO_EVENT_PLAN_FIELD",
     "AUDIO_EVENT_PLAN_SCHEMA",
     "AUDIO_EVENT_PLAN_VERSION",
+    "FISH_AUDIO_EVENTS_TRANSFORM",
     "STORY_AUDIO_CUES_FIELD",
     "AudioEventPlan",
     "audio_event_plan_document",
     "audio_event_plan_for_record",
+    "fish_audio_event_renderable",
+    "fish_audio_event_text",
     "plan_inline_audio_events",
     "requires_audio_event_composition",
+    "spoken_text_for_tts",
     "validate_story_audio_cues",
+    "voice_sample_text",
 ]

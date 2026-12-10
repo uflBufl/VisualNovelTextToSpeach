@@ -930,6 +930,10 @@ class RuntimeInstallationTest(unittest.TestCase):
             ("win32", "AMD64", "qwen-tts", True),
             ("darwin", "arm64", "qwen-tts", False),
             ("darwin", "arm64", "moss-tts", True),
+            ("darwin", "arm64", "fish-s2-pro", True),
+            ("darwin", "x86_64", "fish-s2-pro", False),
+            ("win32", "AMD64", "fish-s2-pro", False),
+            ("linux", "x86_64", "fish-s2-pro", False),
         ):
             with (
                 self.subTest(host=host, machine=machine, backend=backend),

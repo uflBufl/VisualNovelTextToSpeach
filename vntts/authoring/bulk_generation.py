@@ -38,7 +38,10 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.audio_store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
 from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
     audio_event_plan_for_record,
+    fish_audio_event_renderable,
+    fish_audio_event_text,
     requires_audio_event_composition,
 )
 from vntts.authoring.authority import canonical_document_sha256
@@ -288,6 +291,10 @@ from vntts.authoring.workspace_foundation import (
     load_json_object,
 )
 from vntts.document_identity import file_sha256, sha256_file
+from vntts.fish_context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    validate_fish_instruction,
+)
 from vntts.generation_database import (
     measure_generation_phase,
     measure_generation_run,
@@ -566,6 +573,7 @@ class _PreparedGenerationItem:
     source_reference_binding: JsonDocument | None
     queue_annotations_sha256: str
     prompt_sha256: str
+    instruction: str | None
     synthesis_text: str
     synthesis_text_sha256: str
     relative: Path
@@ -602,8 +610,10 @@ def sha256_control_path(path: str | Path) -> str:
         ) from error
 
 
-def is_spoken_queue_item(item: VoiceGenerationQueueItem | JsonDocument) -> bool:
-    """Skip pure or inline audio events until a typed composition is approved."""
+def is_spoken_queue_item(
+    item: VoiceGenerationQueueItem | JsonDocument, *, backend: str | None = None
+) -> bool:
+    """Admit speech and Fish cues that do not duplicate authoritative native audio."""
     document: object = item.document if hasattr(item, "document") else item
     if not _is_json_document(document):
         raise BulkGenerationError("Queue item document must be an object")
@@ -614,9 +624,31 @@ def is_spoken_queue_item(item: VoiceGenerationQueueItem | JsonDocument) -> bool:
         requires_composition = requires_audio_event_composition(document)
     except ValueError as error:
         raise BulkGenerationError(str(error)) from error
+    if backend == "fish-s2-pro" and fish_audio_event_renderable(document):
+        return True
     return (
         not requires_composition and PURE_SOUND_EFFECT_PATTERN.fullmatch(text) is None
     )
+
+
+def fish_generation_text(text: str) -> str:
+    """Translate inline directions before the existing Fish text normalization."""
+    return normalize_short_trailing_ellipsis(fish_audio_event_text(text))
+
+
+def generation_item_instruction(
+    item: VoiceGenerationQueueItem, provider: str
+) -> str | None:
+    """Validate bound context, applying it only to its supported Fish renderer."""
+    try:
+        instruction = validate_fish_instruction(
+            item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
+        )
+    except ValueError as error:
+        raise BulkGenerationError(
+            f"Invalid Fish context for queue item {item.queue_id!r}: {error}"
+        ) from error
+    return instruction if provider == "fish-s2-pro" else None
 
 
 def audio_event_spoken_projection(text: str) -> str:
@@ -1330,6 +1362,7 @@ def _prepare_generation_item(
         source_reference_binding,
     ) = _generation_item_voice(run, item)
     synthesis_text = _generation_item_text(run, item, repair_strategy, repair_document)
+    instruction = generation_item_instruction(item, run.provider)
     relative = _audio_relative_path(voice, queue_id)
     if run.workspace_output_identity is not None:
         _assert_workspace_output_identity(
@@ -1355,7 +1388,8 @@ def _prepare_generation_item(
         queue_annotations_sha256=_canonical_sha256(
             item.document.get("prompt_adapters") or {}
         ),
-        prompt_sha256=NO_PROMPT_SHA256,
+        prompt_sha256=hashlib.sha256((instruction or "").encode("utf-8")).hexdigest(),
+        instruction=instruction,
         synthesis_text=synthesis_text,
         synthesis_text_sha256=hashlib.sha256(
             synthesis_text.encode("utf-8")
@@ -1395,6 +1429,7 @@ def _next_generation_request(
         generation_profile=run.generation_profile,
         cancellation=run.cancellation,
         cache_policy=run.synthesis_cache_policy,
+        instruction=generation_item_instruction(candidate, run.provider),
     )
 
 
@@ -1426,7 +1461,7 @@ def _store_successful_generation_attempt(
         "provider": run.provider,
         "model": run.model,
         "prompt_sha256": plan.prompt_sha256,
-        "prompt_applied": False,
+        "prompt_applied": plan.instruction is not None,
         "queue_annotations_sha256": plan.queue_annotations_sha256,
         "synthesis_text_sha256": plan.synthesis_text_sha256,
         "text_transform": run.text_transform_id,
@@ -1623,7 +1658,7 @@ def _store_failed_generation_attempt(
         "requested_voice_character": plan.requested_voice,
         "voice_character": plan.voice,
         "prompt_sha256": plan.prompt_sha256,
-        "prompt_applied": False,
+        "prompt_applied": plan.instruction is not None,
         "queue_annotations_sha256": plan.queue_annotations_sha256,
         "synthesis_text_sha256": plan.synthesis_text_sha256,
         "text_transform": run.text_transform_id,
@@ -1710,6 +1745,7 @@ def _begin_generation_attempt(
         model=run.model,
         generation_profile=run.generation_profile,
         prompt_sha256=plan.prompt_sha256,
+        prompt_applied=plan.instruction is not None,
         queue_annotations_sha256=plan.queue_annotations_sha256,
         synthesis_text_sha256=plan.synthesis_text_sha256,
         text_transform_id=run.text_transform_id,
@@ -1750,6 +1786,7 @@ def _begin_generation_attempt(
             generation_profile=run.generation_profile,
             cancellation=run.cancellation,
             cache_policy=run.synthesis_cache_policy,
+            instruction=plan.instruction,
         ),
     )
 
@@ -2326,6 +2363,9 @@ def _prepare_generation_configuration(
         )
     elif text_transform_id is not None:
         raise BulkGenerationError("Text transform identity requires a text transform")
+    elif provider == "fish-s2-pro":
+        text_transform = fish_generation_text
+        text_transform_id = FISH_AUDIO_EVENTS_TRANSFORM
     render = _validated_generation_backend(
         backend, provider, model, retries, repair_policy
     )
@@ -2445,6 +2485,8 @@ def _prepare_generation_inputs(
         _assert_workspace_output_identity(output_argument, workspace_output_identity)
     output_directory = output_argument.resolve()
     queue, queue_sha256 = _load_stable_queue(queue_path)
+    for item in queue.items:
+        generation_item_instruction(item, configuration.provider)
     queue_voice_overrides = _validated_queue_voice_overrides(
         queue_voice_overrides, queue
     )
@@ -3349,6 +3391,7 @@ def _write_active(
     model: str,
     generation_profile: str,
     prompt_sha256: str,
+    prompt_applied: bool = False,
     queue_annotations_sha256: str,
     synthesis_text_sha256: str,
     text_transform_id: str | None,
@@ -3398,7 +3441,7 @@ def _write_active(
         "model": model,
         "generation_profile": generation_profile,
         "prompt_sha256": prompt_sha256,
-        "prompt_applied": False,
+        "prompt_applied": prompt_applied,
         "queue_annotations_sha256": queue_annotations_sha256,
         "synthesis_text_sha256": synthesis_text_sha256,
         "text_transform": text_transform_id,

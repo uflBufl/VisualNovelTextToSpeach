@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
 
+from tests.bulk_generation_fixtures import queue_item, write_queue
 from tests.generation_state_fixtures import replace_generation_state
 from tests.pregeneration_fixtures import (
     InProcessPocketGenerator,
@@ -91,6 +92,28 @@ def inputs(root):
 
 
 class OfflineRecoveryPlanTest(unittest.TestCase):
+    def test_fish_recovery_sequences_cue_only_and_mixed_records(self):
+        with TemporaryDirectory() as directory:
+            generation_input, _result, voice_plan = inputs(Path(directory))
+            pure = queue_item("pure-fish", character="Narrator", text="*panting*")
+            mixed = queue_item("mixed-fish", character="Narrator", text="*gasp* Hello.")
+            write_queue(generation_input.queue, [pure, mixed])
+            generation_input.voice_manifest.write_text(
+                '{"version": 2, "voices": []}', encoding="utf-8"
+            )
+            generation_input = replace(
+                generation_input,
+                queue_sha256=sha256_file(generation_input.queue),
+                voice_manifest_sha256=sha256_file(generation_input.voice_manifest),
+                queue_items=2,
+                ready_items=2,
+                narrator_fallback_roles=("Narrator",),
+            )
+            queue_ids, _identities = _ordered_generation_queue_ids(
+                generation_input, replace(voice_plan, synthesis_backend="fish-s2-pro")
+            )
+            self.assertEqual(queue_ids, (pure["queue_id"], mixed["queue_id"]))
+
     def test_terminal_fallback_refreshes_in_memory_progress_after_commit(self):
         with TemporaryDirectory() as temporary_directory:
             with patch("tests.pregeneration_fixtures.authorize_live_fallback"):

@@ -18,6 +18,7 @@ class RemotePreparedSpeech:
     cache_policy: SynthesisCachePolicy
     voice_reference_id: str | None = None
     voice_source: tuple[str, str | Path] | None = None
+    instruction: str | None = None
 
 
 FrameDocument: TypeAlias = dict[str, object]

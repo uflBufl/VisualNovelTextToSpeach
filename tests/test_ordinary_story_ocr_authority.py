@@ -390,6 +390,29 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             finally:
                 harness.stop()
 
+    def test_pure_prepared_fish_event_requires_cue_inclusive_provenance(self):
+        previous, event, mixed = self.audio_event_lines()
+        for rendered in (False, True):
+            with self.subTest(rendered=rendered):
+                controller, _harness, library = self.ordinary(
+                    (previous, event, mixed), prepared=(event,)
+                )
+                library.has_rendered_audio_events.return_value = rendered
+                actual = controller._resolve_prepared_event_confirmation(
+                    controller.chapter_voice_preloader,
+                    previous,
+                    event.speaker,
+                    "*wh1mper*",
+                    controller.speech_backend,
+                    transition_dispatched=True,
+                    fully_observed_line_id=None,
+                )
+                if rendered:
+                    self.assertEqual(actual[0], event)
+                else:
+                    self.assertIsNone(actual)
+                library.find_with_preflight.assert_not_called()
+
     def test_weak_event_text_cannot_jump_or_authorize_an_ambiguous_line(self):
         previous, event, mixed = self.audio_event_lines()
         for case in (

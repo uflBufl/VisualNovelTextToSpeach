@@ -64,6 +64,7 @@ class SynthesisRequest:
         repr=False,
     )
     cache_policy: SynthesisCachePolicy = SynthesisCachePolicy.USE
+    instruction: str | None = None
 
     def cancellation_requested(self) -> bool:
         if self.cancellation is None:

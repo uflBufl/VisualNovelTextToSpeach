@@ -18,7 +18,11 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts import generation_database
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    audio_event_plan_for_record,
+    fish_audio_event_text,
+)
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.failure_repair import (
     BOUNDED_SEED_RETRY,
@@ -54,6 +58,7 @@ from vntts.authoring.terminal_conflict_records import (
 )
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256
+from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, validate_fish_instruction
 from vntts.json_types import has_schema_version as _has_exact_schema_version
 from vntts.json_types import is_json_object
 from vntts.numeric_values import optional_finite_number
@@ -64,7 +69,7 @@ from vntts.pregeneration_contract import (
     is_terminal_line_failure,
     supports_generation_seed,
 )
-from vntts.synthesis import SynthesisCompletion
+from vntts.synthesis import SynthesisCompletion, normalize_short_trailing_ellipsis
 from vntts.voices import synthesis_character_for_line
 
 STATE_SCHEMA = "vntts.authoring-generation-state"
@@ -1526,6 +1531,38 @@ def _validate_synthesis_identity(
     source_binding = result.get("source_reference_binding")
     configuration = _validate_synthesis_configuration(result, queue_id)
     _validate_audio_event_spoken_projection(result, queue_id, queue_item, configuration)
+    if queue_item is not None:
+        try:
+            instruction = validate_fish_instruction(
+                queue_item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
+            )
+        except ValueError as error:
+            raise BulkGenerationError(str(error)) from error
+        if result.get("provider") == "fish-s2-pro" and (
+            instruction is not None or result.get("prompt_applied") is True
+        ):
+            expected_prompt = hashlib.sha256(
+                (instruction or "").encode("utf-8")
+            ).hexdigest()
+            if result.get("prompt_sha256") != expected_prompt or result.get(
+                "prompt_applied"
+            ) is not (instruction is not None):
+                raise BulkGenerationError(
+                    f"State item {queue_id!r} Fish context instruction changed"
+                )
+    if result.get("text_transform") == FISH_AUDIO_EVENTS_TRANSFORM:
+        if result.get("provider") != "fish-s2-pro" or (
+            queue_item is not None
+            and result.get("synthesis_text_sha256")
+            != hashlib.sha256(
+                normalize_short_trailing_ellipsis(
+                    fish_audio_event_text(queue_item.text)
+                ).encode("utf-8")
+            ).hexdigest()
+        ):
+            raise BulkGenerationError(
+                f"State item {queue_id!r} Fish audio-event text changed"
+            )
     if requested is not None:
         requested = _required_text(
             requested, f"State item {queue_id!r} requested_voice_character"
@@ -2329,6 +2366,8 @@ def _validate_active_synthesis(
         "failure_repair",
         "synthesis_text_sha256",
         "text_transform",
+        "prompt_sha256",
+        "prompt_applied",
         "attempts",
         "attempts_by_provider",
         "seed_applied",
@@ -2697,7 +2736,11 @@ def _validate_current_success_item(result: StateObject, queue_id: str) -> None:
         _required_text(
             result.get("text_transform"), f"State item {queue_id!r} text_transform"
         )
-    if result.get("prompt_applied") is not False:
+    if result.get("prompt_applied") is not False and not (
+        result.get("provider") == "fish-s2-pro"
+        and result.get("prompt_applied") is True
+        and result.get("prompt_sha256") != hashlib.sha256(b"").hexdigest()
+    ):
         raise BulkGenerationError(
             f"State item {queue_id!r} prompt_applied must be false"
         )

@@ -821,6 +821,15 @@ class OfflinePackPublisher:
             if base is None
             else base.pack.extensions["vntts.self-service"]["identity"]
         )
+        if generation_input.fish_context_plan_sha256 is not None:
+            live_sequence_plan = (
+                live_sequence_plan or generation_input.directory / "live-sequence.json"
+            )
+            _verify_prepared_file(
+                live_sequence_plan,
+                generation_input.fish_context_plan_sha256,
+                "Fish scene sequence",
+            )
         sequence_document, sequence_reason = _prepare_live_sequence(
             base,
             live_sequence_plan,
@@ -829,6 +838,7 @@ class OfflinePackPublisher:
             game_id=game_id,
             unavailable_reason=sequence_unavailable_reason,
             current_story_sha256=generation_input.story_index_sha256,
+            retain_context_graph=generation_input.fish_context_plan_sha256 is not None,
         )
         identity = _identity(
             generation_input,
@@ -1365,12 +1375,14 @@ def _prepare_live_sequence(
     game_id: str | None = None,
     unavailable_reason: SequenceUnavailableReason | None = None,
     current_story_sha256: str | None = None,
+    retain_context_graph: bool = False,
 ) -> tuple[JsonObject | None, SequenceUnavailableReason | None]:
     """Resolve optional compatibility once, before the publication cache lookup."""
     if current_path is None:
         return None, unavailable_reason
     documents: list[JsonObject] = []
     plans: list[LiveSequencePlan] = []
+    sequence_reason = None
     sources = [(current_path, current_story, current_story_sha256)]
     if base is not None and base.live_sequence_plan is not None:
         sources.append(
@@ -1389,12 +1401,14 @@ def _prepare_live_sequence(
         ):
             return None, SequenceUnavailableReason.INVALID_PLAN
         if any(event.control == "manual" for event in plan.events.values()):
-            return None, SequenceUnavailableReason.MANUAL_BOUNDARY
-        if any(
+            sequence_reason = SequenceUnavailableReason.MANUAL_BOUNDARY
+        elif sequence_reason is None and any(
             event.control != "terminal" and len(event.successors) != 1
             for event in plan.events.values()
         ):
-            return None, SequenceUnavailableReason.NONLINEAR
+            sequence_reason = SequenceUnavailableReason.NONLINEAR
+        if sequence_reason is not None and not retain_context_graph:
+            return None, sequence_reason
         documents.insert(0, document)
         plans.insert(0, plan)
     if base is not None and base.live_sequence_plan is None:
@@ -1429,7 +1443,7 @@ def _prepare_live_sequence(
         for source in documents
         for chapter in cast(list[object], source["chapters"])
     ]
-    return document, None
+    return document, sequence_reason
 
 
 def _write_prepared_sequence(
@@ -1901,6 +1915,12 @@ def _copy_semantic_evidence(
 
 
 def _verify_prepared_inputs(generation_input: PregenerationInput) -> None:
+    if generation_input.fish_context_plan_sha256 is not None:
+        _verify_prepared_file(
+            generation_input.directory / "live-sequence.json",
+            generation_input.fish_context_plan_sha256,
+            "Fish scene sequence",
+        )
     _verify_prepared_file(
         generation_input.story_index,
         generation_input.story_index_sha256,

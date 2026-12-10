@@ -104,8 +104,8 @@ def write_wav(path, samples, sample_rate=24_000):
 
 
 class GeneratedAudioTest(unittest.TestCase):
-    def test_symbol_only_live_routes_complete_without_tts_or_pcm(self):
-        for text in ("?", "?!", "—", "_", "♪", "？ ！"):
+    def test_non_spoken_live_routes_complete_without_tts_or_pcm(self):
+        for text in ("?", "?!", "—", "_", "♪", "？ ！", "*whimper*", "*whimper* ..."):
             for with_backend in (False, True):
                 with self.subTest(text=text, with_backend=with_backend):
                     live = self.create_live_backend() if with_backend else None
@@ -130,6 +130,181 @@ class GeneratedAudioTest(unittest.TestCase):
                     if live is not None:
                         live.prepare_playback.assert_not_called()
                         live.play_prepared.assert_not_called()
+
+    def test_live_cue_projection_preserves_the_original_route_identity(self):
+        text = "*whimper* ... Doris ..."
+        live = self.create_live_backend()
+        resolver = self.create_resolver(text=text)
+        backend = GeneratedAudioFallbackBackend(
+            live, None, resolver, audio_output=FakeAudioOutput()
+        )
+
+        route = backend.prepare_route("Ada", text, line_id="game:1")
+
+        self.assertEqual(route.trace.line_id, "game:1")
+        self.assertEqual(route.trace.match_result, "exact")
+        live.prepare_playback.assert_called_once_with("Ada", "... Doris...")
+        self.assertEqual(resolver.line_for_id("game:1").text, text)
+
+    def test_fish_live_routes_render_cues_only_when_native_cues_are_unavailable(self):
+        for text, rendered in (
+            ("*gasp*", "[gasp]"),
+            ("*gasp* Hello.", "[gasp] Hello."),
+            ("Hello. *gasp*", "Hello. [gasp]"),
+        ):
+            for source_status, completeness in (
+                ("unknown", "unknown"),
+                ("available", "partial"),
+                ("available", "full"),
+            ):
+                with self.subTest(
+                    text=text, source=source_status, completeness=completeness
+                ):
+                    live = self.create_live_backend()
+                    live.name = "fish-s2-pro"
+                    resolver = self.create_resolver(
+                        text=text,
+                        source_audio_status=source_status,
+                        source_audio_completeness=completeness,
+                        source_audio_authoritative=True,
+                        source_audio_duration_seconds=1.0,
+                    )
+                    backend = GeneratedAudioFallbackBackend(
+                        live, None, resolver, audio_output=FakeAudioOutput()
+                    )
+                    route = backend.prepare_route("Ada", text, line_id="game:1")
+                    self.assertEqual(resolver.line_for_id("game:1").text, text)
+                    if completeness == "full":
+                        self.assertIsInstance(route, SourceAudioRoute)
+                        live.prepare_playback.assert_not_called()
+                    elif completeness == "partial":
+                        if text == "*gasp*":
+                            self.assertIsInstance(
+                                route.prepared.payload, SilentPlayback
+                            )
+                            live.prepare_playback.assert_not_called()
+                        else:
+                            live.prepare_playback.assert_called_once_with(
+                                "Ada", "Hello."
+                            )
+                    else:
+                        live.prepare_playback.assert_called_once_with("Ada", rendered)
+
+    def test_cue_inclusive_recording_marker_does_not_reclassify_legacy_fish_audio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            library, _audio = self.create_library(root, text="*gasp*")
+            manifest = root / "generated-audio.json"
+            document = json.loads(manifest.read_text(encoding="utf-8"))
+            for provider, transform, expected in (
+                ("fish-s2-pro", "short-trailing-ellipsis-v1", False),
+                ("moss-tts", "fish-audio-events-v1", False),
+                ("fish-s2-pro", "fish-audio-events-v1", True),
+            ):
+                with self.subTest(provider=provider, transform=transform):
+                    document["entries"][0].update(
+                        provider=provider,
+                        text_transform=transform,
+                        synthesis_text_sha256="a" * 64,
+                    )
+                    manifest.write_text(json.dumps(document), encoding="utf-8")
+                    library = GeneratedAudioLibrary.load_optional(manifest)
+                    self.assertIsNotNone(library)
+                    self.assertEqual(
+                        library.has_rendered_audio_events(
+                            "game:1", text_sha256("*gasp*")
+                        ),
+                        expected,
+                    )
+
+    def test_native_partial_cue_excludes_cue_inclusive_prepared_audio(self):
+        text = "*gasp* Hello."
+        prepared = PreparedGeneratedAudio(
+            "game:1",
+            text_sha256(text),
+            np.zeros(1, dtype=np.float32),
+            24_000,
+            audio_events_rendered=True,
+        )
+        for selection in ("library", "reserved", "reference", "pending"):
+            with self.subTest(selection=selection):
+                live = self.create_live_backend()
+                live.name = "fish-s2-pro"
+                library = Mock(runtime_progress=True)
+                library.find_audio_event_omission.return_value = None
+                library.find_live_fallback.return_value = None
+                library.find_with_preflight.return_value = (
+                    None if selection == "pending" else prepared,
+                    "generated-audio-entry-ready",
+                )
+                backend = GeneratedAudioFallbackBackend(
+                    live,
+                    library,
+                    self.create_resolver(
+                        text=text,
+                        source_audio_status="available",
+                        source_audio_completeness="partial",
+                        source_audio_authoritative=True,
+                        source_audio_duration_seconds=None,
+                    ),
+                    audio_output=FakeAudioOutput(),
+                )
+                reference = None
+                if selection == "reserved":
+                    backend.generated_reservations.put(
+                        ("game:1", text_sha256(text)), prepared
+                    )
+                elif selection == "reference":
+                    reference = Mock()
+                    reference.load.return_value = (
+                        prepared,
+                        "generated-audio-entry-ready",
+                    )
+                route = backend.prepare_route("Ada", text, prepared_audio=reference)
+                if selection == "pending":
+                    self.assertIsInstance(route, PendingGeneratedAudioRoute)
+                    library.find_with_preflight.return_value = (
+                        prepared,
+                        "generated-audio-entry-ready",
+                    )
+                    route = backend.resolved_pending_route(route)
+                self.assertIsInstance(route, LiveTTSRoute)
+                self.assertIn(
+                    "generated-audio-duplicates-native-cue", route.trace.fallback_reason
+                )
+                live.prepare_playback.assert_called_once_with("Ada", "Hello.")
+
+    def test_native_partial_cue_keeps_prepared_fish_dialogue_without_tags(self):
+        text = "Hello."
+        prepared = PreparedGeneratedAudio(
+            "game:1",
+            text_sha256(text),
+            np.zeros(1, dtype=np.float32),
+            24_000,
+            audio_events_rendered=True,
+        )
+        library = Mock()
+        library.find_audio_event_omission.return_value = None
+        library.find_with_preflight.return_value = (
+            prepared,
+            "generated-audio-entry-ready",
+        )
+        backend = GeneratedAudioFallbackBackend(
+            self.create_live_backend(),
+            library,
+            self.create_resolver(
+                text=text,
+                source_audio_status="available",
+                source_audio_completeness="partial",
+                source_audio_authoritative=True,
+            ),
+            audio_output=FakeAudioOutput(),
+        )
+
+        route = backend.prepare_route("Ada", text, line_id="game:1")
+
+        self.assertIsInstance(route, GeneratedAudioRoute)
+        self.assertIs(route.prepared, prepared)
 
     def test_symbol_text_preserves_source_and_generated_audio_routes(self):
         text = "?!"

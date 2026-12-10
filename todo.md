@@ -1,5 +1,9 @@
 # TODO
 
+## Fish S2 Pro dialogue context
+
+- [ ] Compare previous-only and surrounding context by listening to the labeled Fish clips, then check short names with the same references and seeds in another scene before changing how much lookahead the app uses.
+
 ## Core Audio playback buffer
 
 - [ ] During a user-driven AirPods session, verify the HAL buffer for 44.1 kHz announcements and 48 kHz story playback, then check for complete dropouts in Reading with game audio and background voice generation.
@@ -71,13 +75,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       runtime log retains their routes. Retain the rejected OCR frame if
       either line still stalls. On line 9, listen to the game's actual cue and
       check its overlap with generated speech after removing the cue lead.
-
-- [ ] Apply the existing inline audio-event detection to Reading, offline speech
-      generation, and voice audition phrase rotation. Exclude cue-only lines
-      such as `*whimper*` from synthesis and audition suggestions. For mixed
-      lines, strip the sound cue and keep the spoken dialogue. Verify the opening
-      of Narcissus chapter `315701`, including `*whimper*` and
-      `*whimper* ... Doris ...`.
 
 - [ ] Investigate why ZONOS3-Mini adds speech to short Reading speaker
       announcements and choose a fix. Reproduce with the Paper Heron narrator

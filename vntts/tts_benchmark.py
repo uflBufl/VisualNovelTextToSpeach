@@ -30,6 +30,7 @@ from vntts.speech_backend_contract import RenderableBackend, is_renderable_backe
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.speech_worker import (
     create_chatterbox_worker_backend,
+    create_fish_worker_backend,
     create_moss_delay_worker_backend,
     create_moss_worker_backend,
     create_pocket_worker_backend,
@@ -352,6 +353,15 @@ def create_backend(
             create_qwen_worker_backend(
                 registry,
                 prompt_cache_directory=cache_root / "prompt-codes",
+                **common,
+            ),
+            name,
+        )
+    if name == "fish-s2-pro":
+        return _require_benchmark_backend(
+            create_fish_worker_backend(
+                registry,
+                **({"model_name": str(model_name)} if model_name is not None else {}),
                 **common,
             ),
             name,
@@ -1028,6 +1038,7 @@ def build_parser() -> argparse.ArgumentParser:
             "chatterbox-nano",
             "moss-tts",
             "qwen-tts",
+            "fish-s2-pro",
             "zonos3-mini",
             "coqui-xtts",
         ),

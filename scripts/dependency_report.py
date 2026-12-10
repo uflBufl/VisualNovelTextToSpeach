@@ -20,6 +20,7 @@ BINARY_PACKAGES = (
 RUNTIME_PLATFORMS = {
     "moss-soundeffect-v2": "linux",
     "moss-tts": "darwin",
+    "fish-s2-pro": "darwin",
     "chatterbox-nano-mlx": "darwin",
     "qwen-tts": "win32",
     "zonos3-mini": "darwin",

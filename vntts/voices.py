@@ -1184,3 +1184,26 @@ def resolve_required_voice_reference(
     if not source.is_file():
         raise error_type(f"{backend_name} voice reference does not exist: {source}")
     return voice_key, source.resolve()
+
+
+def reference_transcript_for_source(
+    registry: CharacterVoiceRegistry,
+    source: Path,
+    *,
+    voice_key: str | None = None,
+) -> str | None:
+    candidates = [
+        voice
+        for voice in (*registry.unique_voices(), *registry.assignments.values())
+        if voice is not None
+        and voice.references
+        and Path(voice.references[0]).expanduser().resolve() == source
+    ]
+    preferred = [voice for voice in candidates if voice.speaker == voice_key]
+    transcripts = {
+        voice.reference_transcript.strip()
+        for voice in preferred or candidates
+        if voice.reference_transcript and voice.reference_transcript.strip()
+    }
+    # Ambiguous metadata cannot safely condition an exact reference transcript.
+    return next(iter(transcripts)) if len(transcripts) == 1 else None

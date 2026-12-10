@@ -16,11 +16,17 @@ from vntts_artifacts import write_story_index_document
 from vntts_artifacts.atomic_io import atomic_write_json
 from vntts_artifacts.audio import probe_pcm16_mono_wav, write_pcm16_wav
 from vntts_artifacts.file_integrity import sha256_file
+from vntts_artifacts.live_sequence import write_live_sequence_plan
 from vntts_artifacts.story_index import StoryIndexError, load_story_index_document
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.audio_store as audio_store_module
-from tests.bulk_generation_fixtures import SyntheticRenderer, audio_samples
+from tests.bulk_generation_fixtures import (
+    SyntheticRenderer,
+    audio_samples,
+    queue_item,
+    write_queue,
+)
 from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.story_fixtures import semantic_evidence_document, semantic_evidence_entry
 from vntts.authoring.audio_events import audio_event_plan_for_record
@@ -50,6 +56,8 @@ from vntts.pregeneration_queue import (
     PregenerationInputStore,
     PregenerationQueueError,
     _collect_effective_routes,
+    _generation_input_identity,
+    _generation_queue_routes,
     _may_have_saved_recordings,
     _queue_item_reuse_identities,
     _voice_content_identity,
@@ -57,6 +65,7 @@ from vntts.pregeneration_queue import (
 )
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore, _candidate_identity
+from vntts.prepared_sequence import PreparedSequenceError
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SEMANTIC_EVIDENCE_METHOD,
@@ -2224,6 +2233,186 @@ class PregenerationInputStoreTest(unittest.TestCase):
             result.audio_event_omission_queue_ids,
             (queue_by_line["pure-event"],),
         )
+
+    def test_fish_queue_routes_render_events_and_keep_native_partial_projection(self):
+        with TemporaryDirectory() as directory:
+            pure = queue_item("pure", text="*whimper*")
+            mixed = queue_item("mixed", text="*panting* I'm here...")
+            native = queue_item("native", text="*cough* Who is there?")
+            native["source_audio_completeness"] = "partial"
+            queue = VoiceGenerationQueue.load(
+                write_queue(Path(directory) / "queue.jsonl", [pure, mixed, native])
+            )
+            routes = {"routes": {"Hero": (None, (), None)}, "narrator_roles": ()}
+            projections, omissions, ready = _generation_queue_routes(
+                queue, routes, backend="fish-s2-pro"
+            )
+            self.assertEqual(projections, (native["queue_id"],))
+            self.assertEqual(omissions, ())
+            self.assertEqual(ready, len(queue.items))
+            legacy = _generation_queue_routes(queue, routes, backend="pocket-tts")
+            self.assertEqual(set(legacy[0]), {mixed["queue_id"], native["queue_id"]})
+            self.assertEqual(legacy[1], (pure["queue_id"],))
+
+    def test_fish_contract_gets_new_input_without_reusing_legacy_omissions(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story_path = write_content(root / "content")
+            story = load_story_index_document(story_path)
+            records = [record.to_record() for record in story.records]
+            records[1]["text"] = "*whimper*"
+            write_story_index_document(story_path, story.metadata, records)
+            jobs = PregenerationJobStore(root / "jobs")
+            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
+            manifest = write_manifest(root / "voices")
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(
+                library,
+                CharacterVoiceRegistry.from_file(manifest),
+                "Narrator",
+                "character:centurion",
+            )
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job,
+                AppSettings(speech_backend="fish-s2-pro"),
+                manifest_path=manifest,
+            )
+            prepared = PregenerationInputStore(jobs).materialize(job, plan)
+            queue = VoiceGenerationQueue.load(prepared.queue)
+            self.assertFalse(prepared.audio_event_omission_queue_ids)
+            self.assertFalse(prepared.audio_event_projection_queue_ids)
+            self.assertEqual(prepared.ready_items, len(queue.items))
+            self.assertFalse(generation_state_path(prepared.output_directory).exists())
+            legacy_identity = canonical_document_sha256(
+                {
+                    "generation_input_schema_version": 4,
+                    "job_id": job.job_id,
+                    "story_index_sha256": job.story_index_sha256,
+                    "selected_line_ids": list(job.selected_line_ids),
+                    "groups": [
+                        {
+                            "group_id": group.group_id,
+                            "control_sha256": group.control_sha256,
+                            "route": group.route,
+                            "source_id": group.source_id,
+                        }
+                        for group in plan.groups
+                    ],
+                }
+            )
+            self.assertNotEqual(_generation_input_identity(job, plan), legacy_identity)
+            self.assertEqual(
+                PregenerationInputStore(jobs).materialize(job, plan), prepared
+            )
+
+    def test_fish_context_retries_unavailable_plan_and_reuses_verified_sequence(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story_path = write_content(root / "content")
+            story = load_story_index_document(story_path)
+            bundle = root / "source-bundle.json"
+            bundle.write_text("source bundle", encoding="utf-8")
+            write_story_index_document(
+                story_path,
+                {**story.metadata, "source_bundle": str(bundle)},
+                [record.to_record() for record in story.records],
+            )
+            jobs = PregenerationJobStore(root / "jobs")
+            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
+            manifest = write_manifest(root / "voices")
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(
+                library,
+                CharacterVoiceRegistry.from_file(manifest),
+                "Narrator",
+                "character:centurion",
+            )
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
+            )
+            store = PregenerationInputStore(jobs)
+
+            def publish_sequence(story_index, output, **_options):
+                order = ["rhiannon", "original", "unknown", "hotelier"]
+                events = [
+                    {
+                        "event_id": f"event:{index}",
+                        "sequence": index,
+                        "kind": "speech",
+                        "line_id": line_id,
+                        "control": "automatic" if index < len(order) else "terminal",
+                        "successors": [f"event:{index + 1}"]
+                        if index < len(order)
+                        else [],
+                    }
+                    for index, line_id in enumerate(order, 1)
+                ]
+                return write_live_sequence_plan(
+                    output,
+                    {
+                        "schema": "vntts.live-sequence-plan",
+                        "schema_version": 1,
+                        "game_id": "reverse1999",
+                        "producer": {"name": "fixture", "version": "1"},
+                        "story_index_sha256": sha256_file(story_index),
+                        "source_extract_sha256": sha256_file(bundle),
+                        "chapters": [
+                            {
+                                "chapter": "1",
+                                "entry_event_ids": ["event:1"],
+                                "events": events,
+                            }
+                        ],
+                    },
+                    story_index,
+                )
+
+            with patch(
+                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                side_effect=PreparedSequenceError("temporarily unavailable"),
+            ):
+                without_context = store.materialize(job, plan)
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.model_name = plan.synthesis_model
+            old_result = run_bulk_generation(
+                without_context.queue,
+                without_context.output_directory,
+                renderer,
+                provider=plan.synthesis_backend,
+                model=plan.synthesis_model,
+                generation_profile=plan.synthesis_profile,
+                retries=0,
+                control_files={"voice_manifest": without_context.voice_manifest},
+            )
+            self.assertTrue(old_result.state.is_file())
+            with patch(
+                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                side_effect=publish_sequence,
+            ):
+                prepared = store.materialize(job, plan)
+            self.assertNotEqual(prepared.identity, without_context.identity)
+            self.assertFalse(generation_state_path(prepared.output_directory).exists())
+            queue = VoiceGenerationQueue.load(prepared.queue)
+            by_line = {item.line_id: item for item in queue.items}
+            instruction = by_line["original"].document["vntts.fish_context_instruction"]
+            self.assertIn(
+                "Previous lines:\nAderyn: Generate with Rhiannon.", instruction
+            )
+            self.assertIn("Following lines:\n???: Narrator role.", instruction)
+            self.assertTrue((prepared.directory / "live-sequence.json").is_file())
+            bundle.unlink()
+            with patch(
+                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                side_effect=AssertionError("verified plan must be reused"),
+            ):
+                self.assertEqual(store.materialize(job, plan), prepared)
+            sequence = prepared.directory / "live-sequence.json"
+            sequence.write_bytes(sequence.read_bytes() + b" ")
+            with self.assertRaisesRegex(
+                PregenerationQueueError, "Fish sequence changed"
+            ):
+                store.load_for_review(job.job_id, prepared.identity)
 
     @pocket_model_readiness(True)
     def test_materializes_one_voice_despite_portrait_and_bank_variants(self):
