@@ -19,7 +19,6 @@ from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
     StoryIndexRecord,
-    load_story_index_document,
     write_story_index_document,
 )
 from vntts_artifacts.voice_generation_queue import (
@@ -79,6 +78,7 @@ from vntts.generation_database import (
 from vntts.generation_database import (
     state_path as generation_state_path,
 )
+from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration_setup import (
     PregenerationJob,
     PregenerationJobStore,
@@ -94,6 +94,7 @@ from vntts.source_audio_semantics import (
     project_source_audio_semantics,
     source_audio_semantic_reuse_identities,
 )
+from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.support import record_background_operation
 from vntts.versioned_json import read_versioned_json, write_versioned_json
 from vntts.voices import (
@@ -110,6 +111,8 @@ VoiceChoice: TypeAlias = tuple[CharacterVoice | None, tuple[str, ...], str]
 StoryRecordDocument: TypeAlias = dict[str, object]
 QueueItemReuseIdentity: TypeAlias = tuple[dict[str, object], str | None]
 _ReusableRecordings: TypeAlias = dict[str, tuple[Path, dict[str, object]]]
+_SemanticReuseIndex: TypeAlias = tuple[dict[str, str], dict[str, StoryRecordDocument]]
+_SemanticReuseCache: TypeAlias = dict[tuple[str, str], _SemanticReuseIndex]
 
 
 class EffectiveVoiceRoutes(TypedDict):
@@ -543,6 +546,7 @@ def _select_reusable_recordings(
         return {}, {}
     voices = CharacterVoiceRegistry.from_file(current.voice_manifest)
     current_reuse: dict[str, QueueItemReuseIdentity] | None = None
+    semantic_cache: _SemanticReuseCache = {}
     voice_identities: dict[str, object] = {}
     recordings: _ReusableRecordings = {}
     controls: dict[str, object] = {}
@@ -588,16 +592,26 @@ def _select_reusable_recordings(
             }
             if not candidates:
                 continue
-            for name, suffix in (
-                ("story_index", "story-index.jsonl"),
-                ("voice_manifest", "voice-manifest.json"),
-                ("queue", "queue.jsonl"),
+            story_payload = read_regular_bytes(previous / "story-index.jsonl")
+            story_digest = hashlib.sha256(story_payload).hexdigest()
+            if story_digest != document.get("story_index_sha256"):
+                raise ValueError("Previous story_index changed")
+            if sha256_file(previous / "voice-manifest.json") != document.get(
+                "voice_manifest_sha256"
             ):
-                if sha256_file(previous / suffix) != document.get(f"{name}_sha256"):
-                    raise ValueError(f"Previous {name} changed")
+                raise ValueError("Previous voice_manifest changed")
+            if old_sha256 != document.get("queue_sha256"):
+                raise ValueError("Previous queue changed")
             if current_reuse is None:
-                current_reuse = _queue_item_reuse_identities(current.directory, queue)
-            previous_reuse = _queue_item_reuse_identities(previous, old_queue)
+                current_reuse = _queue_item_reuse_identities(
+                    current.directory, queue, semantic_cache=semantic_cache
+                )
+            previous_reuse = _queue_item_reuse_identities(
+                previous,
+                old_queue,
+                semantic_cache=semantic_cache,
+                story_snapshot=(story_payload, story_digest),
+            )
             compatible = {
                 queue_id
                 for queue_id in candidates
@@ -768,23 +782,20 @@ def _publish_reused_recordings(
 
 
 def _queue_item_reuse_identities(
-    directory: Path, queue: VoiceGenerationQueue
+    directory: Path,
+    queue: VoiceGenerationQueue,
+    *,
+    semantic_cache: _SemanticReuseCache | None = None,
+    story_snapshot: tuple[bytes, str] | None = None,
 ) -> dict[str, QueueItemReuseIdentity]:
     semantic: dict[str, str] = {}
-    semantic_records = {}
+    semantic_records: dict[str, StoryRecordDocument] = {}
     if any(
         "source_audio_semantic_evidence_id" in item.document for item in queue.items
     ):
-        story = load_story_index_document(directory / "story-index.jsonl")
-        evidence = load_source_audio_semantic_evidence(
-            directory / "source-audio-semantic-evidence.json", story
+        semantic, semantic_records = _load_reuse_semantics(
+            directory, story_snapshot, {} if semantic_cache is None else semantic_cache
         )
-        semantic = source_audio_semantic_reuse_identities(story, evidence)
-        semantic_records = {
-            line.line_id: line.document
-            for line in story.records
-            if line.line_id in semantic
-        }
     identities = {}
     for item in queue.items:
         binding = semantic.get(item.line_id)
@@ -808,6 +819,40 @@ def _queue_item_reuse_identities(
             }
         identities[item.queue_id] = document, binding
     return identities
+
+
+def _load_reuse_semantics(
+    directory: Path,
+    story_snapshot: tuple[bytes, str] | None,
+    cache: _SemanticReuseCache,
+) -> _SemanticReuseIndex:
+    story_path = directory / "story-index.jsonl"
+    if story_snapshot is None:
+        story_payload = read_regular_bytes(story_path)
+        story_digest = hashlib.sha256(story_payload).hexdigest()
+    else:
+        story_payload, story_digest = story_snapshot
+    evidence_path = directory / "source-audio-semantic-evidence.json"
+    try:
+        evidence_payload = read_regular_bytes(evidence_path)
+    except OSError as error:
+        raise SourceAudioSemanticEvidenceError(
+            f"Unable to read source-audio semantic evidence {evidence_path}: {error}"
+        ) from error
+    key = story_digest, hashlib.sha256(evidence_payload).hexdigest()
+    if key not in cache:
+        story = load_story_index_snapshot(story_path, story_payload)
+        evidence = load_source_audio_semantic_evidence(
+            evidence_path, story, payload=evidence_payload
+        )
+        semantic = source_audio_semantic_reuse_identities(story, evidence)
+        semantic_records = {
+            line.line_id: line.document
+            for line in story.records
+            if line.line_id in semantic
+        }
+        cache[key] = semantic, semantic_records
+    return cache[key]
 
 
 def initialize_audio_event_omissions(

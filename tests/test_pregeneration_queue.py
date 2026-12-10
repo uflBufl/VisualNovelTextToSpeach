@@ -16,7 +16,7 @@ from vntts_artifacts import write_story_index_document
 from vntts_artifacts.atomic_io import atomic_write_json
 from vntts_artifacts.audio import probe_pcm16_mono_wav, write_pcm16_wav
 from vntts_artifacts.file_integrity import sha256_file
-from vntts_artifacts.story_index import load_story_index_document
+from vntts_artifacts.story_index import StoryIndexError, load_story_index_document
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.audio_store as audio_store_module
@@ -68,6 +68,7 @@ from vntts.source_audio_semantics import (
     validate_source_audio_semantic_evidence,
     validate_story_semantic_evidence,
 )
+from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 
@@ -630,6 +631,49 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 self.assertEqual(original.queue.read_bytes(), old_queue_bytes)
                 restarted = PregenerationInputStore(PregenerationJobStore(jobs.root))
                 self.assertEqual(restarted.materialize(next_job, next_plan), current)
+
+    def test_reuse_identity_shares_semantic_parse_only_for_unchanged_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self.fixture(root, semantic_evidence=True)
+            prepared = PregenerationInputStore(jobs).materialize(job, plan)
+            copied = root / "copied-input"
+            copied.mkdir()
+            for name in (
+                "story-index.jsonl",
+                "source-audio-semantic-evidence.json",
+            ):
+                shutil.copyfile(prepared.directory / name, copied / name)
+            queue = VoiceGenerationQueue.load(prepared.queue)
+            semantic_cache = {}
+            with patch(
+                "vntts.pregeneration_queue.load_story_index_snapshot",
+                wraps=load_story_index_snapshot,
+            ) as story_reads:
+                baseline = _queue_item_reuse_identities(
+                    prepared.directory, queue, semantic_cache=semantic_cache
+                )
+                self.assertEqual(
+                    _queue_item_reuse_identities(
+                        copied, queue, semantic_cache=semantic_cache
+                    ),
+                    baseline,
+                )
+                story_reads.assert_called_once()
+            for name, error in (
+                (
+                    "source-audio-semantic-evidence.json",
+                    SourceAudioSemanticEvidenceError,
+                ),
+                ("story-index.jsonl", StoryIndexError),
+            ):
+                with self.subTest(name=name):
+                    (copied / name).write_bytes(b"not JSON")
+                    with self.assertRaises(error):
+                        _queue_item_reuse_identities(
+                            copied, queue, semantic_cache=semantic_cache
+                        )
+                    shutil.copyfile(prepared.directory / name, copied / name)
 
     def test_reuse_identity_checks_queue_semantic_binding_and_keeps_other_fields(self):
         with TemporaryDirectory() as directory:
