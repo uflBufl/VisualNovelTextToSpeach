@@ -403,6 +403,7 @@ class Reverse1999GameImporter:
                 raise GameContentImportError(
                     "The game importer finished without producing story content."
                 )
+            self._index_reference_durations(story_index.parent, cancel_event, progress)
             catalog_progress(0, 0)
             with self._stage("story-catalog-validation"):
                 result = inspect_story_index(
@@ -434,6 +435,33 @@ class Reverse1999GameImporter:
         except OSError as error:
             self._record("story-backup-cleanup", reason=str(error))
         return story_index, result
+
+    def _index_reference_durations(
+        self,
+        indexes: Path,
+        cancel_event: Cancellation | None,
+        progress: Callable[[SourceAudioProgress], None] | None = None,
+    ) -> None:
+        from vntts.game_voice_inventory import index_voice_reference_durations
+
+        def advance(processed: int, total: int) -> None:
+            self._raise_if_cancelled(cancel_event, message="Game import was cancelled")
+            if progress is not None and (processed % 32 == 0 or processed == total):
+                progress(
+                    SourceAudioProgress(
+                        "voice-durations", processed, total, "analyzing"
+                    )
+                )
+
+        try:
+            with self._stage("voice-reference-durations", log_start=False):
+                index_voice_reference_durations(
+                    indexes / "english-bank-index.json", advance
+                )
+        except GameContentImportCancelled:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            self._record("voice-reference-durations-error", reason=str(error))
 
     def installed_story_changed(self) -> bool:
         """Check known source metadata without scanning or parsing game archives."""
@@ -1276,6 +1304,8 @@ class Reverse1999GameImporter:
             or self._bank_index_is_stale(bank_index)
         ):
             self.import_installed(cancel_event, installation_root)
+        else:
+            self._index_reference_durations(story_index.parent, cancel_event)
         try:
             sources = (story_index, narrator_banks)
             signatures = tuple(source_signature(path) for path in sources)

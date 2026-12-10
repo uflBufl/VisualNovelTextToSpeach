@@ -3461,6 +3461,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "banks": ("Indexing game audio", "audio bank files"),
             "story-assets": ("Extracting story dialogue", "story assets"),
             "artifacts": ("Saving game indexes", ""),
+            "voice-durations": ("Indexing original audio lengths", "audio banks"),
             "catalog": ("Building the Stories catalog", "dialogue rows"),
         }
         phase, unit = phases[value.stage]

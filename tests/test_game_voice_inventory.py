@@ -14,6 +14,7 @@ from r1999extractor.story_audio import wwise_event_id
 from r1999extractor.story_voice_candidates import BankSnapshot, StoryVoiceCandidateError
 
 from tests.pregeneration_fixtures import clean_wav_bytes
+from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_voice_inventory import GameVoiceReferenceSession
 from vntts.voices import CharacterVoiceRegistry
 
@@ -122,7 +123,7 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         ):
             self.assertEqual(self.session().references, session.references)
 
-    def test_duration_uses_wem_headers_and_ignores_streamed_prefetch(self):
+    def test_persisted_durations_use_wem_headers_and_ignore_streamed_prefetch(self):
         def chunk(name, data):
             return struct.pack("<4sI", name, len(data)) + data
 
@@ -152,21 +153,39 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         media.mkdir()
         (media / "22.wem").write_bytes(wem(192_000))
 
-        session = self.session()
+        (self.output / "narrator-banks.json").write_text('["Rhiannon"]')
+        self.assertTrue(
+            all(ref.duration_seconds is None for ref in self.session().references)
+        )
+        importer = Reverse1999GameImporter(output_root=self.root)
+        self.addCleanup(importer.close)
         with (
             patch("vntts.game_voice_inventory.snapshot_bank") as snapshot,
             patch("vntts.game_voice_inventory.decode_reference_data") as decode,
+            patch.object(importer, "_bank_index_is_stale", return_value=False),
+            patch.object(
+                importer, "_cached_narrator_characters", return_value=("Rhiannon",)
+            ),
         ):
-            durations = session.reference_durations()
-        self.assertEqual(
-            {
-                reference.line_ids[0]: durations[reference.source_id]
-                for reference in session.references
-            },
-            {"playable-voice:1:main:1": 18.0, "playable-voice:1:main:2": 8.0},
-        )
+            importer.narrator_characters()
+            with patch(
+                "vntts.game_voice_inventory._wem_duration",
+                side_effect=AssertionError("audio reread"),
+            ):
+                importer.narrator_characters()
+                self.assertEqual(
+                    {
+                        ref.line_ids[0]: ref.duration_seconds
+                        for ref in self.session().references
+                    },
+                    {"playable-voice:1:main:1": 18.0, "playable-voice:1:main:2": 8.0},
+                )
         snapshot.assert_not_called()
         decode.assert_not_called()
+        index_path.write_text(json.dumps(index) + "\n")
+        self.assertTrue(
+            all(ref.duration_seconds is None for ref in self.session().references)
+        )
 
     def test_selected_only_decode_and_digest_bound_reuse(self):
         self.rows.append(self.line("playable-voice:1:main:2", 2, 22))

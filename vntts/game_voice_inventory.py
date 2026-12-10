@@ -9,11 +9,11 @@ import struct
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from io import BufferedReader
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from durable_file import atomic_write_json
 from r1999extractor.playable_voice import validate_bank_index_document
@@ -138,6 +138,130 @@ def _embedded_durations(path: Path, media_ids: set[int]) -> dict[int, float]:
         }
 
 
+class _AudioRouteDuration(TypedDict):
+    media_id: int
+    external: bool
+    seconds: float
+
+
+_VoiceDurations = dict[str, dict[str, _AudioRouteDuration]]
+_VOICE_DURATIONS_FILENAME = "voice-reference-durations.json"
+
+
+def _read_bank_index(path: Path) -> dict[str, Any]:
+    return cast(
+        dict[str, Any],
+        validate_bank_index_document(json.loads(read_regular_bytes(path))),
+    )
+
+
+@lru_cache(maxsize=2)
+def _read_durations(
+    path: Path, _signature: SourceSignature, bank_revision: SourceSignature
+) -> _VoiceDurations | None:
+    document = json.loads(read_regular_bytes(path))
+    if document.get("version") == 1 and document.get("bank_revision") == list(
+        bank_revision
+    ):
+        return cast(_VoiceDurations, document["banks"])
+    return None
+
+
+def _stored_durations(
+    path: Path, bank_revision: SourceSignature
+) -> _VoiceDurations | None:
+    try:
+        return _read_durations(path, source_signature(path), bank_revision)
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return None
+
+
+def index_voice_reference_durations(
+    bank_index: Path, progress: Callable[[int, int], None]
+) -> None:
+    """Publish original audio lengths with the current imported bank index."""
+    try:
+        revision = source_signature(bank_index)
+    except FileNotFoundError:
+        return
+    path = bank_index.with_name(_VOICE_DURATIONS_FILENAME)
+    if _stored_durations(path, revision) is not None:
+        return
+    index = _read_bank_index(bank_index)
+    banks = index["banks"]
+    durations: _VoiceDurations = {}
+    for done, bank in enumerate(banks):
+        progress(done, len(banks))
+        with suppress(OSError, ValueError, Reverse1999IndexError):
+            routes = _bank_route_durations(index, bank)
+            if routes:
+                durations[bank["filename"].casefold()] = routes
+    progress(len(banks), len(banks))
+    if source_signature(bank_index) != revision:
+        raise StoryVoiceCandidateError(
+            "Game audio index changed while indexing durations"
+        )
+    atomic_write_json(
+        path, {"version": 1, "bank_revision": revision, "banks": durations}, indent=None
+    )
+
+
+def _bank_route_durations(
+    index: dict[str, Any], bank: dict[str, Any]
+) -> dict[str, _AudioRouteDuration]:
+    embedded_ids = set(bank.get("embedded_media_ids", ()))
+    routes = {}
+    for event in bank.get("events", ()):
+        if len(event["media_ids"]) == 1:
+            media_id = event["media_ids"][0]
+            external = media_id not in embedded_ids or media_id in event.get(
+                "streamed_media_ids", ()
+            )
+            routes[event["event_id"]] = media_id, external
+    if not routes:
+        return {}
+    bank_path = bank_source_path(index, bank)
+    installed = bank_path.stat()
+    if (installed.st_size, installed.st_mtime_ns) != (bank["size"], bank["mtime_ns"]):
+        return {}
+    embedded = _embedded_durations(
+        bank_path, {media for media, external in routes.values() if not external}
+    )
+    streamed = {}
+    for media_id in {media for media, external in routes.values() if external}:
+        with suppress(OSError, ValueError, Reverse1999IndexError):
+            path = contained_regular_file(
+                bank_external_media_root(index, bank),
+                f"{media_id}.wem",
+                "Game recording",
+            )
+            with open_regular_binary(path) as media:
+                duration = _wem_duration(media, 0, os.fstat(media.fileno()).st_size)
+            if duration is not None:
+                streamed[media_id] = duration
+    return {
+        str(event_id): {"media_id": media_id, "external": external, "seconds": duration}
+        for event_id, (media_id, external) in routes.items()
+        if (duration := (streamed if external else embedded).get(media_id)) is not None
+    }
+
+
+def _reference_duration(
+    routes: dict[str, _AudioRouteDuration], lines: list[StoryVoiceLine], media_id: int
+) -> float | None:
+    first = routes.get(str(wwise_event_id(lines[0].source_event)))
+    if (
+        first is not None
+        and first["media_id"] == media_id
+        and all(
+            routes.get(str(wwise_event_id(line.source_event))) == first
+            for line in lines[1:]
+        )
+    ):
+        return first["seconds"]
+    return None
+
+
 @dataclass(frozen=True)
 class GameVoiceReference:
     source_id: str
@@ -146,6 +270,7 @@ class GameVoiceReference:
     source_bank: str
     line_ids: tuple[str, ...]
     collection_title: str | None = None
+    duration_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +328,13 @@ class GameVoiceReferenceSession:
         self._output = contained_no_replace_destination(
             root, "voice-recordings", "Voice cache"
         )
+        durations = (
+            _stored_durations(
+                bank_index.with_name(_VOICE_DURATIONS_FILENAME),
+                self._inputs[bank_index],
+            )
+            or {}
+        )
         grouped: dict[tuple[str, str | None, int], list[StoryVoiceLine]] = {}
         for line in lines:
             if len(line.source_media_ids) != 1:
@@ -249,6 +381,9 @@ class GameVoiceReferenceSession:
                     group[0].source_bank,
                     tuple(line.line_id for line in group),
                     group[0].collection_title,
+                    _reference_duration(
+                        durations.get(key[0].casefold(), {}), group, key[2]
+                    ),
                 )
             )
         self.references = tuple(references)
@@ -257,12 +392,7 @@ class GameVoiceReferenceSession:
 
     @cached_property
     def _index(self) -> dict[str, Any]:
-        return cast(
-            dict[str, Any],
-            validate_bank_index_document(
-                json.loads(read_regular_bytes(self._bank_index))
-            ),
-        )
+        return _read_bank_index(self._bank_index)
 
     def _validate_inputs(self) -> None:
         if any(
@@ -272,71 +402,6 @@ class GameVoiceReferenceSession:
             raise StoryVoiceCandidateError(
                 "Game reference catalog changed. Reload the voices."
             )
-
-    def reference_durations(self) -> dict[str, float]:
-        """Read exact source duration metadata independently of voice preparation."""
-        self._validate_inputs()
-        index = self._index
-        banks = {bank["filename"].casefold(): bank for bank in index["banks"]}
-        grouped: dict[str, list[tuple[str, tuple[StoryVoiceLine, ...]]]] = {}
-        for source_id, lines in self._lines.items():
-            grouped.setdefault(lines[0].source_bank.casefold(), []).append(
-                (source_id, lines)
-            )
-        durations = {}
-        for name, references in grouped.items():
-            bank = banks.get(name)
-            if bank is None:
-                continue
-            try:
-                bank_path = bank_source_path(index, bank)
-                installed = bank_path.stat()
-            except OSError, Reverse1999IndexError:
-                continue
-            if (installed.st_size, installed.st_mtime_ns) != (
-                bank["size"],
-                bank["mtime_ns"],
-            ):
-                continue
-            embedded_ids = set(bank.get("embedded_media_ids", ()))
-            routes = {route["event_id"]: route for route in bank.get("events", ())}
-            embedded = {}
-            for source_id, lines in references:
-                media_id = lines[0].source_media_ids[0]
-                events = [
-                    routes.get(wwise_event_id(line.source_event), {}) for line in lines
-                ]
-                if any(event.get("media_ids") != [media_id] for event in events):
-                    continue
-                modes = {
-                    media_id not in embedded_ids
-                    or media_id in event.get("streamed_media_ids", ())
-                    for event in events
-                }
-                if modes == {False}:
-                    embedded[media_id] = source_id
-                elif modes == {True}:
-                    with suppress(OSError, ValueError, Reverse1999IndexError):
-                        path = contained_regular_file(
-                            bank_external_media_root(index, bank),
-                            f"{media_id}.wem",
-                            "Game recording",
-                        )
-                        with open_regular_binary(path) as media:
-                            duration = _wem_duration(
-                                media, 0, os.fstat(media.fileno()).st_size
-                            )
-                        if duration is not None:
-                            durations[source_id] = duration
-            if embedded:
-                with suppress(OSError):
-                    timings = _embedded_durations(bank_path, set(embedded))
-                    durations.update(
-                        (embedded[media_id], value)
-                        for media_id, value in timings.items()
-                    )
-        self._validate_inputs()
-        return durations
 
     def prepare(
         self,

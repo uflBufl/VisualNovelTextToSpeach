@@ -246,6 +246,7 @@ def game_character_inventory_plan(
             reference_sha256s=(),
             source_bank=reference.source_bank,
             source_line_ids=reference.line_ids,
+            reference_duration_seconds=reference.duration_seconds,
             source_excerpts=(reference.transcript,) if reference.transcript else (),
             source_titles=(reference.collection_title,)
             if reference.collection_title
@@ -328,7 +329,11 @@ def _default_audition_reference(candidates: Sequence[VoiceCandidate]) -> VoiceCa
             candidate_origin=candidate.candidate_origin,
             source_bank=candidate.source_bank,
             source_line_ids=candidate.source_line_ids,
-            duration_seconds=candidate.reference_duration_seconds,
+            duration_seconds=(
+                candidate.reference_duration_seconds
+                if candidate.reference_sha256s
+                else None
+            ),
         )
     ]
     return next(

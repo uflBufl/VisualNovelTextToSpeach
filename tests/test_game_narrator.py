@@ -1618,7 +1618,6 @@ class GameNarratorTest(unittest.TestCase):
         )
         session = SimpleNamespace(
             identity="d" * 64,
-            reference_durations=lambda: {},
             references=tuple(
                 SimpleNamespace(
                     source_id=choice,
@@ -1627,6 +1626,7 @@ class GameNarratorTest(unittest.TestCase):
                     line_ids=(f"line:{index}",),
                     transcript=transcript,
                     collection_title="Story dialogue",
+                    duration_seconds=None,
                 )
                 for index, choice in enumerate(("character:otherrecording", source_id))
             ),
@@ -1682,10 +1682,6 @@ class GameNarratorTest(unittest.TestCase):
         manifest.write_text(json.dumps(document))
         session = SimpleNamespace(
             identity="d" * 64,
-            reference_durations=lambda: {
-                "character:alternate": 9.0,
-                selected_source: 18.1,
-            },
             references=tuple(
                 SimpleNamespace(
                     source_id=source_id,
@@ -1694,11 +1690,12 @@ class GameNarratorTest(unittest.TestCase):
                     line_ids=(f"line:{index}",),
                     transcript=transcript,
                     collection_title="Story dialogue",
+                    duration_seconds=duration,
                 )
-                for index, (source_id, transcript) in enumerate(
+                for index, (source_id, transcript, duration) in enumerate(
                     (
-                        ("character:alternate", "A different recording."),
-                        (selected_source, "The selected recording."),
+                        ("character:alternate", "A different recording.", 9.0),
+                        (selected_source, "The selected recording.", 18.1),
                     )
                 )
             ),

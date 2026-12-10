@@ -14,6 +14,7 @@ from threading import Event, Timer
 from unittest.mock import ANY, Mock, call, patch
 
 from r1999extractor import STORY_TEXT_POLICY
+from r1999extractor.reverse1999_index import index_version
 from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
 from vntts_artifacts import load_story_index_document, write_story_index_document
 from vntts_artifacts.atomic_io import atomic_write_json
@@ -1424,7 +1425,17 @@ class Reverse1999GameImporterTest(unittest.TestCase):
     def test_import_runs_bounded_command_and_consumes_shared_story_contract(self):
         with TemporaryDirectory() as temporary_directory:
             output = Path(temporary_directory) / "imports"
-            write_story_index(output / "reverse1999")
+            indexes = output / "reverse1999"
+            write_story_index(indexes)
+            bank_index = indexes / "english-bank-index.json"
+            atomic_write_json(
+                bank_index,
+                {
+                    "version": index_version,
+                    "game_audio_directory": str(output),
+                    "banks": [],
+                },
+            )
             process = FinishedProcess()
             popen = Mock(return_value=process)
             importer = Reverse1999GameImporter(
@@ -1434,6 +1445,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             )
 
             content = importer.import_installed()
+            saved = json.loads(
+                (indexes / "voice-reference-durations.json").read_bytes()
+            )
+            self.assertEqual(saved["bank_revision"], list(source_signature(bank_index)))
 
         arguments = popen.call_args.args[0]
         self.assertEqual(arguments[0], "r1999-bootstrap")

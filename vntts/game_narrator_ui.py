@@ -60,7 +60,6 @@ from vntts.game_narrator import (
     imported_character_preview_plan,
     narrator_preview_plan,
 )
-from vntts.game_voice_inventory import GameVoiceReferenceSession
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.pocket_model import pocket_model_ready
@@ -363,12 +362,6 @@ class GameNarratorDialog(QDialog):
         self.current_voice_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.current_voice_runner.finished.connect(self._current_voice_finished)
         self.current_voice_runner.activeChanged.connect(self._activity_changed)
-        self.reference_durations_runner = LatestTaskRunner(
-            self, thread_pool=thread_pool
-        )
-        self.reference_durations_runner.finished.connect(
-            self._reference_durations_finished
-        )
         self._current_voice_label = ""
         self._pending_current_voice: Callable[[], CurrentVoice] | None = None
         self.cancellation = Event()
@@ -1187,7 +1180,6 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.refresh_save_action()
 
     def _source_changed(self, *_args: object) -> None:
-        self.reference_durations_runner.cancel()
         self._candidate_game_plan = None
         if self._initializing or self._closing or self._closed:
             return
@@ -1556,7 +1548,6 @@ class GameNarratorDialog(QDialog):
         if self.runner.active or not character or is_narrator(character):
             return
         self._character = character
-        self.reference_durations_runner.cancel()
         self.voice_panel.hide()
         self._start(
             "prepare",
@@ -1568,7 +1559,7 @@ class GameNarratorDialog(QDialog):
 
     def _prepare_character_plan(
         self, character: str, settings: AppSettings
-    ) -> VoicePlan | tuple[VoicePlan, GameVoiceReferenceSession] | None:
+    ) -> VoicePlan | None:
         source = self.importer.open_game_voice_references(
             character,
             self.cancellation,
@@ -1597,18 +1588,9 @@ class GameNarratorDialog(QDialog):
             finally:
                 self.decoderProgress.emit("")
 
-        return (
-            game_character_inventory_plan(
-                settings, source, COMPARISON_PREVIEW_TEXT, prepare
-            ),
-            source,
+        return game_character_inventory_plan(
+            settings, source, COMPARISON_PREVIEW_TEXT, prepare
         )
-
-    def _reference_durations_finished(
-        self, durations: dict[str, float] | None, error: Exception | None
-    ) -> None:
-        if error is None and durations and not self._closing:
-            self.voice_panel.show_reference_durations(durations)
 
     def _show_character_plan(self, plan: VoicePlan) -> None:
         _binding, saved = self._saved_role_voice(
@@ -1679,14 +1661,9 @@ class GameNarratorDialog(QDialog):
         elif operation == "catalog" and isinstance(result, VoicePlan):
             self._show_source(result)
         elif operation == "prepare" and self.source.currentData() == "game":
-            plan, session = result if isinstance(result, tuple) else (result, None)
-            if isinstance(plan, VoicePlan):
+            if isinstance(result, VoicePlan):
                 try:
-                    self._show_character_plan(plan)
-                    if session is not None:
-                        self.reference_durations_runner.start(
-                            session.reference_durations
-                        )
+                    self._show_character_plan(result)
                 except (OSError, ValueError, PregenerationVoiceError) as failure:
                     self._set_status(f"{failure}\nChoose another voice source.")
             else:
@@ -1897,7 +1874,6 @@ class GameNarratorDialog(QDialog):
             return
         self._closing = True
         self.cancellation.set()
-        self.reference_durations_runner.cancel()
         self._set_status("Cancelling. Waiting for voice operations to stop...")
         self.voice_panel.cancel()
         self._finish_close()
