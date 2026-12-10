@@ -1267,12 +1267,17 @@ class PregenerationJobStore:
         )
 
     def generation_input_directories(
-        self, content_hash: str | None = None
+        self,
+        content_hash: str | None = None,
+        *,
+        line_ids: Collection[str] | None = None,
     ) -> tuple[Path, ...]:
         """Query immutable input metadata from the preparation catalog."""
         directories = tuple(
             path if path.exists() else resolve_data_reference(path)
-            for path in self._catalog_call(self.catalog.input_directories, content_hash)
+            for path in self._catalog_call(
+                self.catalog.input_directories, content_hash, line_ids=line_ids
+            )
         )
         root = self.root.resolve()
         if any(

@@ -1360,8 +1360,20 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     self.assertEqual(sha256_file(target), value["file_sha256"])
                 changes = OfflinePackPublisher().inspect_changes(job, current)
                 self.assertEqual((changes.reused, changes.new), (2, 2))
+                with patch(
+                    "vntts.pregeneration_queue._may_have_saved_recordings",
+                    wraps=_may_have_saved_recordings,
+                ) as lookup:
+                    self.assertEqual(
+                        PregenerationInputStore(jobs).materialize(job, revised), current
+                    )
                 self.assertEqual(
-                    PregenerationInputStore(jobs).materialize(job, revised), current
+                    {
+                        item.line_id
+                        for call in lookup.call_args_list
+                        for item in call.args[-1].values()
+                    },
+                    {"original", "rhiannon"},
                 )
                 renderer = PocketRenderer()
                 generate_prepared(current, renderer)

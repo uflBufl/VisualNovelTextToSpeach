@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -697,20 +697,38 @@ class PreparationCatalog:
                 )
             return document
 
-    def input_directories(self, content_hash: str | None = None) -> tuple[Path, ...]:
+    def input_directories(
+        self,
+        content_hash: str | None = None,
+        *,
+        line_ids: Collection[str] | None = None,
+    ) -> tuple[Path, ...]:
+        if line_ids is not None and not line_ids:
+            return ()
         with self._connection() as connection:
             if connection is None:
                 return ()
+            conditions = []
+            parameters = []
+            if content_hash is not None:
+                conditions.append("catalog_story_index_sha256 = ?")
+                parameters.append(content_hash)
+            if line_ids is not None:
+                # Inputs without a saved job have no catalog line membership.
+                conditions.append(
+                    "(EXISTS (SELECT 1 FROM job_lines "
+                    "WHERE job_lines.job_id = generation_inputs.job_id "
+                    "AND line_id IN (SELECT value FROM json_each(?))) "
+                    "OR NOT EXISTS (SELECT 1 FROM jobs "
+                    "WHERE jobs.job_id = generation_inputs.job_id))"
+                )
+                parameters.append(json.dumps(tuple(line_ids)))
             return tuple(
                 Path(row[0])
                 for row in connection.execute(
                     "SELECT directory FROM generation_inputs"
-                    + (
-                        " WHERE catalog_story_index_sha256 = ?"
-                        if content_hash is not None
-                        else ""
-                    )
+                    + (" WHERE " + " AND ".join(conditions) if conditions else "")
                     + " ORDER BY directory",
-                    () if content_hash is None else (content_hash,),
+                    parameters,
                 )
             )

@@ -536,17 +536,19 @@ def _select_reusable_recordings(
     queue: VoiceGenerationQueue,
     protected: Collection[str],
 ) -> tuple[_ReusableRecordings, dict[str, object]]:
+    pending = {
+        item.queue_id: item for item in queue.items if item.queue_id not in protected
+    }
+    if not pending:
+        return {}, {}
     voices = CharacterVoiceRegistry.from_file(current.voice_manifest)
-    current_items = {item.queue_id: item for item in queue.items}
     current_reuse: dict[str, QueueItemReuseIdentity] | None = None
     voice_identities: dict[str, object] = {}
     recordings: _ReusableRecordings = {}
     controls: dict[str, object] = {}
     try:
-        previous_inputs = (
-            ()
-            if len(protected) == len(queue.items)
-            else job_store.generation_input_directories()
+        previous_inputs = job_store.generation_input_directories(
+            line_ids={item.line_id for item in pending.values()}
         )
     except PregenerationSetupError as error:
         raise PregenerationQueueError(
@@ -554,8 +556,6 @@ def _select_reusable_recordings(
         ) from error
     current_directory = current.directory.resolve()
     for previous in previous_inputs:
-        if len(protected) + len(recordings) == len(current_items):
-            break
         if previous == current_directory or not previous.is_dir():
             continue
         previous_state = generation_state_path(
@@ -572,7 +572,7 @@ def _select_reusable_recordings(
                 previous,
                 previous_state,
                 document,
-                current_items,
+                pending,
             ):
                 continue
             old_queue, old_sha256 = load_stable_generation_queue(
@@ -584,13 +584,7 @@ def _select_reusable_recordings(
             ):
                 continue
             candidates = {
-                item.queue_id
-                for item in old_queue.items
-                if (
-                    item.queue_id not in protected
-                    and item.queue_id not in recordings
-                    and item.queue_id in current_items
-                )
+                item.queue_id for item in old_queue.items if item.queue_id in pending
             }
             if not candidates:
                 continue
@@ -614,7 +608,7 @@ def _select_reusable_recordings(
             state = read_state(
                 previous_state,
                 selected_line_ids=frozenset(
-                    item.line_id for item in current_items.values()
+                    pending[queue_id].line_id for queue_id in compatible
                 ),
                 allowed_queue_ids=frozenset(item.queue_id for item in old_queue.items),
             )
@@ -670,7 +664,7 @@ def _select_reusable_recordings(
                 old_sha256,
                 state_document=state,
                 selected_line_ids=frozenset(
-                    current_items[queue_id].line_id for queue_id in eligible
+                    pending[queue_id].line_id for queue_id in eligible
                 ),
                 validate_files=False,
             )
@@ -680,9 +674,12 @@ def _select_reusable_recordings(
                     previous_state.parent / str(result["path"]),
                     result,
                 )
+                del pending[queue_id]
             registry = state.get("synthesis_controls")
             if isinstance(registry, dict):
                 controls.update(registry)
+            if not pending:
+                break
         except (
             BulkGenerationError,
             OSError,

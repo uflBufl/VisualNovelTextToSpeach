@@ -401,6 +401,57 @@ class PreparationCatalogTest(unittest.TestCase):
                 )
             self.assertEqual(restarted.input_document(directory), document)
 
+            other_job = store.create_or_resume(content, ("rhiannon",))
+            other_content = inspect_story_index(
+                write_story_index(root / "other", generated_text="Revised dialogue.")
+            )
+            revised_job = store.create_or_resume(other_content, ("main-1",))
+            added_directories = []
+            for input_job, identity in ((other_job, "e" * 64), (revised_job, "f" * 64)):
+                added_directory = (
+                    store.directory_for(input_job.job_id) / "generation-input-example"
+                )
+                restarted.save_input(
+                    input_job.job_id,
+                    {**document, "job_id": input_job.job_id, "identity": identity},
+                    added_directory,
+                )
+                added_directories.append(added_directory.resolve())
+            self.assertEqual(
+                restarted.input_directories(),
+                tuple(sorted((directory.resolve(), *added_directories))),
+            )
+            self.assertEqual(
+                restarted.input_directories(line_ids=set(job.selected_line_ids)),
+                tuple(sorted((directory.resolve(), added_directories[1]))),
+            )
+            self.assertEqual(
+                restarted.input_directories(
+                    content.catalog_story_index_sha256,
+                    line_ids=job.selected_line_ids,
+                ),
+                (directory.resolve(),),
+            )
+            self.assertEqual(restarted.input_directories(line_ids=()), ())
+            self.assertEqual(restarted.input_directories(line_ids={"unrelated"}), ())
+            self.assertEqual(
+                restarted.input_directories("c" * 64, line_ids=job.selected_line_ids),
+                (),
+            )
+
+            unbound_directory = root / "unbound-input"
+            restarted.save_input(
+                "unbound-job",
+                {**document, "job_id": "unbound-job", "identity": "0" * 64},
+                unbound_directory,
+            )
+            self.assertEqual(
+                restarted.input_directories(
+                    content.catalog_story_index_sha256, line_ids={"unrelated"}
+                ),
+                (unbound_directory.resolve(),),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
