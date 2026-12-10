@@ -418,6 +418,12 @@ def voice_binding_original_references(binding: VoiceBinding) -> tuple[str, ...] 
     return None
 
 
+def voice_binding_original_source_id(binding: VoiceBinding) -> str | None:
+    evidence = binding.provenance.get("evidence")
+    source_id = evidence.get("source_id") if isinstance(evidence, dict) else None
+    return source_id if isinstance(source_id, str) else None
+
+
 def discover_voice_source(
     library: VoiceLibrary,
     registry: CharacterVoiceRegistry,

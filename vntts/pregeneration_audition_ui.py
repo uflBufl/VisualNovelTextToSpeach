@@ -341,6 +341,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._playing_source: str | None = None
         self._current_voice: tuple[VoicePlan, VoiceGroup, VoiceCandidate] | None = None
         self._current_original_reference_sha256s: tuple[str, ...] | None = None
+        self._current_original_reference_source_id: str | None = None
         self._current_playback_guard: Callable[[], None] | None = None
         self._current_previews: dict[str | None, _PreviewAudio] = {}
         self._original_request: (
@@ -567,6 +568,7 @@ class VoiceAuditionPanel(QGroupBox):
         *,
         playback_guard: Callable[[], None] | None = None,
         original_reference_sha256s: tuple[str, ...] | None = None,
+        original_reference_source_id: str | None = None,
         error: str | None = None,
     ) -> None:
         self.candidate_voice_label.setVisible(
@@ -577,6 +579,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._stop_player()
         self._current_voice = None
         self._current_original_reference_sha256s = original_reference_sha256s
+        self._current_original_reference_source_id = original_reference_source_id
         self._current_previews.clear()
         self._current_playback_guard = playback_guard
         self._set_playback_status("", current_voice=True)
@@ -1263,19 +1266,26 @@ class VoiceAuditionPanel(QGroupBox):
             return False
         saved = self._current_voice[2]
         backend = self._current_voice[0].synthesis_backend
-        return (
-            candidate.reference_sha256s
-            in (saved.reference_sha256s, self._current_original_reference_sha256s)
-            and (
-                bool(candidate.reference_sha256s)
-                and backend != "coqui-xtts"
-                or candidate.source_speaker == saved.source_speaker
-            )
-            and (
-                backend not in {"qwen-tts", "fish-s2-pro"}
-                or (candidate.reference_transcript or "").strip()
-                == (saved.reference_transcript or "").strip()
-            )
+        same_recording = candidate.reference_sha256s in (
+            saved.reference_sha256s,
+            self._current_original_reference_sha256s,
+        ) and (
+            bool(candidate.reference_sha256s)
+            and backend != "coqui-xtts"
+            or candidate.source_speaker == saved.source_speaker
+        )
+        # A deferred game reference identifies the indexed recording before WAV decoding.
+        same_deferred_recording = (
+            not candidate.reference_sha256s
+            and bool(saved.reference_sha256s)
+            and self._plan is not None
+            and self._plan.deferred_reference is not None
+            and candidate.source_id == self._current_original_reference_source_id
+        )
+        return (same_recording or same_deferred_recording) and (
+            backend not in {"qwen-tts", "fish-s2-pro"}
+            or (candidate.reference_transcript or "").strip()
+            == (saved.reference_transcript or "").strip()
         )
 
     def _refresh_saved_reference(self) -> None:

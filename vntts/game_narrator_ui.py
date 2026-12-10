@@ -109,6 +109,7 @@ from vntts.voices import (
     voice_binding_label,
     voice_binding_matches_references,
     voice_binding_original_references,
+    voice_binding_original_source_id,
     voice_binding_source_id,
     voice_source_label,
 )
@@ -726,22 +727,9 @@ class GameNarratorDialog(QDialog):
             is None
         ):
             return saved_binding, default_voice_choice_id
-        saved_evidence = (
-            saved_binding.provenance.get("evidence")
-            if saved_binding is not None
-            else pregeneration_narrator_source_id(
-                self.settings_value, voice_library=self.voice_library
-            )
-            if narrator
-            else None
-        )
         selected = (
             saved_binding.source_id
-            or (
-                saved_evidence.get("source_id")
-                if isinstance(saved_evidence, dict)
-                else None
-            )
+            or voice_binding_original_source_id(saved_binding)
             or voice_binding_source_id(saved_binding)
             if saved_binding is not None
             else None
@@ -1055,6 +1043,11 @@ class GameNarratorDialog(QDialog):
                 label,
                 original_reference_sha256s=(
                     voice_binding_original_references(binding)
+                    if binding is not None
+                    else None
+                ),
+                original_reference_source_id=(
+                    voice_binding_original_source_id(binding)
                     if binding is not None
                     else None
                 ),

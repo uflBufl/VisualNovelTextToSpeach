@@ -1605,6 +1605,69 @@ class GameNarratorTest(unittest.TestCase):
             )
         self.assertEqual(self.library.bindings(), bindings)
 
+    def test_saved_game_narrator_matches_lazy_reference_before_decoding(self):
+        source_id = "character:rhiannon"
+        transcript = "The original recorded words."
+        settings = bind_voice_library_selection(
+            self.settings.updated(speech_backend="fish-s2-pro"),
+            self.manifest,
+            source_id,
+            "Rhiannon",
+            root=self.library.root,
+            reference_transcript=transcript,
+        )
+        session = SimpleNamespace(
+            identity="d" * 64,
+            reference_durations=lambda: {},
+            references=tuple(
+                SimpleNamespace(
+                    source_id=choice,
+                    character="Rhiannon",
+                    source_bank="story.bnk",
+                    line_ids=(f"line:{index}",),
+                    transcript=transcript,
+                    collection_title="Story dialogue",
+                )
+                for index, choice in enumerate(("character:otherrecording", source_id))
+            ),
+        )
+        self.importer.narrator_characters.return_value = ("Rhiannon",)
+        self.importer.open_game_voice_references.return_value = session
+        dialog = self.editor(settings=settings)
+        self.select(dialog, "game")
+        panel = dialog.voice_panel
+        self.assertEqual(panel.current_selection[2], source_id)
+        self.assertTrue(panel.current_voice_box.isHidden())
+        self.assertEqual(panel.title(), "Selected reference")
+        self.assertFalse(panel.a_use.isEnabled())
+        status = panel.reference_table.currentIndex().siblingAtColumn(
+            ReferenceColumn.STATUS
+        )
+        self.assertEqual(
+            status.data(Qt.ItemDataRole.AccessibleDescriptionRole),
+            "Current voice reference",
+        )
+
+        panel.reference_transcript.setPlainText("The corrected words.")
+        self.assertFalse(panel.current_voice_box.isHidden())
+        self.assertTrue(panel.a_use.isEnabled())
+        panel.reference_transcript.setPlainText(transcript)
+        self.assertTrue(panel.current_voice_box.isHidden())
+        self.assertFalse(panel.a_use.isEnabled())
+
+        other = next(
+            index
+            for row in range(panel.reference_proxy.rowCount())
+            if (index := panel.reference_proxy.index(row, 0)).data(
+                Qt.ItemDataRole.UserRole
+            )
+            == "character:otherrecording"
+        )
+        panel.reference_table.setCurrentIndex(other)
+        self.assertFalse(panel.current_voice_box.isHidden())
+        self.assertTrue(panel.a_use.isEnabled())
+        self.importer.prepare_game_voice_reference.assert_not_called()
+
     def test_game_inventory_decodes_only_the_explicit_first_action(self):
         self.bind_narrator()
         selected_source = "character:centurion"
