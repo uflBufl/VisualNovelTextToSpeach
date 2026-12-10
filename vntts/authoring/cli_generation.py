@@ -604,7 +604,8 @@ def _run_bulk_generation(
     missing_policy: MissingVoicePolicy,
     repair_policy: FailureRepairPolicy,
     progress_callback: Callable[[dict[str, object]], None] | None,
-    progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
+    progress_observer: Callable[[GenerationProgressEvent], None] | None,
+    batch_render: bool,
 ) -> BulkGenerationResult:
     cache_context = (
         nullcontext(arguments.cache_directory.expanduser().resolve())
@@ -686,6 +687,7 @@ def _run_bulk_generation(
                 approve_validated_audio=arguments.approve_validated_audio,
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
+                batch_render=batch_render,
             )
         except BaseException as error:
             primary_error = error
@@ -716,6 +718,7 @@ def run_generation(
     startup_progress: object = None,
     progress_callback: Callable[[dict[str, object]], None] | None = None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
+    batch_render: bool = False,
 ) -> BulkGenerationResult:
     _preflight_generation_output(arguments.output, arguments.queue)
     missing_policy = missing_voice_policy(arguments)
@@ -773,6 +776,7 @@ def run_generation(
         repair_policy,
         progress_callback,
         progress_observer,
+        batch_render,
     )
 
 

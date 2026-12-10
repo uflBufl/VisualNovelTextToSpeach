@@ -1262,6 +1262,220 @@ class WorkerRenderCancellationTests(unittest.TestCase):
         np.testing.assert_array_equal(stream.write.call_args.args[0], result.pcm)
 
 
+class FishBatchWorkerTests(unittest.TestCase):
+    def make_backend(self, **options):
+        with (
+            patch.object(IsolatedSpeechBackend, "_start_worker"),
+            patch(
+                "vntts.speech_worker._runtime_paths",
+                return_value=SYNTHETIC_RUNTIME_PATHS,
+            ),
+        ):
+            backend = IsolatedSpeechBackend(
+                "fish-s2-pro", CharacterVoiceRegistry(), **options
+            )
+        backend.sample_rate = 24000
+        backend.process = FakeProcess(None)
+        return backend
+
+    @staticmethod
+    def result_frame(lane, request):
+        result = FakeWorkerBackend(CharacterVoiceRegistry()).render(request).collect()
+        return (
+            {
+                "type": "batch-lane",
+                "request_id": "batch-1",
+                "lane": lane,
+                "shape": list(result.pcm.shape),
+                "result": _result_document(result),
+            },
+            result.pcm.tobytes(),
+        )
+
+    def test_batch_round_trip_keeps_lane_inputs_pcm_and_scalar_cache_policy(self):
+        backend = self.make_backend()
+        requests = [
+            SynthesisRequest("Ada", "First.", seed=1, instruction="Previous: Ada"),
+            SynthesisRequest("Bea", "Second.", seed=1, instruction="Next: Bea"),
+        ]
+        frames = [
+            self.result_frame(1, requests[1]),
+            self.result_frame(0, requests[0]),
+            ({"type": "result", "request_id": "batch-1"}, b""),
+        ]
+        with (
+            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch.object(backend, "_next_frame", side_effect=frames),
+        ):
+            uuid4.return_value.hex = "batch-1"
+            results = backend.render_batch(requests)
+        backend.process.stdin.seek(0)
+        command, _ = _read_frame(backend.process.stdin)
+        self.assertEqual(command["type"], "render-batch")
+        self.assertEqual(
+            [
+                (
+                    lane["voice"],
+                    lane["text"],
+                    lane["seed"],
+                    lane["instruction"],
+                    lane["cache_policy"],
+                )
+                for lane in command["requests"]
+            ],
+            [
+                (
+                    request.voice,
+                    request.text,
+                    request.seed,
+                    request.instruction,
+                    "bypass",
+                )
+                for request in requests
+            ],
+        )
+        self.assertEqual(len(results), len(requests))
+        for result in results:
+            np.testing.assert_array_equal(result.pcm, [[0.25], [-0.25]])
+            self.assertIs(result.completion, SynthesisCompletion.COMPLETE)
+        self.assertIsNone(backend.process.returncode)
+
+    def test_batch_cancels_one_lane_without_stopping_the_other(self):
+        backend = self.make_backend()
+        cancellation = Event()
+        requests = [
+            SynthesisRequest("Ada", "First.", cancellation=cancellation),
+            SynthesisRequest("Bea", "Second."),
+        ]
+        frames = iter(
+            [
+                self.result_frame(0, requests[0]),
+                self.result_frame(1, requests[1]),
+                ({"type": "result", "request_id": "batch-1"}, b""),
+            ]
+        )
+
+        def receive(*_args, **_options):
+            cancellation.set()
+            return next(frames)
+
+        with (
+            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch.object(backend, "_next_frame", side_effect=receive),
+        ):
+            uuid4.return_value.hex = "batch-1"
+            results = backend.render_batch(requests)
+        self.assertIs(results[0].completion, SynthesisCompletion.CANCELLED)
+        self.assertEqual(results[0].pcm.shape, (0, 1))
+        self.assertIs(results[1].completion, SynthesisCompletion.COMPLETE)
+        self.assertIsNone(backend.process.returncode)
+
+    def test_batch_timeout_and_all_lane_cancellation_terminate_worker(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                backend = self.make_backend(request_timeout=0.001)
+                process = backend.process
+                cancellation = Event()
+                requests = [
+                    SynthesisRequest("Ada", "First.", cancellation=cancellation)
+                ]
+
+                def receive(*_args, **_options):
+                    if cancel:
+                        cancellation.set()
+                    raise queue.Empty
+
+                with patch.object(backend, "_next_frame", side_effect=receive):
+                    if cancel:
+                        (result,) = backend.render_batch(requests)
+                        self.assertIs(result.completion, SynthesisCompletion.CANCELLED)
+                    else:
+                        with self.assertRaisesRegex(
+                            TTSSynthesisError, "did not answer 'render-batch'"
+                        ):
+                            backend.render_batch(requests)
+                self.assertEqual(process.returncode, -15)
+
+    def test_batch_rejects_bad_size_and_non_fish_backends_before_sending(self):
+        backend = self.make_backend()
+        for requests in ([], [SynthesisRequest("Ada", "First.")] * 4):
+            with self.assertRaises(TTSConfigurationError):
+                backend.render_batch(requests)
+        backend.name = "moss-tts"
+        with self.assertRaises(TTSConfigurationError):
+            backend.render_batch([SynthesisRequest("Ada", "First.")])
+        self.assertEqual(backend.process.stdin.getvalue(), b"")
+
+    def test_worker_batch_frames_use_the_same_registry_and_independent_instructions(
+        self,
+    ):
+        registry = CharacterVoiceRegistry()
+        worker = FakeWorkerBackend(registry)
+        requests = []
+
+        def render_batch(batch):
+            requests.extend(batch)
+            return [worker.render(request).collect() for request in batch]
+
+        worker.render_batch = render_batch
+        incoming, outgoing = BytesIO(), BytesIO()
+        _write_frame(
+            incoming,
+            {
+                "type": "initialize",
+                "backend": "fish-s2-pro",
+                "runtime_site": "/isolated/site-packages",
+                "registry": _serialize_registry(registry),
+                "options": {},
+            },
+        )
+        _write_frame(
+            incoming,
+            {
+                "type": "render-batch",
+                "request_id": "batch-1",
+                "registry": _serialize_registry(registry),
+                "requests": [
+                    {
+                        "voice": name,
+                        "text": f"{name} speaks.",
+                        "seed": 2,
+                        "generation_profile": "stable",
+                        "cache_policy": "bypass",
+                        "instruction": f"Context: {name}",
+                    }
+                    for name in ("Ada", "Bea")
+                ],
+            },
+        )
+        _write_frame(incoming, {"type": "shutdown"})
+        incoming.seek(0)
+        self.assertEqual(
+            worker_main(
+                input_stream=incoming,
+                output_stream=outgoing,
+                backend_classes={"fish-s2-pro": lambda _registry: worker},
+                required_modules={"fish-s2-pro": ()},
+            ),
+            0,
+        )
+        self.assertEqual(
+            [request.instruction for request in requests],
+            ["Context: Ada", "Context: Bea"],
+        )
+        outgoing.seek(0)
+        self.assertEqual(_read_frame(outgoing)[0]["type"], "health")
+        for lane in range(len(requests)):
+            document, payload = _read_frame(outgoing)
+            self.assertEqual((document["type"], document["lane"]), ("batch-lane", lane))
+            np.testing.assert_array_equal(
+                np.frombuffer(payload, dtype=np.float32), [0.25, -0.25]
+            )
+        self.assertEqual(
+            _read_frame(outgoing)[0], {"type": "result", "request_id": "batch-1"}
+        )
+
+
 class SpeechWorkerTest(unittest.TestCase):
     def test_cuda_device_failure_preserves_traceback_and_exits_before_next_request(
         self,

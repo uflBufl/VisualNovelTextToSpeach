@@ -311,6 +311,7 @@ from vntts.pregeneration_contract import (
     supports_generation_seed,
 )
 from vntts.reading_diagnostics import record_diagnostic_event
+from vntts.services.tts_engine import TTSError
 from vntts.speech_presentation import speech_runtime_label
 from vntts.synthesis import (
     SynthesisCachePolicy,
@@ -346,6 +347,13 @@ class _GenerationControl(TypedDict):
 JsonDocument: TypeAlias = dict[str, object]
 GenerationRenderer: TypeAlias = Callable[[SynthesisRequest], SynthesisChunkStream]
 PrefetchedRender: TypeAlias = tuple[str, SynthesisRequest, Future[SynthesisResult]]
+
+
+@dataclass
+class _FishGenerationBatch:
+    render: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]]
+    ready: dict[str, tuple[SynthesisRequest, SynthesisResult]]
+    attempted: bool = False
 
 
 class _CapturedSilenceFailure(TypedDict):
@@ -1408,7 +1416,7 @@ def _next_generation_request(
     run: _GenerationExecutionContext, candidate: VoiceGenerationQueueItem
 ) -> SynthesisRequest | None:
     existing = run.items.get(candidate.queue_id, {})
-    if existing.get("status") in {"generated", "approved", "live_fallback"}:
+    if _skip_existing_generation_item(run, candidate, existing):
         return None
     requested = _required_text(
         synthesis_character_for_line(candidate.speaker, candidate.voice_character),
@@ -1424,7 +1432,7 @@ def _next_generation_request(
     ).get(run.provider, 0)
     return SynthesisRequest(
         voice=voice,
-        text=candidate.text,
+        text=_generation_item_text(run, candidate, None, None),
         seed=run.seed + provider_attempts,
         generation_profile=run.generation_profile,
         cancellation=run.cancellation,
@@ -1868,13 +1876,52 @@ def _prefetch_next_generation(
     )
 
 
+def _render_fish_batch(
+    run: _GenerationExecutionContext,
+    item_index: int,
+    request: SynthesisRequest,
+    batch: _FishGenerationBatch,
+) -> SynthesisResult | None:
+    if batch.attempted:
+        return None
+    batch.attempted = True
+    requests = [request]
+    future_ids = []
+    try:
+        for candidate in run.candidates[item_index + 1 :]:
+            following = _next_generation_request(run, candidate)
+            if following is None:
+                continue
+            if run.synthesis_cache_policy is SynthesisCachePolicy.USE:
+                key = _final_audio_key(run, following)
+                if key is not None and run.audio_store.get(key) is not None:
+                    continue
+            future_ids.append(candidate.queue_id)
+            requests.append(following)
+        if not future_ids:
+            return None
+        first, *rest = batch.render(requests)
+    except TTSError as error:
+        if request.cancellation_requested():
+            raise
+        record_diagnostic_event(
+            "generation", "fish-batch-render-failed", error=str(error)
+        )
+        return None
+    for queue_id, following, result in zip(future_ids, requests[1:], rest, strict=True):
+        batch.ready[queue_id] = (following, result)
+    return first
+
+
 def _render_generation_attempt(
     run: _GenerationExecutionContext,
     plan: _PreparedGenerationItem,
     attempt: _GenerationAttempt,
     prefetched_render: PrefetchedRender | None,
     final_key: str | None,
-) -> tuple[SynthesisResult, Path | None, PrefetchedRender | None]:
+    item_index: int,
+    fish_batch: _FishGenerationBatch | None,
+) -> tuple[Path | None, PrefetchedRender | None, str | None]:
     saved = None
     if final_key is not None and run.synthesis_cache_policy is SynthesisCachePolicy.USE:
         with measure_generation_phase("cached-wav-lookup"):
@@ -1904,8 +1951,16 @@ def _render_generation_attempt(
                     pause_ms=run.repair_policy.segment_pause_ms,
                 )
             else:
-                attempt.rendered = run.render(attempt.request).collect()
-    return attempt.rendered, saved, prefetched_render
+                if fish_batch is not None and attempt.run_attempts == 1:
+                    attempt.rendered = _render_fish_batch(
+                        run, item_index, attempt.request, fish_batch
+                    )
+                if attempt.rendered is None:
+                    attempt.rendered = run.render(attempt.request).collect()
+                else:
+                    # The other lanes affect the waveform, so it has no scalar key.
+                    final_key = None
+    return saved, prefetched_render, final_key
 
 
 def _validate_generation_wav(
@@ -1952,11 +2007,19 @@ def _render_and_publish_generation_attempt(
     attempt: _GenerationAttempt,
     prefetched_render: PrefetchedRender | None,
     pipeline_enabled: bool,
+    fish_batch: _FishGenerationBatch | None,
 ) -> PrefetchedRender | None:
-    final_key = _final_audio_key(run, attempt.request, plan.repair_document)
-    rendered, saved, prefetched_render = _render_generation_attempt(
-        run, plan, attempt, prefetched_render, final_key
-    )
+    staged = fish_batch.ready.pop(plan.queue_id, None) if fish_batch is not None else None
+    if staged is not None and staged[0] == attempt.request:
+        attempt.rendered = staged[1]
+        saved = final_key = None
+    else:
+        final_key = _final_audio_key(run, attempt.request, plan.repair_document)
+        saved, prefetched_render, final_key = _render_generation_attempt(
+            run, plan, attempt, prefetched_render, final_key, item_index, fish_batch
+        )
+    rendered = attempt.rendered
+    assert rendered is not None
     worker_pid = _runtime_worker_pid(run.backend)
     record_diagnostic_event(
         "generation",
@@ -2065,6 +2128,7 @@ def _execute_generation_item(
     plan: _PreparedGenerationItem,
     prefetched_render: PrefetchedRender | None,
     pipeline_enabled: bool,
+    fish_batch: _FishGenerationBatch | None,
 ) -> _GenerationItemExecutionResult:
     attempts = plan.attempts
     provider_attempts = plan.provider_attempts
@@ -2092,6 +2156,7 @@ def _execute_generation_item(
                 attempt,
                 prefetched_render,
                 pipeline_enabled,
+                fish_batch,
             )
         except (
             BulkGenerationSourceChangedError,
@@ -2158,6 +2223,8 @@ def _execute_generation_item(
 
 def _execute_generation_candidates(
     run: _GenerationExecutionContext,
+    *,
+    batch_render: bool,
 ) -> _GenerationExecutionResult:
     candidates = run.candidates
     generated = 0
@@ -2171,6 +2238,18 @@ def _execute_generation_candidates(
         and run.text_transform is None
         and not run.regenerate_existing
     )
+    fish_batch = None
+    if (
+        batch_render
+        and run.provider == "fish-s2-pro"
+        and 1 < len(candidates) <= 3
+        and run.repair_policy.is_empty
+        and not run.regenerate_existing
+        and run.progress_callback is None
+    ):
+        render_batch = getattr(run.backend, "render_batch", None)
+        if callable(render_batch):
+            fish_batch = _FishGenerationBatch(render_batch, {})
 
     for item_index, item in enumerate(candidates):
         plan = _prepare_generation_item(run, item)
@@ -2178,7 +2257,7 @@ def _execute_generation_candidates(
             skipped_existing += 1
             continue
         item_result = _execute_generation_item(
-            run, item_index, plan, prefetched_render, pipeline_enabled
+            run, item_index, plan, prefetched_render, pipeline_enabled, fish_batch
         )
         prefetched_render = item_result.prefetched_render
         generated += int(item_result.generated)
@@ -2558,6 +2637,7 @@ def run_bulk_generation(
     approve_validated_audio: bool = False,
     progress_callback: Callable[[JsonDocument], None] | None = None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
+    batch_render: bool = False,
 ) -> BulkGenerationResult:
     """Render selected queue items with no device playback and resumable state."""
     configuration = _prepare_generation_configuration(
@@ -2694,6 +2774,7 @@ def run_bulk_generation(
         approve_validated_audio=approve_validated_audio,
         progress_callback=progress_callback,
         progress_observer=progress_observer,
+        batch_render=batch_render,
     )
 
 
@@ -2739,6 +2820,7 @@ def _run_generation_execution(
     approve_validated_audio: bool,
     progress_callback: Callable[[JsonDocument], None] | None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None,
+    batch_render: bool,
 ) -> BulkGenerationResult:
     with (
         _GenerationLease(
@@ -2821,7 +2903,8 @@ def _run_generation_execution(
                 approve_validated_audio=approve_validated_audio,
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
-            )
+            ),
+            batch_render=batch_render,
         )
         return _finalize_generation_run(
             queue_path=queue_path,

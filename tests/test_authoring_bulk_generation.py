@@ -5094,6 +5094,109 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 other_generated["prompt_sha256"], bulk_module.NO_PROMPT_SHA256
             )
 
+    def test_fish_batch_publishes_separate_lines_and_retries_only_the_limited_lane(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [
+                queue_item("one", character="Hero", text="*gasp* First line."),
+                queue_item("two", character="Rival"),
+                queue_item("three", character="Narrator"),
+            ]
+            instruction = "Previous lines:\nHero: Where are you?"
+            items[1]["vntts.fish_context_instruction"] = instruction
+            queue = write_queue(root / "queue.jsonl", items)
+            first_pass = SyntheticRenderer(
+                [
+                    SynthesisCompletion.COMPLETE,
+                    SynthesisCompletion.LIMITED,
+                    SynthesisCompletion.COMPLETE,
+                ],
+                diagnostics_backend="fish-s2-pro",
+            )
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.render_batch = Mock(
+                side_effect=lambda requests: [
+                    first_pass.render(request).collect() for request in requests
+                ]
+            )
+            options = {
+                "provider": "fish-s2-pro",
+                "model": "synthetic-v1",
+                "batch_render": True,
+            }
+            result = run_bulk_generation(queue, root / "fish", renderer, **options)
+            state = load_generation_state(result.state, queue)
+            renderer.render_batch.assert_called_once()
+            self.assertEqual(
+                [
+                    (request.voice, request.text, request.instruction)
+                    for request in first_pass.requests
+                ],
+                [
+                    ("Hero", "[gasp] First line.", None),
+                    ("Rival", "Exact text for two.", instruction),
+                    ("Narrator", "Exact text for three.", None),
+                ],
+            )
+            self.assertEqual(
+                [(request.voice, request.seed) for request in renderer.requests],
+                [("Rival", 1)],
+            )
+            self.assertEqual(result.generated, 3)
+            wav_paths = set()
+            for item, attempts in zip(items, (1, 2, 1), strict=True):
+                generated = state["items"][item["queue_id"]]
+                self.assertEqual(generated["attempts"], attempts)
+                wav_paths.add(generated["path"])
+                self.assertTrue((root / "fish" / generated["path"]).is_file())
+            self.assertEqual(len(wav_paths), 3)
+            resumed = run_bulk_generation(queue, root / "fish", renderer, **options)
+            self.assertEqual(resumed.skipped_existing, 3)
+            renderer.render_batch.assert_called_once()
+            self.assertEqual(len(renderer.requests), 1)
+
+    def test_fish_batch_cancellation_preserves_only_the_published_line(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(name) for name in ("one", "two", "three")]
+            queue = write_queue(root / "queue.jsonl", items)
+            cancel = Event()
+            first_pass = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.render_batch = Mock(
+                side_effect=lambda requests: [
+                    first_pass.render(request).collect() for request in requests
+                ]
+            )
+
+            def cancel_after_first_line(progress):
+                if any(
+                    row.queue_id == items[0]["queue_id"] and row.status == "approved"
+                    for row in progress.items
+                ):
+                    cancel.set()
+
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                batch_render=True,
+                approve_validated_audio=True,
+                cancellation=cancel,
+                progress_observer=cancel_after_first_line,
+            )
+            self.assertTrue(result.cancelled)
+            self.assertEqual(result.generated, 1)
+            renderer.render_batch.assert_called_once()
+            self.assertEqual(renderer.requests, [])
+            state = load_generation_state(result.state, queue)
+            self.assertTrue((root / "fish" / state["items"][items[0]["queue_id"]]["path"]).is_file())
+            self.assertNotIn(items[2]["queue_id"], state["items"])
+
     def test_fish_context_rejects_malformed_instruction_before_rendering(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -375,7 +375,7 @@ class OfflineRecoveryWorker:
         voice_plan: VoicePlan,
         cancel_event: Event | None = None,
     ) -> OfflineRecoveryResult:
-        """Finish safe recovery for each dialogue before starting the next one."""
+        """Generate in order and recover failures at each generation boundary."""
         # Look up the concrete class capability: loose Mock generators must not
         # manufacture a session method and silently change recovery behavior.
         session = getattr(type(self.generator), "generation_session", None)
@@ -419,11 +419,18 @@ class OfflineRecoveryWorker:
         attempted = recovered = live_fallbacks = 0
         remaining: Counter[str] = Counter()
         pending = OrderedDict.fromkeys(queue_ids)
+        batch_size = (
+            self.generator.generation_batch_size
+            if isinstance(self.generator, OfflineGenerationWorker)
+            else 1
+        )
+        projections = set(generation_input.audio_event_projection_queue_ids)
         while pending:
-            queue_id = self._take_priority(line_queue_ids, pending)
-            if queue_id is None:
+            priority = self._take_priority(line_queue_ids, pending)
+            if priority is None:
                 queue_id, _ = pending.popitem(last=False)
             else:
+                queue_id = priority
                 del pending[queue_id]
             if statuses.get(queue_id) in {
                 "generated",
@@ -433,27 +440,36 @@ class OfflineRecoveryWorker:
                 "not_reproducible",
             }:
                 continue
+            batch = [queue_id]
             if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
+                if priority is None and queue_id not in projections:
+                    while len(batch) < batch_size and pending:
+                        following = next(iter(pending))
+                        if following in statuses or following in projections:
+                            break
+                        pending.pop(following)
+                        batch.append(following)
                 current = self.generator.generate(
                     generation_input,
                     voice_plan,
                     cancel_event,
-                    queue_ids=(queue_id,),
+                    queue_ids=tuple(batch),
                 )
             if current is None:
                 raise OfflineRecoveryError("Offline generation produced no result")
-            result = self.recover(
-                generation_input,
-                voice_plan,
-                current,
-                cancel_event,
-                queue_id=queue_id,
-            )
-            current = result.generation
-            attempted += result.attempted_actions
-            recovered += result.recovered
-            live_fallbacks += result.live_fallbacks
-            remaining.update(dict(result.remaining_action_counts))
+            for queue_id in batch:
+                result = self.recover(
+                    generation_input,
+                    voice_plan,
+                    current,
+                    cancel_event,
+                    queue_id=queue_id,
+                )
+                current = result.generation
+                attempted += result.attempted_actions
+                recovered += result.recovered
+                live_fallbacks += result.live_fallbacks
+                remaining.update(dict(result.remaining_action_counts))
         if current is None:
             current = self.generator.generate(
                 generation_input,

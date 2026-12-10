@@ -1,22 +1,32 @@
 """Local Fish S2 Pro cloning through the isolated Apple Silicon worker."""
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
+
+import numpy as np
 
 from vntts.authoring.audio_events import fish_audio_event_text
 from vntts.document_identity import canonical_document_sha256
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import MODEL_IDENTITY as FISH_MODEL_IDENTITY
 from vntts.fish_model import fish_model_directory
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
     _MossVoiceConditioning,
 )
-from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisCompletion,
+    SynthesisDiagnostics,
+    SynthesisLimits,
+    SynthesisRequest,
+    SynthesisResult,
+    SynthesisTiming,
+)
 from vntts.voices import (
     CharacterVoiceRegistry,
     reference_transcript_for_source,
@@ -34,6 +44,14 @@ class _FishGeneration(Protocol):
 
 class _FishTokenizer(Protocol):
     def encode(self, text: str) -> list[int]: ...
+
+
+class _FishConversation(Protocol):
+    messages: list[object]
+
+
+class _FishCodes(Protocol):
+    shape: tuple[int, ...]
 
 
 class _FishModel(Protocol):
@@ -59,6 +77,19 @@ class _FishModel(Protocol):
         speed: float,
         streaming_interval: float,
     ) -> Iterator[_FishGeneration]: ...
+
+    def _generate_codes_for_text_batch(
+        self,
+        conversations: list[object],
+        batch_texts: list[str],
+        *,
+        max_new_tokens: int,
+        top_p: float,
+        top_k: int,
+        temperature: float,
+    ) -> list[_FishCodes]: ...
+
+    def _decode_codes_batch(self, codes: list[_FishCodes]) -> list[object]: ...
 
 
 @dataclass(frozen=True)
@@ -213,6 +244,133 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             replace(request, text=fish_audio_event_text(request.text or ""))
         )
 
+    def render_batch(
+        self, requests: Sequence[SynthesisRequest]
+    ) -> list[SynthesisResult]:
+        """Render independent lanes without reading or populating scalar caches."""
+        if not 1 <= len(requests) <= 3:
+            raise TTSConfigurationError("Fish S2 Pro batches require 1 to 3 requests")
+        if any(not isinstance(request, SynthesisRequest) for request in requests):
+            raise TTSConfigurationError(
+                "Fish S2 Pro received an invalid render request"
+            )
+        requests = [
+            replace(request, cache_policy=SynthesisCachePolicy.BYPASS)
+            for request in requests
+        ]
+        prepared = [self._prepare_request(request) for request in requests]
+        text_budgets = [self._text_token_budget(item.text) for item in prepared]
+        max_tokens = max(item.max_tokens for item in prepared)
+        # The runtime takes one ceiling and RNG seed for the entire batch.
+        token_budgets = [
+            min(item.max_tokens, budget)
+            for item, budget in zip(prepared, text_budgets, strict=True)
+        ]
+        if len({item.seed for item in prepared}) != 1 or any(
+            min(max_tokens, budget) != lane_budget
+            for budget, lane_budget in zip(text_budgets, token_budgets, strict=True)
+        ):
+            return [self.render(request).collect() for request in requests]
+
+        import mlx.core as mx
+        from mlx_audio.tts.models.fish_qwen3_omni.prompt import (
+            Conversation,
+            Message,
+            TextPart,
+        )
+
+        self.playback_stop.clear()
+        started = self.clock()
+        active = [
+            index
+            for index, request in enumerate(requests)
+            if not request.cancellation_requested()
+        ]
+        generated: dict[int, tuple[object, int]] = {}
+        try:
+            with self.model_lock:
+                if active:
+                    texts = [f"<|speaker:0|>{prepared[index].text}" for index in active]
+                    conversations = []
+                    for index, text in zip(active, texts, strict=True):
+                        base = cast(
+                            _FishConversation, prepared[index].prompt_audio_codes
+                        )
+                        conversation = Conversation(list(base.messages))
+                        conversation.append(
+                            Message(
+                                role="user",
+                                parts=[TextPart(text)],
+                                add_im_start=True,
+                                add_im_end=True,
+                            )
+                        )
+                        conversations.append(conversation)
+                    if prepared[0].seed is not None:
+                        mx.random.seed(prepared[0].seed)
+                    codes = self._fish_model._generate_codes_for_text_batch(
+                        conversations,
+                        texts,
+                        max_new_tokens=max_tokens,
+                        top_p=0.7,
+                        top_k=30,
+                        temperature=0.7,
+                    )
+                    audio = self._fish_model._decode_codes_batch(codes)
+                    mx.eval(*audio)
+                    generated = {
+                        index: (waveform, frames.shape[1])
+                        for index, frames, waveform in zip(
+                            active, codes, audio, strict=True
+                        )
+                    }
+        except TTSConfigurationError, TTSSynthesisError:
+            raise
+        except Exception as error:
+            if not self.playback_stop.is_set() and not all(
+                request.cancellation_requested() for request in requests
+            ):
+                raise TTSSynthesisError(str(error)) from error
+
+        elapsed_ms = (self.clock() - started) * 1000
+        results = []
+        for index, (request, item) in enumerate(zip(requests, prepared, strict=True)):
+            completion = SynthesisCompletion.COMPLETE
+            if self.playback_stop.is_set() or request.cancellation_requested():
+                pcm = np.empty((0, 1), dtype=np.float32)
+                completion = SynthesisCompletion.CANCELLED
+            else:
+                waveform, token_count = generated[index]
+                pcm = self._to_numpy_audio(waveform)
+                if not pcm.size:
+                    raise TTSSynthesisError("Fish S2 Pro generated no audio")
+                max_samples = max(1, round(self.sample_rate * item.max_audio_seconds))
+                if len(pcm) > max_samples or token_count >= token_budgets[index]:
+                    completion = SynthesisCompletion.LIMITED
+                pcm = pcm[:max_samples]
+            results.append(
+                SynthesisResult(
+                    pcm,
+                    self.sample_rate,
+                    completion,
+                    SynthesisLimits(item.max_tokens, item.max_audio_seconds),
+                    SynthesisTiming(elapsed_ms if pcm.size else None, elapsed_ms),
+                    SynthesisDiagnostics(
+                        self.name,
+                        "fresh-generation",
+                        item.generation_profile,
+                        item.seed,
+                        int(bool(pcm.size)),
+                        len(pcm),
+                    ),
+                )
+            )
+        return results
+
+    def _text_token_budget(self, text: str) -> int:
+        tagged = f"<|speaker:0|>{text}"
+        return max(32, len(self._fish_model.tokenizer.encode(tagged)) * 12)
+
     def _generate(
         self, prepared: MossTTSPreparedSpeech, request: SynthesisRequest
     ) -> Iterator[_FishChunk]:
@@ -222,10 +380,7 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             mx.random.seed(prepared.seed)
         text = f"<|speaker:0|>{prepared.text}"
         # Match the pinned runtime's per-turn semantic-token ceiling.
-        budget = min(
-            prepared.max_tokens,
-            max(32, len(self._fish_model.tokenizer.encode(text)) * 12),
-        )
+        budget = min(prepared.max_tokens, self._text_token_budget(prepared.text))
         frames = 0
         for result in self._fish_model._generate_stream(
             base_conversation=prepared.prompt_audio_codes,

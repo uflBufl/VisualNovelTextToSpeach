@@ -1,20 +1,231 @@
 import sys
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
 from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.speech_backend import MossTTSVoiceRouterBackend
-from vntts.synthesis import SynthesisCompletion, SynthesisRequest
+from vntts.speech_backend import MossTTSVoiceRouterBackend, TTSSynthesisError
+from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class FishBackendTests(unittest.TestCase):
+    @contextmanager
+    def batch_backend(self):
+        class Conversation:
+            def __init__(self, messages):
+                self.messages = messages
+
+            def append(self, message):
+                self.messages.append(message)
+
+        model = SimpleNamespace(
+            sample_rate=44100,
+            tokenizer=SimpleNamespace(encode=lambda text: [1] * 4),
+            _prepare_reference_prompt=MagicMock(
+                side_effect=lambda audio, transcript: ([transcript], [audio])
+            ),
+            _build_conversation=lambda texts, codes, *, instruct=None: Conversation(
+                [(texts, codes, instruct)]
+            ),
+            _generate_codes_for_text_batch=MagicMock(
+                return_value=[np.zeros((2, count)) for count in (4, 48, 5)]
+            ),
+            _decode_codes_batch=MagicMock(
+                return_value=[
+                    np.full(1024, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)
+                ]
+            ),
+            _generate_stream=MagicMock(),
+        )
+        mlx = SimpleNamespace(
+            random=SimpleNamespace(seed=MagicMock()), eval=MagicMock()
+        )
+        with (
+            TemporaryDirectory() as directory,
+            patch("platform.system", return_value="Darwin"),
+            patch("platform.machine", return_value="arm64"),
+            patch.object(
+                MossTTSVoiceRouterBackend, "_load_moss_model", return_value=model
+            ),
+            patch.dict(
+                sys.modules,
+                {
+                    "mlx": SimpleNamespace(core=mlx),
+                    "mlx.core": mlx,
+                    "mlx_audio.utils": SimpleNamespace(
+                        load_audio=lambda path, **_: path
+                    ),
+                    "mlx_audio.tts.models.fish_qwen3_omni.prompt": SimpleNamespace(
+                        Conversation=Conversation,
+                        Message=SimpleNamespace,
+                        TextPart=lambda text: text,
+                    ),
+                },
+            ),
+        ):
+            voices = []
+            for name in ("Ada", "Bea", "Cleo"):
+                reference = Path(directory) / f"{name}.wav"
+                reference.write_bytes(b"mock reference")
+                voices.append(
+                    CharacterVoice(
+                        character=name,
+                        speaker="reference",
+                        references=(reference,),
+                        reference_transcript=f"{name} reference transcript",
+                    )
+                )
+            backend = FishTTSVoiceRouterBackend(
+                CharacterVoiceRegistry(voices),
+                persistent_audio_cache_directory=Path(directory) / "cache",
+            )
+            yield backend, model, mlx
+
+    def test_batch_keeps_conditioning_instructions_results_and_scalar_caches_separate(
+        self,
+    ):
+        with self.batch_backend() as (backend, model, mlx):
+            requests = [
+                SynthesisRequest(
+                    name, text, seed=7, instruction=f"Context: {name}"
+                )
+                for name, text in (
+                    ("Ada", "Hello."),
+                    ("Bea", "Bea speaks here."),
+                    ("Cleo", "Cleo speaks here."),
+                )
+            ]
+            with (
+                patch.object(backend.audio_cache, "get") as read,
+                patch.object(backend.audio_cache, "put") as write,
+            ):
+                results = backend.render_batch(requests)
+            read.assert_not_called()
+            write.assert_not_called()
+            mlx.random.seed.assert_called_once_with(7)
+            model._generate_stream.assert_not_called()
+            conversations, texts = model._generate_codes_for_text_batch.call_args.args
+            self.assertEqual(
+                texts, [f"<|speaker:0|>{request.text}" for request in requests]
+            )
+            self.assertEqual(
+                model._generate_codes_for_text_batch.call_args.kwargs["max_new_tokens"],
+                450,
+            )
+            for request, conversation in zip(requests, conversations, strict=True):
+                texts, codes, instruction = conversation.messages[0]
+                self.assertEqual(texts, [f"{request.voice} reference transcript"])
+                self.assertTrue(codes[0].endswith(f"{request.voice}.wav"))
+                self.assertEqual(instruction, request.instruction)
+                self.assertEqual(
+                    conversation.messages[1].parts, [f"<|speaker:0|>{request.text}"]
+                )
+            self.assertEqual(
+                [result.completion for result in results],
+                [
+                    SynthesisCompletion.COMPLETE,
+                    SynthesisCompletion.LIMITED,
+                    SynthesisCompletion.COMPLETE,
+                ],
+            )
+            for index, result in enumerate(results):
+                np.testing.assert_array_equal(
+                    result.pcm, np.full((1024, 1), (index + 1) / 10, dtype=np.float32)
+                )
+                self.assertEqual(result.diagnostics.cache_source, "fresh-generation")
+            self.assertFalse(backend.persistent_audio_cache.store.has_saved_entries())
+
+    def test_batch_falls_back_to_scalar_if_a_shared_cap_or_seed_changes_a_lane(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            model.tokenizer.encode = lambda _text: [0] * 40
+            for second in (
+                SynthesisRequest("Bea", "Longer spoken sentence.", seed=7),
+                SynthesisRequest("Bea", "Short phrase.", seed=8),
+            ):
+                requests = [SynthesisRequest("Ada", "Short phrase.", seed=7), second]
+                with patch.object(backend, "render") as render:
+                    expected = [object(), object()]
+                    render.side_effect = [
+                        SimpleNamespace(collect=lambda value=value: value)
+                        for value in expected
+                    ]
+                    self.assertEqual(backend.render_batch(requests), expected)
+                self.assertEqual(
+                    [call.args[0] for call in render.call_args_list],
+                    [
+                        replace(request, cache_policy=SynthesisCachePolicy.BYPASS)
+                        for request in requests
+                    ],
+                )
+            model._generate_codes_for_text_batch.assert_not_called()
+
+    def test_batch_honors_each_audio_duration_limit_and_cancellation(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            cancellation = Event()
+            requests = [
+                SynthesisRequest("Ada", "Ada speaks here.", cancellation=cancellation),
+                SynthesisRequest("Bea", "Bea speaks here."),
+            ]
+            samples = round(backend.sample_rate * 4.5)
+            model._generate_codes_for_text_batch.return_value = [
+                np.zeros((2, 4)),
+                np.zeros((2, 4)),
+            ]
+
+            def decode(_codes):
+                cancellation.set()
+                return [np.ones(samples + 1), np.ones(samples + 1)]
+
+            model._decode_codes_batch.side_effect = decode
+            first, second = backend.render_batch(requests)
+            self.assertIs(first.completion, SynthesisCompletion.CANCELLED)
+            self.assertEqual(first.pcm.shape, (0, 1))
+            self.assertIs(second.completion, SynthesisCompletion.LIMITED)
+            self.assertEqual(len(second.pcm), samples)
+
+    def test_batch_generation_failure_is_not_retried_as_scalar(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            model._generate_codes_for_text_batch.side_effect = RuntimeError(
+                "batch failed"
+            )
+            with self.assertRaisesRegex(TTSSynthesisError, "batch failed"):
+                backend.render_batch([SynthesisRequest("Ada", "Ada speaks here.")])
+            model._generate_stream.assert_not_called()
+
+    def test_batch_cancelled_before_generation_does_not_invoke_model(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            cancellation = Event()
+            cancellation.set()
+            (result,) = backend.render_batch(
+                [SynthesisRequest("Ada", "Ada speaks here.", cancellation=cancellation)]
+            )
+            self.assertIs(result.completion, SynthesisCompletion.CANCELLED)
+            model._generate_codes_for_text_batch.assert_not_called()
+            model._decode_codes_batch.assert_not_called()
+
+    def test_batch_interrupted_generation_matches_scalar_cancellation(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            cancellation = Event()
+
+            def interrupted(*_args, **_options):
+                cancellation.set()
+                raise RuntimeError("generation interrupted")
+
+            model._generate_codes_for_text_batch.side_effect = interrupted
+            (result,) = backend.render_batch(
+                [SynthesisRequest("Ada", "Ada speaks here.", cancellation=cancellation)]
+            )
+            self.assertIs(result.completion, SynthesisCompletion.CANCELLED)
+            self.assertEqual(result.pcm.shape, (0, 1))
+
     def test_reference_transcript_keys_and_reuses_conditioning_for_separate_lines(self):
         prepared = []
         generated = []

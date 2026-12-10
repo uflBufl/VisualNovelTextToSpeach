@@ -154,7 +154,7 @@ class _IncrementalGenerationProgress:
 
 
 class _GenerationBackendSession:
-    """Retain an isolated model only for one serial generation/recovery run."""
+    """Retain an isolated model for one generation/recovery run."""
 
     def __init__(
         self,
@@ -317,6 +317,13 @@ class OfflineGenerationWorker:
             self._backend_session.validate(generation_input, voice_plan)
         elif self._backend_session_lock.locked():
             raise OfflineGenerationError("Offline generation session is closing")
+
+    @property
+    def generation_batch_size(self) -> int:
+        session = self._backend_session
+        return (
+            3 if session is not None and session.runtime.backend == "fish-s2-pro" else 1
+        )
 
     def command(self) -> tuple[str, ...]:
         if self._configured_command:
@@ -739,6 +746,7 @@ class OfflineGenerationWorker:
                         cancellation=cancel_event,
                         startup_progress=self._set_startup_status,
                         progress_observer=record_progress,
+                        batch_render=self.generation_batch_size > 1,
                     )
                 except Exception as error:
                     if cancel_event is not None and cancel_event.is_set():

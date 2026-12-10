@@ -815,6 +815,19 @@ def _result_document(result: SynthesisResult) -> SynthesisResultDocument:
     }
 
 
+def _synthesis_request_from_document(
+    document: FrameDocument, backend: str
+) -> SynthesisRequest:
+    return SynthesisRequest(
+        voice=_required_text(document, "voice"),
+        text=_required_text(document, "text"),
+        seed=_optional_seed(document.get("seed")),
+        generation_profile=_required_text(document, "generation_profile"),
+        cache_policy=SynthesisCachePolicy(_required_text(document, "cache_policy")),
+        instruction=_fish_instruction(backend, document.get("instruction")),
+    )
+
+
 def _result_from_document(
     document: SynthesisResultDocument, chunks: Sequence[NDArray[np.float32]]
 ) -> SynthesisResult:
@@ -1065,20 +1078,7 @@ def worker_main(
                 registry_document = next_registry
                 backend.narrator_reference = narrator_reference
                 if command_type in {"render", "synthesis-key"}:
-                    request = SynthesisRequest(
-                        voice=_required_text(command, "voice"),
-                        text=_required_text(command, "text"),
-                        seed=_optional_seed(command.get("seed")),
-                        generation_profile=_required_text(
-                            command, "generation_profile"
-                        ),
-                        cache_policy=SynthesisCachePolicy(
-                            _required_text(command, "cache_policy")
-                        ),
-                        instruction=_fish_instruction(
-                            backend_name, command.get("instruction")
-                        ),
-                    )
+                    request = _synthesis_request_from_document(command, backend_name)
                     if command_type == "synthesis-key":
                         identity = getattr(backend, "synthesis_key", None)
                         with redirect_stdout(sys.stderr):
@@ -1136,6 +1136,40 @@ def worker_main(
                             "request_id": request_id,
                             "result": _result_document(rendered.result),
                         },
+                    )
+                elif command_type == "render-batch":
+                    lanes = command.get("requests")
+                    if (
+                        backend_name != "fish-s2-pro"
+                        or not isinstance(lanes, list)
+                        or not 1 <= len(lanes) <= 3
+                    ):
+                        raise TTSConfigurationError(
+                            "Only Fish S2 Pro accepts batches of 1 to 3 requests"
+                        )
+                    requests = [
+                        _synthesis_request_from_document(
+                            _document_value(lane, "batch request"), backend_name
+                        )
+                        for lane in lanes
+                    ]
+                    with redirect_stdout(sys.stderr):
+                        results = getattr(backend, "render_batch")(requests)
+                    for lane, result in enumerate(results):
+                        pcm = np.asarray(result.pcm, dtype=np.float32, order="C")
+                        _write_frame(
+                            protocol_out,
+                            {
+                                "type": "batch-lane",
+                                "request_id": request_id,
+                                "lane": lane,
+                                "shape": list(pcm.shape),
+                                "result": _result_document(result),
+                            },
+                            pcm.tobytes(order="C"),
+                        )
+                    _write_frame(
+                        protocol_out, {"type": "result", "request_id": request_id}
                     )
                 elif command_type == "prime":
                     with redirect_stdout(sys.stderr):
@@ -1870,6 +1904,122 @@ class IsolatedSpeechBackend:
         if self._mlx_cache is not None and not self._request_lock.locked():
             self._stop_requested.clear()
         return SynthesisChunkStream(self._render_chunks(request))
+
+    def render_batch(
+        self, requests: Sequence[SynthesisRequest]
+    ) -> list[SynthesisResult]:
+        """Render independent Fish lanes on the existing worker, bypassing caches."""
+        if self.name != "fish-s2-pro" or not 1 <= len(requests) <= 3:
+            raise TTSConfigurationError(
+                "Only Fish S2 Pro accepts batches of 1 to 3 requests"
+            )
+        if any(not isinstance(request, SynthesisRequest) for request in requests):
+            raise TTSConfigurationError("Isolated backend received an invalid request")
+        with (
+            self._request_lock,
+            cleanup_on_exit(
+                self._discard_finished_render_frames,
+                description="Abandoned batch render frames",
+            ),
+        ):
+            return self._render_batch_frames(requests)
+
+    def _render_batch_frames(
+        self, requests: Sequence[SynthesisRequest]
+    ) -> list[SynthesisResult]:
+        def cancelled() -> bool:
+            return self._stop_requested.is_set() or all(
+                request.cancellation_requested() for request in requests
+            )
+
+        if cancelled():
+            return [self._cancelled_result(request, []) for request in requests]
+        process = self._ensure_worker(cancellation=cancelled)
+        self._synchronize_live_mode(process, cancellation=cancelled)
+        request_id = uuid.uuid4().hex
+        self._send(
+            process,
+            {
+                "type": "render-batch",
+                "request_id": request_id,
+                "registry": _serialize_registry(self.registry),
+                "narrator_reference": (
+                    str(self.narrator_reference)
+                    if isinstance(self.narrator_reference, Path)
+                    else self.narrator_reference
+                ),
+                "requests": [
+                    {
+                        "voice": request.voice,
+                        "text": request.text,
+                        "seed": request.seed,
+                        "generation_profile": request.generation_profile,
+                        "cache_policy": SynthesisCachePolicy.BYPASS.value,
+                        "instruction": request.instruction,
+                    }
+                    for request in requests
+                ],
+            },
+        )
+        results: dict[int, SynthesisResult] = {}
+        deadline = monotonic() + self.request_timeout
+        try:
+            while not cancelled():
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TTSSynthesisError(
+                        f"{self.name} isolated worker did not answer 'render-batch' "
+                        f"within {self.request_timeout:g} seconds"
+                    )
+                try:
+                    document, payload = self._next_frame(
+                        process, timeout=min(0.05, remaining)
+                    )
+                except queue.Empty:
+                    continue
+                except TTSSynthesisError:
+                    if cancelled():
+                        break
+                    raise
+                if document.get("request_id") not in {None, request_id}:
+                    continue
+                kind = document.get("type")
+                if kind in {"result", "error"}:
+                    self._consumed_render_request = (process, request_id)
+                if kind == "batch-lane":
+                    lane = _required_integer(document, "lane")
+                    if not 0 <= lane < len(requests) or lane in results:
+                        raise TTSConfigurationError(
+                            "Speech worker batch lane is malformed"
+                        )
+                    pcm = (
+                        np.frombuffer(payload, dtype=np.float32)
+                        .copy()
+                        .reshape(_chunk_shape(document))
+                    )
+                    results[lane] = _result_from_document(
+                        _result_document_value(document["result"]), [pcm]
+                    )
+                elif kind == "result":
+                    if len(results) != len(requests):
+                        raise TTSConfigurationError(
+                            "Speech worker batch result is incomplete"
+                        )
+                    break
+                elif kind in {"error", "fatal", "reader-error", "eof"}:
+                    self._raise_worker_error(process, document, "render-batch")
+        finally:
+            if self._consumed_render_request != (process, request_id):
+                self._terminate_unfinished_request(process)
+        ordered = [
+            self._cancelled_result(request, [])
+            if self._stop_requested.is_set() or request.cancellation_requested()
+            else results[index]
+            for index, request in enumerate(requests)
+        ]
+        for result in ordered:
+            self._apply_result_metrics(result)
+        return ordered
 
     def synthesis_key(self, request: SynthesisRequest) -> str | None:
         if not isinstance(request, SynthesisRequest):
@@ -2643,7 +2793,8 @@ class IsolatedSpeechBackend:
             if (
                 process is not request[0]
                 or document.get("request_id") != request[1]
-                or document.get("type") not in {"chunk", "preparation-phase", "result"}
+                or document.get("type")
+                not in {"chunk", "batch-lane", "preparation-phase", "result"}
             ):
                 self._messages.put(frame)
                 return
