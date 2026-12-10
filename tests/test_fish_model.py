@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vntts.fish_model import (
+    LICENSE_URL,
     MODEL_IDENTITY,
     MODEL_REPO,
     MODEL_REVISION,
@@ -178,8 +179,8 @@ class FishModelTest(unittest.TestCase):
         ):
             self.assertEqual(speech_catalog_entries()["fish-s2-pro"][1], MODEL_REPO)
         details = speech_model_details("fish-s2-pro", None)
-        self.assertIn("Built with Fish Audio", details.voice_notes)
-        self.assertIn("commercial use requires", details.voice_notes)
+        self.assertEqual(details.attribution, "Built with Fish Audio")
+        self.assertEqual(details.license_url, LICENSE_URL)
         with patch(
             "vntts.model_catalog_assets.managed_model_removable", return_value=True
         ) as removable:

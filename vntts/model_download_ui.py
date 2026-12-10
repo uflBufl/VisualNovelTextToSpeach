@@ -1632,6 +1632,25 @@ class ModelCatalogPanel(QWidget):
                 description = QLabel(details.voice_notes, wordWrap=True)
                 description.setTextFormat(Qt.TextFormat.PlainText)
                 info.addWidget(description)
+            if details.attribution and details.license_url:
+                credit = QHBoxLayout()
+                credit.setSpacing(10)
+                attribution = self._caption(details.attribution)
+                attribution.setWordWrap(False)
+                credit.addWidget(attribution)
+                license_link = self._caption(
+                    f'<a href="{details.license_url}">License</a>'
+                )
+                license_link.setTextFormat(Qt.TextFormat.RichText)
+                license_link.setWordWrap(False)
+                license_link.setOpenExternalLinks(True)
+                license_link.setTextInteractionFlags(
+                    license_link.textInteractionFlags()
+                    | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+                )
+                credit.addWidget(license_link)
+                credit.addStretch()
+                info.addLayout(credit)
             metadata = QWidget()
             metadata_layout = QHBoxLayout(metadata)
             metadata_layout.setContentsMargins(0, 0, 0, 0)

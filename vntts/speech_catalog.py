@@ -160,6 +160,8 @@ class SpeechModelDetails:
     custom_model: str | None = None
     voice_notes: str | None = None
     memory: SpeechModelMemory | None = None
+    attribution: str | None = None
+    license_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,13 +195,19 @@ _model_throughput: dict[tuple[str, str, str | None], SpeechModelThroughput] = {
     ("darwin", "zonos3-mini", None): SpeechModelThroughput(
         11.2, _mac_comparison_hardware, _cloned_voice_comparison
     ),
+    ("darwin", "fish-s2-pro", DEFAULT_FISH): SpeechModelThroughput(
+        128.0, _mac_comparison_hardware, _cloned_voice_comparison
+    ),
 }
 
 
 def speech_model_throughput(
     backend: str, model_name: str | None
 ) -> SpeechModelThroughput | None:
-    if model_name is None:
+    if backend == "fish-s2-pro":
+        # Local copies are checked against the same pinned weights.
+        model_name = DEFAULT_FISH
+    elif model_name is None:
         model_name = {"moss-tts": DEFAULT_MOSS, "coqui-xtts": DEFAULT_XTTS}.get(backend)
     if backend == "moss-tts" and moss_cpp_requested(model_name):
         return None
@@ -306,12 +314,10 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             f"~{sum(FISH_MODEL_FILES.values()) / 1e9:.1f} GB",
             "None",
             "Included",
-            voice_notes=(
-                "Reference recording with optional transcript. Supports emotion and sound tags. "
-                "Built with Fish Audio. Fish Audio Research License: research and "
-                "non-commercial use are free; commercial use requires a separate license. "
-                f"{FISH_LICENSE_URL}"
-            ),
+            voice_notes="Clones a voice from a recording with an optional transcript.",
+            memory=SpeechModelMemory(7.4, "unified memory"),
+            attribution="Built with Fish Audio",
+            license_url=FISH_LICENSE_URL,
         )
     if backend == "moss-tts":
         native = moss_cpp_requested(model_name)

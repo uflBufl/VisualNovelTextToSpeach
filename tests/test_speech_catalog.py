@@ -15,6 +15,7 @@ from vntts.release_backends import POCKET_18M_MODEL
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_catalog import (
     CHATTERBOX_REPO,
+    DEFAULT_FISH,
     DEFAULT_MOSS,
     cached_chatterbox_model,
     configured_speech_ready,
@@ -385,6 +386,18 @@ class SpeechCatalogTest(unittest.TestCase):
             )
         with patch.object(sys, "platform", "win32"):
             self.assertIsNone(speech_model_throughput("chatterbox-nano", None))
+
+    def test_fish_metrics_match_the_same_pinned_weights(self):
+        with patch.object(sys, "platform", "darwin"):
+            speed = speech_model_throughput("fish-s2-pro", DEFAULT_FISH)
+            self.assertEqual(speed.seconds_per_audio_minute, 128.0)
+            self.assertEqual(speech_model_throughput("fish-s2-pro", None), speed)
+            self.assertEqual(
+                speech_model_throughput("fish-s2-pro", "local-weights"), speed
+            )
+        details = speech_model_details("fish-s2-pro", None)
+        self.assertEqual(details.memory.loaded_gib, 7.4)
+        self.assertEqual(details.memory.pool, "unified memory")
 
     def test_native_managed_truncated_weights_are_unavailable(self):
         from vntts.moss_cpp_installation import MODEL_REVISION, MODELS

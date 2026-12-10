@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.fish_model import LICENSE_URL  # noqa: E402
 from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
 from vntts.model_download_ui import (  # noqa: E402
@@ -855,6 +856,28 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = False
             owner = QDialog()
             panel = ModelCatalogPanel(setup, owner)
+            labels = panel._cells["fish-s2-pro"][0].findChildren(QLabel)
+            self.assertIn(
+                "Clones a voice from a recording with an optional transcript.",
+                [label.text() for label in labels],
+            )
+            attribution = next(
+                label for label in labels if label.text() == "Built with Fish Audio"
+            )
+            license_link = next(
+                label
+                for label in labels
+                if label.text() == f'<a href="{LICENSE_URL}">License</a>'
+            )
+            self.assertEqual(license_link.textFormat(), Qt.TextFormat.RichText)
+            self.assertTrue(license_link.openExternalLinks())
+            make_text_copyable(panel)
+            self.assertFalse(attribution.wordWrap())
+            self.assertFalse(license_link.wordWrap())
+            self.assertTrue(
+                license_link.textInteractionFlags()
+                & Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+            )
             with patch.object(setup, "open_dialog"):
                 panel.rows["fish-s2-pro"][1].click()
             self.assertEqual(setup.backend, "fish-s2-pro")
