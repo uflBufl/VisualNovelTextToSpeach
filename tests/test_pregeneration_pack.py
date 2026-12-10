@@ -65,6 +65,7 @@ from vntts.pregeneration_pack import (
 from vntts.pregeneration_setup import (
     PregenerationJobStore,
     _cached_story_index_document,
+    estimate_generation_resources,
     inspect_story_index,
 )
 from vntts.prepared_sequence_status import (
@@ -1985,7 +1986,15 @@ class OfflinePackPublisherTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             job, inputs, result, _items = fixture(Path(directory))
             publisher = OfflinePackPublisher()
-            resumed = publisher.inspect_changes(job, inputs)
+            expected_resources = estimate_generation_resources(inputs)
+            with patch(
+                "vntts.pregeneration_pack.load_generation_state_from_snapshot",
+                wraps=load_generation_state_from_snapshot,
+            ) as load_state:
+                resumed = publisher.inspect_changes(job, inputs)
+            load_state.assert_called_once()
+            self.assertFalse(load_state.call_args.kwargs["validate_files"])
+            self.assertEqual(resumed.resources, expected_resources)
             self.assertEqual(
                 (resumed.reused, resumed.new, resumed.live_fallbacks), (1, 0, 1)
             )

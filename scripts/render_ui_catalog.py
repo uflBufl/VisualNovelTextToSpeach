@@ -3355,16 +3355,16 @@ def _render_stories(
                     original=8,
                     replacement_candidates=0,
                     preserved=0,
-                )
-                dialog._generation_resources = GenerationResourceEstimate(
-                    total_items=34,
-                    remaining_items=22,
-                    total_text_characters=1700,
-                    remaining_text_characters=1100,
-                    rough_audio_seconds=170,
-                    remaining_rough_audio_seconds=110,
-                    estimated_disk_bytes=8_160_000,
-                    remaining_disk_bytes=5_280_000,
+                    resources=GenerationResourceEstimate(
+                        total_items=34,
+                        remaining_items=22,
+                        total_text_characters=1700,
+                        remaining_text_characters=1100,
+                        rough_audio_seconds=170,
+                        remaining_rough_audio_seconds=110,
+                        estimated_disk_bytes=8_160_000,
+                        remaining_disk_bytes=5_280_000,
+                    ),
                 )
             dialog._voice_plan = plan
             dialog._show_voice_confirmation(plan)

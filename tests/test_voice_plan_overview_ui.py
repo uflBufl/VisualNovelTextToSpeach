@@ -161,9 +161,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         job, prepared, _result, _items = fixture(self.root / "prepared")
         self.dialog._job = job
         changes = OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0)
-        self.dialog._prepare_input_with_changes = Mock(
-            return_value=(prepared, changes, None)
-        )
+        self.dialog._prepare_input_with_changes = Mock(return_value=(prepared, changes))
         with patch.object(
             self.dialog, "_render_voice_routes", wraps=self.dialog._render_voice_routes
         ) as render:
@@ -224,7 +222,6 @@ class VoicePlanOverviewTest(unittest.TestCase):
             return_value=(
                 prepared,
                 OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0),
-                None,
             )
         )
         self.dialog._voice_plan_finished(self.plan, None)
@@ -250,7 +247,6 @@ class VoicePlanOverviewTest(unittest.TestCase):
             return_value=(
                 prepared,
                 OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0),
-                None,
             )
         )
         with patch.object(
@@ -655,17 +651,24 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
     def test_compact_confirmation_keeps_list_and_actions_reachable(self):
         self.dialog._preparation_changes = OfflinePreparationChanges(
-            85, 118, 2, 0, 0, 11, 0, 0
-        )
-        self.dialog._generation_resources = GenerationResourceEstimate(
-            total_items=205,
-            remaining_items=120,
-            total_text_characters=2050,
-            remaining_text_characters=1200,
-            rough_audio_seconds=205,
-            remaining_rough_audio_seconds=120,
-            estimated_disk_bytes=10_000_000,
-            remaining_disk_bytes=6_000_000,
+            85,
+            118,
+            2,
+            0,
+            0,
+            11,
+            0,
+            0,
+            resources=GenerationResourceEstimate(
+                total_items=205,
+                remaining_items=120,
+                total_text_characters=2050,
+                remaining_text_characters=1200,
+                rough_audio_seconds=205,
+                remaining_rough_audio_seconds=120,
+                estimated_disk_bytes=10_000_000,
+                remaining_disk_bytes=6_000_000,
+            ),
         )
         groups = tuple(
             self.saved_group(
@@ -742,19 +745,19 @@ class VoicePlanOverviewTest(unittest.TestCase):
             original=11,
             replacement_candidates=5,
             preserved=12,
+            resources=GenerationResourceEstimate(
+                total_items=205,
+                remaining_items=120,
+                total_text_characters=2050,
+                remaining_text_characters=1200,
+                rough_audio_seconds=205,
+                remaining_rough_audio_seconds=120,
+                estimated_disk_bytes=10_000_000,
+                remaining_disk_bytes=6_000_000,
+            ),
         )
         self.dialog._voice_change_rows = (
             ("Voice changes", "Two voices require review"),
-        )
-        self.dialog._generation_resources = GenerationResourceEstimate(
-            total_items=205,
-            remaining_items=120,
-            total_text_characters=2050,
-            remaining_text_characters=1200,
-            rough_audio_seconds=205,
-            remaining_rough_audio_seconds=120,
-            estimated_disk_bytes=10_000_000,
-            remaining_disk_bytes=6_000_000,
         )
         self.show_plan((self.saved_group(),))
         summary = self.dialog.change_summary.text()
@@ -787,16 +790,16 @@ class VoicePlanOverviewTest(unittest.TestCase):
             original=11,
             replacement_candidates=0,
             preserved=0,
-        )
-        self.dialog._generation_resources = GenerationResourceEstimate(
-            total_items=85,
-            remaining_items=0,
-            total_text_characters=850,
-            remaining_text_characters=0,
-            rough_audio_seconds=85,
-            remaining_rough_audio_seconds=0,
-            estimated_disk_bytes=4_000_000,
-            remaining_disk_bytes=0,
+            resources=GenerationResourceEstimate(
+                total_items=85,
+                remaining_items=0,
+                total_text_characters=850,
+                remaining_text_characters=0,
+                rough_audio_seconds=85,
+                remaining_rough_audio_seconds=0,
+                estimated_disk_bytes=4_000_000,
+                remaining_disk_bytes=0,
+            ),
         )
 
         self.show_plan((self.saved_group(),))

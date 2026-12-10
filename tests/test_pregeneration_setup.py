@@ -6461,11 +6461,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             self.run_next_task(pool)
-            with patch(
-                "vntts.pregeneration_ui.estimate_generation_resources",
-                return_value=None,
-            ):
-                self.run_next_task(pool)
+            self.run_next_task(pool)
             dialog.continue_button.click()
             self.assertTrue(dialog.generating)
 

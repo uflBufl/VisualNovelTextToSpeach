@@ -114,14 +114,12 @@ from vntts.pregeneration_results_ui import StoryGenerationSummary
 from vntts.pregeneration_setup import (
     ContentDiscovery,
     GameContent,
-    GenerationResourceEstimate,
     PregenerationJob,
     PregenerationJobStore,
     PregenerationSetupError,
     StoryContentChanged,
     StorySelection,
     discover_game_content,
-    estimate_generation_resources,
     inspect_story_index,
 )
 from vntts.pregeneration_voices import (
@@ -630,7 +628,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._recovering_stale_job = False
         self._provisional_binding_rollback: VoiceBindingRollback | None = None
         self._preparation_changes: OfflinePreparationChanges | None = None
-        self._generation_resources: GenerationResourceEstimate | None = None
         self._resume_error_details = ""
 
     def _configure_window(self) -> None:
@@ -1935,7 +1932,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._generation_input = None
         self.failures_panel.set_input(None)
         self._preparation_changes = None
-        self._generation_resources = None
         self._update_pocket_setup_visibility()
         self.voice_confirmation.hide()
         self._set_progress_visible(False)
@@ -2000,7 +1996,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._pack_result = None
         self._accepted_result_lines = frozenset()
         self._preparation_changes = None
-        self._generation_resources = None
         self._awaiting_voice_confirmation = False
         self.voice_confirmation.hide()
         self._set_progress_visible(False)
@@ -2764,7 +2759,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.generation_estimate.setVisible(changes is not None)
         if changes is None:
             return
-        resources = self._generation_resources
+        resources = changes.resources
         storage = ""
         if resources is not None:
             megabytes = max(1, (resources.remaining_disk_bytes + 999_999) // 1_000_000)
@@ -5565,7 +5560,6 @@ class OfflineAudioPreparationDialog(QDialog):
             and self.voice_library.binding("Narrator") is None
         ):
             self._preparation_changes = None
-            self._generation_resources = None
             self._show_voice_confirmation(plan)
             self.voice_confirmation_status.setText(
                 "Choose a narrator in Voices before generation."
@@ -5702,7 +5696,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.preparing_inputs = True
         self._generation_input = None
         self._preparation_changes = None
-        self._generation_resources = None
         self.failures_panel.set_input(None)
         self.sequence_runner.cancel()
         self._prepared_sequence_result = None
@@ -5733,9 +5726,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _prepare_input_with_changes(
         self, job: PregenerationJob, plan: VoicePlan
-    ) -> tuple[
-        PregenerationInput, OfflinePreparationChanges, GenerationResourceEstimate | None
-    ]:
+    ) -> tuple[PregenerationInput, OfflinePreparationChanges]:
         started, cpu_started = monotonic(), process_time()
         prepared = self.input_store.materialize(
             job, plan, cancellation=self.voice_cancel_event
@@ -5754,19 +5745,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "complete",
             cpu_ms=(process_time() - cpu_started) * 1000,
         )
-        started, cpu_started = monotonic(), process_time()
-        resources = (
-            estimate_generation_resources(prepared)
-            if isinstance(prepared, PregenerationInput)
-            else None
-        )
-        record_background_operation(
-            "pregeneration-acceptance-resource-estimate",
-            (monotonic() - started) * 1000,
-            "complete",
-            cpu_ms=(process_time() - cpu_started) * 1000,
-        )
-        return prepared, changes, resources
+        return prepared, changes
 
     def _generation_input_finished(
         self, prepared: object, error: Exception | None
@@ -5797,11 +5776,10 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_resume_error("Unable to prepare generation", error)
             return
         assert _is_generation_input_result(prepared)
-        self._generation_input, changes, resources = prepared
+        self._generation_input, changes = prepared
         self._preparation_changes = changes
         self._start_prepared_sequence(self._generation_input)
         assert self._job is not None
-        self._generation_resources = resources
         self._set_import_controls(False)
         assert self._voice_plan is not None
         if generate_after_input or (
@@ -6349,19 +6327,12 @@ def _is_story_audio_result(
 
 def _is_generation_input_result(
     value: object,
-) -> TypeGuard[
-    tuple[
-        PregenerationInput,
-        OfflinePreparationChanges,
-        GenerationResourceEstimate | None,
-    ]
-]:
+) -> TypeGuard[tuple[PregenerationInput, OfflinePreparationChanges]]:
     return (
         isinstance(value, tuple)
-        and len(value) == 3
+        and len(value) == 2
         and isinstance(value[0], PregenerationInput)
         and isinstance(value[1], OfflinePreparationChanges)
-        and (value[2] is None or isinstance(value[2], GenerationResourceEstimate))
     )
 
 

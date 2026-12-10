@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -22,6 +22,7 @@ from vntts_artifacts.story_index import (
     StoryIndexRecord,
 )
 from vntts_artifacts.voice_generation_queue import (
+    VoiceGenerationQueue,
     VoiceGenerationQueueError,
 )
 
@@ -1040,9 +1041,21 @@ def estimate_generation_resources(
         raise PregenerationSetupError(
             f"Unable to estimate remaining offline audio storage: {error}"
         ) from error
+    return generation_resources_from_snapshot(
+        queue,
+        _generation_state_items(state),
+        generation_input.audio_event_omission_queue_ids,
+    )
+
+
+def generation_resources_from_snapshot(
+    queue: VoiceGenerationQueue,
+    state_items: Mapping[str, Mapping[str, object]],
+    omission_queue_ids: Collection[str],
+) -> GenerationResourceEstimate:
+    """Estimate remaining PCM WAV storage from a captured queue and state."""
     terminal = {"generated", "approved", "live_fallback", "omitted", "not_reproducible"}
-    omissions = set(generation_input.audio_event_omission_queue_ids)
-    state_items = _generation_state_items(state)
+    omissions = set(omission_queue_ids)
     items = tuple(
         item
         for item in queue.items
@@ -1675,5 +1688,6 @@ __all__ = [
     "discover_game_content",
     "estimate_generation_resources",
     "estimate_preparation",
+    "generation_resources_from_snapshot",
     "inspect_story_index",
 ]

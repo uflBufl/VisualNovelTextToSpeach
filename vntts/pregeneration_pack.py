@@ -95,9 +95,11 @@ from vntts.pregeneration_queue import (
 )
 from vntts.pregeneration_setup import (
     GameContent,
+    GenerationResourceEstimate,
     PregenerationJob,
     PregenerationJobStore,
     PregenerationSetupError,
+    generation_resources_from_snapshot,
     load_verified_story_index_document,
     load_verified_story_records,
     story_game_id,
@@ -155,6 +157,7 @@ class OfflinePreparationChanges:
     original: int
     replacement_candidates: int
     preserved: int
+    resources: GenerationResourceEstimate | None = None
 
 
 @dataclass(frozen=True)
@@ -779,6 +782,11 @@ class OfflinePackPublisher:
         )
         _record_acceptance_phase("source-coverage", phase_started, cpu_started)
         _raise_if_cancelled(cancel_event)
+        phase_started, cpu_started = perf_counter(), process_time()
+        resources = generation_resources_from_snapshot(
+            queue, state_items, generation_input.audio_event_omission_queue_ids
+        )
+        _record_acceptance_phase("resource-estimate", phase_started, cpu_started)
         return OfflinePreparationChanges(
             reused=len(saved),
             new=max(0, generation_input.ready_items - len(saved) - failed - live),
@@ -788,6 +796,7 @@ class OfflinePackPublisher:
             original=original,
             replacement_candidates=replacements,
             preserved=preserved,
+            resources=resources,
         )
 
     def publish(
