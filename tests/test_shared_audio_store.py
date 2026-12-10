@@ -179,9 +179,12 @@ class SharedAudioStoreTest(unittest.TestCase):
                 root = Path(directory)
                 source = self.audio(root / "source.wav")
                 destination = root / "published.wav"
-                with patch(
-                    "vntts.audio_store.open_regular_binary",
-                    side_effect=AssertionError("saved WAV reread"),
+                with (
+                    patch(
+                        "vntts.audio_store.open_regular_binary",
+                        side_effect=AssertionError("saved WAV reread"),
+                    ),
+                    patch("vntts.audio_store.os.link", wraps=os.link) as links,
                 ):
                     link_shared_audio(
                         source, destination, "0" * 64 if known_checksum else None
@@ -189,6 +192,7 @@ class SharedAudioStoreTest(unittest.TestCase):
                     link_shared_audio(
                         source, destination, "0" * 64 if known_checksum else None
                     )
+                links.assert_called_once_with(source.resolve(), destination.resolve())
                 self.assertTrue(destination.samefile(source))
 
     def test_link_preserves_different_existing_destination(self):

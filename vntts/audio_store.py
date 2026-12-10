@@ -110,13 +110,15 @@ def link_shared_audio(
             raise SharedAudioStoreError(
                 f"Audio destination has different content: {destination}"
             )
-    temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.link")
+    temporary = (
+        destination.with_name(f".{destination.name}.{uuid4().hex}.link")
+        if destination_exists
+        else None
+    )
     try:
-        os.link(source, temporary)
-        if destination_exists:
+        os.link(source, temporary or destination)
+        if temporary is not None:
             os.replace(temporary, destination)
-        else:
-            os.link(temporary, destination)
         _sync_directory(destination.parent)
     except OSError as error:
         raise SharedAudioStoreError(
@@ -124,7 +126,8 @@ def link_shared_audio(
             "the shared store and local output must support hard links on the same filesystem"
         ) from error
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 _CATALOG_SCHEMA = {
