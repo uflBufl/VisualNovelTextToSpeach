@@ -60,12 +60,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Remaining Reading and deferred layout work
 
-- [ ] Fix Reading stalling on lines 20 and 21 of Reverse: 1999 chapter `315701`.
-      Replay the captured `*whimper*` and `*whimper* ... Doris ...` frames.
-      Trace the prepared story position across the visual generation change
-      before the next OCR result stabilizes. Verify in the game that Reading
-      advances past the silent event once and plays the saved “Doris” once.
-
 - [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
 
 - [ ] **Deferred document and new-game reading layouts.**

@@ -536,6 +536,7 @@ class LiveDialogReader:
         self.dialog_ready_generation: int | None = None
         self.last_auto_advance_dispatched_generation: int | None = None
         self.pending_auto_advance_generation: int | None = None
+        self._confirmed_advance_origin_generation: int | None = None
         self.failed_auto_advance_generation: int | None = None
         self.auto_advance_attempts = 0
         self.auto_advance_blocked_generation: int | None = None
@@ -908,6 +909,7 @@ class LiveDialogReader:
                 self.pending_auto_advance_generation = None
                 self.failed_auto_advance_generation = None
                 self.last_auto_advance_dispatched_generation = None
+                self._confirmed_advance_origin_generation = None
                 self.auto_advance_attempts = 0
                 self.auto_advance_focus_wait_generation = None
                 self.auto_advance_visual_wait_generation = None
@@ -1045,6 +1047,7 @@ class LiveDialogReader:
             # Explicit lines advance the shared queue without advancing the OCR tracker.
             self._explicit_generation_offset += 1
             self._set_generation(generation)
+            self._confirmed_advance_origin_generation = None
             if auto_advance_block_reason is not None:
                 self.auto_advance_blocked_generation = generation
                 self.auto_advance_block_reason = auto_advance_block_reason
@@ -1149,6 +1152,7 @@ class LiveDialogReader:
         self, cleanup: ExitStack, *, reason: str = "clear-queue"
     ) -> bool:
         self.last_completed_chunk = None
+        self._confirmed_advance_origin_generation = None
         self.output_interrupted_chunk = None
         chunk = self.current_chunk or next(iter(self.speech_futures.values()), None)
         context = {} if chunk is None else self._chunk_context(chunk)
@@ -1415,8 +1419,10 @@ class LiveDialogReader:
         with self.state_lock:
             return self._fully_observed_dialog
 
-    def current_canonical_chunk(self) -> SpeechChunk | None:
-        """Keep current dialogue identity available after its audio has completed."""
+    def current_canonical_chunk(
+        self, *, confirmed_advance_origin: bool = False
+    ) -> SpeechChunk | None:
+        """Read the current dialogue identity or the confirmed advance's predecessor."""
         with self.state_lock:
             if (
                 self.stop_event.is_set()
@@ -1426,11 +1432,18 @@ class LiveDialogReader:
                 or self.suppressed_generation == self.active_generation
             ):
                 return None
+            generation = (
+                self._confirmed_advance_origin_generation
+                if confirmed_advance_origin
+                else self.active_generation
+            )
+            if generation is None:
+                return None
             current = {
                 (chunk.line_id, chunk.character, chunk.text): chunk
                 for chunk in self.accepted_chunks.values()
                 if chunk.line_id
-                and chunk.generation == self.active_generation
+                and chunk.generation == generation
                 and chunk.run_id == self.run_id
                 and not chunk.explicit_replay
                 and chunk.playback_id not in self.cancelled_chunk_ids
@@ -2382,10 +2395,13 @@ class LiveDialogReader:
                 self.suppressed_generation = None
             if changed:
                 self.unheard_candidate = None
+                self._confirmed_advance_origin_generation = None
                 self.failed_auto_advance_generation = None
                 self.auto_advance_focus_wait_generation = None
                 self.auto_advance_visual_wait_generation = None
                 if self.pending_auto_advance_generation == previous_generation:
+                    # The new frame can change before it yields a usable OCR result.
+                    self._confirmed_advance_origin_generation = previous_generation
                     confirmed_advance = (
                         previous_generation,
                         self.auto_advance_attempts,
@@ -2493,6 +2509,7 @@ class LiveDialogReader:
             )
             if not rejected:
                 self.accepted_chunks[chunk.playback_id] = chunk
+                self._confirmed_advance_origin_generation = None
         if rejected:
             self.reject_chunk(chunk)
             return None

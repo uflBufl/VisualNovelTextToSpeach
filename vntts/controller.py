@@ -2316,7 +2316,18 @@ class AppController:
             confirmation_candidate_ids: tuple[str, ...] = ()
             event_owner = None
             event_transition_dispatched = False
-            if not confident and not bounded:
+            using_advance_origin = False
+            # A confident OCR result can still misspell a short audio-event label.
+            if not bounded and (
+                not confident
+                or (
+                    automatic_prepared_reading
+                    and (
+                        result.confidence < settings.ocr_minimum_confidence
+                        or "*" in result.text
+                    )
+                )
+            ):
                 reader = self.live_reader
                 chunk = None
                 if isinstance(reader, LiveDialogReader) and (
@@ -2324,6 +2335,11 @@ class AppController:
                 ):
                     with reader.state_lock:
                         chunk = reader.current_canonical_chunk()
+                        if chunk is None and automatic_prepared_reading:
+                            chunk = reader.current_canonical_chunk(
+                                confirmed_advance_origin=True
+                            )
+                            using_advance_origin = chunk is not None
                         event_transition_dispatched = (
                             chunk is not None
                             and reader.last_auto_advance_dispatched_generation
@@ -2340,21 +2356,24 @@ class AppController:
                     or (chunk.character, chunk.text)
                     != (current_line.speaker, current_line.text)
                 ):
-                    return _StoryOCRResolution(result, "ocr-uncertain")
-                confirmation_line_id = current_line.line_id
-                if automatic_prepared_reading:
-                    event_owner = current_line
-                if (
-                    automatic_prepared_reading
-                    and speaker
-                    and (speaker, result.text)
-                    != (current_line.speaker, current_line.text)
-                ):
-                    confirmation_candidate_ids = tuple(
-                        row.line_id
-                        for row in preloader.chapter_rows(current_line.chapter)
-                        if row.line_id
-                    )
+                    if not confident:
+                        return _StoryOCRResolution(result, "ocr-uncertain")
+                else:
+                    if automatic_prepared_reading:
+                        event_owner = current_line
+                    if not confident and not using_advance_origin:
+                        confirmation_line_id = current_line.line_id
+                        if (
+                            automatic_prepared_reading
+                            and speaker
+                            and (speaker, result.text)
+                            != (current_line.speaker, current_line.text)
+                        ):
+                            confirmation_candidate_ids = tuple(
+                                row.line_id
+                                for row in preloader.chapter_rows(current_line.chapter)
+                                if row.line_id
+                            )
             line_ids: tuple[str, ...] | None
             backend = self.speech_backend
             expected_prefix = self._expected_sequence_prefix_line_locked()
@@ -2392,7 +2411,7 @@ class AppController:
             owner = self._story_matching_owner_locked()
             lease.owner = owner
         equivalent_speech = None
-        prepared_event_match = None
+        prepared_line_match = None
         try:
             if confirmation_candidate_ids:
                 candidate, candidate_match = self._resolve_complete_exact_line(
@@ -2417,11 +2436,11 @@ class AppController:
                     confirmation_line_id = candidate.line_id
             if (
                 event_owner is not None
-                and confirmation_line_id == event_owner.line_id
+                and confirmation_line_id in (None, event_owner.line_id)
                 and isinstance(backend, GeneratedAudioFallbackBackend)
                 and backend.library is not None
             ):
-                prepared_event_match = self._resolve_prepared_event_confirmation(
+                prepared_line_match = self._resolve_prepared_line_confirmation(
                     preloader,
                     event_owner,
                     speaker,
@@ -2429,7 +2448,10 @@ class AppController:
                     backend,
                     transition_dispatched=event_transition_dispatched,
                     fully_observed_line_id=fully_observed_line_id,
+                    include_current=not using_advance_origin,
                 )
+            if using_advance_origin and prepared_line_match is None and not confident:
+                return _StoryOCRResolution(result, "ocr-uncertain")
             if confirmation_line_id is not None:
                 line_ids = (confirmation_line_id,)
             if expected_prefix is not None:
@@ -2441,8 +2463,8 @@ class AppController:
                 if not evidence.complete and evidence.prefix_distance == 0:
                     return _StoryOCRResolution(result, "owned-prefix")
             line: ChapterDialogue | None
-            if prepared_event_match is not None:
-                line, match = prepared_event_match
+            if prepared_line_match is not None:
+                line, match = prepared_line_match
             else:
                 line, match = preloader.resolve_complete_among(
                     speaker,
@@ -2480,7 +2502,7 @@ class AppController:
                 )
             if (
                 not confident
-                and prepared_event_match is None
+                and prepared_line_match is None
                 and (
                     match not in {"expected-exact", "expected-text-only"}
                     or (
@@ -2535,15 +2557,17 @@ class AppController:
                 result,
                 character=line.speaker,
                 text=line.text,
-                confidence=confidence,
-                source_text_confirmed=not confident,
+                confidence=(
+                    result.confidence if prepared_line_match is not None else confidence
+                ),
+                source_text_confirmed=not confident or prepared_line_match is not None,
                 speaker_note=(
                     f"Speaker from the prepared story; OCR name ignored: {result.character}"
                 ),
             )
         return _StoryOCRResolution(result, match, line, equivalent_speech)
 
-    def _resolve_prepared_event_confirmation(
+    def _resolve_prepared_line_confirmation(
         self,
         preloader: ChapterVoicePreloader,
         current: ChapterDialogue,
@@ -2553,23 +2577,26 @@ class AppController:
         *,
         transition_dispatched: bool,
         fully_observed_line_id: str | None,
+        include_current: bool = True,
     ) -> tuple[ChapterDialogue, str] | None:
         library = backend.library
         assert library is not None
         rows = preloader.chapter_rows(current.chapter)
-        expected = [current]
+        expected = [current] if include_current else []
+        successor = None
         if transition_dispatched:
             position = _story_position(current)
-            successor = next(
+            next_line = next(
                 (row for row in rows if _story_position(row) > position), None
             )
             if (
-                successor is not None
+                next_line is not None
                 and sum(
-                    _story_position(row) == _story_position(successor) for row in rows
+                    _story_position(row) == _story_position(next_line) for row in rows
                 )
                 == 1
             ):
+                successor = next_line
                 expected.append(successor)
         speaker_key = _normalize_story_text(speaker)
         events = {
@@ -2580,7 +2607,7 @@ class AppController:
             and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
             and (plan := plan_inline_audio_events(row.text)).requires_composition
         }
-        if not events:
+        if not events and successor is None:
             return None
         context = preloader.current_match
         try:
@@ -2595,6 +2622,8 @@ class AppController:
             )
         finally:
             preloader.current_match = context
+        if candidate is not None and candidate == successor and candidate not in events:
+            return candidate, match
         if candidate is None and match != "expected-ambiguous":
             observed = prepare_text(text)
             for expected_line in events:
@@ -4569,6 +4598,8 @@ class AppController:
         lease: _StoryObservationLease | None = None,
     ) -> str:
         original = str(character or "Narrator").strip() or "Narrator"
+        if is_unattributed_speaker(original):
+            return original
         with self.story_cursor_lock:
             lease = self._story_observation_lease_locked(lease)
             if lease.stale:

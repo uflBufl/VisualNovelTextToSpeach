@@ -17,6 +17,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.live import RecognizedDialog
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
@@ -324,25 +325,41 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         controller, harness, library = self.ordinary(
             (previous, event, mixed), prepared=(previous, mixed)
         )
+        controller.voice_router.registry = CharacterVoiceRegistry(
+            [CharacterVoice("Narrator", "narrator")]
+        )
         self.allow_audio_event_omission(library, event)
         observations = {
-            previous.line_id: (previous.text, 95),
-            event.line_id: ("*wh1mper*", 48),
-            mixed.line_id: ("*wh1mper* ... Dor1s ...", 59),
+            previous.line_id: (previous.text, 95, 95),
+            event.line_id: ("*“whimper*", 48, 48),
+            mixed.line_id: ("*whimper™ ... Doris ...", 59, 78),
         }
-        confidence = {text: score for text, score in observations.values()}
+        confidence = {
+            text: (overall, dialogue)
+            for text, overall, dialogue in observations.values()
+        }
+        confidence["*wh"] = (88, 88)
+        confidence["*whmper*"] = (88, 88)
 
         def recognize(frame):
+            text = frame["text"]
+            overall, dialogue = confidence[text]
             return self.recognize(
                 controller,
-                authority.observed(
-                    frame["text"],
-                    frame["character"],
-                    confidence[frame["text"]],
+                replace(
+                    authority.observed(
+                        text,
+                        "222" if text not in (previous.text, "*wh") else "Narrator",
+                        dialogue,
+                    ),
+                    confidence=overall,
+                    speaker_confidence=95 if text == previous.text else 59,
                 ),
             )
 
         harness.reader.recognize_frame = recognize
+        controller.dialog_handler = Mock()
+        harness.reader.dialog_observed = controller._dialog_observed
         harness.reader.prepare_chunk = lambda chunk: (
             controller.speech_backend.prepare_route(
                 chunk.character,
@@ -362,7 +379,30 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     ),
                     1,
                 ):
-                    observed_text, _score = observations[line.line_id]
+                    if index > 1:
+                        previous_generation = harness.reader.active_generation
+                        for _ in range(2):
+                            harness.clock.advance(0.2)
+                            harness.push(
+                                line.speaker,
+                                "*wh",
+                                background="typing",
+                                expected=("Narrator", "*wh"),
+                            )
+                        self.assertGreater(
+                            harness.reader.active_generation, previous_generation
+                        )
+                        self.assertFalse(harness.speech_executor.jobs)
+                    if line is event:
+                        for _ in range(2):
+                            harness.clock.advance(0.2)
+                            harness.push(
+                                line.speaker,
+                                "*whmper*",
+                                background="effect",
+                                expected=(line.speaker, line.text),
+                            )
+                    observed_text, _, _ = observations[line.line_id]
                     for _ in range(3):
                         harness.clock.advance(0.2)
                         harness.push(
@@ -390,6 +430,50 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             finally:
                 harness.stop()
 
+    def test_confirmed_advance_context_is_limited_to_the_successor(self):
+        previous, event, mixed = self.audio_event_lines()
+        controller, harness, library = self.ordinary(
+            (previous, event, mixed), owner=event, prepared=(mixed,)
+        )
+        self.allow_audio_event_omission(library, event)
+        reader = harness.reader
+        generation = reader.active_generation
+        reader.last_auto_advance_dispatched_generation = generation
+        reader.pending_auto_advance_generation = generation
+        reader._set_generation(generation + 1)
+
+        with self.assertRaises(OCRUncertainError):
+            self.recognize(controller, authority.observed(event.text, "???", 48))
+        raw = authority.observed("*whimper™ ... Doris ...", "???", 59)
+        self.assertEqual(self.recognize(controller, raw).line_id, mixed.line_id)
+
+        reader._set_generation(generation + 2)
+        with self.assertRaises(OCRUncertainError):
+            self.recognize(controller, raw)
+
+    def test_exact_successor_can_use_story_identity_at_zero_ocr_confidence(self):
+        previous = authority.story_line(
+            "The previous complete line.", line_id="previous"
+        )
+        successor = replace(
+            authority.story_line("The next complete line.", line_id="next"),
+            sequence=2,
+        )
+        controller, harness, _ = self.ordinary((previous, successor), owner=previous)
+        reader = harness.reader
+        generation = reader.active_generation
+        reader.last_auto_advance_dispatched_generation = generation
+        reader.pending_auto_advance_generation = generation
+        reader._set_generation(generation + 1)
+
+        raw = replace(authority.observed(successor.text, "222", 0), confidence=0)
+        resolution = controller._resolve_story_ocr_result(raw)
+        self.assertEqual(resolution.line, successor)
+        self.assertEqual(resolution.ocr_result.confidence, 0)
+        self.assertTrue(resolution.ocr_result.source_text_confirmed)
+        with self.assertRaises(OCRUncertainError):
+            self.recognize(controller, replace(raw, text="The next complete"))
+
     def test_pure_prepared_fish_event_requires_cue_inclusive_provenance(self):
         previous, event, mixed = self.audio_event_lines()
         for rendered in (False, True):
@@ -398,7 +482,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     (previous, event, mixed), prepared=(event,)
                 )
                 library.has_rendered_audio_events.return_value = rendered
-                actual = controller._resolve_prepared_event_confirmation(
+                actual = controller._resolve_prepared_line_confirmation(
                     controller.chapter_voice_preloader,
                     previous,
                     event.speaker,
