@@ -132,6 +132,97 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Reference changed"):
                     selector("Rhiannon")
 
+    def test_runtime_selector_reads_managed_references_once(self):
+        from vntts.pregeneration_voices import (
+            _VoiceReferenceFacts,
+            validated_player_voice_candidates,
+        )
+        from vntts.reference_quality import analyze_reference_bytes
+        from vntts.reference_selection import make_reference_selector
+        from vntts.voices import read_voice_reference_bytes
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, _ = self._catalog(root, 3)
+            catalog = validated_player_voice_candidates(
+                manifest, speech_backend="moss-tts"
+            )
+            facts = _VoiceReferenceFacts()
+            facts.remember_managed(*catalog, speech_backend="moss-tts")
+            references = {voice.references[0] for voice in catalog[0].unique_voices()}
+            payload_order = {
+                path.read_bytes(): index
+                for index, path in enumerate(sorted(references))
+            }
+            encoder = Mock(side_effect=lambda payload: (1, payload_order[payload] / 10))
+            features = Mock(
+                side_effect=lambda payload: {
+                    "pitch_hz": 150 + payload_order[payload],
+                    "pitch_span_st": 2 + payload_order[payload],
+                    "level_span_db": 3 + payload_order[payload],
+                }
+            )
+            with (
+                patch("vntts.reference_selection.find_spec", return_value=object()),
+                patch("vntts.reference_selection.version", return_value="1.1.1"),
+                patch(
+                    "vntts.reference_selection.managed_speaker_identity_installation",
+                    return_value=root,
+                ),
+                patch(
+                    "vntts.reference_selection.resolve_managed_speaker_identity_model",
+                    return_value=root,
+                ),
+                patch(
+                    "vntts.reference_selection.make_speechbrain_embedder",
+                    return_value=encoder,
+                ),
+                patch("vntts.reference_selection.delivery_features", features),
+            ):
+                expected = make_reference_selector(
+                    manifest, speech_backend="moss-tts", catalog=catalog
+                )("Rhiannon")
+                encoder.reset_mock()
+                features.reset_mock()
+                with (
+                    patch(
+                        "vntts.reference_selection.read_voice_reference_bytes",
+                        wraps=read_voice_reference_bytes,
+                    ) as read_reference,
+                    patch(
+                        "vntts.reference_selection.read_regular_bytes",
+                        side_effect=AssertionError("Reuse the managed WAV payload"),
+                    ),
+                    patch(
+                        "vntts.reference_selection.analyze_reference_bytes",
+                        wraps=analyze_reference_bytes,
+                    ) as preflight,
+                ):
+                    selector = make_reference_selector(
+                        manifest,
+                        speech_backend="moss-tts",
+                        catalog=catalog,
+                        reference_facts=facts,
+                    )
+                    self.assertEqual(selector("Rhiannon"), expected)
+                    self.assertCountEqual(
+                        [call.args[1] for call in read_reference.call_args_list],
+                        references,
+                    )
+                    checked_payloads = {
+                        call.args[0]: call.args[0] for call in preflight.call_args_list
+                    }
+                    self.assertEqual(set(checked_payloads), set(payload_order))
+                    for model in (encoder, features):
+                        self.assertEqual(model.call_count, len(references))
+                        for call in model.call_args_list:
+                            payload = call.args[0]
+                            self.assertIs(payload, checked_payloads[payload])
+                    self.assertEqual(selector("rhiannon"), expected)
+                    self.assertEqual(read_reference.call_count, len(references))
+                    self.assertEqual(encoder.call_count, len(references))
+                    self.assertEqual(features.call_count, len(references))
+
     def test_runtime_selector_missing_stack_is_actionable(self):
         from vntts.reference_selection import (
             ReferenceSelectionUnavailable,

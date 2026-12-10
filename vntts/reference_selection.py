@@ -120,6 +120,7 @@ def study(
     check_cancelled: Callable[[], None] | None = None,
     _catalog: Catalog | None = None,
     reference_facts: _VoiceReferenceFacts | None = None,
+    _managed_payloads: dict[str, bytes] | None = None,
 ) -> StudyReport:
     if renders and not holdout_bank:
         raise ValueError(
@@ -215,6 +216,12 @@ def study(
             held_out.append(unit_embedding(embed, payload))
         else:
             pending.append((record, path))
+            if (
+                _managed_payloads is not None
+                and reference_facts is not None
+                and reference_facts.managed(path) is not None
+            ):
+                _managed_payloads[relative] = payload
 
     if sha256_file(manifest) != manifest_digest:
         raise ValueError("The candidate manifest changed during analysis")
@@ -227,11 +234,17 @@ def study(
         if len(pending) < 3 and not holdout_bank:
             fit.append((record, None))
             continue
-        payload = read_regular_bytes(path)
-        if hashlib.sha256(payload).hexdigest() != record["sha256"]:
-            raise ValueError(f"Reference changed during analysis: {path}")
+        pending_payload = (
+            _managed_payloads.get(record["path"])
+            if _managed_payloads is not None
+            else None
+        )
+        if pending_payload is None:
+            pending_payload = read_regular_bytes(path)
+            if hashlib.sha256(pending_payload).hexdigest() != record["sha256"]:
+                raise ValueError(f"Reference changed during analysis: {path}")
         try:
-            vector = unit_embedding(embed, payload)
+            vector = unit_embedding(embed, pending_payload)
         except ValueError as error:
             excluded.append({**record, "reasons": [str(error)]})
             continue
@@ -346,6 +359,7 @@ def steady_delivery_pool(
     feature_extractor: Callable[[bytes], dict[str, float] | None] = delivery_features,
     *,
     check_cancelled: Callable[[], None] | None = None,
+    _managed_payloads: Mapping[str, bytes] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Measure and rank every eligible original before the punctuation gate."""
     pool: list[dict[str, Any]] = []
@@ -356,10 +370,16 @@ def steady_delivery_pool(
                 check_cancelled()
             if row["quality_score"] != 100:
                 continue
-            path = manifest.parent / row["path"]
-            payload = read_regular_bytes(path)
-            if hashlib.sha256(payload).hexdigest() != row["sha256"]:
-                raise ValueError(f"Reference changed during selection: {path}")
+            payload = (
+                _managed_payloads.get(row["path"])
+                if _managed_payloads is not None
+                else None
+            )
+            if payload is None:
+                path = manifest.parent / row["path"]
+                payload = read_regular_bytes(path)
+                if hashlib.sha256(payload).hexdigest() != row["sha256"]:
+                    raise ValueError(f"Reference changed during selection: {path}")
             try:
                 features = feature_extractor(payload)
             except ValueError as error:
@@ -428,6 +448,7 @@ def select_reference(
         finally:
             embedding_seconds += time.perf_counter() - before
 
+    managed_payloads: dict[str, bytes] = {}
     report = study(
         manifest,
         character,
@@ -437,6 +458,7 @@ def select_reference(
         check_cancelled=check_cancelled,
         _catalog=_catalog,
         reference_facts=reference_facts,
+        _managed_payloads=managed_payloads,
     )
     selected: dict[str, Any] | None = (
         dict(report["representative"]) if report["representative"] is not None else None
@@ -445,7 +467,11 @@ def select_reference(
     reason = "no_steady_candidate" if method == "typical" else "insufficient_originals"
     feature_started = time.perf_counter()
     pool, excluded = steady_delivery_pool(
-        manifest, report, feature_extractor, check_cancelled=check_cancelled
+        manifest,
+        report,
+        feature_extractor,
+        check_cancelled=check_cancelled,
+        _managed_payloads=managed_payloads,
     )
     options = [
         row
@@ -602,14 +628,12 @@ def make_reference_selector(
                 str(row["sha256"]) for row in report["excluded_preflight"]
             ),
         )
-        references = tuple(
-            (manifest.parent / str(row["path"]), str(row["sha256"]))
-            for row in (
-                *report["originals_by_typicality"],
-                *report["excluded_preflight"],
-            )
-        )
-        cache[key] = result, references
+        external_references: list[tuple[Path, str]] = []
+        for row in (*report["originals_by_typicality"], *report["excluded_preflight"]):
+            path = manifest.parent / str(row["path"])
+            if reference_facts is None or reference_facts.managed(path) is None:
+                external_references.append((path, str(row["sha256"])))
+        cache[key] = result, tuple(external_references)
         return result
 
     return select
