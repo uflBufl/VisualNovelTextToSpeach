@@ -1,14 +1,17 @@
 """Local, explicit narrator selection without changing existing character routes."""
 
+from __future__ import annotations
+
 import hashlib
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from vntts.document_identity import file_sha256, is_sha256
 from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_voices import (
+    Cancellation,
     VoiceCandidate,
     VoiceGroup,
     VoicePlan,
@@ -18,7 +21,13 @@ from vntts.pregeneration_voices import (
     is_playable_main_voice_source,
     validated_player_voice_candidates,
 )
-from vntts.reference_quality import analyze_reference_bytes
+
+if TYPE_CHECKING:
+    from vntts.game_voice_inventory import GameVoiceReferenceSession
+from vntts.reference_quality import (
+    analyze_reference_bytes,
+    cloning_duration_rejection_reason,
+)
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceBindingRollback, VoiceLibrary
 from vntts.voices import (
@@ -220,6 +229,94 @@ def game_character_preview_plan(
         text,
         _default_audition_reference(candidates),
         tuple(candidates),
+    )
+
+
+def game_character_inventory_plan(
+    settings: AppSettings,
+    session: GameVoiceReferenceSession,
+    text: str,
+    prepare: Callable[[str, bool, Cancellation | None], Path],
+) -> VoicePlan:
+    candidates = tuple(
+        VoiceCandidate(
+            source_id=reference.source_id,
+            source_character=reference.character,
+            source_speaker=reference.source_id,
+            reference_sha256s=(),
+            source_bank=reference.source_bank,
+            source_line_ids=reference.line_ids,
+            source_excerpts=(reference.transcript,) if reference.transcript else (),
+            source_titles=(reference.collection_title,)
+            if reference.collection_title
+            else (),
+            candidate_origin="story_line_route",
+            reference_transcript=reference.transcript,
+        )
+        for reference in session.references
+    )
+    if not candidates:
+        raise ValueError("No reference recordings are available for this character.")
+
+    def resolve(
+        plan: VoicePlan,
+        group: VoiceGroup,
+        source_id: str,
+        *,
+        for_cloning: bool,
+        cancel_event: Cancellation | None = None,
+    ) -> tuple[VoicePlan, VoiceGroup]:
+        selected = group.candidates_by_source.get(source_id)
+        if selected is None:
+            raise ValueError("The selected game reference is unavailable")
+        manifest = prepare(source_id, for_cloning, cancel_event)
+        prepared = narrator_preview_plan(
+            settings,
+            manifest,
+            source_id,
+            group.sample_text,
+            reference_transcript=selected.reference_transcript,
+        )
+        actual = prepared.groups[0].candidates[0]
+        if for_cloning:
+            duration_reason = cloning_duration_rejection_reason(
+                plan.synthesis_backend, actual.first_reference_duration_seconds
+            )
+            if duration_reason:
+                raise ValueError(duration_reason)
+        checked = replace(
+            selected,
+            source_speaker=actual.source_speaker,
+            reference_sha256s=actual.reference_sha256s,
+            first_reference_duration_seconds=actual.first_reference_duration_seconds,
+        )
+        group = replace(
+            group,
+            source_id=source_id,
+            source_character=checked.source_character,
+            source_speaker=checked.source_speaker,
+            reference_sha256s=checked.reference_sha256s,
+            candidates=(checked,),
+            candidate_inventory=(),
+        )
+        return replace(
+            plan,
+            voice_manifest=prepared.voice_manifest,
+            voice_manifest_sha256=prepared.voice_manifest_sha256,
+            groups=(group,),
+            deferred_reference=None,
+        ), group
+
+    return replace(
+        _preview_plan(
+            settings,
+            None,
+            session.identity,
+            text,
+            _default_audition_reference(candidates),
+            candidates,
+        ),
+        deferred_reference=resolve,
     )
 
 

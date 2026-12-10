@@ -160,6 +160,18 @@ class Cancellation(Protocol):
     def is_set(self) -> bool: ...
 
 
+class DeferredVoiceReference(Protocol):
+    def __call__(
+        self,
+        plan: VoicePlan,
+        group: VoiceGroup,
+        source_id: str,
+        *,
+        for_cloning: bool,
+        cancel_event: Cancellation | None = None,
+    ) -> tuple[VoicePlan, VoiceGroup]: ...
+
+
 voice_plan_schema_version = 5
 voice_decisions_schema_version = 1
 # Bump when automatic character reference ranking or qualification changes.
@@ -448,6 +460,9 @@ class VoicePlan:
     groups: tuple[VoiceGroup, ...]
     person_link_suggestions: tuple[PersonLinkSuggestion, ...] = ()
     xtts_terms_accepted: bool = False
+    deferred_reference: DeferredVoiceReference | None = dataclass_field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def generation_line_count(self) -> int:

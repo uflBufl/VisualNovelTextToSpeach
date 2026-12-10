@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.pocket_model_fixtures import installed_speech_models, pocket_model_readiness
@@ -698,7 +699,7 @@ class GameNarratorTest(unittest.TestCase):
         narrator = replace(
             group, group_id="narrator", character="Narrator", routing_role="Narrator"
         )
-        self.importer.prepare_voice_roles.return_value = manifest
+        self.importer.open_game_voice_references.return_value = manifest
         self.importer.narrator_characters.return_value = (
             "Everecho",
             "Narrator",
@@ -719,7 +720,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertNotEqual(dialog.characters.findText(group.character), -1)
         self.assertNotEqual(dialog.characters.findText("Everecho"), -1)
         self.assertEqual(dialog.characters.currentIndex(), -1)
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
         dialog.show()
         self.application.processEvents()
@@ -735,19 +736,19 @@ class GameNarratorTest(unittest.TestCase):
                     dialog.characters.findText("Everecho")
                 )
             )
-            self.importer.prepare_voice_roles.assert_not_called()
+            self.importer.open_game_voice_references.assert_not_called()
             QTest.keyClick(dialog.characters.lineEdit(), Qt.Key.Key_Return)
             self.drain()
 
-        self.importer.prepare_voice_roles.assert_called_once()
+        self.importer.open_game_voice_references.assert_called_once()
         self.assertEqual(
-            self.importer.prepare_voice_roles.call_args.args[0], ("Everecho",)
+            self.importer.open_game_voice_references.call_args.args[0], "Everecho"
         )
         self.assertFalse(dialog.voice_panel.isHidden())
 
     def test_named_story_role_loads_more_game_donors_when_source_is_opened(self):
         plan, group, manifest = ambiguous_fixture(self.root / "named-donors")
-        self.importer.prepare_voice_roles.return_value = manifest
+        self.importer.open_game_voice_references.return_value = manifest
         self.importer.narrator_characters.return_value = ("Everecho", "Narrator", "???")
         dialog = self.editor(wait_for_initial_role=False)
         self.importer.reset_mock()
@@ -757,7 +758,7 @@ class GameNarratorTest(unittest.TestCase):
         self.importer.narrator_characters.assert_not_called()
         self.assertEqual(dialog.characters.currentText(), group.character)
         self.assertFalse(dialog.voice_panel.isHidden())
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
         dialog.source_toggle.click()
         self.drain()
@@ -767,16 +768,16 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.characters.findText("Narrator"), -1)
         self.assertEqual(dialog.characters.findText("???"), -1)
         self.assertFalse(dialog.voice_panel.isHidden())
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
         with patch(
             "vntts.game_narrator_ui.game_character_preview_plan", return_value=plan
         ):
             dialog.characters.setCurrentIndex(dialog.characters.findText("Everecho"))
             self.drain()
-        self.importer.prepare_voice_roles.assert_called_once()
+        self.importer.open_game_voice_references.assert_called_once()
         self.assertEqual(
-            self.importer.prepare_voice_roles.call_args.args[0], ("Everecho",)
+            self.importer.open_game_voice_references.call_args.args[0], "Everecho"
         )
 
     def test_narrator_only_story_ignores_virtual_donors_returned_by_discovery(self):
@@ -791,7 +792,7 @@ class GameNarratorTest(unittest.TestCase):
 
         self.importer.narrator_characters.assert_called_once()
         self.assertEqual(dialog.characters.count(), 0)
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
     def test_reference_ownership_stays_visible_when_source_controls_are_collapsed(
         self,
@@ -1194,7 +1195,7 @@ class GameNarratorTest(unittest.TestCase):
                     self.assertFalse(dialog.voice_panel.a_use.isEnabled())
                     self.assertFalse(dialog._settings_dirty)
         self.importer.narrator_characters.assert_not_called()
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
         self.assertEqual(self.library.bindings(), before)
 
     def test_saved_reference_without_source_metadata_is_not_an_edit(self):
@@ -1524,7 +1525,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(reopened.source.currentData(), "preset")
         self.assertEqual(reopened.presets.currentData(), "preset:marius")
         self.assertIsNone(self.library.binding("Narrator"))
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
     def test_searching_sources_preserves_selection_until_choice(self):
         dialog = self.editor()
@@ -1573,7 +1574,7 @@ class GameNarratorTest(unittest.TestCase):
             dialog.source.setCurrentIndex(dialog.source.findData("game"))
         dialog.show()
         self.application.processEvents()
-        self.importer.prepare_voice_roles.return_value = self.manifest
+        self.importer.open_game_voice_references.return_value = self.manifest
         self.importer.reset_mock()
         bindings = self.library.bindings()
         selected = dialog.voice_panel.current_selection
@@ -1591,7 +1592,7 @@ class GameNarratorTest(unittest.TestCase):
             QTest.keyClicks(combo.lineEdit(), "no such donor")
             QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
             prepare.assert_not_called()
-            self.importer.prepare_voice_roles.assert_not_called()
+            self.importer.open_game_voice_references.assert_not_called()
             QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
             combo.showPopup()
             QTest.keyClicks(combo.lineEdit(), "TURI")
@@ -1599,11 +1600,147 @@ class GameNarratorTest(unittest.TestCase):
             self.drain()
             self.assertEqual(combo.currentText(), "Centurion")
             prepare.assert_called_once()
-            self.importer.prepare_voice_roles.assert_called_once()
+            self.importer.open_game_voice_references.assert_called_once()
             self.assertEqual(
-                self.importer.prepare_voice_roles.call_args.args[0], ("Centurion",)
+                self.importer.open_game_voice_references.call_args.args[0], "Centurion"
             )
         self.assertEqual(self.library.bindings(), bindings)
+
+    def test_game_inventory_decodes_only_the_explicit_first_action(self):
+        self.bind_narrator()
+        selected_source = "character:centurion"
+        payload = clean_wav_bytes(amplitude=0.23)
+        manifest = write_manifest(self.root / "deferred-game")
+        reference = manifest.parent / "references" / "centurion.wav"
+        reference.write_bytes(payload)
+        document = json.loads(manifest.read_text())
+        document["voices"] = [
+            voice for voice in document["voices"] if voice["character"] == "Centurion"
+        ]
+        manifest.write_text(json.dumps(document))
+        session = SimpleNamespace(
+            identity="d" * 64,
+            references=tuple(
+                SimpleNamespace(
+                    source_id=source_id,
+                    character="Centurion",
+                    source_bank="story.bnk",
+                    line_ids=(f"line:{index}",),
+                    transcript=transcript,
+                    collection_title="Story dialogue",
+                )
+                for index, (source_id, transcript) in enumerate(
+                    (
+                        ("character:alternate", "A different recording."),
+                        (selected_source, "The selected recording."),
+                    )
+                )
+            ),
+        )
+        self.importer.narrator_characters.return_value = ("Centurion",)
+        self.importer.open_game_voice_references.return_value = session
+        self.importer.prepare_game_voice_reference.return_value = manifest
+
+        for action in ("original", "preview", "save"):
+            with self.subTest(first_action=action):
+                self.service = VoiceAuditionPreviewService(
+                    self.root / "previews" / action,
+                    backend_factory=lambda *_args, **_kwargs: self.backend,
+                )
+                self.addCleanup(self.service.close)
+                role = f"Deferred {action}"
+                dialog = self.editor()
+                self.importer.reset_mock()
+                self.player.reset_mock()
+                self.select(dialog, "game", role=role)
+                dialog.show()
+                self.application.processEvents()
+                panel = dialog.voice_panel
+                self.assertTrue(panel.reference_table.isVisible())
+                self.assertEqual(
+                    panel.reference_model.rowCount(), len(session.references)
+                )
+                self.importer.open_game_voice_references.assert_called_once()
+                self.importer.prepare_game_voice_reference.assert_not_called()
+                self.assertNotEqual(panel.current_selection[2], selected_source)
+
+                row = next(
+                    row
+                    for row in range(panel.reference_model.rowCount())
+                    if panel.reference_model.index(row, 0).data(
+                        Qt.ItemDataRole.UserRole
+                    )
+                    == selected_source
+                )
+                panel.reference_table.setCurrentIndex(
+                    panel.reference_proxy.mapFromSource(
+                        panel.reference_model.index(row, 0)
+                    )
+                )
+                self.drain()
+                self.assertEqual(panel.current_selection[2], selected_source)
+                self.assertTrue(panel.a_original.isEnabled())
+                self.importer.prepare_game_voice_reference.assert_not_called()
+
+                with (
+                    patch.object(
+                        self.service, "generate", wraps=self.service.generate
+                    ) as generate,
+                    patch.object(
+                        self.service,
+                        "reference_audio",
+                        wraps=self.service.reference_audio,
+                    ) as original,
+                ):
+                    if action == "save":
+                        self.save(dialog)
+                    else:
+                        self.listen(dialog, original=action == "original")
+                    prepared = self.importer.prepare_game_voice_reference.call_args_list
+                    self.assertEqual(len(prepared), 1)
+                    self.assertIs(prepared[0].args[0], session)
+                    self.assertEqual(prepared[0].args[1], selected_source)
+                    self.assertEqual(
+                        prepared[0].kwargs["for_cloning"], action != "original"
+                    )
+                    if action == "original":
+                        original.assert_called_once()
+                        self.assertEqual(original.call_args.args[2], selected_source)
+                        generate.assert_not_called()
+                        self.assertEqual(
+                            self.player.play_bytes.call_args.args[0], payload
+                        )
+                    elif action == "preview":
+                        generate.assert_called_once()
+                        original.assert_not_called()
+                        checked_plan, checked_group, checked_source = (
+                            generate.call_args.args
+                        )
+                        self.assertEqual(checked_source, selected_source)
+                        self.assertEqual(checked_plan.voice_manifest, str(manifest))
+                        self.assertEqual(
+                            checked_group.reference_sha256s, (sha256_file(reference),)
+                        )
+                        self.player.play_bytes.assert_called_once()
+                    else:
+                        generate.assert_not_called()
+                        original.assert_not_called()
+                    if action != "save":
+                        self.save(dialog)
+
+                prepared = self.importer.prepare_game_voice_reference.call_args_list
+                self.assertTrue(
+                    all(call.args[1] == selected_source for call in prepared)
+                )
+                self.assertTrue(prepared[-1].kwargs["for_cloning"])
+                binding = self.library.binding(role)
+                self.assertEqual(binding.source_sha256s, (sha256_file(reference),))
+                self.assertEqual(
+                    binding.provenance["evidence"]["source_id"], selected_source
+                )
+                self.assertEqual(
+                    self.library.reference_paths(binding)[0].read_bytes(), payload
+                )
 
     def test_cancel_discards_pending_original_and_emits_aggregate_busy(self):
         dialog = self.editor()
@@ -1674,7 +1811,7 @@ class GameNarratorTest(unittest.TestCase):
 
     def test_inherited_variant_without_optional_metadata_keeps_defaults(self):
         self.importer.narrator_characters.return_value = ("Rhiannon",)
-        self.importer.prepare_voice_roles.return_value = self.manifest
+        self.importer.open_game_voice_references.return_value = self.manifest
         registry = CharacterVoiceRegistry.from_file(self.manifest)
         variants = ({"character": "Rhiannon", "voice_character": "rhiannon"},)
         with patch(
@@ -1700,7 +1837,7 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.assertEqual(dialog.voice_panel.current_group(), group)
         self.assertEqual(dialog.voice_panel.current_selection[0], plan)
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
         self.assertEqual(dialog._candidate_manifest, plan.voice_manifest)
 
     def test_existing_binding_story_hydration_does_not_start_fresh_import(self):
@@ -1728,7 +1865,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.source.currentData(), "game")
         self.assertEqual(dialog.voice_panel.current_group(), group)
         self.assertFalse(dialog.voice_panel.isHidden())
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
 
     def test_pocket_readiness_has_no_editor_terms_widgets(self):
         for ready in (False, True):
@@ -1896,7 +2033,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog._settings_dirty, dirty)
         self.assertEqual(self.library.bindings(), bindings)
         self.assertEqual(len(self.backend.requests), requests)
-        self.importer.prepare_voice_roles.assert_not_called()
+        self.importer.open_game_voice_references.assert_not_called()
         self.importer.narrator_characters.assert_not_called()
 
     @pocket_model_readiness(True)
@@ -1981,7 +2118,7 @@ class GameNarratorTest(unittest.TestCase):
             )
         manifest.write_text(json.dumps(document))
         self.importer.narrator_characters.return_value = ("Rhiannon",)
-        self.importer.prepare_voice_roles.return_value = manifest
+        self.importer.open_game_voice_references.return_value = manifest
         dialog = self.editor()
         self.select(dialog, "game")
         group = dialog.voice_panel.current_group()

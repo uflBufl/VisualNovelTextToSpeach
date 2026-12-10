@@ -55,6 +55,7 @@ from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
 from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_narrator import (
     bind_voice_library_selection,
+    game_character_inventory_plan,
     game_character_preview_plan,
     imported_character_preview_plan,
     narrator_preview_plan,
@@ -73,6 +74,7 @@ from vntts.pregeneration_audition_queue import (
 )
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel, VoiceAuditionUIError
 from vntts.pregeneration_voices import (
+    Cancellation,
     PregenerationVoiceError,
     VoiceCandidate,
     VoiceGroup,
@@ -126,6 +128,7 @@ def _display_role_name(role: str) -> str:
 
 class GameNarratorDialog(QDialog):
     decoderProgress = Signal(str)
+    decoderSetupRequested = Signal(object)
     settingsChanged = Signal(bool)
     busyChanged = Signal(bool)
 
@@ -314,6 +317,7 @@ class GameNarratorDialog(QDialog):
         self.presets.selection_changed.connect(self._source_changed)
         self.catalog_choice.selection_changed.connect(self._source_changed)
         self.decoderProgress.connect(self._set_status)
+        self.decoderSetupRequested.connect(self._deferred_decoder_setup)
         self._initializing = True
         self.set_voice_context()
         self._initializing = False
@@ -378,6 +382,7 @@ class GameNarratorDialog(QDialog):
         self._saved_voice_binding: VoiceBinding | None = None
         self._suppress_auto_discovery = False
         self._candidate_manifest: Path | str | None = None
+        self._candidate_game_plan: VoicePlan | None = None
         self._narrator_directory = TemporaryDirectory(prefix="vntts-narrator-editor-")
 
     def _build_role_navigation(self) -> None:
@@ -1070,6 +1075,7 @@ class GameNarratorDialog(QDialog):
     def _capture_save(self, _selections: object) -> None:
         self._selection_settings = self.settings_value
         self._selection_manifest = self._candidate_manifest
+        self._selection_game_plan = self._candidate_game_plan
         self._saving_role = self.selected_role.strip()
         self._selection_engine_available = self._engine_available()
 
@@ -1181,6 +1187,7 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.refresh_save_action()
 
     def _source_changed(self, *_args: object) -> None:
+        self._candidate_game_plan = None
         if self._initializing or self._closing or self._closed:
             return
         self._set_status("")
@@ -1551,7 +1558,7 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.hide()
         self._start(
             "prepare",
-            f"Preparing voice candidates for {self._character}...",
+            f"Looking up recordings for {self._character}...",
             self._prepare_character_plan,
             self._character,
             self.settings_value,
@@ -1560,15 +1567,36 @@ class GameNarratorDialog(QDialog):
     def _prepare_character_plan(
         self, character: str, settings: AppSettings
     ) -> VoicePlan | None:
-        manifest = self.importer.prepare_voice_roles(
-            (character,),
+        source = self.importer.open_game_voice_references(
+            character,
             self.cancellation,
             progress=self.decoderProgress.emit,
-            narrator=False,
             speech_backend=settings.speech_backend,
         )
-        return game_character_preview_plan(
-            settings, manifest, character, COMPARISON_PREVIEW_TEXT
+        if isinstance(source, Path):
+            return game_character_preview_plan(
+                settings, source, character, COMPARISON_PREVIEW_TEXT
+            )
+
+        def prepare(
+            source_id: str, for_cloning: bool, cancel_event: Cancellation | None
+        ) -> Path:
+            try:
+                return self.importer.prepare_game_voice_reference(
+                    source,
+                    source_id,
+                    cancel_event or self.cancellation,
+                    for_cloning=for_cloning,
+                    progress=self.decoderProgress.emit,
+                )
+            except DecoderSetupRequired as error:
+                self.decoderSetupRequested.emit(error)
+                raise
+            finally:
+                self.decoderProgress.emit("")
+
+        return game_character_inventory_plan(
+            settings, source, COMPARISON_PREVIEW_TEXT, prepare
         )
 
     def _show_character_plan(self, plan: VoicePlan) -> None:
@@ -1589,9 +1617,11 @@ class GameNarratorDialog(QDialog):
                 else plan.groups[0].source_id
             ),
         )
+        plan = replace(plan, groups=(group,))
+        self._candidate_game_plan = plan
         self._candidate_manifest = plan.voice_manifest
         self.voice_panel.start(
-            replace(plan, groups=(group,)),
+            plan,
             group_id=group.group_id,
             selected_reference_cache_only=True,
         )
@@ -1675,6 +1705,10 @@ class GameNarratorDialog(QDialog):
         self._set_status(f"{error}\nRetry or cancel. Nothing was assigned.")
         self._update()
 
+    def _deferred_decoder_setup(self, error: DecoderSetupRequired) -> None:
+        if not self._closing and confirm_decoder_setup(self, error):
+            self.importer.allow_decoder_homebrew = True
+
     def _discovery_finished(self, result: object, *, select_first: bool) -> None:
         if not isinstance(result, tuple) or not all(
             isinstance(value, str) for value in result
@@ -1751,6 +1785,13 @@ class GameNarratorDialog(QDialog):
             raise ValueError(
                 "Choose an available engine and accept its model terms in Settings"
             )
+        manifest = self._selection_manifest
+        plan = self._selection_game_plan
+        if plan is not None and plan.deferred_reference is not None:
+            prepared, group = plan.deferred_reference(
+                plan, group, source_id, for_cloning=True, cancel_event=self.cancellation
+            )
+            manifest = prepared.voice_manifest
         candidate = next(
             (
                 value
@@ -1761,7 +1802,7 @@ class GameNarratorDialog(QDialog):
         )
         if candidate is None:
             raise ValueError("Choose a checked voice candidate")
-        self._bind_voice_candidate(settings, role, source_id, candidate)
+        self._bind_voice_candidate(settings, role, source_id, candidate, manifest)
 
     def _bind_voice_candidate(
         self,
@@ -1769,8 +1810,8 @@ class GameNarratorDialog(QDialog):
         role: str,
         source_id: str,
         candidate: VoiceCandidate,
+        manifest: Path | str | None,
     ) -> None:
-        manifest = self._selection_manifest
         if manifest is None:
             raise ValueError("Choose a checked voice manifest")
         context: dict[str, object] = {}

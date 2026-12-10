@@ -426,7 +426,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertIsNotNone(selection)
         self.assertEqual(selection[1].character, group.character)
         self.assertEqual(selection[2], group.source_id)
-        importer.prepare_voice_roles.assert_not_called()
+        importer.open_game_voice_references.assert_not_called()
         importer.narrator_characters.assert_not_called()
 
     def test_choice_uses_saved_binding_provenance(self):

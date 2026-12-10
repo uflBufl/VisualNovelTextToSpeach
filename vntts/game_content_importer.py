@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from functools import lru_cache, partial
 from os import PathLike
 from pathlib import Path
-from typing import Protocol, TypeAlias
+from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from durable_file import atomic_write_json
 from r1999extractor import STORY_TEXT_POLICY
@@ -40,6 +40,7 @@ from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.application_directories import get_config_directory, get_local_data_directory
 from vntts.audio_cache import BoundedCache
+from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.authoring.asr_model import (
     ManagedAsrModelError,
     install_managed_asr_model,
@@ -99,6 +100,9 @@ from vntts.voices import (
     reference_admission_policy,
     synthesis_character_for_line,
 )
+
+if TYPE_CHECKING:
+    from vntts.game_voice_inventory import GameVoiceReferenceSession
 
 
 class GameContentImportError(PregenerationSetupError):
@@ -1493,6 +1497,79 @@ class Reverse1999GameImporter:
             outcome="complete",
         )
         return self._narrator_session.references
+
+    def open_game_voice_references(
+        self,
+        character: str,
+        cancel_event: Cancellation | None = None,
+        *,
+        speech_backend: str = "",
+        progress: ProgressCallback | None = None,
+    ) -> Path | GameVoiceReferenceSession:
+        """Use a prepared catalog or list installed references without decoding."""
+        command = self.command()
+        game_root = self.output_root / "reverse1999"
+        if (
+            command is None
+            or not self._uses_bundled_command(command)
+            or not (game_root / "narrator-index.jsonl").is_file()
+        ):
+            return self.prepare_voice_roles(
+                (character,),
+                cancel_event,
+                speech_backend=speech_backend,
+                progress=progress,
+            )
+
+        from vntts.game_voice_inventory import GameVoiceReferenceSession
+
+        policy = reference_admission_policy(speech_backend)
+        self._raise_if_cancelled(cancel_event, message="Voice selection was cancelled")
+        with suppress(AdvisoryLockBusyError):
+            with voice_candidate_cache_guard(
+                game_root / "voice-candidates", blocking=False
+            ) as cache:
+                prepared = self._find_prepared_role_voice_catalog(
+                    cache.root, (character,), game_root / "story-index.jsonl", policy
+                )
+                if prepared is not None:
+                    cache.claim(prepared)
+                    return prepared
+        try:
+            with self._stage("voice-reference-inventory"):
+                session = GameVoiceReferenceSession(
+                    self.output_root, character, admission_policy=policy
+                )
+        except (OSError, RuntimeError, ValueError) as error:
+            raise GameContentImportError(str(error)) from error
+        self._raise_if_cancelled(cancel_event, message="Voice selection was cancelled")
+        return session
+
+    def prepare_game_voice_reference(
+        self,
+        session: GameVoiceReferenceSession,
+        source_id: str,
+        cancel_event: Cancellation | None = None,
+        *,
+        for_cloning: bool,
+        progress: ProgressCallback | None = None,
+    ) -> Path:
+        """Resolve one selected recording using the cancellable decoder runner."""
+        self._raise_if_cancelled(
+            cancel_event, message="Voice preparation was cancelled"
+        )
+        with self._stage("voice-reference-selected"):
+            return session.prepare(
+                source_id,
+                decoder=partial(
+                    ensure_game_decoder,
+                    cancellation=cancel_event,
+                    progress=progress,
+                    allow_homebrew=self.allow_decoder_homebrew,
+                ),
+                runner=partial(self._decode_narrator, cancel_event=cancel_event),
+                for_cloning=for_cloning,
+            )
 
     def prepare_voice_roles(
         self,

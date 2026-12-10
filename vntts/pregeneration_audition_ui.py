@@ -345,6 +345,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._original_request: (
             tuple[VoicePlan, VoiceGroup, VoiceCandidate, bool] | None
         ) = None
+        self._original_cancel = Event()
 
         self.portrait_image = QLabel()
         self.portrait_image.setAccessibleName("Exact game character portrait")
@@ -979,8 +980,40 @@ class VoiceAuditionPanel(QGroupBox):
             "text": request.text,
             "cancel_event": request.cancellation,
         }
+        generate: Callable[..., _PreviewAudio] = self.preview_service.generate
+        if not request.current_voice and request.plan.deferred_reference is not None:
+            service = self.preview_service
+
+            def generate_deferred(
+                plan: VoicePlan,
+                group: VoiceGroup,
+                source_id: str,
+                *,
+                text: str | None,
+                cancel_event: Event,
+                progress: Callable[[str], object],
+            ) -> _PreviewAudio:
+                if cancel_event.is_set():
+                    raise VoiceAuditionCancelled("Voice preview was cancelled")
+                assert plan.deferred_reference is not None
+                plan, group = plan.deferred_reference(
+                    plan, group, source_id, for_cloning=True, cancel_event=cancel_event
+                )
+                if cancel_event.is_set():
+                    raise VoiceAuditionCancelled("Voice preview was cancelled")
+                return service.generate(
+                    plan,
+                    group,
+                    source_id,
+                    text=text,
+                    cancel_event=cancel_event,
+                    progress=progress,
+                )
+
+            generate = generate_deferred
+
         self.preview_runner.start_with_progress(
-            self.preview_service.generate,
+            generate,
             request.plan,
             request.group,
             request.candidate.source_id,
@@ -1388,6 +1421,11 @@ class VoiceAuditionPanel(QGroupBox):
     def _current_entry(self) -> CandidateEntry:
         return self._candidate_entries[self._candidate_offset]
 
+    def _candidate_has_reference(self, candidate: VoiceCandidate) -> bool:
+        return bool(candidate.reference_sha256s) or (
+            self._require_plan().deferred_reference is not None
+        )
+
     def _show_current_candidate(self) -> None:
         self._stop_player()
         candidate, _choice, _narrator = self._current_entry()
@@ -1396,23 +1434,24 @@ class VoiceAuditionPanel(QGroupBox):
         with QSignalBlocker(self.reference_transcript):
             self.reference_transcript.setText(candidate.reference_transcript or "")
         reference_count = len(candidate.reference_sha256s)
+        has_reference = self._candidate_has_reference(candidate)
         qwen = self._require_plan().synthesis_backend == "qwen-tts"
-        self.reference_transcript.setVisible(qwen and bool(reference_count))
-        self.reference_transcript_hint.setVisible(qwen and bool(reference_count))
+        self.reference_transcript.setVisible(qwen and has_reference)
+        self.reference_transcript_hint.setVisible(qwen and has_reference)
         transcript = _reference_text(candidate, identify_source=True) or (
             "Transcript unavailable. Use Original to listen to the recording."
-            if reference_count
+            if has_reference
             else "No original reference."
         )
         self.a_reason.setText(transcript)
         self.a_play.setEnabled(bool(self._sample_text))
-        self.a_original.setEnabled(bool(candidate.reference_sha256s))
+        self.a_original.setEnabled(has_reference)
         self._set_playing_source(None)
         self.a_original.setToolTip(
             "Listen to the first original reference; generation uses the full reference set."
             if reference_count > 1 and not qwen
             else "Listen to the original reference used for this voice."
-            if candidate.reference_sha256s
+            if has_reference
             else "This voice has no recorded reference."
         )
         self.a_use.setText("Save")
@@ -1429,7 +1468,7 @@ class VoiceAuditionPanel(QGroupBox):
             f"Preview failed for {_candidate_name(candidate)}: {preview_error}\n"
             + (
                 "Listen to the original reference or retry."
-                if candidate.reference_sha256s
+                if has_reference
                 else "Retry or choose another voice."
             )
             if preview_error is not None
@@ -1492,7 +1531,7 @@ class VoiceAuditionPanel(QGroupBox):
             traceback_tail="".join(format_exception(error))[-12000:],
         )
         self.a_play.setEnabled(True)
-        self.a_original.setEnabled(bool(candidate.reference_sha256s))
+        self.a_original.setEnabled(self._candidate_has_reference(candidate))
         self.refresh_save_action()
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self.game_phrase_button.setEnabled(bool(self._game_phrases))
@@ -1501,7 +1540,7 @@ class VoiceAuditionPanel(QGroupBox):
             f"Preview failed for {_candidate_name(candidate)}: {error}\n"
             + (
                 "Listen to the original reference or retry."
-                if candidate.reference_sha256s
+                if self._candidate_has_reference(candidate)
                 else "Retry or choose another voice."
             ),
             error=True,
@@ -1610,7 +1649,10 @@ class VoiceAuditionPanel(QGroupBox):
             self._refresh_runtime()
 
     def _ready_preview(self, candidate: VoiceCandidate) -> _PreviewAudio | None:
-        if getattr(self.preview_service, "supports_prefetch", False) is True:
+        if (
+            self._require_plan().deferred_reference is None
+            and getattr(self.preview_service, "supports_prefetch", False) is True
+        ):
             return cast(_PrefetchVoiceAuditionPreviewer, self.preview_service).peek(
                 self._require_plan(),
                 self.current_group(),
@@ -1720,6 +1762,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.cache_runner.cancel()
         if (
             not self._sample_text
+            or self._require_plan().deferred_reference is not None
             or getattr(self.preview_service, "supports_prefetch", False) is not True
         ):
             return
@@ -1811,12 +1854,42 @@ class VoiceAuditionPanel(QGroupBox):
             "Preparing original reference...", current_voice=current_voice
         )
         self._original_request = plan, group, candidate, current_voice
-        self.original_runner.start(
-            self.preview_service.reference_audio,
-            plan,
-            group,
-            candidate.source_id,
-        )
+        if not current_voice and plan.deferred_reference is not None:
+            self._original_cancel = Event()
+            service = self.preview_service
+
+            def reference_audio(
+                plan: VoicePlan,
+                group: VoiceGroup,
+                source_id: str,
+                *,
+                cancel_event: Event,
+                progress: Callable[[str], object],
+            ) -> VoiceAuditionReference | None:
+                if cancel_event.is_set():
+                    raise VoiceAuditionCancelled("Original playback was cancelled")
+                assert plan.deferred_reference is not None
+                plan, group = plan.deferred_reference(
+                    plan, group, source_id, for_cloning=False, cancel_event=cancel_event
+                )
+                if cancel_event.is_set():
+                    raise VoiceAuditionCancelled("Original playback was cancelled")
+                return service.reference_audio(plan, group, source_id)
+
+            self.original_runner.start_with_progress(
+                reference_audio,
+                plan,
+                group,
+                candidate.source_id,
+                cancel_event=self._original_cancel,
+            )
+        else:
+            self.original_runner.start(
+                self.preview_service.reference_audio,
+                plan,
+                group,
+                candidate.source_id,
+            )
         self._set_playing_source(self._playing_source)
 
     def _original_finished(
@@ -1949,7 +2022,7 @@ class VoiceAuditionPanel(QGroupBox):
             enabled
             and self.a_box.isVisible()
             and candidate is not None
-            and bool(candidate.reference_sha256s)
+            and self._candidate_has_reference(candidate)
         )
         self.reference_table.setEnabled(enabled and bool(self._candidate_entries))
         self.reference_browser.setEnabled(enabled)
@@ -2186,6 +2259,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.preview_progress.clear()
         self._playback_request_serial += 1
         self._pending_playback_source = None
+        self._original_cancel.set()
         self.original_runner.cancel()
         self._original_request = None
         if self.player is not None:
