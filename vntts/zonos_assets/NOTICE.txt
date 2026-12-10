@@ -1,0 +1,10 @@
+ZONOS3-Mini assets from Zyphra, Inc.
+
+en-us-alignment.json retains the English alignment head indices, radii, and pace
+from the pinned MIT-licensed runtime. Other training metadata was omitted.
+https://github.com/Zyphra/ZONOS3-Mini/blob/a50e14117d99181ba7f28047b451ba03ba1a09a9/assets/laci_heads/zonos3_mini_heads.json
+
+pause-embeddings.npy contains the unmodified 0.2475 and 0.495 second pause rows
+from the Apache-2.0-licensed model. The rows were extracted from the pinned
+checkpoint's PyTorch tensor and saved as NumPy data.
+https://huggingface.co/Zyphra/ZONOS3-Mini/blob/2921b8821772b0bd10a04456863d21abf9d2f283/lm/zonos3_mini/text_rows/pause_tokens_s5000.pt

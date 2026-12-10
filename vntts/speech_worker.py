@@ -116,7 +116,11 @@ from vntts.voices import (
     CharacterVoiceRegistry,
     normalize_character_name,
 )
-from vntts.zonos_backend import ZONOS_MODEL_IDENTITY, ZonosTTSVoiceRouterBackend
+from vntts.zonos_backend import (
+    ZONOS_ANNOUNCEMENT_PROFILE,
+    ZONOS_MODEL_IDENTITY,
+    ZonosTTSVoiceRouterBackend,
+)
 
 if TYPE_CHECKING:
     from vntts import chatterbox_mlx_host
@@ -2135,6 +2139,11 @@ class IsolatedSpeechBackend:
             character, text, instruction=_fish_instruction(self.name, instruction)
         )
 
+    def prepare_speaker_announcement(self, text: str) -> PreparedPlayback:
+        return self._prepare_playback(
+            "Narrator", text, generation_profile=ZONOS_ANNOUNCEMENT_PROFILE
+        )
+
     def prepare_playback_with_voice(
         self, character: str, text: str, voice: CharacterVoice
     ) -> PreparedPlayback:
@@ -2149,6 +2158,7 @@ class IsolatedSpeechBackend:
         *,
         voice_override: CharacterVoice | None = None,
         instruction: str | None = None,
+        generation_profile: str | None = None,
     ) -> PreparedPlayback:
         voice_key = normalize_character_name(character) or "narrator"
         voice_reference_id = None
@@ -2166,7 +2176,7 @@ class IsolatedSpeechBackend:
             voice=character,
             voice_key=voice_key,
             text=" ".join(str(text).split()),
-            generation_profile=self.generation_profile,
+            generation_profile=generation_profile or self.generation_profile,
             cache_policy=SynthesisCachePolicy.USE,
             voice_reference_id=voice_reference_id,
             voice_source=voice_source,

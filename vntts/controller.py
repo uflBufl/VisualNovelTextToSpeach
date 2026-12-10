@@ -5900,12 +5900,19 @@ class AppController:
                 self.last_visible_speaker_key = speaker_key
                 return None, None
             backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
-            prepare = getattr(backend, "prepare_playback", None)
+            text = f"{announcement_speaker}."
+            arguments: tuple[str, ...]
+            if getattr(backend, "name", None) == "zonos3-mini":
+                prepare = getattr(backend, "prepare_speaker_announcement", None)
+                arguments = (text,)
+            else:
+                prepare = getattr(backend, "prepare_playback", None)
+                arguments = ("Narrator", text)
             if not callable(prepare):
                 raise TypeError(
                     "Live backend does not implement typed speaker announcements"
                 )
-            prepared = prepare("Narrator", f"{announcement_speaker}.")
+            prepared = prepare(*arguments)
             if not isinstance(prepared, PreparedPlayback):
                 raise TypeError("Live backend returned an untyped speaker announcement")
         payload = prepared.payload

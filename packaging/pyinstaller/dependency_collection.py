@@ -4,7 +4,8 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metada
 def collect_packaged_dependencies(datas, binaries, hidden_imports):
     datas.extend(
         collect_data_files(
-            "vntts", includes=["icons/lucide/*.svg", "icons/lucide/LICENSE"]
+            "vntts",
+            includes=["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"],
         )
     )
     provider_datas, provider_binaries, provider_imports = collect_all("r1999extractor")

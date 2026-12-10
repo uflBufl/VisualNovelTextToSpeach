@@ -125,7 +125,7 @@ explicit = true
 include = ["vntts*"]
 
 [tool.setuptools.package-data]
-vntts = ["icons/lucide/*.svg", "icons/lucide/LICENSE"]
+vntts = ["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"]
 
 [tool.ruff]
 target-version = "py314"

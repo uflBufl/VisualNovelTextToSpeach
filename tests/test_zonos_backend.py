@@ -22,6 +22,7 @@ from vntts.speech_worker import (
 from vntts.synthesis import SynthesisCompletion, SynthesisRequest
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 from vntts.zonos_backend import (
+    ZONOS_ANNOUNCEMENT_PROFILE,
     ZONOS_MODEL,
     ZonosTTSVoiceRouterBackend,
     _GeneratedChunk,
@@ -169,6 +170,25 @@ class ZonosBackendTests(unittest.TestCase):
         self.assertEqual(result.completion, SynthesisCompletion.LIMITED)
         self.assertFalse(backend.audio_cache._values)
 
+    def test_speaker_announcements_do_not_reuse_unaligned_cached_audio(self):
+        backend = self.backend()
+        ordinary = SynthesisRequest("Narrator", "Unknown.")
+        announcement = SynthesisRequest(
+            "Narrator", "Unknown.", generation_profile=ZONOS_ANNOUNCEMENT_PROFILE
+        )
+        backend.render(ordinary).collect()
+        self.assertNotEqual(
+            backend.synthesis_key(ordinary), backend.synthesis_key(announcement)
+        )
+        result = backend.render(announcement).collect()
+        self.assertEqual(result.diagnostics.cache_source, "fresh-generation")
+        self.assertTrue(self.model.requests[-1]["announcement"])
+
+        reopened = self.backend()
+        result = reopened.render(announcement).collect()
+        self.assertEqual(result.diagnostics.cache_source, "persistent-cache")
+        self.assertEqual(len(self.model.requests), 2)
+
     def test_reference_decode_resamples_stereo_wav_without_ffmpeg(self):
         path = self.root / "stereo.wav"
         signal = np.column_stack((np.full(1600, 1000), np.full(1600, 3000))).astype(
@@ -313,6 +333,11 @@ class ZonosWorkerTests(unittest.TestCase):
         self.assertEqual(backend.generation_profile, "stable")
         self.assertFalse(backend.set_generation_profile("default"))
         self.assertTrue(backend.capabilities.streaming)
+        announcement = backend.prepare_speaker_announcement("Unknown.").payload
+        self.assertEqual(announcement.voice, "Narrator")
+        self.assertEqual(announcement.generation_profile, ZONOS_ANNOUNCEMENT_PROFILE)
+        dialogue = backend.prepare_playback("Narrator", "Unknown.").payload
+        self.assertEqual(dialogue.generation_profile, "stable")
         backend.runtime_root = Path("runtime")
         self.assertFalse(backend._json_worker_options()["allow_download"])
         self.assertIs(_BACKEND_CLASSES["zonos3-mini"], ZonosTTSVoiceRouterBackend)

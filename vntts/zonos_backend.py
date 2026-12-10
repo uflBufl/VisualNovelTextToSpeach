@@ -13,7 +13,7 @@ from typing import Any, ClassVar, Protocol, cast
 import numpy as np
 
 from vntts.huggingface_assets import AssetProgress
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
@@ -31,6 +31,8 @@ ZONOS_MODEL_IDENTITY = (
     f"{ZONOS_MODEL}@{MODEL_REVISION}"
     ":mlx-a50e14117d99181ba7f28047b451ba03ba1a09a9:embedding-prefix-v1"
 )
+ZONOS_ANNOUNCEMENT_PROFILE = "aligned-announcement-v1"
+_ANNOUNCEMENT_ASSETS = Path(__file__).with_name("zonos_assets")
 
 
 @dataclass
@@ -52,6 +54,7 @@ class _ZonosModel(Protocol):
         max_tokens: int,
         seed: int | None,
         cancelled: Callable[[], bool],
+        announcement: bool = False,
     ) -> Iterator[_MossGeneratedChunk]: ...
 
     def close(self) -> None: ...
@@ -96,11 +99,71 @@ class _ZonosMLXModel:
             zac=[str(files["zac-keep2.gguf"])],
             spk_encoder=str(files["spk-encoder.gguf"]),
             normalizer=load_normalizer(),
+            laci_heads={"en_us": str(_ANNOUNCEMENT_ASSETS / "en-us-alignment.json")},
         )
+        self._add_pause_embeddings()
         mx.synchronize()
         self.scheduler = Scheduler(self.engine, batch=2)
         self.scheduler.start(warmup=False)
         self._closed = False
+
+    def _add_pause_embeddings(self) -> None:
+        import mlx.core as mx
+        from zonos3.tts.prompt import TTSPromptBuilder
+
+        # The pinned GGUF omits the trained pause rows used by short-text inference.
+        engine = self.engine
+        model = engine.lm
+        table = model.t["text_embd.weight"]
+        pauses = np.load(_ANNOUNCEMENT_ASSETS / "pause-embeddings.npy")
+        start = table.shape[0]
+        spec = {
+            **engine.text_tokenizer_spec,
+            "pauses": {
+                "ids": [start, start + 1],
+                "markers": ["\ue003", "\ue004"],
+                "seconds": [0.2475, 0.495],
+            },
+        }
+        table = mx.concatenate((table, mx.array(pauses).astype(table.dtype)))
+        mx.eval(table)
+        model.t["text_embd.weight"] = table
+        model.config = engine.config = replace(
+            engine.config,
+            text_extra_tokens=engine.config.text_extra_tokens + len(pauses),
+            text_tokenizer_spec=spec,
+        )
+        engine.text_tokenizer_spec = spec
+        engine._builder = TTSPromptBuilder(
+            replace(engine.prompt_builder().config, text_tokenizer_spec=spec)
+        )
+
+    @staticmethod
+    def _plan_announcement(
+        engine: Any, request: dict[str, Any], speaker: object
+    ) -> Any:
+        from zonos3.tts.short_text import registry
+        from zonos3.tts.span_follow import token_char_ranges
+        from zonos3_mlx.engine import plan_request
+
+        language = request["language"]
+        label = engine.normalize_text(request["text"], language, True)
+        short = registry()
+        prompt = label + short.pause_marker + short.fillers[language]
+        plan = plan_request(
+            engine,
+            dict(request, text=prompt, text_normalization=False, laci=True),
+            speaker,
+        )
+        # Use the upstream short-text cut even for speaker names over two words.
+        plan.short_text = next(
+            index
+            for index, (start, end) in enumerate(
+                token_char_ranges(prompt, engine.text_tokenizer_spec)
+            )
+            if start > len(label) and not prompt[start:end].isspace()
+        )
+        return plan
 
     def encode_reference_audio(self, source: str) -> object:
         import torch
@@ -120,6 +183,7 @@ class _ZonosMLXModel:
         max_tokens: int,
         seed: int | None,
         cancelled: Callable[[], bool],
+        announcement: bool = False,
     ) -> Iterator[_MossGeneratedChunk]:
         from zonos3.reference.synth import Sampling
         from zonos3.tts.audio import output_pcm
@@ -136,9 +200,13 @@ class _ZonosMLXModel:
             max_tokens=max_tokens,
             seed=seed,
             stream=True,
+            short_text="off",
         )
         plan = self.scheduler.submit(
-            plan_request, self.engine, request, speaker
+            self._plan_announcement if announcement else plan_request,
+            self.engine,
+            request,
+            speaker,
         ).result()
         decoder = self.engine.decoder_of(plan.request.decoder)
         config = self.engine.config
@@ -150,13 +218,13 @@ class _ZonosMLXModel:
         def create_decoder() -> Any:
             return StreamDecoder(
                 decoder.decode,
-                stream=decoder.stream(),
+                stream=None if announcement else decoder.stream(),
                 n_codebooks=config.n_codebooks,
                 audio_pad_id=config.audio_pad_id,
                 hop=decoder.hop,
                 prefill_rows=plan.prefill_rows,
                 context_codes=plan.context_codes,
-                mode="prefix",
+                mode="whole" if announcement else "prefix",
                 settings=StreamSettings(),
                 codebooks=int(plan.request.stream_codebooks)
                 if decoder.early_decode
@@ -191,7 +259,16 @@ class _ZonosMLXModel:
                 eos_seen = eos_seen or event[2] is not None
                 self.scheduler.codec_submit(decode, stream.push, event[1], event[2])
             elif event[0] == "done":
-                self.scheduler.codec_submit(decode, stream.finish, last=True)
+                if announcement and event[1]["end"] != "short_text":
+                    failed = True
+                    events.put(
+                        (
+                            "error",
+                            TTSSynthesisError("Could not isolate the speaker name"),
+                        )
+                    )
+                else:
+                    self.scheduler.codec_submit(decode, stream.finish, last=True)
             else:
                 failed = True
                 events.put(("error", RuntimeError(str(event[1]))))
@@ -201,7 +278,7 @@ class _ZonosMLXModel:
             Sampling.from_request(plan.request),
             sink,
             config.eoa_id,
-            laci_hold=False,
+            laci_hold=announcement,
         )
         try:
             if cancelled():
@@ -241,7 +318,10 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
 
     name = "zonos3-mini"
     display_name = "ZONOS3-Mini"
-    _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {"stable": {}}
+    _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {
+        "stable": {},
+        ZONOS_ANNOUNCEMENT_PROFILE: {},
+    }
 
     def __init__(
         self,
@@ -341,7 +421,7 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             text=text,
             speed=self.speed,
             language="en_us",
-            generation_profile="stable",
+            generation_profile=generation_profile or "stable",
             seed=seed,
             max_tokens=self._token_limit(text),
             speaker_mode="embedding"
@@ -368,6 +448,7 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             speaker=prepared.prompt_audio_codes,
             max_tokens=prepared.max_tokens,
             seed=prepared.seed,
+            announcement=prepared.generation_profile == ZONOS_ANNOUNCEMENT_PROFILE,
             cancelled=lambda: (
                 self.playback_stop.is_set() or request.cancellation_requested()
             ),

@@ -76,13 +76,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       either line still stalls. On line 9, listen to the game's actual cue and
       check its overlap with generated speech after removing the cue lead.
 
-- [ ] Investigate why ZONOS3-Mini adds speech to short Reading speaker
-      announcements and choose a fix. Reproduce with the Paper Heron narrator
-      in Narcissus chapter `315701`. Saved WAVs contain an extra “I.D.” after
-      `Spring Nymph I.`, a repeated name for `Spring Nymph II.`, and extra words
-      after `Unknown.`. Verify that each clip contains only its intended
-      announcement, once.
-
 - [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
 
 - [ ] **Deferred document and new-game reading layouts.**
