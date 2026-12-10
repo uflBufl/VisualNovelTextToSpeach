@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -305,6 +306,56 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.assertEqual(strict.call_count, 2)
             self.load(selected)
             self.assertEqual(strict.call_count, 3)
+
+    def test_cold_selection_reuses_source_catalog_and_checks_current_bytes(self):
+        from vntts.pregeneration_setup import inspect_story_index
+
+        selected = self.create()
+        catalog = self.root / "story-catalog.sqlite3"
+        with (
+            patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+            patch(
+                "vntts.pregeneration_setup._story_catalog_path", return_value=catalog
+            ),
+        ):
+            inspect_story_index(self.source)
+            _source_receipts.clear()
+            with patch(
+                "vntts.selected_story_snapshot._admit_source",
+                side_effect=AssertionError("The complete source is already indexed"),
+            ):
+                self.assertEqual(self.load(selected).records[0].text, "Exact text one.")
+                _source_receipts.clear()
+                self.source.write_bytes(self.source.read_bytes() + b"\n")
+                with self.assertRaisesRegex(StoryIndexError, "origin checksum changed"):
+                    self.load(selected)
+                self.assertFalse(_source_receipts)
+
+    def test_damaged_catalog_row_causes_strict_fallback_on_a_different_selection(self):
+        from vntts.pregeneration_setup import inspect_story_index
+
+        selected = self.create()
+        later = create_selected_story_snapshot(
+            self.source, self.checksum, ("later",), ("later",), self.root / "other"
+        )
+        catalog = self.root / "story-catalog.sqlite3"
+        with (
+            patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+            patch(
+                "vntts.pregeneration_setup._story_catalog_path", return_value=catalog
+            ),
+        ):
+            inspect_story_index(self.source)
+            with sqlite3.connect(catalog) as connection:
+                connection.execute(
+                    "UPDATE record_locations SET row_sha256 = ? WHERE line_id = 'later'",
+                    ("0" * 64,),
+                )
+            _source_receipts.clear()
+            self.load(selected)
+            self.assertTrue(next(iter(_source_receipts.values())).indexed)
+            self.assertEqual(self.load(later).records[0].text, "Exact text later.")
+            self.assertFalse(next(iter(_source_receipts.values())).indexed)
 
     def test_mutable_document_cannot_change_later_admission(self):
         selected = self.create()

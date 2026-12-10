@@ -428,6 +428,80 @@ class StoryCatalog:
             cache_version=cache_version,
         )
 
+    def load_source_membership(
+        self, story_sha256: str, evidence_sha256: str, cache_version: int
+    ) -> (
+        tuple[
+            bytes,
+            dict[str, tuple[int, int, str]],
+            tuple[tuple[str, tuple[str, ...]], ...],
+        ]
+        | None
+    ):
+        """Load complete source hints and ordered membership from one SQL revision."""
+        self._safe_path()
+        if not self.path.exists():
+            return None
+        try:
+            with self._connection() as connection:
+                metadata = connection.execute(
+                    "SELECT story_sha256, evidence_sha256, cache_version FROM metadata WHERE id=1"
+                ).fetchone()
+                if metadata is None or tuple(metadata) != (
+                    story_sha256,
+                    evidence_sha256,
+                    cache_version,
+                ):
+                    return None
+                source = connection.execute(
+                    "SELECT * FROM record_source WHERE id=1"
+                ).fetchone()
+                if source is None:
+                    return None
+                self._validate_record_source(source, story_sha256, evidence_sha256)
+                if source["semantic_valid"] == 0:
+                    return None
+                header_row = connection.execute(
+                    "SELECT header FROM dialogue_source WHERE id=1"
+                ).fetchone()
+                if header_row is None:
+                    return None
+                header = bytes(header_row[0])
+                if (
+                    len(header) != source["header_length"]
+                    or hashlib.sha256(header).hexdigest() != source["header_sha256"]
+                ):
+                    raise StoryCatalogError("Story catalog dialogue source changed")
+                locations = {
+                    line_id: (offset, length, digest)
+                    for line_id, offset, length, digest in connection.execute(
+                        "SELECT line_id, source_offset, source_length, row_sha256 FROM record_locations"
+                    )
+                }
+                if len(locations) != source["record_count"]:
+                    raise StoryCatalogError("Story catalog record count changed")
+                lines: dict[int, list[str]] = {}
+                for ordinal, line_id in connection.execute(
+                    "SELECT selection_ordinal, line_id FROM selection_lines "
+                    "ORDER BY selection_ordinal, ordinal"
+                ):
+                    lines.setdefault(ordinal, []).append(line_id)
+                selections = []
+                for ordinal, selection_id, count in connection.execute(
+                    "SELECT ordinal, selection_id, line_count FROM selections ORDER BY ordinal"
+                ):
+                    line_ids = lines.pop(ordinal, [])
+                    if len(line_ids) != count:
+                        raise StoryCatalogError("Story catalog line counts changed")
+                    selections.append((selection_id, tuple(line_ids)))
+                if lines:
+                    raise StoryCatalogError(
+                        "Story catalog contains foreign line identities"
+                    )
+                return header, locations, tuple(selections)
+        except _LegacyStoryCatalog:
+            return None
+
     @staticmethod
     def _validate_record_source(
         source: sqlite3.Row, story_sha256: str, evidence_sha256: str

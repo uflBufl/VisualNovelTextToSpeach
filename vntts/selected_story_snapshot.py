@@ -1,8 +1,8 @@
 """Small story snapshots with membership witnesses in a verified source catalog.
 
-Persistent witnesses are hints, not validation receipts. Each process admits the
-complete source and its semantic evidence before reusing the selected rows.
-Only immutable metadata, row locations and original row hashes survive admission.
+On-disk snapshot witnesses are verified against the source. When the application
+already indexed the complete source, reuse its membership after checking the
+source and semantic evidence digests.
 """
 
 from __future__ import annotations
@@ -74,6 +74,7 @@ class _SourceReceipt:
     rows: Mapping[str, tuple[int, int, str]]
     selections: tuple[tuple[str, tuple[str, ...]], ...]
     signature: SourceSignature | None = None
+    indexed: bool = False
 
 
 _source_receipts: OrderedDict[tuple[str, str, str | None], _SourceReceipt] = (
@@ -263,20 +264,59 @@ def _remember_source_receipt(
     expected_sha256: str,
     evidence_sha256: str | None,
 ) -> _SourceReceipt:
-    receipt = _build_receipt(document, payload)
-    signature = reusable_file_signature(document.path)
-    _assert_current(document.path, expected_sha256, evidence_sha256)
+    return _remember_receipt(
+        document.path,
+        expected_sha256,
+        evidence_sha256,
+        _build_receipt(document, payload),
+    )
+
+
+def _remember_receipt(
+    source: Path,
+    expected_sha256: str,
+    evidence_sha256: str | None,
+    receipt: _SourceReceipt,
+) -> _SourceReceipt:
+    signature = reusable_file_signature(source)
+    _assert_current(source, expected_sha256, evidence_sha256)
     if signature is not None:
-        if reusable_file_signature(document.path) != signature:
+        if reusable_file_signature(source) != signature:
             _changed("Selected story origin checksum changed while read")
         receipt = replace(receipt, signature=signature)
-    key = (str(document.path), expected_sha256, evidence_sha256)
+    key = (str(source), expected_sha256, evidence_sha256)
     with _receipt_lock:
         _source_receipts[key] = receipt
         _source_receipts.move_to_end(key)
         if len(_source_receipts) > 8:
             _source_receipts.popitem(last=False)
     return receipt
+
+
+def _catalog_source_receipt(
+    source_sha256: str, evidence_sha256: str | None
+) -> _SourceReceipt | None:
+    from vntts.pregeneration_setup import (
+        _story_catalog_path,
+        story_catalog_schema_version,
+    )
+    from vntts.story_catalog import StoryCatalog
+
+    evidence_key = evidence_sha256 or hashlib.sha256(b"").hexdigest()
+    catalog = StoryCatalog(_story_catalog_path(source_sha256, evidence_key))
+    try:
+        membership = catalog.load_source_membership(
+            source_sha256, evidence_key, story_catalog_schema_version
+        )
+        if membership is None:
+            return None
+        header, rows, selections = membership
+        metadata = json.loads(header)
+    except OSError, ValueError:
+        return None
+    if not isinstance(metadata, dict) or "selection_origin" in metadata:
+        return None
+    return _SourceReceipt(header, MappingProxyType(rows), selections, indexed=True)
 
 
 def _cached_receipt(
@@ -386,6 +426,8 @@ def _validate_records(
         raise StoryIndexError("Selected story origin metadata changed")
     # Compare only selected records; raw hashes bind each read to full admission.
     with open_regular_binary(Path(str(origin["story_index"]))) as source:
+        if source.read(len(receipt.metadata)) != receipt.metadata:
+            _changed("Selected story origin checksum changed while reading metadata")
         for record in document.records:
             offset, length, expected_sha256 = receipt.rows[record.line_id]
             source.seek(offset)
@@ -430,7 +472,27 @@ def validate_selected_story_origin(document: StoryIndexDocument) -> None:
     expected_sha256 = str(origin["story_index_sha256"])
     evidence_sha256 = cast(str | None, origin["source_audio_semantic_evidence_sha256"])
     try:
-        receipt = _cached_receipt(source, expected_sha256, evidence_sha256)
+        cached = _cached_receipt(source, expected_sha256, evidence_sha256)
+        receipt = cached or _catalog_source_receipt(expected_sha256, evidence_sha256)
+        if receipt is not None and receipt.indexed:
+            try:
+                _validate_records(document, origin, receipt)
+            except KeyError, ValueError, StoryIndexError:
+                # Discard damaged SQL hints and check the original source.
+                key = (str(source), expected_sha256, evidence_sha256)
+                with _receipt_lock:
+                    if _source_receipts.get(key) is receipt:
+                        _source_receipts.pop(key)
+                receipt = None
+            else:
+                _validate_selected_semantics(document)
+                if cached is None:
+                    _remember_receipt(source, expected_sha256, evidence_sha256, receipt)
+                else:
+                    _assert_current(
+                        source, expected_sha256, evidence_sha256, receipt.signature
+                    )
+                return
         if receipt is None:
             _, receipt, _ = _admit_source(source, expected_sha256, evidence_sha256)
         _validate_records(document, origin, receipt)
