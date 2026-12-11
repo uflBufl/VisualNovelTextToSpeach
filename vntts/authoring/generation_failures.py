@@ -111,6 +111,10 @@ class IncompleteSynthesisError(BulkGenerationError):
         )
 
 
+class SpeechCheckIncomplete(BulkGenerationError):
+    """No complete transcript is available for this recording."""
+
+
 class SpeechContentMismatch(BulkGenerationError):
     """Keep a clearly different transcript available for recording review."""
 
@@ -131,7 +135,7 @@ def failure_kind(error: object, completion: SynthesisCompletion | None = None) -
         )
     if isinstance(error, SpeechSilenceValidationError):
         return "speech_silence"
-    if isinstance(error, SpeechContentMismatch):
+    if isinstance(error, (SpeechContentMismatch, SpeechCheckIncomplete)):
         return "speech_content"
     value = str(error or "").casefold()
     if "interrupted" in value:

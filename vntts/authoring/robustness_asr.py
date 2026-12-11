@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Literal, Protocol, TypeAlias, TypedDict, runtime_checkable
@@ -108,6 +109,27 @@ _RateMetric: TypeAlias = Literal[
 
 class SpeechRobustnessAsrError(RuntimeError):
     """ASR diagnostic evidence cannot be produced or validated."""
+
+
+class WhisperDecodeLimit(SpeechRobustnessAsrError):
+    """Whisper ran out of decoding steps before completing this clip."""
+
+
+class _WhisperDecodeBudget:
+    def __init__(self, audio: _AsrInput) -> None:
+        seconds = len(audio["array"]) / audio["sampling_rate"]
+        # Allow fast speech, subword splits and timestamps, including the
+        # fixed overhead of very short utterances. Each clip has its own budget.
+        self.remaining = max(32, 16 + ceil(12 * seconds))
+
+    def __call__(self, input_ids: object, scores: object) -> bool:
+        # Returning True here would let the pipeline publish a partial transcript.
+        self.remaining -= 1
+        if self.remaining < 0:
+            raise WhisperDecodeLimit(
+                "Whisper could not finish checking this recording."
+            )
+        return False
 
 
 @dataclass(frozen=True)
@@ -259,11 +281,15 @@ class _WhisperTranscriber:
         return text.strip()
 
     def __call__(self, payload: bytes) -> str:
+        audio = self._input(payload)
         try:
             result = self._pipeline(
-                self._input(payload),
+                audio,
                 return_timestamps=True,
+                generate_kwargs={"stopping_criteria": [_WhisperDecodeBudget(audio)]},
             )
+        except WhisperDecodeLimit:
+            raise
         except Exception as error:
             raise SpeechRobustnessAsrError(
                 f"Unable to transcribe robustness WAV: {error}"
@@ -271,19 +297,8 @@ class _WhisperTranscriber:
         return self._text(result)
 
     def transcribe_many(self, payloads: Sequence[bytes]) -> list[str]:
-        try:
-            # Transformers emits incompatible short/long-form preprocessing
-            # keys for mixed-rate WAVs. Keep one loaded model but call it per
-            # payload; the outer loop still checkpoints each bounded batch.
-            results = [
-                self._pipeline(self._input(payload), return_timestamps=True)
-                for payload in payloads
-            ]
-        except Exception as error:
-            raise SpeechRobustnessAsrError(
-                f"Unable to transcribe robustness WAV batch: {error}"
-            ) from error
-        return [self._text(result) for result in results]
+        # Mixed-rate clips need independent preprocessing and decoding budgets.
+        return [self(payload) for payload in payloads]
 
 
 def _text_field(document: JsonDocument, field: str, label: str) -> str:

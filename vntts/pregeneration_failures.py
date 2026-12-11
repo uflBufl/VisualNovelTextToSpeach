@@ -504,6 +504,8 @@ def _failure_reason(failure: dict[str, object]) -> str:
                     )
                     exceeded.append(f"{label} ({measured})")
         return ", ".join(exceeded) or "Unexpected silence"
+    if failure.get("error_type") == "SpeechCheckIncomplete":
+        return "Speech check incomplete"
     return {
         "speech_content": "Possible text mismatch",
         "missed_eos_audio_limit": "Possible cutoff",

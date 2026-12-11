@@ -30,6 +30,7 @@ from vntts.authoring.bulk_generation import (
     reconcile_generation_cancellation,
     recover_unavailable_generation_audio,
 )
+from vntts.authoring.generation_failures import SpeechCheckIncomplete
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
 )
@@ -204,6 +205,7 @@ class _GenerationBackendSession:
         )
         from vntts.authoring.robustness_asr import (
             SpeechRobustnessAsrError,
+            WhisperDecodeLimit,
             _WhisperTranscriber,
         )
 
@@ -211,6 +213,9 @@ class _GenerationBackendSession:
             if self._transcribe is None:
                 self._transcribe = _WhisperTranscriber(resolve_managed_asr_model())
             return self._transcribe(wav)
+        except WhisperDecodeLimit as error:
+            # Only this clip failed verification. Keep the model for the next one.
+            raise SpeechCheckIncomplete(str(error)) from error
         except (ManagedAsrModelError, SpeechRobustnessAsrError) as error:
             self._transcribe = None
             self._transcription_unavailable = True

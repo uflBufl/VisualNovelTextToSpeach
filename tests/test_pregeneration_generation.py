@@ -236,6 +236,44 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self._check_worker_reuse_during_generation(plan)
         self.cpp.assert_not_called()
 
+    def test_whisper_loop_blocks_only_the_unverified_fish_recording(self):
+        from vntts.authoring.robustness_asr import WhisperDecodeLimit
+
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        items = [queue_item("loop"), queue_item("next")]
+        queue = write_queue(self.root / "isolated-queue.jsonl", items)
+        renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+        renderer.name = "fish-s2-pro"
+        renderer.render_batch = Mock(
+            side_effect=lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+        )
+        with self.worker.generation_session(self.generation_input, plan):
+            session = self.worker._backend_session
+            session._transcribe = Mock(
+                side_effect=[WhisperDecodeLimit("incomplete"), items[1]["text"]]
+            )
+            result = run_bulk_generation(
+                queue,
+                self.root / "fish",
+                renderer,
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                batch_render=True,
+                retries=0,
+                transcribe_fish_batch=session.transcribe_fish_batch,
+                approve_validated_audio=True,
+            )
+            self.assertEqual(session._transcribe.call_count, 2)
+            state = generation_database.read_state(result.state)
+            first, second = (state["items"][item["queue_id"]] for item in items)
+            self.assertEqual(first["status"], "failed")
+            self.assertEqual(first["failure"]["kind"], "speech_content")
+            self.assertEqual(first["failure"]["error_type"], "SpeechCheckIncomplete")
+            self.assertNotIn("speech_content", first["failure"])
+            self.assertEqual(second["status"], "approved")
+
     def test_fish_without_a_retained_session_uses_subprocess_generation(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         with (

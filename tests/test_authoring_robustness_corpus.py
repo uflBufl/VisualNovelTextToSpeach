@@ -824,6 +824,26 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         self.assertEqual(json.loads(published.getvalue())["sample_count"], 1)
         self.assertEqual(json.loads(checked.getvalue())["sample_count"], 1)
 
+    def test_whisper_bounds_each_clip_and_never_returns_partial_text(self):
+        transcriber = object.__new__(_WhisperTranscriber)
+
+        def decode(audio, *, return_timestamps, generate_kwargs):
+            self.assertTrue(return_timestamps)
+            (guard,) = generate_kwargs["stopping_criteria"]
+            for _ in range(60):
+                if guard(None, None):
+                    return {"text": "incomplete"}
+            return {"text": "finished"}
+
+        transcriber._pipeline = decode
+        short = _wav_bytes(np.ones(16_000))
+        long = _wav_bytes(np.ones(16_000 * 8))
+        with self.assertRaises(asr_module.WhisperDecodeLimit):
+            transcriber(short)
+        with self.assertRaises(asr_module.WhisperDecodeLimit):
+            transcriber.transcribe_many([long, short])
+        self.assertEqual(transcriber.transcribe_many([long, long]), ["finished"] * 2)
+
     def test_whisper_input_preserves_duration_and_pitch_at_native_rate(self):
         for rate in (16_000, 24_000, 48_000):
             with self.subTest(rate=rate):

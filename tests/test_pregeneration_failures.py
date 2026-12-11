@@ -20,7 +20,11 @@ from tests.generation_state_fixtures import replace_generation_state
 from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.failed_audio import retain_failed_audio
-from vntts.authoring.generation_failures import SpeechContentMismatch, failure_record
+from vntts.authoring.generation_failures import (
+    SpeechCheckIncomplete,
+    SpeechContentMismatch,
+    failure_record,
+)
 from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
@@ -502,6 +506,23 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
             accepted = load_generation_state(state_path, inputs.queue)
             entries = approved_manifest_entries(accepted, inputs.output_directory)
             self.assertEqual(entries[0]["audio_sha256"], failure.audio["sha256"])
+
+    def test_incomplete_speech_check_has_no_acceptable_transcript(self):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = load_generation_state(state_path, inputs.queue)
+            result = state["items"][item["queue_id"]]
+            result["failure"] = failure_record(
+                SpeechCheckIncomplete("Incomplete transcription"),
+                text=item["text"],
+                completion=SynthesisCompletion.COMPLETE,
+            )
+            replace_generation_state(state_path, state)
+            (failure,) = inspect_preparation_failures(inputs)
+            self.assertEqual(failure.reason, "Speech check incomplete")
+            self.assertEqual(failure.recognized_speech, "")
+            self.assertFalse(failure.acceptance_available)
 
     def test_limits_unknown_failures_and_missing_identity_cannot_be_accepted(self):
         with TemporaryDirectory() as directory:
