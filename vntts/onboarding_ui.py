@@ -429,6 +429,8 @@ class ConfigurationPage(QWizardPage):
         form_layout.setContentsMargins(10, 10, 10, 10)
         form_layout.addWidget(self.validation_notice)
         form_layout.addLayout(recommended_form)
+        self.speech_slot = QVBoxLayout()
+        form_layout.addLayout(self.speech_slot)
         form_layout.addWidget(self.advanced_toggle)
         form_layout.addWidget(self.advanced_content)
         form_layout.addStretch()
@@ -1796,13 +1798,13 @@ class EndToEndTestPage(QWizardPage):
         self.running = False
         self.cancelling = False
         self.setTitle("Test OCR and speech")
-        instructions = QLabel(
+        self.instructions = QLabel(
             "Keep the line visible in the game and listen to the result."
             if speech_form is not None
             else "Keep the line visible in the selected area. The test uses your audio "
             "source setting. Lines voiced by the game are skipped."
         )
-        instructions.setWordWrap(True)
+        self.instructions.setWordWrap(True)
         self.button = QPushButton("Run OCR-to-speech test")
         set_playback_button_state(self.button, "idle", label="OCR-to-speech test")
         self.button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -1818,11 +1820,13 @@ class EndToEndTestPage(QWizardPage):
         layout = QVBoxLayout(self)
         self.speech_controls: QWidget | None = None
         if speech_form is not None:
+            self.speech_slot = QVBoxLayout()
+            layout.addLayout(self.speech_slot)
             self.speech_controls = QWidget()
             self.speech_controls.setLayout(speech_form)
-            layout.addWidget(self.speech_controls)
+            self.speech_slot.addWidget(self.speech_controls)
             self.speech_controls.setVisible(needs_live_speech)
-        layout.addWidget(instructions)
+        layout.addWidget(self.instructions)
         actions = QHBoxLayout()
         actions.addWidget(self.button)
         actions.addStretch()
@@ -2241,6 +2245,14 @@ class OnboardingWizard(QDialog):
 
     def next_page(self, *, read_line: bool = False) -> None:
         page = self.pages[self.current_page_index]
+        if (
+            self.reading_setup
+            and page is self.configuration_page
+            and not self.speech_model_ready()
+        ):
+            self.update_navigation()
+            self.configuration_page.model_picker_row.setFocus()
+            return
         prior_settings = self.draft_settings
         prior_binding = self.capture_binding()
         had_explicit_window = self.draft_window is not None
@@ -2310,18 +2322,27 @@ class OnboardingWizard(QDialog):
         if final:
             complete = complete and self.calibration_page.isComplete()
         test_running = self.test_page.running
+        speech_ready = True
         if self.test_page.speech_controls is not None:
-            self.test_page.speech_controls.setEnabled(not test_running)
+            controls = self.test_page.speech_controls
+            model_ready = self.speech_model_ready()
+            speech_ready = model_ready and self.speech_terms_accepted()
+            if page is self.configuration_page and not model_ready:
+                # The dashboard can advance directly to calibration with a selected
+                # window. Resolve missing speech here before opening the overlay.
+                complete = False
+                if self.configuration_page.speech_slot.indexOf(controls) < 0:
+                    self.configuration_page.speech_slot.addWidget(controls)
+                    controls.show()
+            elif final and self.test_page.speech_slot.indexOf(controls) < 0:
+                self.test_page.speech_slot.addWidget(controls)
+                controls.show()
+            controls.setEnabled(not test_running)
+            self.test_page.instructions.setVisible(speech_ready)
             if not test_running:
-                self.test_page.button.setEnabled(
-                    self.speech_terms_accepted() and self.speech_model_ready()
-                )
+                self.test_page.button.setEnabled(speech_ready)
             if final:
-                complete = (
-                    complete
-                    and self.speech_terms_accepted()
-                    and self.speech_model_ready()
-                )
+                complete = complete and speech_ready
         self.back_button.setEnabled(self.current_page_index > 0 and not test_running)
         self.cancel_button.setEnabled(not test_running)
         self.next_button.setVisible(not final)
@@ -2329,6 +2350,7 @@ class OnboardingWizard(QDialog):
             "Read this line"
             if self.reading_setup
             and page is self.calibration_page
+            and speech_ready
             and not self.test_page.successful
             else "Next"
         )
@@ -2359,7 +2381,17 @@ class OnboardingWizard(QDialog):
         if page is self.configuration_page and not complete:
             if self.configuration_page.game_window.selected_text().strip():
                 primary = None
+        config = self.configuration_page
+        if (
+            self.reading_setup
+            and self.needs_live_speech
+            and page in (config, self.test_page)
+            and not config.speech_backend.count()
+            and not test_running
+        ):
+            primary = config.choose_model_button
         for button in (
+            config.choose_model_button,
             self.next_button,
             self.finish_button,
             self.calibration_page.button,

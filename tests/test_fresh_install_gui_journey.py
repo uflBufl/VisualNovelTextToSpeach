@@ -226,17 +226,10 @@ def _complete_fresh_onboarding(application, settings):
             if wizard is None:
                 raise AssertionError("Onboarding did not open on a fresh install")
             wizard.configuration_page.game_window.setCurrentText("Reverse: 1999")
-            with patch.object(wizard.calibration_page, "calibrate") as capture:
-                wizard.next_button.click()
-                capture.assert_called_once_with()
-            if wizard.pages[wizard.current_page_index] is not wizard.calibration_page:
-                raise AssertionError("Capture selection did not open the reading areas")
-            diagnostics.run.assert_not_called()
-            wizard.calibration_page.finish_calibration(
-                DialogRegion(0.1, 0.2, 0.4, 0.16)
-            )
-            wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
-            wizard.next_button.click()
+            if wizard.next_button.isEnabled() or not (
+                wizard.configuration_page.choose_model_button.isVisibleTo(wizard)
+            ):
+                raise AssertionError("Reading must offer a model before calibration")
             prepare_model.assert_not_called()
             if wizard.configuration_page.speech_backend.count():
                 raise AssertionError(
@@ -291,7 +284,17 @@ def _complete_fresh_onboarding(application, settings):
                 ),
                 "The only installed model did not become ready for the first line",
             )
-            wizard.test_page.button.click()
+            with patch.object(wizard.calibration_page, "calibrate") as capture:
+                wizard.next_button.click()
+                capture.assert_called_once_with()
+            if wizard.pages[wizard.current_page_index] is not wizard.calibration_page:
+                raise AssertionError("Capture selection did not open the reading areas")
+            diagnostics.run.assert_not_called()
+            wizard.calibration_page.finish_calibration(
+                DialogRegion(0.1, 0.2, 0.4, 0.16)
+            )
+            wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+            wizard.next_button.click()
             _wait_until(
                 application,
                 lambda: wizard.test_page.successful,

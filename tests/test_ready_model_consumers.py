@@ -4,7 +4,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,6 +20,7 @@ from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
+from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
     ContentDiscovery,
@@ -52,6 +53,61 @@ class ReadyModelConsumersTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def test_selected_window_cannot_skip_model_choice_before_calibration(self):
+        setup = InstalledModels({})
+        wizard = OnboardingWizard(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                live_model_selected=False,
+            ),
+            reading_setup=True,
+            start_live=True,
+            model_setup=setup,
+            auto_discover_windows=False,
+        )
+        self.addCleanup(wizard.deleteLater)
+        page = wizard.configuration_page
+        with patch.object(wizard.calibration_page, "calibrate") as capture:
+            wizard.next_page()
+            capture.assert_not_called()
+            self.assertIs(wizard.stack.currentWidget(), page)
+            self.assertTrue(page.choose_model_button.isVisibleTo(wizard))
+            self.assertTrue(page.choose_model_button.isDefault())
+            setup.models.update({"pocket-tts": "Pocket TTS", "qwen-tts": "Qwen3-TTS"})
+            setup.models_changed.emit()
+            self.assertFalse(wizard.next_button.isEnabled())
+            self.assertTrue(page.speech_backend.isVisibleTo(wizard))
+            wizard.select_live_model("pocket-tts")
+            wizard.next_button.click()
+            capture.assert_called_once_with()
+        setup.models.clear()
+        setup.models_changed.emit()
+        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.8, 0.3))
+        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.85))
+        self.assertEqual(wizard.next_button.text(), "Next")
+        wizard.next_button.click()
+        self.assertTrue(page.choose_model_button.isVisibleTo(wizard))
+        self.assertFalse(wizard.test_page.instructions.isVisibleTo(wizard))
+        self.assertFalse(wizard.test_page.button.isEnabled())
+        self.assertFalse(wizard.finish_button.isEnabled())
+        setup.request_ready.assert_not_called()
+
+    def test_prepared_reading_can_calibrate_without_a_live_model(self):
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="screen", live_model_selected=False),
+            reading_setup=True,
+            needs_live_speech=False,
+            model_setup=InstalledModels({}),
+        )
+        self.addCleanup(wizard.deleteLater)
+        self.assertFalse(
+            wizard.configuration_page.choose_model_button.isVisibleTo(wizard)
+        )
+        with patch.object(wizard.calibration_page, "calibrate") as capture:
+            wizard.next_page()
+            capture.assert_called_once_with()
 
     def test_picker_keeps_the_whole_model_name_and_wraps_the_action(self):
         picker, button = InstalledModelPicker(), QPushButton()
