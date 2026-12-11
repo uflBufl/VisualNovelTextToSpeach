@@ -127,6 +127,7 @@ from vntts.ocr import (
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
+from vntts.ocr_worker import probe_native_ocr
 from vntts.playback import (
     PreparedPlayback,
     ReplayAudio,
@@ -660,6 +661,7 @@ class AppController:
     error_handler: Callable[[Exception], object]
     sequence_status_handler: Callable[[LiveSequenceStatus], object]
     status_handler: Callable[..., object]
+    playback_state_handler: Callable[[], object]
     live_scope_identification_failure: str | None
     live_scope_identification_match_result: str | None
     last_visible_speaker_key: str | None
@@ -672,6 +674,7 @@ class AppController:
         tts_factory: Callable[..., object] = TTSEngine,
         allow_model_downloads: bool = True,
         status_handler: Callable[..., object] = print,
+        playback_state_handler: Callable[[], object] | None = None,
         dialog_handler: Callable[..., object] | None = None,
         screen_observation_handler: Callable[[ScreenObservation], object] | None = None,
         diagnostic_handler: Callable[[object], object] | None = None,
@@ -782,6 +785,7 @@ class AppController:
         self.sequence_advance_leases: set[SequenceEventLease] = set()
         self.tts_factory = tts_factory
         self.status_handler = status_handler
+        self.playback_state_handler = playback_state_handler or (lambda: None)
         self._initialize_observation_handlers(
             dialog_handler, screen_observation_handler, diagnostic_handler
         )
@@ -1880,6 +1884,34 @@ class AppController:
             else "story-area-empty",
             0,
         )
+
+    def _prepare_live_ocr(self, stop: Event) -> None:
+        """Start the persistent recognizer in parallel with frame acquisition."""
+        try:
+            probe_native_ocr(
+                language=self.settings.ocr_language,
+                cancelled=lambda: stop.is_set() or self.shutdown_requested.is_set(),
+            )
+        except OCRPreviewCancelled:
+            return
+        except Exception:
+            # The first real request owns error reporting and recovery.
+            logging.getLogger(__name__).debug("OCR warm-up failed", exc_info=True)
+
+    def _prepare_live_layout(self, stop: Event) -> None:
+        if (
+            not self.settings.discover_text_layouts
+            or self.caption_discovery_unavailable
+        ):
+            return
+        try:
+            if self._story_region() is not None:
+                self._prepare_caption_discovery(stop).prepare(cancel_event=stop)
+        except OCRPreviewCancelled:
+            return
+        except Exception:
+            # Keep the normal calibrated-area fallback in _select_text_layout.
+            logging.getLogger(__name__).debug("Layout warm-up failed", exc_info=True)
 
     def _capture_live_frame(self) -> object:
         cancellation = (
@@ -5674,6 +5706,8 @@ class AppController:
 
         def record_dialogue_start() -> None:
             nonlocal history_entry
+            if not reader.record_playback_start(chunk):
+                return
             if part is None:
                 return
             generation, ordinal = part
@@ -6199,7 +6233,6 @@ class AppController:
         play_prepared = getattr(live_backend, "play_prepared", None)
         if not callable(play_route) and not callable(play_prepared):
             raise TypeError("Live backend cannot play a typed speaker announcement")
-        self.status_handler(f"Announcing speaker: {announced_speaker}")
         reader = self.live_reader
         if reader is None:
             raise RuntimeError("The speech engine is not ready")
@@ -6210,22 +6243,34 @@ class AppController:
                 "chunk_id": route.trace.chunk_id,
             }
         )
+
+        def announcement_started() -> None:
+            if reader.record_playback_start(
+                chunk, character="Narrator", text=f"{announced_speaker}."
+            ):
+                self.status_handler(f"Announcing speaker: {announced_speaker}")
+
+        reader.set_playback_audio(
+            chunk, "Speaker announcement", route.prepared.voice_label or ""
+        )
         try:
-            if callable(play_route):
-                outcome = play_route(
-                    route,
-                    playback_guard=lambda: reader.is_playback_current(chunk),
-                )
-            else:
-                assert callable(play_prepared)
-                outcome = play_prepared(
-                    route.prepared,
-                    playback_guard=lambda: reader.is_playback_current(chunk),
-                )
+            with observe_playback_start(announcement_started):
+                if callable(play_route):
+                    outcome = play_route(
+                        route,
+                        playback_guard=lambda: reader.is_playback_current(chunk),
+                    )
+                else:
+                    assert callable(play_prepared)
+                    outcome = play_prepared(
+                        route.prepared,
+                        playback_guard=lambda: reader.is_playback_current(chunk),
+                    )
         except PcmAdmissionRejected:
             outcome = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
         finally:
             audio_lifecycle_context.reset(context_token)
+            reader.finish_audible_playback(chunk)
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Live backend returned an untyped announcement outcome")
         if (

@@ -102,6 +102,23 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             path, payload, load_story_index_snapshot(path, payload), signature=signature
         )
 
+    def test_reading_admits_each_story_and_audio_manifest_once(self):
+        with TemporaryDirectory() as temporary:
+            pack, line_id, _, text_hash, _ = write_synthetic_game_pack(Path(temporary))
+            with (
+                patch(
+                    "vntts.pregeneration_setup.load_story_index_snapshot",
+                    wraps=load_story_index_snapshot,
+                ) as parse,
+                patch(
+                    "vntts.generated_audio._validate_generated_audio_paths",
+                    side_effect=AssertionError("manifest checked twice"),
+                ),
+            ):
+                snapshot = discover_prepared_audio(game_pack=pack)
+            parse.assert_called_once()
+            self.assertTrue(snapshot.sources[0].library.has_entry(line_id, text_hash))
+
     def test_candidate_and_archive_queries_do_not_enumerate_dialogue(self):
         with TemporaryDirectory() as temporary:
             pack, line_id, text, text_hash, _wav = write_synthetic_game_pack(

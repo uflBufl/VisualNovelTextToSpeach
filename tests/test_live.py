@@ -2278,6 +2278,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         pending = Future()
         reader.active_generation = 3
         reader.current_chunk = chunk
+        reader.record_playback_start(chunk)
         reader.speech_futures[pending] = chunk
         reader.paused = True
         reader.set_playback_audio(chunk, "Live TTS (pocket-tts)", "Alba")
@@ -2304,7 +2305,13 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(reader.runtime_control_snapshot()["audio_source"], "")
 
     def test_snapshot_keeps_short_completed_line_between_ui_refreshes(self):
-        reader = self.create_reader(play_prepared=lambda *_: True)
+        from vntts.playback_observer import playback_started_context
+
+        def play(*_args):
+            playback_started_context.get()()
+            return True
+
+        reader = self.create_reader(play_prepared=play)
         reader.active_generation = 1
         reader._play_if_current(SpeechChunk(1, "Ada", "Oh!"), "prepared")
         snapshot = reader.runtime_control_snapshot()
@@ -2314,6 +2321,65 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.clear_queue()
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
+
+    def test_speaking_follows_pcm_onset_and_not_playback_dispatch(self):
+        from vntts.playback_observer import playback_started_context
+
+        transitions = []
+        reader = self.create_reader(
+            playback_state_changed=lambda: transitions.append(
+                reader.runtime_control_snapshot()["speaking"]
+            )
+        )
+        reader.active_generation = 1
+        chunk = reader._admit_chunk(SpeechChunk(1, "Ada", "Hello."))
+        reader.speech_futures[Future()] = chunk
+
+        def play(current, _prepared):
+            self.assertIs(reader.current_chunk, current)
+            before = reader.runtime_control_snapshot()
+            self.assertFalse(before["speaking"])
+            self.assertTrue(before["queued"])
+            self.assertEqual(before["speaking_text"], "")
+            playback_started_context.get()()
+            self.assertTrue(reader.runtime_control_snapshot()["speaking"])
+            self.assertTrue(reader.toggle_pause())
+            self.assertTrue(reader.runtime_control_snapshot()["paused"])
+            self.assertFalse(reader.toggle_pause())
+            return True
+
+        reader.play_prepared = play
+        reader._play_if_current(chunk, "prepared")
+        self.assertEqual(transitions, [True, False])
+        self.assertFalse(reader.runtime_control_snapshot()["speaking"])
+
+    def test_cancelled_onset_cannot_publish_speaking(self):
+        for action in ("skip_current", "clear_queue", "emergency_stop"):
+            with self.subTest(action=action):
+                changed = Mock()
+                interrupt = Mock()
+                reader = self.create_reader(
+                    playback_state_changed=changed, interrupt_speech=interrupt
+                )
+                reader.active_generation = 1
+                chunk = reader._admit_chunk(SpeechChunk(1, "Ada", "Cancelled."))
+                reader.current_chunk = chunk
+                getattr(reader, action)()
+                self.assertFalse(reader.record_playback_start(chunk))
+                self.assertFalse(reader.runtime_control_snapshot()["speaking"])
+                changed.assert_not_called()
+                interrupt.assert_called_once_with()
+
+    def test_completion_without_pcm_never_publishes_speaking(self):
+        changed = Mock()
+        reader = self.create_reader(
+            playback_state_changed=changed,
+            play_prepared=lambda *_args: True,
+        )
+        reader.active_generation = 1
+        reader._play_if_current(SpeechChunk(1, "Ada", "?!"), "prepared")
+        self.assertFalse(reader.runtime_control_snapshot()["speaking"])
+        changed.assert_not_called()
 
     def test_reading_notice_expires_with_its_generation_run_and_queue(self):
         reader = self.create_reader()
@@ -2352,6 +2418,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 3
         reader.current_chunk = chunk
         reader.last_spoken_chunk = chunk
+        reader.record_playback_start(chunk)
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], chunk.text)
         reader.cancelled_chunk_ids.add(chunk.playback_id)
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
@@ -3747,8 +3814,10 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_graceful_stop_leaves_audio_playing_until_emergency_stop(self):
         interrupt_speech = Mock()
         reader = self.create_reader(interrupt_speech=interrupt_speech)
+        reader.active_generation = 1
         reader.capture_future = Future()
         reader.current_chunk = SpeechChunk(1, "Alice", "Current dialogue.")
+        reader.record_playback_start(reader.current_chunk)
 
         self.assertTrue(reader.stop())
         self.assertTrue(reader.runtime_control_snapshot()["speaking"])
@@ -4187,6 +4256,43 @@ class LiveDialogReaderTest(unittest.TestCase):
         capture_frame.assert_not_called()
         capture_state_changed.assert_called_once_with(False, 0.0025)
         stop_event.wait.assert_called_once_with(0.0025)
+
+    def test_initial_focus_wait_prepares_layout_before_the_first_focused_frame(self):
+        stop = Event()
+        calls = []
+        focus = iter((False, False, True))
+
+        def capture():
+            calls.append("capture")
+            stop.set()
+            return "frame"
+
+        reader = self.create_reader(
+            capture_frame=capture,
+            focus_probe=lambda: next(focus),
+            capture_state_changed=lambda focused, _: calls.append(focused),
+            prepare_layout=lambda event: calls.append(event),
+        )
+        reader._run_capture(stop)
+        self.assertEqual(calls, [False, stop, False, "capture", True])
+
+    def test_stop_during_layout_preparation_never_captures(self):
+        reader = self.create_reader(
+            focus_probe=Mock(return_value=False), prepare_layout=Event.set
+        )
+        reader._run_capture(reader.stop_event)
+        reader.capture_frame.assert_not_called()
+        reader.focus_probe.assert_called_once()
+
+    def test_ocr_worker_prepares_before_waiting_for_capture(self):
+        prepare = Mock()
+        reader = self.create_reader(prepare_ocr=prepare)
+        with patch.object(reader, "_consume_ocr_frames") as consume:
+            consume.side_effect = lambda *_: prepare.assert_called_once_with(
+                reader.stop_event
+            )
+            reader._run_ocr(reader.stop_event)
+        consume.assert_called_once()
 
     def test_capture_state_callback_failure_does_not_stop_capture(self):
         stop_event = Event()

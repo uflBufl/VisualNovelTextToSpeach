@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.dialogue_search import DialogueStore
@@ -22,19 +22,26 @@ class PreparedDialogueStore(DialogueStore):
     ) -> None:
         self.sources = sources
         self.catalogs = catalogs
-        self.stores = (*[store for _game, store in sources], *catalogs)
+        self.stores = tuple(
+            dict.fromkeys((*[store for _game, store in sources], *catalogs))
+        )
         self._cached_line = lru_cache(maxsize=512)(self._resolve_line)
+        self._cached_chapter = lru_cache(maxsize=2)(self._resolve_chapter)
+
+    def ensure_open(self) -> None:
+        for store in self.stores:
+            store.ensure_open()
 
     @contextmanager
     def query(self, cancelled: Callable[[], bool] | None = None) -> Iterator[None]:
         with ExitStack() as stack:
-            for store in dict.fromkeys(self.stores):
+            for store in self.stores:
                 stack.enter_context(store.query(cancelled))
             yield
 
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
-        with self.query():
-            return self._cached_line(line_id)
+        self.ensure_open()
+        return self._cached_line(line_id)
 
     def _resolve_line(self, line_id: str) -> ChapterDialogue | None:
         candidates = [
@@ -82,15 +89,15 @@ class PreparedDialogueStore(DialogueStore):
     ) -> tuple[ChapterDialogue, ...]:
         candidates = tuple(line for store in self.stores for line in query(store))
         identities = {canonical_identity(line) for line in candidates}
-        rows: dict[str, ChapterDialogue] = {}
-        for candidate in candidates:
-            if (
-                candidate.line_id
-                and (line := self.line_for_id(candidate.line_id)) is not None
-                and canonical_identity(line) in identities
-            ):
-                rows.setdefault(candidate.line_id, line)
-        return tuple(rows.values())
+        # A pack and its progress snapshots often contain the same chapter.
+        # Resolve each ID once, retaining source order and all identity witnesses.
+        ids = dict.fromkeys(row.line_id for row in candidates if row.line_id)
+        return tuple(
+            line
+            for line_id in ids
+            if (line := self._cached_line(line_id)) is not None
+            and canonical_identity(line) in identities
+        )
 
     def __len__(self) -> int:
         return sum(1 for _line in self.iter_rows())
@@ -123,6 +130,11 @@ class PreparedDialogueStore(DialogueStore):
                         yield line
 
     def chapter_ids(self) -> tuple[str, ...]:
+        self.ensure_open()
+        return self._chapter_ids
+
+    @cached_property
+    def _chapter_ids(self) -> tuple[str, ...]:
         return tuple(
             dict.fromkeys(
                 chapter for store in self.stores for chapter in store.chapter_ids()
@@ -130,6 +142,10 @@ class PreparedDialogueStore(DialogueStore):
         )
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
+        self.ensure_open()
+        return self._cached_chapter(chapter)
+
+    def _resolve_chapter(self, chapter: str) -> tuple[ChapterDialogue, ...]:
         return tuple(
             sorted(
                 self._resolved(lambda store: store.chapter_rows(chapter)),

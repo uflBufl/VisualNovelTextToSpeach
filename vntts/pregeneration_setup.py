@@ -306,6 +306,25 @@ def inspect_story_index(
     game_id: str | None = None,
     catalog_progress: Callable[[int, int], None] | None = None,
 ) -> GameContent:
+    content, _ = _inspect_story_index(
+        path,
+        provider_id=provider_id,
+        source_audio_evidence_payload=source_audio_evidence_payload,
+        game_id=game_id,
+        catalog_progress=catalog_progress,
+    )
+    return content
+
+
+def _inspect_story_index(
+    path: PathInput,
+    *,
+    provider_id: str,
+    game_id: str | None,
+    source_audio_evidence_payload: bytes | None = None,
+    catalog_progress: Callable[[int, int], None] | None = None,
+) -> tuple[GameContent, StoryIndexDocument | None]:
+    """Return the admitted parse for immediate reuse, or None on a catalog hit."""
     started = perf_counter()
     cpu_started = process_time()
     path = Path(path).expanduser().resolve()
@@ -326,6 +345,7 @@ def inspect_story_index(
             else None
         )
         cache_state = "disk" if content is not None else "miss"
+        document = None
         if content is None:
             cache_hits = _cached_story_index_document.cache_info().hits
             document = (
@@ -395,7 +415,7 @@ def inspect_story_index(
         "complete",
         **details,
     )
-    return content
+    return content, document
 
 
 def _story_catalog_path(checksum: str, evidence_sha256: str) -> Path:
@@ -423,7 +443,9 @@ def open_reading_catalog(
 
     path = Path(path).expanduser().absolute()
     signature = source_signature(path)
-    content = inspect_story_index(path, provider_id=provider_id, game_id=game_id)
+    content, document = _inspect_story_index(
+        path, provider_id=provider_id, game_id=game_id
+    )
     evidence_sha256 = hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
     if path.stat().st_size >= story_catalog_minimum_bytes:
         catalog = StoryCatalog(
@@ -439,9 +461,7 @@ def open_reading_catalog(
             is None
         ):
             # Admit the selection itself; the parent index must never widen its scope.
-            document = load_verified_story_index_document(
-                path, content.story_index_sha256
-            )
+            assert document is not None
             _save_story_catalog(content, evidence_sha256, document)
         owner = catalog.open_dialogue(
             path,
@@ -462,7 +482,7 @@ def open_reading_catalog(
     payload = read_regular_bytes(path)
     if hashlib.sha256(payload).hexdigest() != content.story_index_sha256:
         raise StoryContentChanged("Story content changed during reading admission")
-    document = load_story_index_snapshot(path, payload)
+    assert document is not None
     store = MemoryDialogueStore(
         ChapterVoicePreloader.dialogue_from_story_index(path, document),
         voice_roles={

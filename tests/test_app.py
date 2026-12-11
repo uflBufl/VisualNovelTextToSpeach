@@ -12719,6 +12719,44 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(tray.dashboard.read_button.isEnabled())
         self.assertTrue(tray.compact_controller.read_button.isEnabled())
 
+    def test_playback_updates_both_views_without_polling_or_replacing_status(self):
+        controller = Mock(is_ready=True, is_live_running=True, game_focused=True)
+        factory = Mock(return_value=controller)
+        snapshot = {"queued": True, "speaking": False}
+        controller.runtime_control_snapshot.side_effect = snapshot.copy
+        tray = TrayApplication(
+            self.application, AppSettings(), controller_factory=factory
+        )
+        tray.speech_runtime_timer.stop()
+        tray.set_ready(True)
+        tray.set_status("Keep this message")
+        changed = factory.call_args.kwargs["playback_state_handler"]
+        self.assertEqual(tray.compact_controller.mode.text(), "Preparing line")
+        tray.set_dialog("Mira", "Hello.")
+        snapshot.update(
+            speaking=True,
+            speaking_character="Narrator",
+            speaking_text="Mira.",
+            audio_source="Speaker announcement",
+        )
+        changed()
+        self.assertEqual(tray.dashboard.reading_state.text(), "Announcing speaker")
+        self.assertEqual(tray.dashboard.dialogue_card.title(), "Last detected line")
+        self.assertEqual(tray.compact_controller.dialogue.toPlainText(), "Mira.")
+        snapshot.update(
+            speaking_character="Mira",
+            speaking_text="Hello.",
+            audio_source="Live TTS (pocket-tts)",
+        )
+        changed()
+        self.assertEqual(tray.dashboard.reading_state.text(), "Speaking")
+        self.assertEqual(tray.dashboard.dialogue_card.title(), "Current line")
+        self.assertEqual(tray.compact_controller.mode.text(), "Speaking")
+        snapshot.clear()
+        changed()
+        self.assertEqual(tray.compact_controller.mode.text(), "Waiting for next line")
+        self.assertEqual(tray.dashboard.status.text(), "Keep this message")
+
     def test_compact_playback_pair_comes_from_snapshot_and_survives_new_ocr(self):
         controller = Mock(is_ready=True, is_live_running=True)
         snapshot = {

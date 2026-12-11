@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import math
 import multiprocessing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -273,6 +274,11 @@ class TextDetectionWorker:
             child.close()
         self._wait(b"ready", check_startup)
 
+    def prepare(self, *, cancel_event: Event | None = None) -> None:
+        """Load the child models without capturing or sending a frame."""
+        with self._ready_worker(cancel_event):
+            pass
+
     def detect(
         self,
         image: Image.Image,
@@ -283,6 +289,25 @@ class TextDetectionWorker:
         dialogue_region: DialogRegion | None = None,
     ) -> ScreenTextDetection:
         _validate_image_size(*image.size)
+        with self._ready_worker(cancel_event) as check:
+            pixels = image.convert("RGB").tobytes()
+            key = (
+                image.size,
+                allowed_region,
+                covered_region,
+                dialogue_region,
+                sha256(pixels).digest(),
+            )
+            check()
+            detection = self._request_detection(pixels, key, check)
+            check()
+            self._last_detection = key, detection
+            return detection
+
+    @contextmanager
+    def _ready_worker(
+        self, cancel_event: Event | None
+    ) -> Iterator[Callable[[], float]]:
         with self._state_lock:
             if self._closed:
                 raise RuntimeError("Screen text worker is closed")
@@ -312,21 +337,10 @@ class TextDetectionWorker:
                 pass
             acquired = True
             check()
-            pixels = image.convert("RGB").tobytes()
-            key = (
-                image.size,
-                allowed_region,
-                covered_region,
-                dialogue_region,
-                sha256(pixels).digest(),
-            )
-            check()
             self._ensure_worker(cancelled)
             deadline = monotonic() + self.timeout_seconds
-            detection = self._request_detection(pixels, key, check)
             check()
-            self._last_detection = key, detection
-            return detection
+            yield check
         except BaseException:
             if acquired:
                 self._discard()

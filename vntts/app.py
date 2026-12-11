@@ -337,6 +337,7 @@ def _window_recovery_hint(error: BaseException) -> str | None:
 
 class AppSignals(QObject):
     status_changed = Signal(str)
+    playback_state_changed = Signal()
     dialog_changed = Signal(str, str)
     history_changed = Signal()
     screen_observation_changed = Signal(object)
@@ -2083,6 +2084,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             allow_model_downloads=False,
             profile_store=self.profile_store,
             status_handler=self.signals.status_changed.emit,
+            playback_state_handler=self.signals.playback_state_changed.emit,
             dialog_handler=self.signals.dialog_changed.emit,
             screen_observation_handler=self.signals.screen_observation_changed.emit,
             diagnostic_handler=self.signals.diagnostics_changed.emit,
@@ -2428,6 +2430,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._restore_onboarding_capture_windows
         )
         self.signals.status_changed.connect(self._set_controller_status)
+        self.signals.playback_state_changed.connect(self._refresh_speech_runtime)
         self.signals.dialog_changed.connect(self.set_dialog)
         self.signals.history_changed.connect(self._refresh_recent_dialogue)
         history = getattr(self.controller, "history", None)

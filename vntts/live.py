@@ -26,6 +26,7 @@ from vntts.live_tracking import TrackerProbe as TrackerProbe
 from vntts.live_tracking import TrackerResolver as TrackerResolver
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr import OCRPreviewCancelled
+from vntts.playback_observer import observe_playback_start
 from vntts.reading_diagnostics import retain_visual_wait_frames
 from vntts.reading_session import ReadingSession
 from vntts.support_timeline_acquisition import CONTINUATION_GATE_REASONS
@@ -436,7 +437,10 @@ class LiveDialogReader:
         ] = IncrementalDialogTracker,
         tracker_options: dict[str, object] | None = None,
         focus_probe: Callable[[], bool] | None = None,
+        prepare_layout: Callable[[Event], None] | None = None,
+        prepare_ocr: Callable[[Event], None] | None = None,
         capture_state_changed: Callable[[bool, float], None] | None = None,
+        playback_state_changed: Callable[[], object] | None = None,
         adaptive_policy_factory: Callable[..., _CapturePolicy] = AdaptiveCapturePolicy,
         adaptive_options: dict[str, object] | None = None,
         auto_advance: Callable[[], object] | None = None,
@@ -480,9 +484,12 @@ class LiveDialogReader:
         self.tracker_factory = tracker_factory
         self.tracker_options = tracker_options or {}
         self.focus_probe = focus_probe or (lambda: True)
+        self.prepare_layout = prepare_layout
+        self.prepare_ocr = prepare_ocr
         self.capture_state_changed = capture_state_changed or (
             lambda _focused, _interval: None
         )
+        self.playback_state_changed = playback_state_changed or (lambda: None)
         self.adaptive_policy_factory = adaptive_policy_factory
         self.adaptive_options = adaptive_options or {}
         self.auto_advance = auto_advance
@@ -576,6 +583,7 @@ class LiveDialogReader:
         self.prepared_results: dict[Future, object] = {}
         self.playback_future: Future | None = None
         self.current_chunk: SpeechChunk | None = None
+        self._audible_playback: tuple[SpeechChunk, str, str] | None = None
         self.unheard_candidate: SpeechChunk | None = None
         self.pcm_admitted_generations: set[int] = set()
         self.current_chunk_pipeline_origins: dict[str, float | None] | None = None
@@ -719,18 +727,24 @@ class LiveDialogReader:
             chunk = self.current_chunk
             if chunk is not None and not self.is_playback_current(chunk):
                 chunk = None
+            audible = self._audible_playback
+            if audible is not None and audible[0] is not chunk:
+                audible = None
             interrupted = self._can_replay_output_interruption_locked()
-            if chunk is None and interrupted:
+            if audible is None and interrupted:
                 chunk = self.output_interrupted_chunk
-            elif self.current_chunk is None:
+            elif audible is None and (chunk is not None or self.current_chunk is None):
+                # Preparing a new line must not replace the last spoken one.
                 chunk = self.last_completed_chunk
             playback_id, source, voice = self._playback_audio
             has_audio = chunk is not None and chunk.playback_id == playback_id
             return {
                 "paused": self.paused,
-                "speaking": self.current_chunk is not None,
-                "speaking_character": chunk.character if chunk else "",
-                "speaking_text": chunk.text if chunk else "",
+                "speaking": audible is not None,
+                "speaking_character": (
+                    audible[1] if audible else chunk.character if chunk else ""
+                ),
+                "speaking_text": audible[2] if audible else chunk.text if chunk else "",
                 "audio_source": source if has_audio else "",
                 "playback_voice": voice if has_audio else "",
                 "reading_notice": (
@@ -746,6 +760,32 @@ class LiveDialogReader:
                 "queued": queued,
                 "output_interrupted": interrupted,
             }
+
+    def record_playback_start(
+        self,
+        chunk: SpeechChunk,
+        *,
+        character: str | None = None,
+        text: str | None = None,
+    ) -> bool:
+        """Publish audible speech without changing the chunk that owns playback."""
+        with self.state_lock:
+            if self.current_chunk is not chunk or not self.is_playback_current(chunk):
+                return False
+            self._audible_playback = (
+                chunk,
+                chunk.character if character is None else character,
+                chunk.text if text is None else text,
+            )
+        self.playback_state_changed()
+        return True
+
+    def finish_audible_playback(self, chunk: SpeechChunk) -> None:
+        with self.state_lock:
+            if self._audible_playback is None or self._audible_playback[0] is not chunk:
+                return
+            self._audible_playback = None
+        self.playback_state_changed()
 
     def set_playback_audio(self, chunk: SpeechChunk, source: str, voice: str) -> None:
         with self.state_lock:
@@ -1546,14 +1586,22 @@ class LiveDialogReader:
             base_interval=self.interval_seconds,
             **self.adaptive_options,
         )
+        prepare_layout = self.prepare_layout
         while not stop_event.is_set():
             cycle_started = monotonic()
             focused = self._is_focused()
             if not focused:
                 interval = policy.observe(None, None, focused=False)
                 self._notify_capture_state(False, interval)
+                if prepare_layout is not None:
+                    # Load local models during the initial focus wait. Always
+                    # recheck focus after startup before acquiring any pixels.
+                    prepare_layout(stop_event)
+                    prepare_layout = None
+                    continue
                 stop_event.wait(interval)
                 continue
+            prepare_layout = None
             try:
                 captured_at = monotonic()
                 frame = self.capture_frame()
@@ -1762,6 +1810,8 @@ class LiveDialogReader:
         return callback(*args, **kwargs)
 
     def _run_ocr(self, stop_event: Event) -> None:
+        if self.prepare_ocr is not None:
+            self._ocr_callback("preparing-ocr", self.prepare_ocr, stop_event)
         tracker = self._ocr_callback(
             "initializing-tracker", self.tracker_factory, **self.tracker_options
         )
@@ -2800,9 +2850,14 @@ class LiveDialogReader:
                 chunk_ordinal=chunk.ordinal,
                 chunk_characters=len(chunk.text),
             )
+
+        def playback_started() -> None:
+            self.record_playback_start(chunk)
+
         completed = False
         try:
-            completed = self.play_prepared(chunk, prepared) is not False
+            with observe_playback_start(playback_started):
+                completed = self.play_prepared(chunk, prepared) is not False
         except PcmAdmissionRejected:
             pass
         except Exception as error:
@@ -2818,6 +2873,7 @@ class LiveDialogReader:
                         self.last_completed_chunk = chunk
                     self.current_chunk = None
                     self.current_chunk_pipeline_origins = None
+            self.finish_audible_playback(chunk)
             self._report_pipeline_event(
                 "playback-completion",
                 chunk.generation,

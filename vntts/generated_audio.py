@@ -462,12 +462,18 @@ def load_generated_audio_source(path: str | Path) -> GeneratedAudioDocument:
 class GeneratedAudioLibrary:
     def __init__(
         self,
-        index: GeneratedAudioSource,
+        index: GeneratedAudioSource | Path,
         *,
         warn: Callable[[str], object] | None = None,
         cache_size: int = 32,
         follow_updates: bool = True,
     ) -> None:
+        if isinstance(index, Path):
+            # The artifact parser already checks containment and symlinks for
+            # every entry in both packaged manifests and runtime progress.
+            index = load_generated_audio_source(index)
+        else:
+            _validate_generated_audio_paths(index)
         self.warn = warn or (lambda _message: None)
         self.follow_updates = follow_updates
         self.cache: BoundedCache[
@@ -485,7 +491,6 @@ class GeneratedAudioLibrary:
         self._apply_index(index)
 
     def _apply_index(self, index: GeneratedAudioDocument | GeneratedAudioIndex) -> None:
-        _validate_generated_audio_paths(index)
         live_fallbacks = _live_fallback_index(index.metadata)
         audio_event_omissions = _audio_event_omission_index(index.metadata)
         entries_by_identity = {
@@ -550,9 +555,11 @@ class GeneratedAudioLibrary:
             return None
         try:
             signature = _manifest_signature(Path(path).expanduser())
-            index = load_generated_audio_source(path)
             library = cls(
-                index, warn=warn, cache_size=cache_size, follow_updates=follow_updates
+                Path(path),
+                warn=warn,
+                cache_size=cache_size,
+                follow_updates=follow_updates,
             )
             library.manifest_signature = signature
             return library

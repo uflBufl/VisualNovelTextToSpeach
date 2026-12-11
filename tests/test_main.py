@@ -166,6 +166,11 @@ class RecordingAnnouncementBackend:
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
+        from vntts.playback_observer import playback_started_context
+
+        started = playback_started_context.get()
+        if started is not None:
+            started()
         return PlaybackOutcome(
             PlaybackStatus.COMPLETED,
             4.0,

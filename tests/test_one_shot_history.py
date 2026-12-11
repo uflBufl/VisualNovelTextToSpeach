@@ -9,10 +9,15 @@ import numpy as np
 from PIL import Image
 
 from tests.test_live import QueuedExecutor
-from vntts.controller import AppController, create_dialog_read_scheduler
+from vntts.controller import (
+    AppController,
+    PreparedLiveChunkRoutes,
+    create_dialog_read_scheduler,
+)
 from vntts.generated_audio import (
     AudioRouteTrace,
     GeneratedAudioRoute,
+    LiveTTSRoute,
     PreparedGeneratedAudio,
 )
 from vntts.live import LiveDialogReader
@@ -34,6 +39,10 @@ class ManualPlaybackBackend:
         self.starts = starts
         self.interrupted = interrupted
         self.on_started = lambda: None
+        self.before_start = lambda _prepared: None
+
+    def prepare_playback(self, character, text):
+        return PreparedPlayback((character, text), 0, None, None, "live:manual-test")
 
     def prepare_route(self, character, text):
         if self.generated:
@@ -45,16 +54,17 @@ class ManualPlaybackBackend:
                     None, "generated", "exact", None, None, "story:1", "verified"
                 ),
             )
-        return PreparedPlayback((character, text), 0, None, None, "live:manual-test")
+        return self.prepare_playback(character, text)
 
-    def play_route(self, _route, *, playback_guard=None):
-        return self.play_prepared(None, playback_guard=playback_guard)
+    def play_route(self, route, *, playback_guard=None):
+        return self.play_prepared(route.prepared, playback_guard=playback_guard)
 
     def play_prepared(self, _prepared, *, playback_guard=None):
         from vntts.playback_observer import playback_started_context
 
         if playback_guard is not None and not playback_guard():
             return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+        self.before_start(_prepared)
         if self.starts:
             started = playback_started_context.get()
             if started is not None:
@@ -94,6 +104,7 @@ class OneShotHistoryTests(unittest.TestCase):
             play_prepared=controller._play_live_chunk,
             report_error=errors.append,
             first_pcm_on_prepare=False,
+            playback_state_changed=lambda: controller.playback_state_handler(),
         )
         controller.schedule_dialog_read = create_dialog_read_scheduler(
             capture,
@@ -153,6 +164,143 @@ class OneShotHistoryTests(unittest.TestCase):
         controller.live_reader.clear_queue(reason="cancel-manual-read")
         playback.run_next()
         self.assertEqual(controller.history.snapshot(), [])
+        self.assertEqual(errors, [])
+
+    def test_speaking_signal_refreshes_ui_at_pcm_and_completion(self):
+        backend = ManualPlaybackBackend()
+        controller, capture, speech, playback, errors, _dialogs = self.controller(
+            backend
+        )
+        updates = []
+        controller.playback_state_handler = lambda: updates.append(
+            controller.runtime_control_snapshot()["speaking"]
+        )
+        backend.before_start = lambda _prepared: self.assertFalse(
+            controller.runtime_control_snapshot()["speaking"]
+        )
+
+        def at_onset():
+            self.assertTrue(updates[-1])
+            self.assertTrue(controller.runtime_control_snapshot()["queued"])
+
+        backend.on_started = at_onset
+        self.capture_read(controller, capture, "Starts when PCM reaches output.")
+        speech.run_next()
+        playback.run_next()
+        self.assertEqual(updates, [True, False])
+        self.assertEqual(errors, [])
+
+    def test_completion_refresh_preserves_playback_warning(self):
+        backend = ManualPlaybackBackend(interrupted=True)
+        controller, capture, speech, playback, errors, _dialogs = self.controller(
+            backend
+        )
+        statuses = []
+        updates = []
+        controller.status_handler = statuses.append
+        controller.playback_state_handler = lambda: updates.append(
+            controller.runtime_control_snapshot()["speaking"]
+        )
+        backend.on_started = lambda: controller.status_handler(
+            "Playback interrupted; retry this dialogue."
+        )
+        self.capture_read(controller, capture, "Keep the interruption visible.")
+        speech.run_next()
+        playback.run_next()
+        self.assertEqual(statuses[-1], "Playback interrupted; retry this dialogue.")
+        self.assertEqual(updates, [True, False])
+        self.assertEqual(errors, [])
+
+    def test_repeat_waits_for_its_own_pcm_and_does_not_duplicate_history(self):
+        backend = ManualPlaybackBackend()
+        controller, capture, speech, playback, errors, _dialogs = self.controller(
+            backend
+        )
+        reader = controller.live_reader
+        updates = []
+        controller.playback_state_handler = lambda: updates.append(
+            reader.runtime_control_snapshot()["speaking"]
+        )
+        backend.before_start = lambda _prepared: self.assertFalse(
+            reader.runtime_control_snapshot()["speaking"]
+        )
+        text = "Repeat the audible line."
+        self.capture_read(controller, capture, text)
+        speech.run_next()
+        playback.run_next()
+        self.assertTrue(reader.repeat_last())
+        speech.run_next()
+        playback.run_next()
+        self.assertEqual(updates, [True, False, True, False])
+        self.assertEqual([row.text for row in controller.history.snapshot()], [text])
+        self.assertEqual(errors, [])
+
+    def test_announcement_has_its_own_speaking_text_and_no_dialogue_history(self):
+        backend = ManualPlaybackBackend()
+        controller, capture, speech, playback, errors, _dialogs = self.controller(
+            backend
+        )
+        reader = controller.live_reader
+        text = "Only this dialogue belongs in history."
+        announcement = LiveTTSRoute(
+            backend.prepare_playback("Narrator", "Marcus."),
+            AudioRouteTrace(
+                None,
+                "live-accessibility-announcement",
+                "speaker-change",
+                None,
+                None,
+                None,
+                "not-applicable",
+            ),
+            None,
+            None,
+        )
+        reader.prepare_chunk = lambda _chunk: PreparedLiveChunkRoutes(
+            backend.prepare_playback("Marcus", text), announcement, "Marcus"
+        )
+        before = []
+        spoken = []
+        statuses = []
+        controller.status_handler = statuses.append
+        backend.before_start = lambda prepared: before.append(
+            (
+                prepared.payload,
+                reader.runtime_control_snapshot()["speaking"],
+                controller.history.snapshot(),
+            )
+        )
+
+        def at_onset():
+            snapshot = reader.runtime_control_snapshot()
+            self.assertEqual(
+                snapshot["audio_source"] == "Speaker announcement",
+                snapshot["speaking_character"] == "Narrator",
+            )
+            spoken.append(
+                (
+                    snapshot["speaking"],
+                    snapshot["speaking_character"],
+                    snapshot["speaking_text"],
+                    [row.text for row in controller.history.snapshot()],
+                )
+            )
+
+        backend.on_started = at_onset
+        self.capture_read(controller, capture, text)
+        speech.run_next()
+        playback.run_next()
+        self.assertEqual(
+            before,
+            [(("Narrator", "Marcus."), False, []), (("Marcus", text), False, [])],
+        )
+        self.assertEqual(
+            spoken,
+            [(True, "Narrator", "Marcus.", []), (True, "Marcus", text, [text])],
+        )
+        self.assertIn("Announcing speaker: Marcus", statuses)
+        self.assertTrue(statuses[-1].startswith("Audio source for Marcus:"))
+        self.assertFalse(reader.runtime_control_snapshot()["speaking"])
         self.assertEqual(errors, [])
 
     def test_manual_read_interruption_records_only_audio_that_started(self):

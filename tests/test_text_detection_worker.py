@@ -88,6 +88,23 @@ class TextDetectionWorkerTest(unittest.TestCase):
         self.addCleanup(self.owner.close)
         self.image = Image.new("RGBA", (200, 100), "white")
 
+    def test_prepare_loads_models_without_pixels_and_reuses_worker(self):
+        with patch.object(worker, "_worker_main", successful_worker):
+            self.owner.prepare()
+            pid = self.owner.pid
+            self.assertIsNotNone(pid)
+            self.assertFalse((Path(self.owner._directory.name) / "image.raw").exists())
+            detection = self.owner.detect(self.image)
+            self.assertEqual(self.owner.pid, pid)
+            self.assertEqual(detection.lines[0].text, "Hello world")
+
+    def test_cancelled_preparation_never_spawns(self):
+        stop = Event()
+        stop.set()
+        with self.assertRaises(OCRPreviewCancelled):
+            self.owner.prepare(cancel_event=stop)
+        self.assertIsNone(self.owner.pid)
+
     def test_reuses_process_and_returns_immutable_normalized_lines(self):
         with patch.object(worker, "_worker_main", successful_worker):
             first = self.owner.detect(self.image)

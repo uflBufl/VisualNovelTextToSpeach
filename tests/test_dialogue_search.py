@@ -18,6 +18,8 @@ from vntts.pregeneration_setup import (
     _cached_story_index_document,
     open_reading_catalog,
 )
+from vntts.prepared_dialogue_store import PreparedDialogueStore
+from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
 
 
@@ -124,10 +126,34 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             )
         self.assertEqual(actual, expected)
         preloader.store.catalog.close()
-        from vntts.story_catalog import StoryCatalogError
-
         with self.assertRaisesRegex(StoryCatalogError, "closed"):
             preloader.line_for_id(rows[0].line_id)
+
+    def test_merged_chapter_reuses_rows_until_catalog_closes(self):
+        indexed = self.preloader([record("a", "Hello."), record("b", "Goodbye.")]).store
+        rows = indexed.chapter_rows("chapter")
+        archive = MemoryDialogueStore(rows)
+        store = PreparedDialogueStore((("game", archive),), (indexed,))
+        self.assertEqual(store.chapter_rows("chapter"), rows)
+        self.assertEqual(store.chapter_ids(), ("chapter",))
+        with (
+            patch.object(
+                archive, "chapter_rows", side_effect=AssertionError("merged twice")
+            ),
+            patch.object(
+                indexed, "query", side_effect=AssertionError("reopened per line")
+            ),
+        ):
+            self.assertEqual(store.chapter_rows("chapter"), rows)
+            self.assertEqual(store.line_for_id("b"), rows[1])
+        indexed.catalog.close()
+        for read in (
+            store.chapter_ids,
+            lambda: store.chapter_rows("chapter"),
+            lambda: store.line_for_id("a"),
+        ):
+            with self.assertRaisesRegex(StoryCatalogError, "closed"):
+                read()
 
     def test_mixed_lane_raw_prefix_does_not_hide_original_crop_recovery(self):
         preloader = self.preloader(

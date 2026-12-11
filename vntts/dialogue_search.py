@@ -40,6 +40,9 @@ def projection_may_match(
 class DialogueStore:
     """One immutable dialogue source, with bounded hydration and candidate queries."""
 
+    def ensure_open(self) -> None:
+        """Check the lifetime of a backing resource before returning cached rows."""
+
     def __len__(self) -> int:
         raise NotImplementedError
 
@@ -252,6 +255,9 @@ class IndexedDialogueStore(DialogueStore):
 
     def __len__(self) -> int:
         return self.catalog.count
+
+    def ensure_open(self) -> None:
+        self.catalog.ensure_open()
 
     @contextmanager
     def query(self, cancelled: Callable[[], bool] | None = None) -> Iterator[None]:

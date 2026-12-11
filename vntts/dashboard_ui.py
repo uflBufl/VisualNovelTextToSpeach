@@ -1609,7 +1609,8 @@ class ControlDashboard(QMainWindow):
         self._unavailable_reason = state.unavailable_reason
         self._window_hint = state.window_hint
         self._needs_readiness_check = state.needs_readiness_check
-        self._dialogue_current = state.speaking or state.paused
+        announcing = state.speaking and state.audio_source == "Speaker announcement"
+        self._dialogue_current = (state.speaking or state.paused) and not announcing
         self._update_dialogue_title()
         loading = not self.loading_panel.isHidden()
         self.reading_state.setText(
@@ -1635,6 +1636,8 @@ class ControlDashboard(QMainWindow):
             if not state.ready
             else "Finding current line"
             if state.starting
+            else "Announcing speaker"
+            if announcing
             else "Speaking"
             if state.speaking
             and state.speaking_character
