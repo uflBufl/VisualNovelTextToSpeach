@@ -407,6 +407,8 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             configs = root / "configs"
             (configs / "language").mkdir(parents=True)
             (configs / "datacfg_1.dat").write_bytes(b"old config")
+            episodes = configs / "datacfg_5.dat"
+            episodes.write_bytes(b"old episode config")
             (configs / "language/json_language_en.json.dat").write_bytes(b"old text")
             audio = root / "audio"
             audio.mkdir()
@@ -432,6 +434,13 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 importer._remember_story_inputs(story, roots)
                 self.assertFalse(importer.installed_story_changed())
                 (configs / "datacfg_1.dat").write_bytes(b"new config")
+                self.assertTrue(importer.installed_story_changed())
+                importer._remember_story_inputs(story, roots)
+                self.assertFalse(importer.installed_story_changed())
+                episodes.write_bytes(b"new episode config")
+                self.assertTrue(importer.installed_story_changed())
+                importer._remember_story_inputs(story, roots)
+                (configs / "datacfg_6.dat").touch()
                 self.assertTrue(importer.installed_story_changed())
                 importer._remember_story_inputs(story, roots)
             with patch.object(importer, "_bank_index_is_stale", return_value=True):
@@ -475,12 +484,12 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             root = Path(directory)
             story = root / "story-index.jsonl"
             story.write_bytes(b"x")
-            inputs = tuple(root / f"input-{index}" for index in range(3))
+            inputs = tuple(root / f"input-{index}" for index in range(4))
             for path in inputs:
                 path.write_bytes(b"x")
             importer = Reverse1999GameImporter(output_root=root)
             saved = {
-                "version": 2,
+                "version": 3,
                 "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                 "story_index": importer._file_signature(story),
                 "inputs": {
@@ -489,7 +498,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             }
             self.assertFalse(importer._saved_story_inputs_changed(story, saved))
             for outdated in (
-                saved | {"version": 1},
+                saved | {"version": 2},
                 saved | {"source_audio_completeness_policy": "old-policy"},
             ):
                 self.assertTrue(importer._saved_story_inputs_changed(story, outdated))

@@ -400,8 +400,8 @@ class AuthoringQueueBuilderTest(unittest.TestCase):
             )
 
             with patch(
-                "vntts.authoring.queue_builder._validated_source_audio_line_ids",
-                return_value=frozenset({"line-1"}),
+                "vntts.authoring.queue_builder._validated_source_audio_coverage",
+                return_value={"line-1": "partial"},
             ):
                 document = load_story_index_document(story_path)
                 document.metadata["source_audio_completion"] = (

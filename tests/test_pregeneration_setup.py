@@ -863,6 +863,94 @@ class PregenerationSetupTest(unittest.TestCase):
         )
         self.assertEqual(job.selected_line_ids, ("stage-two",))
 
+    def test_linked_episode_continuations_share_the_opening_stage_selection(self):
+        for include_opening in (True, False):
+            with (
+                self.subTest(include_opening=include_opening),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                path = root / "story-index.jsonl"
+                records = [
+                    {
+                        "record_type": "line",
+                        "line_id": line_id,
+                        "chapter": chapter,
+                        "sequence": 1,
+                        "speaker": "Ada",
+                        "text": "A line.",
+                        "collection_id": "story",
+                        **(
+                            {"episode_start_chapter": "315702"}
+                            if chapter == "315703"
+                            else {}
+                        ),
+                    }
+                    for line_id, chapter in (
+                        ("first", "315701"),
+                        ("opening", "315702"),
+                        ("next", "315704"),
+                        ("continuation", "315703"),
+                    )
+                    if include_opening or chapter != "315702"
+                ]
+                write_story_index_document(
+                    path,
+                    {
+                        "game": "Synthetic Game",
+                        "language": "en",
+                        "collections": [
+                            {
+                                "collection_id": "story",
+                                "title": "A Story",
+                                "kind": "character_story",
+                                "order": 1,
+                            }
+                        ],
+                    },
+                    records,
+                )
+                content = inspect_story_index(path)
+                chapter = "315702" if include_opening else "315703"
+                selector = f"story:stage:{chapter}"
+                expected_lines = (
+                    ("opening", "continuation")
+                    if include_opening
+                    else ("continuation",)
+                )
+                expected_stages = [
+                    ("story:stage:315701", ("first",)),
+                    ("story:stage:315704", ("next",)),
+                ]
+                expected_stages.insert(
+                    1 if include_opening else 2, (selector, expected_lines)
+                )
+                self.assertEqual(
+                    [
+                        (selection.selection_id, selection.line_ids)
+                        for selection in content.selections
+                    ],
+                    expected_stages,
+                )
+                store = PregenerationJobStore(root / "jobs")
+                job = store.create_or_resume(content, (selector,))
+                self.assertEqual(job.selected_line_ids, expected_lines)
+                selected = store.selected_content(job)
+                self.assertEqual(
+                    [
+                        (selection.selection_id, selection.line_ids)
+                        for selection in selected.selections
+                    ],
+                    [(selector, expected_lines)],
+                )
+                selected_document = load_story_index_document(selected.story_index)
+                self.assertEqual(
+                    tuple(record.chapter for record in selected_document.records),
+                    ("315702", "315703") if include_opening else ("315703",),
+                )
+                resumed = store.create_or_resume(selected, (selector,))
+                self.assertEqual(resumed.selected_line_ids, expected_lines)
+
     def test_subset_preserves_legacy_chapter_and_whole_collection_selectors(self):
         for collections, chapters, selector in (
             ([], ("1", "2"), "chapter:2"),

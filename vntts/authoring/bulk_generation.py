@@ -43,6 +43,7 @@ from vntts.authoring.audio_events import (
     fish_audio_event_renderable,
     fish_audio_event_text,
     requires_audio_event_composition,
+    spoken_text_for_tts,
 )
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.failed_audio import (
@@ -66,6 +67,11 @@ from vntts.authoring.failure_repair import (
 from vntts.authoring.generation_failures import (
     IncompleteSynthesisError as IncompleteSynthesisError,
 )
+from vntts.authoring.generation_failures import (
+    SpeechContentMismatch,
+    failure_kind,
+    failure_repair_history,
+)
 from vntts.authoring.generation_failures import _CohortCount as _CohortCount
 from vntts.authoring.generation_failures import (
     _FailureReportRecord as _FailureReportRecord,
@@ -74,10 +80,6 @@ from vntts.authoring.generation_failures import (
     _GenerationFailureReport as _GenerationFailureReport,
 )
 from vntts.authoring.generation_failures import edge_silence_only as _edge_silence_only
-from vntts.authoring.generation_failures import (
-    failure_kind,
-    failure_repair_history,
-)
 from vntts.authoring.generation_failures import failure_record as _failure_record
 from vntts.authoring.generation_failures import (
     generation_failure_repair_plan as generation_failure_repair_plan,
@@ -312,6 +314,10 @@ from vntts.pregeneration_contract import (
 )
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.services.tts_engine import TTSError
+from vntts.speech_content_advice import (
+    is_unrelated_speech_transcript,
+    normalize_speech_text,
+)
 from vntts.speech_presentation import speech_runtime_label
 from vntts.synthesis import (
     SynthesisCachePolicy,
@@ -527,6 +533,7 @@ class _GenerationExecutionContext:
     evidence_directory: Path | None
     regenerate_existing: bool
     approve_validated_audio: bool
+    transcribe_fish_batch: Callable[[bytes], str | None] | None
     progress_callback: Callable[[JsonDocument], None] | None
     progress_observer: Callable[[GenerationProgressEvent], None] | None
 
@@ -1968,6 +1975,8 @@ def _validate_generation_wav(
     plan: _PreparedGenerationItem,
     attempt: _GenerationAttempt,
     saved: Path | None,
+    *,
+    check_content: bool,
 ) -> tuple[AudioQuality, SpeechQuality, str]:
     assert attempt.rendered is not None
     with measure_generation_phase("wav-quality"):
@@ -1997,6 +2006,15 @@ def _validate_generation_wav(
             text=plan.synthesis_text,
         )
         file_sha256 = hashlib.sha256(payload).hexdigest()
+    if check_content and run.transcribe_fish_batch is not None:
+        expected = spoken_text_for_tts(plan.item.text)
+        if len(normalize_speech_text(expected)) > 1:
+            with measure_generation_phase("speech-content"):
+                observed = run.transcribe_fish_batch(payload)
+            if observed is not None and is_unrelated_speech_transcript(
+                expected, observed
+            ):
+                raise SpeechContentMismatch(observed, expected)
     return quality, speech_quality, file_sha256
 
 
@@ -2009,7 +2027,9 @@ def _render_and_publish_generation_attempt(
     pipeline_enabled: bool,
     fish_batch: _FishGenerationBatch | None,
 ) -> PrefetchedRender | None:
-    staged = fish_batch.ready.pop(plan.queue_id, None) if fish_batch is not None else None
+    staged = (
+        fish_batch.ready.pop(plan.queue_id, None) if fish_batch is not None else None
+    )
     if staged is not None and staged[0] == attempt.request:
         attempt.rendered = staged[1]
         saved = final_key = None
@@ -2058,7 +2078,18 @@ def _render_and_publish_generation_attempt(
             run, item_index, prefetched_render
         )
     quality, speech_quality, file_sha256 = _validate_generation_wav(
-        run, plan, attempt, saved
+        run,
+        plan,
+        attempt,
+        saved,
+        check_content=(
+            run.transcribe_fish_batch is not None
+            and (
+                fish_batch is not None
+                or normalized_failure_record(plan.existing).get("kind")
+                == "speech_content"
+            )
+        ),
     )
     _write_active_phase(
         run.state_path,
@@ -2638,6 +2669,7 @@ def run_bulk_generation(
     progress_callback: Callable[[JsonDocument], None] | None = None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
     batch_render: bool = False,
+    transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
 ) -> BulkGenerationResult:
     """Render selected queue items with no device playback and resumable state."""
     configuration = _prepare_generation_configuration(
@@ -2775,6 +2807,7 @@ def run_bulk_generation(
         progress_callback=progress_callback,
         progress_observer=progress_observer,
         batch_render=batch_render,
+        transcribe_fish_batch=transcribe_fish_batch,
     )
 
 
@@ -2821,6 +2854,7 @@ def _run_generation_execution(
     progress_callback: Callable[[JsonDocument], None] | None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None,
     batch_render: bool,
+    transcribe_fish_batch: Callable[[bytes], str | None] | None,
 ) -> BulkGenerationResult:
     with (
         _GenerationLease(
@@ -2901,6 +2935,12 @@ def _run_generation_execution(
                 evidence_directory=evidence_directory,
                 regenerate_existing=regenerate_existing,
                 approve_validated_audio=approve_validated_audio,
+                transcribe_fish_batch=(
+                    transcribe_fish_batch
+                    if provider == "fish-s2-pro"
+                    and queue.metadata.get("language") == "en"
+                    else None
+                ),
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
             ),

@@ -103,6 +103,22 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             self.assertFalse(self.panel.play.isEnabled())
             self.assertFalse(self.panel.use_recording.isEnabled())
 
+    def test_text_mismatch_shows_recognized_speech_beside_playback(self):
+        flagged = replace(
+            self.failure,
+            text="But not me.",
+            reason="Possible text mismatch",
+            recognized_speech="Some other phrase.",
+        )
+        self.inspector.return_value = (flagged,)
+        self.panel.refresh()
+        self.drain()
+        self.assertEqual(
+            self.panel.phrase.text(), "Recognized speech\nSome other phrase."
+        )
+        self.assertTrue(self.panel.phrase.isVisible())
+        self.assertTrue(self.panel.play.isEnabled())
+
     def test_accept_uses_selected_recording_and_refreshes(self):
         self.panel.set_review_allowed(True)
         accepted = Mock()

@@ -36,6 +36,7 @@ from vntts.path_safety import copy_regular_file, open_regular_text, read_regular
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
     load_source_audio_semantic_evidence,
+    source_audio_coverage,
 )
 from vntts.story_text_matching import (
     MatchingText,
@@ -93,6 +94,7 @@ class ChapterDialogue:
     source_audio_authoritative: bool = False
     story_order: int | None = None
     source_audio_main_story: bool = False
+    episode_start_chapter: str | None = None
 
     @property
     def has_original_speech(self) -> bool:
@@ -146,6 +148,10 @@ class ChapterMatch:
 
 def _story_order(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _episode_start_chapter(value: object) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def _story_position(row: ChapterDialogue | ChapterMatch) -> int:
@@ -281,7 +287,6 @@ class ChapterVoicePreloader:
             ) = _source_audio_extension(
                 entry,
                 completion_contract=completion_contract or None,
-                semantic_authorized=False,
             )
             rows.append(
                 ChapterDialogue(
@@ -297,6 +302,9 @@ class ChapterVoicePreloader:
                     source_audio_completeness,
                     source_audio_authoritative=source_audio_authoritative,
                     story_order=_story_order(entry.get("story_order")),
+                    episode_start_chapter=_episode_start_chapter(
+                        entry.get("episode_start_chapter")
+                    ),
                 )
             )
         return cls(rows, lookahead_rows=lookahead_rows)
@@ -401,13 +409,13 @@ class ChapterVoicePreloader:
             for collection in (_string_mapping(raw_collection),)
         }
         completion_declared = completion_contract == VERIFIED_SOURCE_AUDIO_COMPLETION
-        authoritative_line_ids = _validated_source_audio_line_ids(path, document)
+        coverage = _validated_source_audio_coverage(path, document)
         if document is not None:
             source_audio_by_line_id = {
                 line.line_id: _source_audio_extension(
                     line.document,
                     completion_contract=completion_contract,
-                    semantic_authorized=line.line_id in authoritative_line_ids,
+                    semantic_coverage=coverage.get(line.line_id),
                 )
                 for line in document.records
             }
@@ -421,6 +429,7 @@ class ChapterVoicePreloader:
 
         def rows() -> Iterable[ChapterDialogue]:
             for line in lines:
+                fields = _string_mapping(_line_value(line, "document"))
                 (
                     source_audio_status,
                     source_audio_id,
@@ -448,12 +457,9 @@ class ChapterVoicePreloader:
                     source_audio_completeness,
                     story_titles.get(_line_text(line, "collection_id")),
                     source_audio_authoritative,
-                    _story_order(
-                        _string_mapping(_line_value(line, "document")).get(
-                            "story_order"
-                        )
-                    ),
+                    _story_order(fields.get("story_order")),
                     _line_text(line, "line_id") in main_story_originals,
+                    _episode_start_chapter(fields.get("episode_start_chapter")),
                 )
 
         return tuple(rows())
@@ -1752,7 +1758,7 @@ def _source_audio_completeness(
     *,
     completion_contract: str | None = None,
     duration_seconds: float | None = None,
-    semantic_authorized: bool = False,
+    semantic_coverage: str | None = None,
 ) -> str:
     if (
         duration_seconds is None
@@ -1761,29 +1767,14 @@ def _source_audio_completeness(
         return "unknown"
     if has_full_main_story_source_audio(entry):
         return "full"
-    if not semantic_authorized:
-        return "unknown"
-    value = str(entry.get("source_audio_completeness") or "unknown").strip()
-    expected_reasons = {
-        "full": (
-            "exact-normalized-asr-transcript",
-            "matched-normalized-asr-transcript",
-        ),
-        "partial": ("asr-transcript-mismatch",),
-    }.get(value)
-    return (
-        value
-        if expected_reasons is not None
-        and entry.get("source_audio_completeness_reason") in expected_reasons
-        else "unknown"
-    )
+    return semantic_coverage or "unknown"
 
 
 def _source_audio_extension(
     entry: Mapping[str, object],
     *,
     completion_contract: str | None = None,
-    semantic_authorized: bool = False,
+    semantic_coverage: str | None = None,
 ) -> SourceAudioExtension:
     source = effective_source_audio(entry)
     if source is not None and source is not entry:
@@ -1802,7 +1793,7 @@ def _source_audio_extension(
         entry,
         completion_contract=completion_contract,
         duration_seconds=duration_seconds,
-        semantic_authorized=semantic_authorized,
+        semantic_coverage=semantic_coverage,
     )
     return (
         _source_audio_status(entry),
@@ -1823,46 +1814,49 @@ def _source_audio_evidence_payload(path: str | Path) -> bytes:
         return b""
 
 
-def _validated_source_audio_line_ids(
+def _validated_source_audio_coverage(
     path: str | Path,
     document: StoryIndexDocument | None = None,
     *,
     evidence_payload: bytes | None = None,
-) -> frozenset[str]:
+) -> dict[str, str]:
     if document is None:
-        return frozenset()
-    policy_line_ids = frozenset(
-        record.line_id
+        return {}
+    coverage = {
+        record.line_id: "full"
         for record in document.records
         if has_full_main_story_source_audio(record.document)
-    )
+    }
     if (
         document.metadata.get("source_audio_completion")
         != VERIFIED_SOURCE_AUDIO_COMPLETION
         or "source_audio_semantics" not in document.metadata
     ):
-        return policy_line_ids
+        return coverage
     evidence_path = Path(path).expanduser().resolve().parent / (
         "source-audio-semantic-evidence.json"
     )
     try:
-        load_source_audio_semantic_evidence(
+        evidence = load_source_audio_semantic_evidence(
             evidence_path, document, payload=evidence_payload
         )
     except OSError, SourceAudioSemanticEvidenceError:
-        return policy_line_ids
-    return policy_line_ids | frozenset(
-        record.line_id
-        for record in document.records
-        if record.document.get("source_audio_semantic_evidence_entry_id") is not None
-    )
+        return coverage
+    by_entry = {
+        entry["entry_id"]: source_audio_coverage(entry) for entry in evidence["entries"]
+    }
+    for record in document.records:
+        key = record.document.get("source_audio_semantic_evidence_entry_id")
+        if isinstance(key, str):
+            coverage.setdefault(record.line_id, by_entry[key])
+    return coverage
 
 
 def _source_audio_covers_full_line(
     entry: Mapping[str, object],
     *,
     completion_contract: str | None,
-    semantic_authorized: bool,
+    semantic_coverage: str | None,
 ) -> bool:
     if has_full_main_story_source_audio(entry):
         return True
@@ -1870,7 +1864,7 @@ def _source_audio_covers_full_line(
         _source_audio_extension(
             entry,
             completion_contract=completion_contract,
-            semantic_authorized=semantic_authorized,
+            semantic_coverage=semantic_coverage,
         )
     )
     return status == "available" and completeness == "full"
@@ -1879,12 +1873,12 @@ def _source_audio_covers_full_line(
 def _has_authoritative_source_audio(
     record: StoryIndexRecord,
     completion_contract: str | None,
-    authorized_line_ids: Iterable[str],
+    coverage: Mapping[str, str],
 ) -> bool:
-    return record.line_id in authorized_line_ids and _source_audio_covers_full_line(
+    return coverage.get(record.line_id) == "full" and _source_audio_covers_full_line(
         record.document,
         completion_contract=completion_contract,
-        semantic_authorized=True,
+        semantic_coverage="full",
     )
 
 
@@ -1904,7 +1898,6 @@ def _load_source_audio_extensions(
                 result[line_id] = _source_audio_extension(
                     record,
                     completion_contract=completion_contract,
-                    semantic_authorized=False,
                 )
     except OSError, TypeError, ValueError:
         return {}

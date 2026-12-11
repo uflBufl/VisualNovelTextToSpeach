@@ -715,8 +715,8 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             )
 
             with patch(
-                "vntts.pregeneration_generation._validated_source_audio_line_ids",
-                return_value=frozenset({"original"}),
+                "vntts.pregeneration_generation._validated_source_audio_coverage",
+                return_value={"original": "full"},
             ):
                 progress = OfflineGenerationWorker().inspect_progress(inputs)
 

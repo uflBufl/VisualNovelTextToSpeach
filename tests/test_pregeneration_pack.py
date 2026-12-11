@@ -1814,10 +1814,8 @@ class OfflinePackPublisherTest(unittest.TestCase):
                     write_story_index_document(path, metadata, [source | fields])
                     content = inspect_story_index(path)
                     with patch(
-                        "vntts.pregeneration_pack._validated_source_audio_line_ids",
-                        return_value=(
-                            frozenset({"source-only"}) if authoritative else frozenset()
-                        ),
+                        "vntts.pregeneration_pack._validated_source_audio_coverage",
+                        return_value=({"source-only": "full"} if authoritative else {}),
                     ):
                         coverage = inspect_story_audio(
                             content, content.selections[0].selection_id, store
@@ -1834,10 +1832,8 @@ class OfflinePackPublisherTest(unittest.TestCase):
                         explicit=True,
                         story=document,
                         records={record.line_id: record},
-                        source_audio_line_ids=(
-                            frozenset({record.line_id})
-                            if authoritative
-                            else frozenset()
+                        source_audio_coverage=(
+                            {record.line_id: "full"} if authoritative else {}
                         ),
                         library=library,
                     )
@@ -1854,7 +1850,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
                                     record,
                                     record,
                                     document,
-                                    frozenset(),
+                                    {},
                                     saved,
                                 ),
                                 "original" if original else archived_route,
@@ -1874,11 +1870,11 @@ class OfflinePackPublisherTest(unittest.TestCase):
                                         record,
                                         historical,
                                         document,
-                                        frozenset({record.line_id}),
+                                        {record.line_id: "full"},
                                         replace(
                                             saved,
                                             records={record.line_id: historical},
-                                            source_audio_line_ids=frozenset(),
+                                            source_audio_coverage={},
                                         ),
                                     ),
                                     "generated" if fields else "original",

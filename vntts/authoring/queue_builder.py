@@ -43,8 +43,8 @@ from vntts.authoring.delivery import (
 from vntts.authoring.missing_voice_policy import generation_voice_configured
 from vntts.authoring.publication import publication_errors
 from vntts.chapter_voice_preload import (
-    _source_audio_covers_full_line,
-    _validated_source_audio_line_ids,
+    _has_authoritative_source_audio,
+    _validated_source_audio_coverage,
 )
 from vntts.document_identity import canonical_document_sha256, file_sha256
 from vntts.json_types import decode_json
@@ -168,7 +168,7 @@ def plan_generation_queue(
 
     selected_collection_ids = _selected_collection_ids(document, collection_ids)
     completion_contract = document.metadata.get("source_audio_completion")
-    authoritative_source_lines = _validated_source_audio_line_ids(
+    authoritative_source_lines = _validated_source_audio_coverage(
         document_path, document
     )
     selected = tuple(
@@ -181,9 +181,8 @@ def plan_generation_queue(
         selected = tuple(
             record
             for record in selected
-            if record.line_id in authoritative_source_lines
+            if authoritative_source_lines.get(record.line_id) == "partial"
             and record.source_audio_status == "available"
-            and record.producer_fields.get("source_audio_completeness") == "partial"
         )
     voice_index = _voice_index(entries)
     manifest_directory = voice_manifest_path.parent
@@ -230,13 +229,8 @@ def plan_generation_queue(
         if not record.speakable:
             skipped_unspeakable += 1
             continue
-        source_covers_line = (
-            record.line_id in authoritative_source_lines
-            and _source_audio_covers_full_line(
-                record.document,
-                completion_contract=completion_contract,
-                semantic_authorized=True,
-            )
+        source_covers_line = _has_authoritative_source_audio(
+            record, completion_contract, authoritative_source_lines
         )
         if source_covers_line:
             skipped_available += 1
@@ -296,8 +290,7 @@ def plan_generation_queue(
         if record.source_audio_status == "available" and not source_covers_line:
             item["source_audio_completeness"] = (
                 "partial"
-                if record.line_id in authoritative_source_lines
-                and record.producer_fields.get("source_audio_completeness") == "partial"
+                if authoritative_source_lines.get(record.line_id) == "partial"
                 else "unknown"
             )
         try:

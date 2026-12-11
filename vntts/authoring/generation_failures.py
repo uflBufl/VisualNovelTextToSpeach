@@ -111,6 +111,15 @@ class IncompleteSynthesisError(BulkGenerationError):
         )
 
 
+class SpeechContentMismatch(BulkGenerationError):
+    """Keep a clearly different transcript available for recording review."""
+
+    def __init__(self, transcript: str, expected: str) -> None:
+        self.transcript = transcript
+        self.expected = expected
+        super().__init__(f"Recognized speech: {transcript}")
+
+
 def failure_kind(error: object, completion: SynthesisCompletion | None = None) -> str:
     if completion is SynthesisCompletion.CANCELLED:
         return "cancelled"
@@ -122,6 +131,8 @@ def failure_kind(error: object, completion: SynthesisCompletion | None = None) -
         )
     if isinstance(error, SpeechSilenceValidationError):
         return "speech_silence"
+    if isinstance(error, SpeechContentMismatch):
+        return "speech_content"
     value = str(error or "").casefold()
     if "interrupted" in value:
         return "interrupted"
@@ -185,6 +196,11 @@ def failure_record(
             pause_diagnosis: JsonDocument = asdict(error.diagnosis)
             pause_diagnosis["attempt_binding"] = copy.deepcopy(attempt_binding)
             record["pause_diagnosis"] = pause_diagnosis
+    elif isinstance(error, SpeechContentMismatch):
+        record["speech_content"] = {
+            "expected": error.expected,
+            "observed": error.transcript,
+        }
     return record
 
 

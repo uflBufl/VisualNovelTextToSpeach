@@ -49,7 +49,7 @@ from vntts.authoring.asr_model import (
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_duration_seconds,
-    _validated_source_audio_line_ids,
+    _validated_source_audio_coverage,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.content_revision import ContentRevision, SourceSignature, source_signature
@@ -511,11 +511,11 @@ class Reverse1999GameImporter:
             inputs = saved.get("inputs")
             if (
                 type(saved.get("version")) is not int
-                or saved.get("version") != 2
+                or saved.get("version") != 3
                 or saved.get("source_audio_completeness_policy")
                 != SOURCE_AUDIO_COMPLETENESS_POLICY
                 or not isinstance(inputs, dict)
-                or len(inputs) != 3
+                or len(inputs) < 4
             ):
                 raise ValueError("Invalid saved import inputs")
             if not self._matches_file_signature(saved.get("story_index"), story_index):
@@ -546,7 +546,7 @@ class Reverse1999GameImporter:
     @staticmethod
     def _story_input_paths(
         story_index: Path, roots: InstallationRoots
-    ) -> tuple[Path, Path, Path]:
+    ) -> tuple[Path, ...]:
         metadata = _read_story_metadata(story_index)
         source = metadata.get("source_bundle")
         if not isinstance(source, str) or not source:
@@ -557,7 +557,8 @@ class Reverse1999GameImporter:
         configs = roots[1]
         return (
             bundle,
-            configs / "datacfg_1.dat",
+            configs,
+            *sorted(configs.glob("datacfg_*.dat")),
             configs / "language/json_language_en.json.dat",
         )
 
@@ -572,7 +573,7 @@ class Reverse1999GameImporter:
             atomic_write_json(
                 story_index.parent / "source-inputs.json",
                 {
-                    "version": 2,
+                    "version": 3,
                     "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                     "story_index": self._file_signature(story_index),
                     "inputs": inputs,
@@ -2045,7 +2046,7 @@ def _candidate_roles(
             f"Unable to inspect selected character voices: {error}"
         ) from error
     selected = set(job.selected_line_ids)
-    authoritative_source_lines = _validated_source_audio_line_ids(story_index, document)
+    authoritative_source_lines = _validated_source_audio_coverage(story_index, document)
     source_completion = document.metadata.get("source_audio_completion")
     requested: dict[str, str] = {}
     for record in document.records:

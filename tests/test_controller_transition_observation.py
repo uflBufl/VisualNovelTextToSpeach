@@ -5,6 +5,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
@@ -13,8 +14,12 @@ from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, SequenceEventLease
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import (
+    AudioEventOmissionRoute,
     AudioRouteTrace,
+    GeneratedAudioFallbackBackend,
+    GeneratedAudioRoute,
     PendingGeneratedAudioRoute,
+    PreparedGeneratedAudio,
     SourceAudioRoute,
 )
 from vntts.live import LiveDialogReader, RecognizedDialog, SpeechChunk
@@ -349,6 +354,88 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(controller._dialog_observed(lines[-1].speaker, lines[-1].text))
 
         self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+
+    def test_exact_declared_continuation_reanchors_only_at_manual_or_terminal_boundary(
+        self,
+    ):
+        for control in ("manual", "terminal", "automatic"):
+            with self.subTest(control=control):
+                controller, lines = self.controller()
+                lines = (
+                    *lines[:2],
+                    replace(
+                        lines[2],
+                        chapter="continuation",
+                        episode_start_chapter="chapter",
+                    ),
+                    replace(
+                        lines[3],
+                        chapter="unrelated",
+                        text=lines[2].text,
+                        text_sha256=text_sha256(lines[2].text),
+                    ),
+                    replace(lines[4], chapter="unrelated"),
+                )
+                controller.chapter_voice_preloader = ChapterVoicePreloader(lines)
+                plan = controller.live_sequence_plan
+                for index, line in enumerate(lines, 1):
+                    event_id = f"event-{index}"
+                    plan.events[event_id] = replace(
+                        plan.events[event_id], chapter=line.chapter, successors=()
+                    )
+                plan.events["event-1"] = replace(
+                    plan.events["event-1"],
+                    control=control,
+                    kind="speech" if control == "automatic" else "silent",
+                    line_id=lines[0].line_id if control == "automatic" else None,
+                    successors=("event-2",) if control == "automatic" else (),
+                )
+                controller.story_cursor.anchor_event("event-1")
+                controller._auto_advance_dialog = Mock()
+                controller._schedule_sequence_successor_prefetch = Mock()
+                with patch.object(
+                    controller.chapter_voice_preloader,
+                    "line_for_id",
+                    wraps=controller.chapter_voice_preloader.line_for_id,
+                ) as lookup:
+                    expected_ids = controller._chapter_sequence_line_ids_locked()
+                    lookup.reset_mock()
+                    self.assertEqual(
+                        controller._chapter_sequence_line_ids_locked(), expected_ids
+                    )
+                    lookup.assert_not_called()
+
+                for text in (
+                    lines[4].text,
+                    "Our supplies are hidden",
+                    "Our supplies are hidden in the ce1lar.",
+                ):
+                    controller._dialog_observed("Ada", text)
+                    self.assertEqual(
+                        controller.story_cursor.current_event_id, "event-1"
+                    )
+                if control == "automatic":
+                    self.assertFalse(
+                        controller._dialog_observed(lines[2].speaker, lines[2].text)
+                    )
+                    self.assertEqual(
+                        controller.story_cursor.current_event_id, "event-1"
+                    )
+                    continue
+
+                self.assertFalse(controller._sequence_auto_advance_dialog())
+                self.assertEqual(
+                    controller._dialog_observed(lines[2].speaker, lines[2].text),
+                    (lines[2].speaker, lines[2].text),
+                )
+                self.assertEqual(controller.story_cursor.current_event_id, "event-3")
+                self.assertEqual(
+                    controller.story_cursor.reason, "observation-chapter-exact"
+                )
+                self.assertFalse(controller.story_cursor.can_auto_advance)
+                self.assertEqual(controller.sequence_advance_leases, set())
+                controller._auto_advance_dialog.assert_not_called()
+                controller._schedule_sequence_successor_prefetch.assert_not_called()
 
     def test_original_game_audio_wait_expires_when_visible_event_changes(self):
         controller, lines = self.controller()
@@ -733,6 +820,143 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             "event-1", controller.story_cursor.occurrence_id
         )
         return controller, lines, harness
+
+    def test_dispatched_successors_accept_complete_weak_audio_event_ocr(self):
+        controller, lines = self.controller(
+            (
+                "The previous complete line.",
+                "zzzZZZZ ...",
+                "*whimper*",
+                "*whimper* ... Doris ...",
+                "Stop right there.",
+            )
+        )
+        previous, sleepy, effect, mixed, following = lines
+        effect = replace(effect, speaker="???")
+        mixed = replace(mixed, speaker="???")
+        controller.chapter_voice_preloader = ChapterVoicePreloader(
+            (previous, sleepy, effect, mixed, following)
+        )
+        prepared = {
+            line.line_id: PreparedGeneratedAudio(
+                line.line_id, line.text_sha256, np.zeros(1, dtype=np.float32), 24_000
+            )
+            for line in (previous, sleepy, mixed)
+        }
+        library = Mock(runtime_progress=False)
+        library.index.find.side_effect = lambda line_id, *_args, **_kwargs: (
+            prepared.get(line_id)
+        )
+        library.has_entry.side_effect = lambda line_id, _digest: line_id in prepared
+        library.find_with_preflight.side_effect = lambda line_id, _digest: (
+            prepared.get(line_id),
+            "generated-audio-entry-ready",
+        )
+        library.find_audio_event_omission.side_effect = lambda line_id, _digest: (
+            SimpleNamespace(
+                line_id=line_id, reason="no_validated_source_or_supported_generator"
+            )
+            if line_id == effect.line_id
+            else None
+        )
+        controller.speech_backend = GeneratedAudioFallbackBackend(
+            None, library, controller.chapter_voice_preloader, audio_output=Mock()
+        )
+        controller.settings = controller.settings.updated(
+            capture_mode="window", auto_advance_enabled=True
+        )
+        harness = self.reader_harness(controller)
+        controller.game_focused = True
+        controller._is_game_focused = lambda: True
+        harness.reader.frame_equivalent = lambda old, new: old == new
+
+        def play(route, **_kwargs):
+            harness.played.append(route)
+            return PlaybackOutcome(
+                PlaybackStatus.COMPLETED, 0.0, audio_source=route.trace.effective_source
+            )
+
+        controller.speech_backend.play_route = play
+
+        def recognize(frame):
+            text = frame["text"]
+            raw = OCRResult(
+                "Ada" if text == previous.text else "Narrator",
+                text,
+                95 if text == previous.text else 10,
+                "fixture",
+                1,
+            )
+            with patch(
+                "vntts.dialog_capture.recognize_dialog_image_result", return_value=raw
+            ):
+                return controller._recognize_live_frame(
+                    CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
+                )
+
+        harness.reader.recognize_frame = recognize
+        observations = (
+            (previous, (previous.text,), GeneratedAudioRoute),
+            (sleepy, ("zzzzzzz", "zzz2zzz ."), GeneratedAudioRoute),
+            (effect, ("*“whimper*", "*whmper*", "*whinp3r*"), AudioEventOmissionRoute),
+            (mixed, ("*whimper™ ... Doris ...",), GeneratedAudioRoute),
+        )
+        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+            harness.start()
+            try:
+                for index, (line, texts, route_type) in enumerate(observations, 1):
+                    if index > 1:
+                        incomplete = OCRResult(
+                            "Narrator", line.text[:3], 10, "fixture", 1
+                        )
+                        self.assertIs(
+                            controller._resolve_story_ocr_result(incomplete).ocr_result,
+                            incomplete,
+                        )
+                        controller._ocr_uncertain(incomplete, 60)
+                    for text in (*texts, texts[-1]):
+                        harness.clock.advance(0.2)
+                        harness.push(
+                            line.speaker,
+                            text,
+                            background=line.line_id,
+                            fingerprint=text,
+                            complete=True,
+                            expected=(line.speaker, line.text),
+                        )
+                    harness.finish_playback()
+                    self.assertIsInstance(harness.played[-1], route_type)
+                    self.assertEqual(harness.played[-1].trace.line_id, line.line_id)
+                    harness.timer_scheduler.fire_next("_run_auto_advance")
+                    harness.push(
+                        line.speaker,
+                        texts[-1],
+                        background=line.line_id,
+                        fingerprint=texts[-1],
+                        complete=True,
+                        expected=(line.speaker, line.text),
+                    )
+                    self.assertFalse(
+                        controller._sequence_auto_advance_dialog().dispatched
+                    )
+                    self.assertEqual(controller._auto_advance_dialog.call_count, index)
+                    self.assertEqual(len(harness.played), index)
+                    if line is previous:
+                        weak = OCRResult("Narrator", "zzzzzzz", 10, "fixture", 1)
+                        with patch.object(
+                            controller, "sequence_prefix_dispatch_lease", None
+                        ):
+                            self.assertIs(
+                                controller._resolve_story_ocr_result(weak).ocr_result,
+                                weak,
+                            )
+                self.assertEqual(
+                    controller.story_cursor.deterministic_visual_successor().line_id,
+                    following.line_id,
+                )
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
 
     def test_fresh_exact_text_confirms_the_same_accepted_prefix_occurrence(self):
         controller, lines, harness = self.expected_prefix_harness()

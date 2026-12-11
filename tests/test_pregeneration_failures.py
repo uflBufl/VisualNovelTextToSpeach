@@ -20,6 +20,7 @@ from tests.generation_state_fixtures import replace_generation_state
 from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.failed_audio import retain_failed_audio
+from vntts.authoring.generation_failures import SpeechContentMismatch, failure_record
 from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
@@ -38,6 +39,7 @@ from vntts.pregeneration_failures import (
     load_preparation_failure_audio,
 )
 from vntts.pregeneration_queue import PregenerationInput
+from vntts.synthesis import SynthesisCompletion
 
 
 def _inputs(root):
@@ -472,6 +474,34 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
                 ],
                 accepted,
             )
+
+    def test_completed_text_mismatch_is_reviewable_and_requires_explicit_acceptance(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            inputs, item = _generated_pause_failure(Path(directory))
+            state_path = generation_database.state_path(inputs.output_directory)
+            state = load_generation_state(state_path, inputs.queue)
+            result = state["items"][item["queue_id"]]
+            text = str(item["text"])
+            result["failure"] = failure_record(
+                SpeechContentMismatch("Other words entirely.", text),
+                text=text,
+                completion=SynthesisCompletion.COMPLETE,
+            )
+            replace_generation_state(state_path, state)
+            (failure,) = inspect_preparation_failures(inputs)
+            self.assertEqual(failure.reason, "Possible text mismatch")
+            self.assertEqual(failure.recognized_speech, "Other words entirely.")
+            self.assertTrue(failure.acceptance_available, failure.acceptance_reason)
+            self.assertEqual(
+                approved_manifest_entries(state, inputs.output_directory), []
+            )
+
+            accept_preparation_failure(inputs, failure)
+            accepted = load_generation_state(state_path, inputs.queue)
+            entries = approved_manifest_entries(accepted, inputs.output_directory)
+            self.assertEqual(entries[0]["audio_sha256"], failure.audio["sha256"])
 
     def test_limits_unknown_failures_and_missing_identity_cannot_be_accepted(self):
         with TemporaryDirectory() as directory:

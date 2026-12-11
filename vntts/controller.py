@@ -2377,6 +2377,11 @@ class AppController:
             line_ids: tuple[str, ...] | None
             backend = self.speech_backend
             expected_prefix = self._expected_sequence_prefix_line_locked()
+            sequence_line = (
+                expected_prefix or self._sequence_ocr_confirmation_line_locked()
+                if bounded and (not confident or "*" in result.text)
+                else None
+            )
             chapter_line_ids = self._chapter_sequence_line_ids_locked()
             fully_observed_line_id = self._fully_observed_line_id()
             if plan is not None and settings.live_sequence_mode != "off":
@@ -2435,6 +2440,20 @@ class AppController:
                 ):
                     confirmation_line_id = candidate.line_id
             if (
+                sequence_line is not None
+                and isinstance(backend, GeneratedAudioFallbackBackend)
+                and backend.library is not None
+            ):
+                prepared_line_match = self._resolve_prepared_line_confirmation(
+                    preloader,
+                    None,
+                    speaker,
+                    result.text,
+                    backend,
+                    fully_observed_line_id=fully_observed_line_id,
+                    sequence_line=sequence_line,
+                )
+            elif (
                 event_owner is not None
                 and confirmation_line_id in (None, event_owner.line_id)
                 and isinstance(backend, GeneratedAudioFallbackBackend)
@@ -2454,7 +2473,7 @@ class AppController:
                 return _StoryOCRResolution(result, "ocr-uncertain")
             if confirmation_line_id is not None:
                 line_ids = (confirmation_line_id,)
-            if expected_prefix is not None:
+            if expected_prefix is not None and prepared_line_match is None:
                 evidence = compare_text(
                     prepare_text(result.text),
                     preloader.matching_shape(expected_prefix),
@@ -2570,21 +2589,24 @@ class AppController:
     def _resolve_prepared_line_confirmation(
         self,
         preloader: ChapterVoicePreloader,
-        current: ChapterDialogue,
+        current: ChapterDialogue | None,
         speaker: str,
         text: str,
         backend: GeneratedAudioFallbackBackend,
         *,
-        transition_dispatched: bool,
         fully_observed_line_id: str | None,
+        transition_dispatched: bool = False,
         include_current: bool = True,
+        sequence_line: ChapterDialogue | None = None,
     ) -> tuple[ChapterDialogue, str] | None:
         library = backend.library
         assert library is not None
-        rows = preloader.chapter_rows(current.chapter)
-        expected = [current] if include_current else []
-        successor = None
-        if transition_dispatched:
+        anchor = sequence_line or current
+        assert anchor is not None
+        rows = preloader.chapter_rows(anchor.chapter)
+        expected = [current] if include_current and current is not None else []
+        successor = sequence_line
+        if transition_dispatched and current is not None:
             position = _story_position(current)
             next_line = next(
                 (row for row in rows if _story_position(row) > position), None
@@ -2597,8 +2619,13 @@ class AppController:
                 == 1
             ):
                 successor = next_line
-                expected.append(successor)
         speaker_key = _normalize_story_text(speaker)
+        if sequence_line is not None and (
+            speaker and _normalize_story_text(sequence_line.speaker) != speaker_key
+        ):
+            return None
+        if successor is not None:
+            expected.append(successor)
         events = {
             row: plan
             for row in expected
@@ -2612,7 +2639,8 @@ class AppController:
         context = preloader.current_match
         try:
             # Anchor comparisons to the active line while the next line settles.
-            preloader.select_line_id(current.line_id)
+            if current is not None:
+                preloader.select_line_id(current.line_id)
             candidate, match = self._resolve_complete_exact_line(
                 preloader,
                 speaker,
@@ -2622,11 +2650,18 @@ class AppController:
             )
         finally:
             preloader.current_match = context
-        if candidate is not None and candidate == successor and candidate not in events:
-            return candidate, match
-        if candidate is None and match != "expected-ambiguous":
+        if (
+            candidate is None
+            and match != "expected-ambiguous"
+            and (
+                sequence_line is None
+                or sequence_line in events
+                or match != "expected-incomplete"
+            )
+        ):
             observed = prepare_text(text)
-            for expected_line in events:
+            edit_candidates = (sequence_line,) if sequence_line else events
+            for expected_line in edit_candidates:
                 canonical = preloader.matching_shape(expected_line)
                 # Keep a majority of very short effects, even with a two-edit cap.
                 limit = max(0, min(2, (canonical.alphanumeric_length - 1) // 2))
@@ -2644,6 +2679,10 @@ class AppController:
                     candidate = expected_line
                     match = "expected-complete-edit-distance"
                     break
+        if sequence_line is not None and candidate != sequence_line:
+            return None
+        if candidate is not None and candidate == successor and candidate not in events:
+            return candidate, match
         if candidate is None or candidate not in events:
             return None
         assert candidate.line_id is not None and candidate.text_sha256 is not None
@@ -2956,6 +2995,8 @@ class AppController:
     def _load_live_sequence_plan_locked(self) -> bool:
         self._fish_context_cache.clear()
         self._fish_settings_context = None
+        self._sequence_continuation_owner: tuple[object, object] | None = None
+        self._sequence_continuation_line_ids: dict[str, tuple[str, ...]] = {}
         self.live_sequence_plan = None
         self.story_cursor = None
         reason_context = (
@@ -3239,12 +3280,49 @@ class AppController:
     def _chapter_sequence_line_ids_locked(self) -> tuple[str, ...]:
         cursor, plan = self.story_cursor, self.live_sequence_plan
         current = None if cursor is None else cursor.current_event
-        if current is None or plan is None or self.settings.live_sequence_mode == "off":
+        if (
+            cursor is None
+            or current is None
+            or plan is None
+            or self.settings.live_sequence_mode == "off"
+        ):
             return ()
-        return tuple(
+        chapter_line_ids = tuple(
             event.line_id
             for event in plan.events.values()
             if event.is_speech and event.chapter == current.chapter and event.line_id
+        )
+        if (
+            current.control not in {"terminal", "manual"}
+            or cursor.state == StoryCursorState.PLAYING
+        ):
+            return chapter_line_ids
+        # A producer-declared continuation permits exact observation, never advance.
+        preloader = self.chapter_voice_preloader
+        owner = self._sequence_continuation_owner
+        if owner is None or owner[0] is not plan or owner[1] is not preloader.store:
+            continuations: dict[str, list[str]] = {}
+            episode_starts: dict[str, str | None] = {}
+            for event in plan.events.values():
+                if not event.is_speech or not event.line_id:
+                    continue
+                if event.chapter not in episode_starts:
+                    line = preloader.line_for_id(event.line_id)
+                    episode_starts[event.chapter] = (
+                        line.episode_start_chapter
+                        if line is not None and line.chapter == event.chapter
+                        else None
+                    )
+                opening = episode_starts[event.chapter]
+                if opening is not None and opening != event.chapter:
+                    continuations.setdefault(opening, []).append(event.line_id)
+            self._sequence_continuation_line_ids = {
+                chapter: tuple(line_ids) for chapter, line_ids in continuations.items()
+            }
+            self._sequence_continuation_owner = (plan, preloader.store)
+        return (
+            *chapter_line_ids,
+            *self._sequence_continuation_line_ids.get(current.chapter, ()),
         )
 
     @staticmethod
@@ -3642,6 +3720,33 @@ class AppController:
     def _expected_sequence_prefix_line_locked(
         self, *, report_gate: bool = False
     ) -> ChapterDialogue | None:
+        event = self._dispatched_sequence_successor_locked(report_gate=report_gate)
+        if event is None:
+            return None
+        return self._declared_generated_sequence_line_locked(
+            event, report_gate=report_gate
+        )
+
+    def _sequence_ocr_confirmation_line_locked(self) -> ChapterDialogue | None:
+        successor = self._dispatched_sequence_successor_locked()
+        if successor is not None:
+            return self._canonical_sequence_line_locked(successor.event_id)
+        cursor = self.story_cursor
+        if (
+            cursor is not None
+            and self.settings.live_sequence_mode == "audio-auto"
+            and self.game_focused
+            and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
+            and cursor.current_event_id is not None
+            and SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
+            in self.sequence_admitted_chunks
+        ):
+            return self._canonical_sequence_line_locked(cursor.current_event_id)
+        return None
+
+    def _dispatched_sequence_successor_locked(
+        self, *, report_gate: bool = False
+    ) -> LiveSequenceEvent | None:
         cursor = self.story_cursor
         if (
             cursor is None
@@ -3669,10 +3774,12 @@ class AppController:
             if report_gate:
                 self._report_sequence_prefix_gate_locked(reason)
             return None
-        event = cursor.deterministic_visual_successor()
-        return self._declared_generated_sequence_line_locked(
-            event, report_gate=report_gate
-        )
+        successor = cursor.deterministic_visual_successor()
+        if successor is None and report_gate:
+            self._report_sequence_prefix_gate_locked(
+                "no-deterministic-speech-successor"
+            )
+        return successor
 
     def _declared_generated_sequence_line_locked(
         self, event: LiveSequenceEvent | None, *, report_gate: bool = False
@@ -4927,7 +5034,7 @@ class AppController:
                     self.observation_serial += 1
                     self.indexed_current_recovery = None
                     transition_owned = (
-                        self._expected_sequence_prefix_line_locked() is not None
+                        self._dispatched_sequence_successor_locked() is not None
                     )
                     if not transition_owned:
                         self.sequence_prefix_dispatch_lease = None

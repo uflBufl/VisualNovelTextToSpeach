@@ -294,6 +294,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 line_id=line.line_id,
                 is_speech=True,
                 chapter=line.chapter,
+                control="automatic",
             )
             for index, line in enumerate((current, *successors))
         )
@@ -1279,12 +1280,14 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     line_id=first.line_id,
                     is_speech=True,
                     chapter=first.chapter,
+                    control="automatic",
                 )
                 forbidden = SimpleNamespace(
                     event_id="forbidden",
                     line_id=other.line_id,
                     is_speech=True,
                     chapter=other.chapter,
+                    control="automatic",
                 )
                 controller.live_sequence_plan = SimpleNamespace(
                     events={"first": event, "forbidden": forbidden}

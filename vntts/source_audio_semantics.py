@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Literal, NotRequired, TypeAlias, TypedDict, cast
@@ -47,6 +48,11 @@ SEMANTIC_EVIDENCE_METHODS = (
 )
 
 JsonDocument: TypeAlias = dict[str, object]
+_NEGATIVE_ABILITY = re.compile(
+    r"(?<!\S)(?:(?P<subject>he|she|it|that)(?:'s)?"
+    r"(?P<adverbs>(?: [^\W\d_]+ly)* ))?"
+    r"(?:cannot|can not|can't|could not|couldn't)(?!\S)"
+)
 
 
 class SourceAudioSemanticEvidenceEntry(TypedDict):
@@ -80,6 +86,28 @@ class SourceAudioSemanticEvidence(TypedDict):
 
 class SourceAudioSemanticEvidenceError(RuntimeError):
     """Semantic source-audio evidence is missing, stale or malformed."""
+
+
+def source_audio_coverage(
+    entry: SourceAudioSemanticEvidenceEntry,
+) -> Literal["full", "partial"]:
+    """Derive coverage from an already validated source transcript."""
+    expected = entry.get("normalized_expected_text")
+    if (
+        entry["verdict"] == "partial"
+        and expected
+        and entry["locale"].casefold().replace("_", "-").split("-")[0] == "en"
+    ):
+        # A spurious pronoun contraction can accompany a misread negative modal.
+        # Preserve every other word and require the negative construction in both.
+        replacement = r"\g<subject>\g<adverbs>can not"
+        left, matches = _NEGATIVE_ABILITY.subn(replacement, expected)
+        right, observed_matches = _NEGATIVE_ABILITY.subn(
+            replacement, normalize_semantic_text(entry["observed_transcript"])
+        )
+        if matches and matches == observed_matches and left == right:
+            return "full"
+    return entry["verdict"]
 
 
 def _semantic_document_sha256(document: object) -> str:

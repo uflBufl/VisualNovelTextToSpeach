@@ -68,6 +68,7 @@ class PreparationFailure:
     acceptance_available: bool = False
     acceptance_reason: str = "This failure cannot be accepted as a recording."
     result_sha256: str = ""
+    recognized_speech: str = ""
 
 
 def inspect_preparation_failures(
@@ -115,6 +116,10 @@ def inspect_preparation_failures(
         render = failure.get("render")
         if isinstance(render, dict):
             details += ("\n" if details else "") + json.dumps(render, sort_keys=True)
+        speech_content = failure.get("speech_content")
+        observed = (
+            speech_content.get("observed") if isinstance(speech_content, dict) else None
+        )
         failures.append(
             PreparationFailure(
                 item.queue_id,
@@ -128,6 +133,7 @@ def inspect_preparation_failures(
                 not acceptance_reason,
                 acceptance_reason,
                 result_sha256,
+                recognized_speech=observed if isinstance(observed, str) else "",
             )
         )
     return tuple(failures)
@@ -143,13 +149,19 @@ def _acceptance_blocker(
 ) -> str:
     if state.get("active") is not None:
         return "Wait for preparation to stop before using a recording."
-    if (
-        failure.get("kind") != "speech_silence"
-        or failure.get("inferred_from_legacy_error")
-        or failure.get("completion") not in {None, "complete"}
-        or not isinstance(failure.get("speech_quality"), dict)
-    ):
-        return "Only completed recordings flagged by the pause check can be used."
+    kind = failure.get("kind")
+    pause_check = (
+        kind == "speech_silence"
+        and failure.get("completion") in {None, "complete"}
+        and isinstance(failure.get("speech_quality"), dict)
+    )
+    content_check = (
+        kind == "speech_content"
+        and failure.get("completion") == "complete"
+        and isinstance(failure.get("speech_content"), dict)
+    )
+    if failure.get("inferred_from_legacy_error") or not (pause_check or content_check):
+        return "This recording did not complete the required checks."
     if audio_status != "available":
         return "The recording is missing or unavailable."
     audio = result.get("failure_audio")
@@ -493,6 +505,7 @@ def _failure_reason(failure: dict[str, object]) -> str:
                     exceeded.append(f"{label} ({measured})")
         return ", ".join(exceeded) or "Unexpected silence"
     return {
+        "speech_content": "Possible text mismatch",
         "missed_eos_audio_limit": "Possible cutoff",
         "reference_unavailable": "Voice reference unavailable",
         "interrupted": "Generation interrupted",

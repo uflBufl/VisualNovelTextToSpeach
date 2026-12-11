@@ -84,6 +84,19 @@ def _protected_numbers(text: str) -> tuple[str, ...]:
     )
 
 
+def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bool:
+    """Flag distinct multiword phrases without treating ambiguous ASR as failure."""
+    expected = normalize_speech_text(expected_text)
+    observed = normalize_speech_text(observed_text)
+    return (
+        len(expected) > 1
+        and len(observed) > 1
+        and not (_protected_numbers(expected_text) or _protected_numbers(observed_text))
+        and set(expected).isdisjoint(observed)
+        and "".join(expected) != "".join(observed)
+    )
+
+
 def assess_speech_content(
     expected_text: str, observed_text: str
 ) -> SpeechContentAdvice:

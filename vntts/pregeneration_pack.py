@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import shutil
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -61,8 +61,9 @@ from vntts.authoring.publication import (
     staged_directory,
 )
 from vntts.chapter_voice_preload import (
+    _has_authoritative_source_audio,
     _source_audio_covers_full_line,
-    _validated_source_audio_line_ids,
+    _validated_source_audio_coverage,
 )
 from vntts.document_identity import (
     canonical_document_sha256,
@@ -179,7 +180,7 @@ class _StoryAudioPack:
     explicit: bool
     story: StoryIndexDocument | None
     records: dict[str, StoryIndexRecord]
-    source_audio_line_ids: frozenset[str]
+    source_audio_coverage: dict[str, str]
     library: GeneratedAudioLibrary | None
 
 
@@ -209,7 +210,7 @@ class StoryAudioInspector:
         self.cancel_event = cancel_event
         self._batch_selection_ids = frozenset(selection_ids)
         self._packs: dict[Path, _StoryAudioPack | Exception] = {}
-        self._source: tuple[StoryIndexDocument, frozenset[str]] | None = None
+        self._source: tuple[StoryIndexDocument, dict[str, str]] | None = None
         self._source_records: dict[str, StoryIndexRecord] = {}
         self._saved_generation_inputs: dict[Path, _SavedGenerationInput] = {}
         self._recording_sources: dict[
@@ -218,7 +219,7 @@ class StoryAudioInspector:
 
     def _source_snapshot(
         self, line_ids: Iterable[str] = ()
-    ) -> tuple[StoryIndexDocument, frozenset[str]]:
+    ) -> tuple[StoryIndexDocument, dict[str, str]]:
         requested = tuple(line_ids)
         if self._source is None and self._batch_selection_ids:
             # Admit one source snapshot for all requested stories in this UI batch.
@@ -241,7 +242,7 @@ class StoryAudioInspector:
                     "Story content changed. Refresh the story list and retry."
                 ) from error
             _raise_if_cancelled(self.cancel_event)
-            authorized = _validated_source_audio_line_ids(
+            authorized = _validated_source_audio_coverage(
                 self.content.story_index, source
             )
             if self._source is None:
@@ -459,7 +460,7 @@ class StoryAudioInspector:
         selection = next(
             value for value in content.selections if value.selection_id == selection_id
         )
-        source, source_audio_line_ids = self._source_snapshot(selection.line_ids)
+        source, source_audio_coverage = self._source_snapshot(selection.line_ids)
         pack = _story_audio_pack(
             content,
             selection.line_ids,
@@ -494,7 +495,7 @@ class StoryAudioInspector:
                     "Saved story text differs from the selected content. Prepare this story again."
                 )
             route = _story_audio_route(
-                record, saved, source, source_audio_line_ids, pack
+                record, saved, source, source_audio_coverage, pack
             )
             if route == "missing" and not pack.explicit:
                 try:
@@ -583,7 +584,7 @@ def _story_audio_pack(
             default=None,
         )
     if manifest_path is None:
-        return _StoryAudioPack(None, explicit, None, {}, frozenset(), None)
+        return _StoryAudioPack(None, explicit, None, {}, {}, None)
     _raise_if_cancelled(cancel_event)
     cache_key = manifest_path.resolve()
     cached = pack_cache.get(cache_key)
@@ -610,7 +611,7 @@ def _story_audio_pack(
             explicit,
             story,
             {record.line_id: record for record in story.records},
-            _validated_source_audio_line_ids(imported.story_index, story),
+            _validated_source_audio_coverage(imported.story_index, story),
             library,
         )
     except (
@@ -630,7 +631,7 @@ def _story_audio_route(
     record: StoryIndexRecord,
     saved: StoryIndexRecord | None,
     source: StoryIndexDocument,
-    source_audio_line_ids: frozenset[str],
+    source_audio_coverage: Mapping[str, str],
     pack: _StoryAudioPack,
 ) -> str:
     if pack.explicit and saved is None:
@@ -650,20 +651,20 @@ def _story_audio_route(
         and _source_audio_covers_full_line(
             record.document,
             completion_contract=source.metadata.get("source_audio_completion"),
-            semantic_authorized=record.line_id in source_audio_line_ids,
+            semantic_coverage=source_audio_coverage.get(record.line_id),
         )
     ):
         return "original"
     completion_document = (
         pack.story if saved is not None and pack.story is not None else source
     )
-    authorized = record.line_id in (
-        pack.source_audio_line_ids if saved is not None else source_audio_line_ids
+    coverage = (
+        pack.source_audio_coverage if saved is not None else source_audio_coverage
     )
     if _source_audio_covers_full_line(
         effective.document,
         completion_contract=completion_document.metadata.get("source_audio_completion"),
-        semantic_authorized=authorized,
+        semantic_coverage=coverage.get(record.line_id),
     ):
         return "original"
     if library and library.has_entry(record.line_id, record.text_sha256):
@@ -765,17 +766,14 @@ class OfflinePackPublisher:
             )
         phase_started, cpu_started = perf_counter(), process_time()
         queued = {item.line_id for item in queue.items}
-        authoritative_source_lines = _validated_source_audio_line_ids(
+        authoritative_source_lines = _validated_source_audio_coverage(
             generation_input.story_index, story
         )
         source_completion = story.metadata.get("source_audio_completion")
         original = sum(
             record.speakable
-            and record.line_id in authoritative_source_lines
-            and _source_audio_covers_full_line(
-                record.document,
-                completion_contract=source_completion,
-                semantic_authorized=True,
+            and _has_authoritative_source_audio(
+                record, source_completion, authoritative_source_lines
             )
             and record.line_id not in queued
             for record in story.records
@@ -1066,10 +1064,6 @@ class OfflinePackPublisher:
                 result = _load_existing(
                     destination, identity, game_id=game_id, game_version=game_version
                 )
-                if result.approved != len(
-                    generated_records
-                ) or result.live_fallbacks != len(live_fallbacks):
-                    raise OfflinePackError("Published offline pack counts changed")
                 _record_publication_phase(
                     "published-validation", phase_started, cpu_started
                 )
@@ -2028,17 +2022,14 @@ def _load_existing(
         raise OfflinePackError("Existing offline pack coverage changed")
     generated = load_generated_audio_document(imported.generated_audio_manifest)
     library = GeneratedAudioLibrary(generated)
-    approved = len(generated.records)
-    live_fallbacks = len(library.live_fallbacks)
-    omissions = len(library.audio_event_omissions)
     for declared, actual in (
-        (extension.get("approved_count"), approved),
-        (extension.get("live_fallback_count"), live_fallbacks),
-        (extension.get("omission_count", 0), omissions),
+        (extension.get("approved_count"), len(generated.records)),
+        (extension.get("live_fallback_count"), len(library.live_fallbacks)),
+        (extension.get("omission_count", 0), len(library.audio_event_omissions)),
     ):
         if type(declared) is not int or declared != actual:
             raise OfflinePackError("Existing offline pack route counts changed")
-    source_audio_line_ids = _validated_source_audio_line_ids(
+    source_audio_coverage = _validated_source_audio_coverage(
         imported.story_index, story
     )
     pack = _StoryAudioPack(
@@ -2046,12 +2037,12 @@ def _load_existing(
         True,
         story,
         {record.line_id: record for record in story.records},
-        source_audio_line_ids,
+        source_audio_coverage,
         library,
     )
     routes = {
         record.line_id: _story_audio_route(
-            record, record, story, source_audio_line_ids, pack
+            record, record, story, source_audio_coverage, pack
         )
         for record in story.records
     }
@@ -2060,20 +2051,21 @@ def _load_existing(
         for line_id, route in routes.items()
         if route in {"original", "generated", "non_spoken", "omitted"}
     )
+    fallback_line_ids = frozenset(
+        line_id for line_id, route in routes.items() if route == "live"
+    )
     return OfflinePackResult(
         identity=identity,
         directory=destination,
         manifest=imported.pack.manifest_path,
         imported=imported,
-        approved=approved,
-        live_fallbacks=live_fallbacks,
+        approved=sum(route == "generated" for route in routes.values()),
+        live_fallbacks=len(fallback_line_ids),
         story_lines=story_lines,
-        omissions=omissions,
+        omissions=sum(route == "omitted" for route in routes.values()),
         ready_line_ids=ready_line_ids,
         original_audio_lines=sum(route == "original" for route in routes.values()),
-        fallback_line_ids=frozenset(
-            line_id for line_id, route in routes.items() if route == "live"
-        ),
+        fallback_line_ids=fallback_line_ids,
     )
 
 

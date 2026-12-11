@@ -63,8 +63,8 @@ from vntts.authoring.source_reference_bindings import (
 )
 from vntts.authoring.workspace_foundation import contained_regular_file
 from vntts.chapter_voice_preload import (
-    _source_audio_covers_full_line,
-    _validated_source_audio_line_ids,
+    _has_authoritative_source_audio,
+    _validated_source_audio_coverage,
 )
 from vntts.cleanup import temporary_directory as owned_temporary_directory
 from vntts.document_identity import (
@@ -2353,16 +2353,11 @@ def _record_review_decision(
 def _queue_items_by_character(story: StoryIndexDocument) -> QueueItemsByCharacter:
     values: QueueItemsByCharacter = {}
     completion_contract = story.metadata.get("source_audio_completion")
-    authoritative_source_lines = _validated_source_audio_line_ids(story.path, story)
+    authoritative_source_lines = _validated_source_audio_coverage(story.path, story)
     for record in story.records:
         record_portrait = record.producer_fields.get("portrait")
-        if not record.speakable or (
-            record.line_id in authoritative_source_lines
-            and _source_audio_covers_full_line(
-                record.document,
-                completion_contract=completion_contract,
-                semantic_authorized=True,
-            )
+        if not record.speakable or _has_authoritative_source_audio(
+            record, completion_contract, authoritative_source_lines
         ):
             continue
         key = (normalize_character_name(record.voice_character), record_portrait)

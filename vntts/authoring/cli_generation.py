@@ -605,7 +605,8 @@ def _run_bulk_generation(
     repair_policy: FailureRepairPolicy,
     progress_callback: Callable[[dict[str, object]], None] | None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None,
-    batch_render: bool,
+    batch_render: bool = False,
+    transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
 ) -> BulkGenerationResult:
     cache_context = (
         nullcontext(arguments.cache_directory.expanduser().resolve())
@@ -688,6 +689,7 @@ def _run_bulk_generation(
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
                 batch_render=batch_render,
+                transcribe_fish_batch=transcribe_fish_batch,
             )
         except BaseException as error:
             primary_error = error
@@ -719,6 +721,7 @@ def run_generation(
     progress_callback: Callable[[dict[str, object]], None] | None = None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
     batch_render: bool = False,
+    transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
 ) -> BulkGenerationResult:
     _preflight_generation_output(arguments.output, arguments.queue)
     missing_policy = missing_voice_policy(arguments)
@@ -777,6 +780,7 @@ def run_generation(
         progress_callback,
         progress_observer,
         batch_render,
+        transcribe_fish_batch,
     )
 
 

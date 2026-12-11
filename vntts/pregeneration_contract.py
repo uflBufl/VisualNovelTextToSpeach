@@ -20,6 +20,7 @@ AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS = frozenset(
 TERMINAL_LINE_FAILURE_KINDS = frozenset(
     {
         "speech_silence",
+        "speech_content",
         "missed_eos_audio_limit",
         "reference_unavailable",
         "backend_error",

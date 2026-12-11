@@ -5,8 +5,9 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import numpy as np
 from vntts_artifacts.story_index import (
     load_story_index_document,
     write_story_index_document,
@@ -125,6 +126,8 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
         from vntts.chapter_voice_preload import ChapterVoicePreloader
         from vntts.generated_audio import (
             GeneratedAudioFallbackBackend,
+            GeneratedAudioRoute,
+            PreparedGeneratedAudio,
             SourceAudioRoute,
         )
 
@@ -132,23 +135,59 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
             (
                 "Madam Hofmann was calm till the end. Why? Was she not afraid?",
                 "Mother Mothman was calm till the end. Why? Was she not afraid?",
+                "full",
+                "full",
             ),
             (
                 "No. I just read her fear through her trembling fingers ...",
                 "No. I just fed her fear to her trembling fingers.",
+                "full",
+                "full",
             ),
             (
                 "But she would not show it. She knew it would've frightened me ...",
                 "But she would not show it. She knew it would have frightened me.",
+                "full",
+                "full",
+            ),
+            (
+                "It simply could not be tamed!",
+                "It's simply cannot be tamed!",
+                "partial",
+                "full",
+            ),
+            (
+                "It simply could not be tamed!",
+                "It simply cannot.",
+                "partial",
+                "partial",
+            ),
+            (
+                "It simply could not be tamed!",
+                "It simply can be tamed!",
+                "partial",
+                "partial",
+            ),
+            (
+                "Friends, I never meddle in another's fate.",
+                "My dear friends.",
+                "partial",
+                "partial",
             ),
         )
-        for expected, observed in cases:
-            with self.subTest(expected=expected), TemporaryDirectory() as directory:
+        for expected, observed, stored, coverage in cases:
+            with self.subTest(observed=observed), TemporaryDirectory() as directory:
                 story = semantic_story(Path(directory), current=True)
                 path = story.path.with_name("source-audio-semantic-evidence.json")
                 evidence = json.loads(path.read_text())
                 entry = evidence["entries"][0]
                 entry.update(
+                    verdict=stored,
+                    reason=(
+                        "asr-transcript-mismatch"
+                        if stored == "partial"
+                        else "matched-normalized-asr-transcript"
+                    ),
                     normalized_expected_text=normalize_semantic_text(expected),
                     displayed_text_sha256=hashlib.sha256(expected.encode()).hexdigest(),
                     normalized_displayed_text_sha256=semantic_text_sha256(expected),
@@ -166,20 +205,33 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                 record.update(
                     text=expected,
                     text_sha256=entry["displayed_text_sha256"],
+                    source_audio_completeness=stored,
+                    source_audio_completeness_reason=entry["reason"],
                     source_audio_semantic_evidence_entry_id=entry["entry_id"],
                 )
                 story, _ = publish_semantic_story(story, evidence, [record])
                 preloader = ChapterVoicePreloader.load_optional(story.path)
                 line = preloader.line_for_id("test:0")
-                self.assertTrue(line.has_full_source_audio)
+                self.assertEqual(line.source_audio_completeness, coverage)
+                generated = PreparedGeneratedAudio(
+                    line.line_id, line.text_sha256, np.zeros(2, dtype=np.float32), 24000
+                )
+                library = Mock(runtime_progress=False)
+                library.find_audio_event_omission.return_value = None
+                library.find_with_preflight.return_value = (
+                    generated,
+                    "generated-audio-entry-ready",
+                )
                 backend = GeneratedAudioFallbackBackend(
-                    None, None, preloader, audio_output=FakeAudioOutput()
+                    None, library, preloader, audio_output=FakeAudioOutput()
                 )
                 backend.set_live_mode_active(True)
                 self.assertIsInstance(
                     backend.prepare_route(line.speaker, expected, line_id=line.line_id),
-                    SourceAudioRoute,
+                    SourceAudioRoute if coverage == "full" else GeneratedAudioRoute,
                 )
+                if stored != "full":
+                    continue
                 entry["observed_transcript"] = "A completely different short phrase."
                 entry["normalized_observed_text_sha256"] = semantic_text_sha256(
                     entry["observed_transcript"]

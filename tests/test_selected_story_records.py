@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.story_fixtures import write_story_index, write_verified_source_story
-from vntts.chapter_voice_preload import _validated_source_audio_line_ids
+from vntts.chapter_voice_preload import _validated_source_audio_coverage
 from vntts.document_identity import sha256_file
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_pack import StoryAudioInspector
@@ -290,7 +290,7 @@ print(json.dumps([record.line_id for record in document.records]))
         write_verified_source_story(source)
         content = inspect_story_index(source)
         whole = load_verified_story_index_document(source, content.story_index_sha256)
-        expected = _validated_source_audio_line_ids(source, whole)
+        expected = _validated_source_audio_coverage(source, whole)
         line_ids = (whole.records[0].line_id,)
         _cached_story_index_document.cache_clear()
         with patch(
@@ -301,8 +301,8 @@ print(json.dumps([record.line_id for record in document.records]))
                 source, content.story_index_sha256, line_ids
             )
         self.assertEqual(
-            _validated_source_audio_line_ids(source, selected),
-            expected.intersection(line_ids),
+            _validated_source_audio_coverage(source, selected),
+            {line_id: expected[line_id] for line_id in line_ids if line_id in expected},
         )
 
     def test_invalid_unselected_semantics_cannot_be_hidden_by_a_partial_view(self):
@@ -323,9 +323,7 @@ print(json.dumps([record.line_id for record in document.records]))
                 source, content.story_index_sha256, (rows[1]["line_id"],)
             )
         self.assertGreaterEqual(canonical.call_count, 1)
-        self.assertEqual(
-            _validated_source_audio_line_ids(source, selected), frozenset()
-        )
+        self.assertEqual(_validated_source_audio_coverage(source, selected), {})
 
 
 if __name__ == "__main__":

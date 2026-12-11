@@ -275,6 +275,61 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     row if accepted else None,
                 )
 
+    def test_declared_continuation_keeps_raw_chapter_in_document_and_admitted_index(
+        self,
+    ):
+        entries = [
+            {
+                "line_id": "test:opening",
+                "chapter": "opening",
+                "sequence": 1,
+                "speaker_name": "Ada",
+                "text": "Before the game.",
+            },
+            {
+                "line_id": "test:continuation",
+                "chapter": "continuation",
+                "sequence": 7,
+                "speaker_name": "Ada",
+                "text": "After the game.",
+                "episode_start_chapter": "opening",
+            },
+        ]
+        projected = ChapterVoicePreloader.from_document({"dialogue": entries})
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "story-index.jsonl"
+            write_story_index(
+                path,
+                {"game": "Test", "language": "en"},
+                [
+                    entry
+                    | {
+                        "record_type": "line",
+                        "speaker": entry["speaker_name"],
+                        "kind": "dialogue",
+                    }
+                    for entry in entries
+                ],
+            )
+            indexed = ChapterVoicePreloader.load_optional(path)
+            with (
+                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch(
+                    "vntts.pregeneration_setup._story_catalog_path",
+                    return_value=Path(directory) / "cache.sqlite3",
+                ),
+            ):
+                catalog = ChapterVoicePreloader.load_optional(path)
+                self.assertEqual(tuple(catalog.dialogue), tuple(indexed.dialogue))
+        for preloader in (projected, indexed):
+            self.assertIsNone(
+                preloader.line_for_id("test:opening").episode_start_chapter
+            )
+            continuation = preloader.line_for_id("test:continuation")
+            self.assertEqual(continuation.chapter, "continuation")
+            self.assertEqual(continuation.sequence, 7)
+            self.assertEqual(continuation.episode_start_chapter, "opening")
+
     def test_story_order_preserves_nonmonotonic_ids_in_preflight_and_recommendation(
         self,
     ):

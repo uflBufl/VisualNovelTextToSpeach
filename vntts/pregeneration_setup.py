@@ -38,7 +38,7 @@ from vntts.authoring.generation_state import (
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_evidence_payload,
-    _validated_source_audio_line_ids,
+    _validated_source_audio_coverage,
 )
 from vntts.document_identity import is_sha256, sha256_file
 from vntts.generation_database import state_path as generation_state_path
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from vntts.reading_catalog import ReadingCatalog
 
 job_schema_version = 1
-story_catalog_schema_version = 13
+story_catalog_schema_version = 14
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 # ponytail: assumes 12 text chars/sec and PCM16 mono 24 kHz; upgrade with measured
 # durations and the selected backend's output format if storage estimates matter.
@@ -337,7 +337,7 @@ def inspect_story_index(
             )
             selections = _story_selections(
                 document,
-                _validated_source_audio_line_ids(
+                _validated_source_audio_coverage(
                     path, document, evidence_payload=source_audio_evidence_payload
                 ),
             )
@@ -551,7 +551,7 @@ def _recover_story_catalog_line_ids(
     document = load_verified_story_index_document(path, checksum)
     selections = _story_selections(
         document,
-        _validated_source_audio_line_ids(
+        _validated_source_audio_coverage(
             path, document, evidence_payload=evidence_payload
         ),
     )
@@ -1387,7 +1387,7 @@ class PregenerationJobStore:
 
 def _story_selections(
     document: StoryIndexDocument,
-    authoritative_source_lines: Iterable[str] = frozenset(),
+    authoritative_source_lines: Mapping[str, str] | None = None,
 ) -> tuple[StorySelection, ...]:
     metadata = getattr(document, "metadata", {})
     raw_completion_contract = metadata.get("source_audio_completion")
@@ -1472,12 +1472,25 @@ def _collection_stage_groups(
     ...,
 ]:
     """Split a collection only when its source story-step IDs prove stages."""
+    chapters = {
+        chapter
+        for record in records
+        if isinstance(chapter := getattr(record, "chapter", None), str)
+    }
     by_chapter: dict[str, list[StoryIndexRecord]] = {}
     stage_order: list[str] = []
     for record in records:
         chapter = getattr(record, "chapter", None)
         if not isinstance(chapter, str) or not chapter.strip():
             return ((collection_id, title, kind, order, records, None, None),)
+        episode_start = getattr(record, "document", {}).get("episode_start_chapter")
+        if (
+            isinstance(episode_start, str)
+            and episode_start != chapter
+            and episode_start in chapters
+        ):
+            by_chapter.setdefault(episode_start, []).append(record)
+            continue
         by_chapter.setdefault(chapter, []).append(record)
         if not stage_order or stage_order[-1] != chapter:
             stage_order.append(chapter)
@@ -1492,7 +1505,7 @@ def _collection_stage_groups(
             f"{title} - {stage_label} {position}",
             kind,
             order,
-            tuple(stage_records),
+            tuple(sorted(stage_records, key=lambda record: record.chapter != chapter)),
             collection_id,
             title,
         )
@@ -1524,15 +1537,14 @@ def _selection_from_records(
     parent_story_id: str | None = None,
     parent_story_title: str | None = None,
     completion_contract: str | None = None,
-    authoritative_source_lines: Iterable[str] = frozenset(),
+    authoritative_source_lines: Mapping[str, str] | None = None,
 ) -> StorySelection:
     speakable = tuple(record for record in records if record.speakable)
+    coverage = authoritative_source_lines or {}
     original = tuple(
         record
         for record in speakable
-        if _has_authoritative_source_audio(
-            record, completion_contract, authoritative_source_lines
-        )
+        if _has_authoritative_source_audio(record, completion_contract, coverage)
     )
     original_ids = {record.line_id for record in original}
     generation = tuple(

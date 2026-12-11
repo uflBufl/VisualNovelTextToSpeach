@@ -225,8 +225,11 @@ class PreparationFailuresPanel(QWidget):
         clipped = "\n" in text or self.table.fontMetrics().horizontalAdvance(text) > (
             self.table.columnWidth(1) - 12
         )
-        self.phrase.setText(text if clipped else "")
-        self.phrase.setVisible(bool(text) and clipped)
+        parts = [text] if clipped else []
+        if item and item.recognized_speech:
+            parts.append(f"Recognized speech\n{item.recognized_speech}")
+        self.phrase.setText("\n\n".join(parts))
+        self.phrase.setVisible(bool(parts))
 
     def _accept(self) -> None:
         item = self._current()

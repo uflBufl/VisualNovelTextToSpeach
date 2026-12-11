@@ -5094,7 +5094,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 other_generated["prompt_sha256"], bulk_module.NO_PROMPT_SHA256
             )
 
-    def test_fish_batch_publishes_separate_lines_and_retries_only_the_limited_lane(self):
+    def test_fish_batch_publishes_separate_lines_and_retries_only_the_limited_lane(
+        self,
+    ):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             items = [
@@ -5156,6 +5158,69 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             renderer.render_batch.assert_called_once()
             self.assertEqual(len(renderer.requests), 1)
 
+    def test_fish_batch_checks_unrelated_speech_before_automatic_approval(self):
+        wrong = "I'm Emmo Calla Ray the High."
+        correct = "But not me. I never saw it that way."
+        for retries in (0, 1):
+            with self.subTest(retries=retries), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [
+                    queue_item("one", text=correct),
+                    queue_item("two", text="Our history fascinates me."),
+                    queue_item("three", text="Yes."),
+                ]
+                queue = write_queue(root / "queue.jsonl", items)
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+                batch = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.render_batch = Mock(
+                    side_effect=lambda requests: [
+                        batch.render(request).collect() for request in requests
+                    ]
+                )
+                transcribe = Mock(
+                    side_effect=[
+                        wrong,
+                        *([correct] if retries else []),
+                        items[1]["text"],
+                    ]
+                )
+                output = root / "fish"
+                result = run_bulk_generation(
+                    queue,
+                    output,
+                    renderer,
+                    provider="fish-s2-pro",
+                    model="synthetic-v1",
+                    batch_render=True,
+                    retries=retries,
+                    approve_validated_audio=True,
+                    transcribe_fish_batch=transcribe,
+                )
+                state = load_generation_state(result.state, queue)
+                first, second, third = (
+                    state["items"][item["queue_id"]] for item in items
+                )
+                renderer.render_batch.assert_called_once()
+                self.assertEqual(transcribe.call_count, 2 + retries)
+                self.assertEqual(
+                    [request.text for request in renderer.requests],
+                    [correct] if retries else [],
+                )
+                self.assertEqual(second["status"], "approved")
+                self.assertEqual(third["status"], "approved")
+                if retries:
+                    self.assertEqual(first["status"], "approved")
+                    self.assertEqual(first["attempts"], 2)
+                else:
+                    self.assertEqual(first["status"], "failed")
+                    self.assertEqual(first["failure"]["kind"], "speech_content")
+                    self.assertEqual(
+                        first["failure"]["speech_content"],
+                        {"expected": correct, "observed": wrong},
+                    )
+                    self.assertTrue((output / first["failure_audio"]["path"]).is_file())
+
     def test_fish_batch_cancellation_preserves_only_the_published_line(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -5194,7 +5259,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             renderer.render_batch.assert_called_once()
             self.assertEqual(renderer.requests, [])
             state = load_generation_state(result.state, queue)
-            self.assertTrue((root / "fish" / state["items"][items[0]["queue_id"]]["path"]).is_file())
+            self.assertTrue(
+                (root / "fish" / state["items"][items[0]["queue_id"]]["path"]).is_file()
+            )
             self.assertNotIn(items[2]["queue_id"], state["items"])
 
     def test_fish_context_rejects_malformed_instruction_before_rendering(self):

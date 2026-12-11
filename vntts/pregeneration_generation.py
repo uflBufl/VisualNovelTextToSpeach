@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import shutil
 import subprocess
@@ -38,7 +39,7 @@ from vntts.authoring.generation_state import (
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_evidence_payload,
-    _validated_source_audio_line_ids,
+    _validated_source_audio_coverage,
 )
 from vntts.cleanup import cleanup_on_exit
 from vntts.document_identity import sha256_file
@@ -169,6 +170,8 @@ class _GenerationBackendSession:
         self.cache_root = _synthesis_cache_directory(generation_input).resolve()
         self.original_factory = factory
         self.reference_paths: frozenset[Path] | None = None
+        self._transcribe: Callable[[bytes], str] | None = None
+        self._transcription_unavailable = False
         self.runtime = RetainedWorkerRuntime(
             voice_plan.synthesis_backend, backend_factory=self._create_backend
         )
@@ -186,7 +189,30 @@ class _GenerationBackendSession:
 
     def shutdown(self) -> None:
         self.closed = True
+        self._transcribe = None
         self.runtime.shutdown()
+
+    def transcribe_fish_batch(self, wav: bytes) -> str | None:
+        if self._transcription_unavailable:
+            return None
+        from vntts.authoring.asr_model import (
+            ManagedAsrModelError,
+            resolve_managed_asr_model,
+        )
+        from vntts.authoring.robustness_asr import (
+            SpeechRobustnessAsrError,
+            _WhisperTranscriber,
+        )
+
+        try:
+            if self._transcribe is None:
+                self._transcribe = _WhisperTranscriber(resolve_managed_asr_model())
+            return self._transcribe(wav)
+        except (ManagedAsrModelError, SpeechRobustnessAsrError) as error:
+            self._transcribe = None
+            self._transcription_unavailable = True
+            logging.getLogger(__name__).info("Fish speech check unavailable: %s", error)
+            return None
 
     def _create_backend(
         self, registry: CharacterVoiceRegistry, **options: object
@@ -747,6 +773,11 @@ class OfflineGenerationWorker:
                         startup_progress=self._set_startup_status,
                         progress_observer=record_progress,
                         batch_render=self.generation_batch_size > 1,
+                        transcribe_fish_batch=(
+                            session.transcribe_fish_batch
+                            if session is not None and parsed.backend == "fish-s2-pro"
+                            else None
+                        ),
                     )
                 except Exception as error:
                     if cancel_event is not None and cancel_event.is_set():
@@ -1020,7 +1051,7 @@ def _cached_static_ready_line_ids(
         raise ValueError("Story audio evidence changed while it was being read")
     completion = story.metadata.get("source_audio_completion")
     completion_contract = completion if isinstance(completion, str) else None
-    authoritative_line_ids = _validated_source_audio_line_ids(
+    authoritative_line_ids = _validated_source_audio_coverage(
         story_index, story, evidence_payload=evidence_payload
     )
     return tuple(

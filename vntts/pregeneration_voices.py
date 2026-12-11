@@ -46,7 +46,7 @@ from vntts.authoring.source_reference_bindings import (
 )
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
-    _validated_source_audio_line_ids,
+    _validated_source_audio_coverage,
 )
 from vntts.cleanup import attempt_cleanup
 from vntts.content_revision import SourceSignature, reusable_file_signature
@@ -758,7 +758,7 @@ class VoicePlanStore:
             return
         document = _load_bound_story(job)
         selected = set(job.selected_line_ids)
-        source_lines = _validated_source_audio_line_ids(job.story_index, document)
+        source_lines = _validated_source_audio_coverage(job.story_index, document)
         completion = document.metadata.get("source_audio_completion")
         roles = {
             synthesis_character_for_line(record.speaker, record.voice_character)
@@ -792,7 +792,7 @@ class VoicePlanStore:
         phase_started, cpu_started = perf_counter(), process_time()
         document = _load_bound_story(job)
         source_completion = document.metadata.get("source_audio_completion")
-        authoritative_source_lines = _validated_source_audio_line_ids(
+        authoritative_source_lines = _validated_source_audio_coverage(
             job.story_index, document
         )
         selected_line_ids = set(job.selected_line_ids)
@@ -1153,7 +1153,7 @@ class VoicePlanStore:
         job: PregenerationJob,
         records: dict[str, StoryIndexRecord],
         source_completion: str | None,
-        authoritative_source_lines: frozenset[str],
+        authoritative_source_lines: Mapping[str, str],
         queue_bindings: Mapping[str, str],
     ) -> dict[str, list[GroupValue]]:
         library = (
@@ -1226,7 +1226,7 @@ class VoicePlanStore:
         records: Iterable[StoryIndexRecord],
         settings: AppSettings,
         source_completion: str | None,
-        authoritative_source_lines: frozenset[str],
+        authoritative_source_lines: Mapping[str, str],
         ignore_decisions: bool,
         rollback: VoiceBindingRollback | None,
         cancellation: Cancellation | None,
