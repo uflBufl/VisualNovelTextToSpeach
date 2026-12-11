@@ -29,6 +29,7 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     GeneratedAudioRoute,
 )
+from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration_setup import (
     PregenerationJobStore,
@@ -40,12 +41,259 @@ from vntts.prepared_audio_discovery import (
     discover_prepared_audio,
 )
 from vntts.reading_catalog import ReadingCatalog
+from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voice_library import VoiceLibrary
 
 
 class PreparedAudioDiscoveryTests(unittest.TestCase):
+    def store_with_pack_copies(
+        self, root, pack, *, games=("synthetic-game", "synthetic-game")
+    ):
+        store = Mock(spec=PregenerationJobStore)
+        store.root = root / "jobs"
+        store.catalog = Mock()
+        store.catalog.path = store.root / "preparation.sqlite3"
+        store.directory_for.side_effect = lambda job_id: store.root / job_id
+        store.generation_input_directories.return_value = ()
+        story = pack.parent / "story-index.jsonl"
+        jobs = []
+        copies = []
+        for index, game in enumerate(games):
+            job_id = f"job-{index}"
+            directory = store.root / job_id / "game-packs" / ("pack-" + str(index) * 24)
+            shutil.copytree(pack.parent, directory)
+            copied_pack = directory / pack.name
+            binding = json.loads(copied_pack.read_text())
+            binding["game"]["id"] = game
+            copied_pack.write_text(json.dumps(binding))
+            copies.append(copied_pack)
+            jobs.append(
+                {
+                    "job_id": job_id,
+                    "game_id": game,
+                    "catalog_story_index_sha256": sha256_file(story),
+                    "source_story_index": str(story),
+                    "story_index": str(story),
+                }
+            )
+        store.catalog.playback_jobs.return_value = jobs
+        return store, copies
+
+    def test_cold_discovery_shares_plain_dialogue_and_plans_but_retains_source_paths(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, line_id, _text, text_hash, _wav = write_synthetic_game_pack(
+                root / "assets", include_sequence=True
+            )
+            store, _copies = self.store_with_pack_copies(root, pack)
+            with (
+                patch(
+                    "vntts.prepared_audio_discovery.open_reading_catalog",
+                    wraps=open_reading_catalog,
+                ) as opened,
+                patch(
+                    "vntts.prepared_audio_discovery.load_live_sequence_snapshot",
+                    wraps=load_live_sequence_snapshot,
+                ) as plans,
+            ):
+                snapshot = discover_prepared_audio(store)
+            first, second = snapshot.sources
+            source_paths = {source.story_index for source in snapshot.sources}
+            self.assertEqual(
+                sum(call.args[0] in source_paths for call in opened.call_args_list), 1
+            )
+            plans.assert_called_once()
+            self.assertIs(first.preloader.store, second.preloader.store)
+            self.assertIsNot(first.preloader, second.preloader)
+            first.preloader.select_line_id(line_id)
+            self.assertIsNone(second.preloader.current_match)
+            self.assertEqual(len(snapshot.preloader.store.sources), 1)
+            for source in snapshot.sources:
+                self.assertEqual(
+                    source.context_plan.path,
+                    source.story_index.with_name("live-sequence.json"),
+                )
+                self.assertEqual(
+                    source.context_plan.story_index_path, source.story_index
+                )
+                self.assertTrue(
+                    source.library.find(line_id, text_hash).audio_path.is_relative_to(
+                        source.pack_manifest.parent.resolve()
+                    )
+                )
+            self.assertIsNot(first.library, second.library)
+
+    def test_cold_discovery_keeps_canonical_games_and_evidence_separate(self):
+        for different in ("game", "evidence"):
+            with self.subTest(different=different), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                pack, *_ = write_synthetic_game_pack(root / "assets")
+                store, copies = self.store_with_pack_copies(
+                    root,
+                    pack,
+                    games=("one", "two")
+                    if different == "game"
+                    else ("synthetic-game", "synthetic-game"),
+                )
+                if different == "evidence":
+                    copies[1].with_name(
+                        "source-audio-semantic-evidence.json"
+                    ).write_text("{}")
+                snapshot = discover_prepared_audio(store)
+                first, second = snapshot.sources
+                self.assertIsNot(first.preloader.store, second.preloader.store)
+                if different == "game":
+                    self.assertFalse(
+                        snapshot.for_settings(
+                            AppSettings(game_window_title="Synthetic Game")
+                        ).sources
+                    )
+
+    def test_cold_discovery_verifies_each_story_copy_before_reuse(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            pack, *_ = write_synthetic_game_pack(root / "assets")
+            store, copies = self.store_with_pack_copies(root, pack)
+            second = copies[1].with_name("story-index.jsonl")
+
+            def read_then_replace(path):
+                payload = read_regular_bytes(path)
+                if path == second:
+                    second.write_bytes(payload + b"\n")
+                return payload
+
+            with patch(
+                "vntts.prepared_audio_discovery.read_regular_bytes",
+                side_effect=read_then_replace,
+            ):
+                warnings = []
+                snapshot = discover_prepared_audio(store, warn=warnings.append)
+            self.assertEqual(
+                [source.pack_manifest for source in snapshot.sources], copies[:1]
+            )
+            self.assertTrue(
+                any("story checksum changed" in warning for warning in warnings)
+            )
+
+    def test_cold_discovery_rechecks_each_plan_before_sharing_parsed_context(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root / "assets", include_sequence=True)
+            store, copies = self.store_with_pack_copies(root, pack)
+            second = copies[1]
+            binding = json.loads(second.read_text())
+            sequence = (
+                second.parent / binding["components"]["live_sequence_plan"]["path"]
+            )
+            document = json.loads(sequence.read_text())
+            document["producer"]["version"] = "different-version"
+            sequence.write_text(json.dumps(document))
+            binding["components"]["live_sequence_plan"]["sha256"] = sha256_file(
+                sequence
+            )
+            second.write_text(json.dumps(binding))
+            snapshot = discover_prepared_audio(store)
+            first, second = snapshot.sources
+            self.assertIs(first.preloader.store, second.preloader.store)
+            self.assertNotEqual(
+                first.context_plan.producer_version,
+                second.context_plan.producer_version,
+            )
+
+    def test_cold_discovery_rejects_context_if_story_changes_after_its_admission(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root / "assets", include_sequence=True)
+            store, copies = self.store_with_pack_copies(root, pack)
+            first_story = copies[0].with_name("story-index.jsonl")
+            load = GeneratedAudioLibrary.load_optional
+
+            def load_then_replace(path, **kwargs):
+                library = load(path, **kwargs)
+                if path.parent.resolve() == first_story.parent.resolve():
+                    first_story.write_bytes(first_story.read_bytes() + b"\n")
+                return library
+
+            with patch(
+                "vntts.prepared_audio_discovery.GeneratedAudioLibrary.load_optional",
+                side_effect=load_then_replace,
+            ):
+                snapshot = discover_prepared_audio(store)
+            first, second = snapshot.sources
+            self.assertIsNone(first.context_plan)
+            self.assertIsNotNone(second.context_plan)
+
+    def test_cold_discovery_keeps_selected_snapshot_admissions_separate(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original, line_id, *_ = write_synthetic_game_pack(root / "original")
+            story = original.with_name("story-index.jsonl")
+            content = inspect_story_index(story, game_id="synthetic-game")
+            selected = create_selected_story_snapshot(
+                story,
+                sha256_file(story),
+                (line_id,),
+                tuple(selection.selection_id for selection in content.selections),
+                root / "selected",
+            )
+            assets = root / "assets"
+            shutil.copytree(original.parent, assets)
+            target = assets / "story-index.jsonl"
+            target.write_bytes(selected.read_bytes())
+            pack = assets / original.name
+            binding = json.loads(pack.read_text())
+            binding["components"]["story_index"]["sha256"] = sha256_file(target)
+            pack.write_text(json.dumps(binding))
+            store, _copies = self.store_with_pack_copies(root, pack)
+            snapshot = discover_prepared_audio(store)
+            first, second = snapshot.sources
+            self.assertIsNot(first.preloader.store, second.preloader.store)
+            self.assertEqual(
+                first.preloader.line_for_id(line_id),
+                second.preloader.line_for_id(line_id),
+            )
+
+    def test_cold_discovery_does_not_buffer_large_indexed_stories_without_a_plan(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root / "assets")
+            store, _copies = self.store_with_pack_copies(root, pack)
+            with (
+                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch(
+                    "vntts.pregeneration_setup.get_local_data_directory",
+                    return_value=root,
+                ),
+                patch(
+                    "vntts.prepared_audio_discovery.read_regular_bytes",
+                    wraps=read_regular_bytes,
+                ) as read_metadata,
+            ):
+                snapshot = discover_prepared_audio(store)
+            first, second = snapshot.sources
+            self.assertEqual(
+                sum(
+                    call.args[0].name == "story-index.jsonl"
+                    for call in read_metadata.call_args_list
+                ),
+                2,
+            )
+            self.assertIsNot(first.preloader.store, second.preloader.store)
+            self.assertEqual(
+                first.preloader.store.catalog.source_path, first.story_index
+            )
+            self.assertEqual(
+                second.preloader.store.catalog.source_path, second.story_index
+            )
+            for source in snapshot.sources:
+                source.preloader.store.catalog.close()
+            for catalog in snapshot.catalogs:
+                catalog.store.catalog.close()
+
     def omission_source(self, root, *, speaker="Ada", text="*whimper*"):
         pack, line_id, _text, _hash, _wav = write_synthetic_game_pack(root)
         story = root / "story-index.jsonl"

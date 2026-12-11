@@ -173,6 +173,18 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller._refresh_prepared_audio(force=True)
         self.assertIsNone(self.discovery.call_args.kwargs["previous"])
 
+    def test_original_speech_is_checked_once_but_each_voice_is_matched(self):
+        source = self.snapshot.sources[0]
+        library = PreparedAudioSnapshot((source, source)).library_for(self.voices)
+        self.voices.matches.reset_mock()
+        self.voices.matches.side_effect = [False, True]
+        with patch.object(
+            library, "_has_original_speech", wraps=library._has_original_speech
+        ) as check:
+            self.assertTrue(library.has_entry(self.line_id, self.text_hash))
+            check.assert_called_once()
+            self.assertEqual(self.voices.matches.call_count, 2)
+
     def test_backend_reconfiguration_reuses_inventory_and_unchanged_routes(self):
         inventory = self.controller.prepared_audio_inventory
         library = self.controller.prepared_audio_library

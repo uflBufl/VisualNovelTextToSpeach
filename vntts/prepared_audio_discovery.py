@@ -9,7 +9,7 @@ import re
 import stat
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from pathlib import Path
 
@@ -21,10 +21,15 @@ from vntts_artifacts.generated_audio import (
 from vntts_artifacts.story_index import StoryIndexError
 
 from vntts.authoring.audio_events import plan_inline_audio_events
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import (
+    ChapterDialogue,
+    ChapterVoicePreloader,
+    _source_audio_evidence_payload,
+)
+from vntts.content_revision import source_signature
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
-from vntts.dialogue_search import DialogueStore
-from vntts.document_identity import is_lowercase_sha256
+from vntts.dialogue_search import DialogueStore, MemoryDialogueStore
+from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.generated_audio import (
     AudioEventOmissionDecision,
     GeneratedAudioEntryLike,
@@ -48,6 +53,7 @@ from vntts.path_safety import (
 from vntts.pregeneration_setup import (
     PregenerationJobStore,
     PregenerationSetupError,
+    _has_selection_origin,
     open_reading_catalog,
 )
 from vntts.preparation_catalog import PreparationCatalogError
@@ -173,9 +179,12 @@ class PreparedAudioSnapshot:
         return ChapterVoicePreloader.from_store(
             PreparedDialogueStore(
                 tuple(
-                    (source.game_id, source.preloader.store) for source in self.sources
+                    dict.fromkeys(
+                        (source.game_id, source.preloader.store)
+                        for source in self.sources
+                    )
                 ),
-                tuple(catalog.store for catalog in self.catalogs),
+                tuple(dict.fromkeys(catalog.store for catalog in self.catalogs)),
             )
         )
 
@@ -255,17 +264,22 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         self, line_id: str, text_sha256: str
     ) -> list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]:
         candidates = []
-        games = set()
-        canonical_lines = set()
+        identity = None
         for source, entry in self.routes.get((line_id, text_sha256), ()):
-            games.add(source.game_id)
             line = source.preloader.line_for_id(line_id)
-            if line is not None:
-                canonical_lines.add(canonical_identity(line))
-            if self._matches(entry, source):
+            if line is None:
+                return []
+            current = source.game_id, canonical_identity(line)
+            if identity is None:
+                # This checks all archives for the same dialogue, independent
+                # of the individual recording's voice and model.
+                if self._has_original_speech(source.game_id, line):
+                    return []
+                identity = current
+            elif current != identity:
+                return []
+            if self._matches_voice(entry, source, line):
                 candidates.append((entry, source.library))
-        if len(games) > 1 or len(canonical_lines) != 1:
-            return []
         if len(candidates) > 1:
             candidates.sort(key=self._recording_priority)
         return candidates
@@ -321,12 +335,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             for source in self.sources
         )
 
-    def _matches(
-        self, entry: GeneratedAudioEntryLike, source: PreparedAudioSource
+    def _matches_voice(
+        self,
+        entry: GeneratedAudioEntryLike,
+        source: PreparedAudioSource,
+        line: ChapterDialogue,
     ) -> bool:
-        line = source.preloader.line_for_id(entry.line_id)
-        if line is not None and self._has_original_speech(source.game_id, line):
-            return False
         if not isinstance(self.entry_filter, CurrentVoiceSnapshot):
             return self.entry_filter(entry)
         if source.voice_manifest in self.invalid_reference_manifests:
@@ -341,11 +355,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             voice_role = source.preloader.store.voice_role_for_id(entry.line_id)
         if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
             voice_role = None
-        role = (
-            synthesis_character_for_line(line.speaker, voice_role or line.speaker)
-            if line
-            else None
-        )
+        role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
         return self.entry_filter.matches(
             entry,
             role=role,
@@ -385,7 +395,9 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                     current is not None
                     and current.audio_sha256 == prepared.audio_sha256
                     and any(
-                        source.library is library and self._matches(current, source)
+                        source.library is library
+                        and (line := source.preloader.line_for_id(line_id)) is not None
+                        and self._matches_voice(current, source, line)
                         for source in self.sources
                     )
                 ):
@@ -522,6 +534,8 @@ def discover_prepared_audio(
         if previous
         else {}
     )
+    story_admissions: dict[tuple[str, str, str], ReadingCatalog] = {}
+    context_plans: dict[tuple[str, str, str], LiveSequencePlan] = {}
 
     @cache
     def observed(path: Path) -> _PathSignature:
@@ -543,8 +557,8 @@ def discover_prepared_audio(
 
     def store_open(dialogue: DialogueStore) -> bool:
         try:
-            with dialogue.query():
-                return True
+            dialogue.ensure_open()
+            return True
         except StoryCatalogError:
             return False
 
@@ -556,6 +570,36 @@ def discover_prepared_audio(
                 and all(manifest_unchanged(path) for path in source.metadata_paths)
             )
         ) and store_open(source.preloader.store)
+
+    def admit_story(path: Path, game: str, expected_hash: str | None) -> ReadingCatalog:
+        if expected_hash is None:
+            return open_reading_catalog(path, game_id=game or None)
+        signature = source_signature(path)
+        evidence = path.with_name("source-audio-semantic-evidence.json")
+        evidence_signature = _signature(evidence)
+        evidence_payload = _source_audio_evidence_payload(path)
+        key = game, expected_hash, hashlib.sha256(evidence_payload).hexdigest()
+        catalog = story_admissions.get(key)
+        if catalog is None:
+            catalog = open_reading_catalog(path, game_id=game or None)
+            # Indexed owners and selected snapshots need path-specific admission.
+            if not isinstance(
+                catalog.store, MemoryDialogueStore
+            ) or _has_selection_origin(path):
+                return catalog
+            actual_hash = catalog.revision.source_sha256
+        else:
+            # The manifest digest is only a lookup hint until this copy is verified.
+            actual_hash = sha256_file(path)
+        if actual_hash != expected_hash:
+            raise ValueError("Prepared story checksum changed")
+        if (
+            source_signature(path) != signature
+            or _signature(evidence) != evidence_signature
+        ):
+            raise ValueError("Prepared story changed during admission")
+        story_admissions[key] = catalog
+        return catalog
 
     def add_source(
         story: Path,
@@ -651,7 +695,7 @@ def discover_prepared_audio(
             game_name = old.game_name
             voice_roles = old.voice_roles
         else:
-            catalog = open_reading_catalog(story, game_id=game or None)
+            catalog = admit_story(story, game, story_hash)
             actual_hash = catalog.revision.source_sha256
             canonical_game = catalog.game_id
             game_name = catalog.game_name
@@ -701,15 +745,26 @@ def discover_prepared_audio(
             try:
                 sequence_payload = read_regular_bytes(live_sequence_plan)
                 story_payload = read_regular_bytes(story)
+                story_digest = hashlib.sha256(story_payload).hexdigest()
+                sequence_digest = hashlib.sha256(sequence_payload).hexdigest()
                 if (
                     live_sequence_sha256 is not None
-                    and hashlib.sha256(sequence_payload).hexdigest()
-                    != live_sequence_sha256
-                ) or hashlib.sha256(story_payload).hexdigest() != actual_hash:
+                    and sequence_digest != live_sequence_sha256
+                ) or story_digest != actual_hash:
                     raise ValueError("Prepared dialogue context checksum changed")
-                context_plan = load_live_sequence_snapshot(
-                    live_sequence_plan, story, sequence_payload, story_payload
-                )
+                key = canonical_game or game, story_digest, sequence_digest
+                context_plan = context_plans.get(key)
+                if context_plan is None:
+                    context_plan = load_live_sequence_snapshot(
+                        live_sequence_plan, story, sequence_payload, story_payload
+                    )
+                    context_plans[key] = context_plan
+                else:
+                    context_plan = replace(
+                        context_plan,
+                        path=live_sequence_plan,
+                        story_index_path=story,
+                    )
             except (OSError, ValueError, LiveSequencePlanError) as error:
                 warn(f"Prepared dialogue context ignored: {error}")
         sources[manifest] = PreparedAudioSource(
