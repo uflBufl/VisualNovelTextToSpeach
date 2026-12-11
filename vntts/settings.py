@@ -695,6 +695,13 @@ class AppSettings:
     def offline_model_choice(self) -> str:
         return speech_model_choice(self.offline_speech_backend, self.offline_tts_model)
 
+    def with_offline_preferences(self, selected: "AppSettings") -> Self:
+        return self.updated(
+            offline_speech_backend=selected.offline_speech_backend,
+            offline_tts_model=selected.offline_tts_model,
+            offline_tts_profile=selected.offline_tts_profile,
+        )
+
     def with_live_model(self, choice: str) -> Self:
         if choice == self.live_model_choice:
             return self.updated(live_model_selected=True)

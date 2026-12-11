@@ -28,7 +28,6 @@ from vntts.diagnostic_recording import (
 from vntts.path_safety import open_regular_binary, safe_relative_path
 from vntts.process_identity import process_fingerprint, validate_process_fingerprint
 from vntts.support_timeline_acquisition import TimelineAcquisition
-from vntts.window_capture import WindowCaptureTarget
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -271,6 +270,7 @@ def selected_recording_target(
     target: object,
 ) -> dict[str, object]:
     from vntts.diagnostic_recording import process_executable
+    from vntts.window_capture import WindowCaptureTarget
 
     if not isinstance(target, WindowCaptureTarget):
         raise RuntimeError("Select a game window in capture settings before recording")

@@ -16,6 +16,7 @@ from pathlib import Path
 from vntts_artifacts.generated_audio import (
     GeneratedAudioIndex,
     GeneratedAudioManifestError,
+    GeneratedAudioRecord,
 )
 from vntts_artifacts.story_index import StoryIndexError
 
@@ -51,6 +52,7 @@ from vntts.pregeneration_setup import (
 from vntts.preparation_catalog import PreparationCatalogError
 from vntts.prepared_dialogue_store import PreparedDialogueStore, canonical_identity
 from vntts.reading_catalog import ReadingCatalog
+from vntts.release_backends import speech_model_choice
 from vntts.settings import AppSettings
 from vntts.voices import synthesis_character_for_line
 
@@ -259,10 +261,30 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                 candidates.append((entry, source.library))
         if len(games) > 1 or len(canonical_lines) != 1:
             return []
-        return sorted(
-            candidates,
-            key=lambda pair: (pair[0].audio_sha256, str(pair[1].manifest_path)),
-        )
+        if len(candidates) > 1:
+            candidates.sort(key=self._recording_priority)
+        return candidates
+
+    def _recording_priority(
+        self, pair: tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]
+    ) -> tuple[bool, str, str]:
+        entry, library = pair
+        preferred = False
+        if (
+            isinstance(self.entry_filter, CurrentVoiceSnapshot)
+            and isinstance(entry, GeneratedAudioRecord)
+            and entry.provider
+        ):
+            model = entry.model
+            if entry.provider == "pocket-tts" and model:
+                # Pocket archives store pocket-tts:<model>:<revision>.
+                model = model.removeprefix("pocket-tts:").partition(":")[0]
+            preferred = (
+                speech_model_choice(entry.provider, model)
+                == self.entry_filter.settings.offline_model_choice
+            )
+        # A different Stories model can still cover a gap before live speech.
+        return not preferred, entry.audio_sha256, str(library.manifest_path)
 
     def _has_original_speech(self, game_id: str, line: ChapterDialogue) -> bool:
         current = next(

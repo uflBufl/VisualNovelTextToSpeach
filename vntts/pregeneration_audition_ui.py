@@ -231,10 +231,14 @@ def _candidate_name(candidate: VoiceCandidate) -> str:
 
 
 def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
-    if candidate.reference_transcript:
-        return candidate.reference_transcript
+    transcript = candidate.reference_transcript or ""
     subtitle = "\n".join(candidate.source_excerpts)
-    return f"Game subtitle\n{subtitle}" if identify_source and subtitle else subtitle
+    if not identify_source or not subtitle:
+        return transcript or subtitle
+    text = f"Game subtitle\n{subtitle}"
+    if transcript and transcript.strip() != subtitle.strip():
+        text += f"\n\nReference transcript\n{transcript}"
+    return text
 
 
 _REFERENCE_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -472,6 +476,12 @@ class VoiceAuditionPanel(QGroupBox):
         self.a_original.clicked.connect(self._play_original)
         candidate_layout = QVBoxLayout(box)
         candidate_layout.addWidget(self.a_reason)
+        self.add_reference_transcript = QPushButton("Add transcript (optional)…")
+        self.add_reference_transcript.setAutoDefault(False)
+        self.add_reference_transcript.clicked.connect(self._open_reference_transcript)
+        candidate_layout.addWidget(
+            self.add_reference_transcript, alignment=Qt.AlignmentFlag.AlignLeft
+        )
         self.reference_transcript_label = QLabel("Reference transcript (optional)")
         self.reference_transcript = QPlainTextEdit(tabChangesFocus=True)
         self.reference_transcript_label.setBuddy(self.reference_transcript)
@@ -479,7 +489,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.reference_transcript_label.text()
         )
         self.reference_transcript.setPlaceholderText(
-            "Leave blank to clone from audio alone"
+            "Enter the words you hear in Original"
         )
         self.reference_transcript.setWordWrapMode(
             QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
@@ -1399,6 +1409,49 @@ class VoiceAuditionPanel(QGroupBox):
             self._restore_cached_previews()
             self._refresh_runtime()
 
+    def _open_reference_transcript(self) -> None:
+        self.add_reference_transcript.hide()
+        self.reference_transcript_label.show()
+        self.reference_transcript.show()
+        self._refresh_reference_text()
+        self.reference_transcript.setFocus()
+
+    def _refresh_reference_text(self) -> None:
+        candidate = self._current_entry()[0]
+        subtitle = "\n".join(candidate.source_excerpts)
+        transcript = candidate.reference_transcript or ""
+        show_editor = not self.reference_transcript.isHidden()
+        editor_shows_subtitle = (
+            show_editor and bool(subtitle) and transcript.strip() == subtitle.strip()
+        )
+        self.reference_transcript_label.setText(
+            "Game subtitle"
+            if editor_shows_subtitle
+            else "Reference transcript (optional)"
+        )
+        self.reference_transcript.setAccessibleName(
+            self.reference_transcript_label.text()
+        )
+        if show_editor:
+            text = (
+                f"Game subtitle\n{subtitle}"
+                if subtitle and not editor_shows_subtitle
+                else ""
+            )
+        else:
+            text = _reference_text(candidate, identify_source=True)
+        if not text and not show_editor:
+            if not self._candidate_has_reference(candidate):
+                text = "No original reference."
+            elif not self.add_reference_transcript.isHidden():
+                text = "An exact transcript can improve voice cloning."
+            else:
+                text = (
+                    "Transcript unavailable. Use Original to listen to the recording."
+                )
+        self.a_reason.setText(text)
+        self.a_reason.setVisible(bool(text))
+
     def _reference_transcript_edited(self) -> None:
         if self.decision_runner.active or not self._candidate_entries:
             return
@@ -1440,6 +1493,7 @@ class VoiceAuditionPanel(QGroupBox):
             (updated(value), entry_choice, fallback)
             for value, entry_choice, fallback in self._candidate_entries
         )
+        self._refresh_reference_text()
         self._previews.clear()
         if self._preview_key(candidate) in self._preview_errors:
             self._set_status("")
@@ -1471,17 +1525,14 @@ class VoiceAuditionPanel(QGroupBox):
         has_reference = self._candidate_has_reference(candidate)
         backend = self._require_plan().synthesis_backend
         uses_transcript = backend in {"qwen-tts", "fish-s2-pro"}
-        show_editor = uses_transcript and has_reference
+        can_edit_transcript = uses_transcript and has_reference
+        show_editor = can_edit_transcript and bool(candidate.reference_transcript)
+        self.add_reference_transcript.setVisible(
+            can_edit_transcript and not show_editor and not candidate.source_excerpts
+        )
         self.reference_transcript.setVisible(show_editor)
         self.reference_transcript_label.setVisible(show_editor)
-        self.a_reason.setVisible(not show_editor)
-        if not show_editor:
-            transcript = _reference_text(candidate, identify_source=True) or (
-                "Transcript unavailable. Use Original to listen to the recording."
-                if has_reference
-                else "No original reference."
-            )
-            self.a_reason.setText(transcript)
+        self._refresh_reference_text()
         self.a_play.setEnabled(bool(self._sample_text))
         self.a_original.setEnabled(has_reference)
         self._set_playing_source(None)
@@ -2069,6 +2120,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_browser.setEnabled(enabled)
         self.game_phrase_button.setEnabled(enabled and bool(self._game_phrases))
         self.preview_text.setEnabled(enabled)
+        self.add_reference_transcript.setEnabled(enabled)
         self.reference_transcript.setEnabled(enabled)
         self._refresh_current_actions()
         if not enabled:

@@ -293,6 +293,21 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 )
                 self.assertIn(expected, panel.reading_status.text())
 
+    def test_stories_model_switch_updates_ready_reader_and_pending_window_retry(self):
+        tray, controller, _panel, saved = self._tray()
+        retry = saved.updated(game_window_title="Pending game")
+        tray._reading_window_retry_settings = retry
+        selected = saved.updated(offline_speech_backend="fish-s2-pro")
+        tray._save_offline_preferences(selected)
+        controller.update_recording_preference.assert_called_once_with(selected)
+        self.assertEqual(
+            tray._reading_window_retry_settings,
+            retry.updated(offline_speech_backend="fish-s2-pro"),
+        )
+        self.assertEqual(tray.settings.speech_backend, saved.speech_backend)
+        controller.apply_settings.assert_not_called()
+        controller.start.assert_not_called()
+
     def test_prepared_setup_without_start_intent_only_saves(self):
         tray, controller, panel, _saved, wizard, pool = self._setup_during_generation(
             start_live=False

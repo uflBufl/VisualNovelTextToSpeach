@@ -703,47 +703,104 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.assertTrue(library.has_entry(line_id, text_hash))
                 self.assertEqual(voices.matches.call_args.kwargs["role"], expected)
 
+    def _recorded_pack(self, root, voices, provider, model):
+        pack, line_id, text, text_hash, generated_wav = write_synthetic_game_pack(root)
+        reference = voices.discover("Ada", root / "voices" / "ada.wav")
+        voices.select("Ada", route="voice", source_sha256s=(reference.sha256,))
+        manifest = root / "generated-audio.json"
+        document = json.loads(manifest.read_text())
+        entry = document["entries"][0]
+        entry.update(
+            provider=provider,
+            model=model,
+            generation_profile="default",
+            voice_character="Ada",
+            synthesis_provenance_sha256="b" * 64,
+        )
+        entry["vntts.recorded_voice"] = {
+            "schema_version": 1,
+            "source_character": "Ada",
+            "speaker": "ada-v1",
+            "reference_sha256s": [reference.sha256],
+            **{
+                name: entry[name]
+                for name in (
+                    "provider",
+                    "model",
+                    "voice_character",
+                    "audio_sha256",
+                    "synthesis_provenance_sha256",
+                )
+            },
+        }
+        manifest.write_text(json.dumps(document))
+        binding = json.loads(pack.read_text())
+        binding["components"]["generated_audio"]["manifest"]["sha256"] = sha256_file(
+            manifest
+        )
+        pack.write_text(json.dumps(binding))
+        return pack, line_id, text, text_hash, generated_wav
+
+    def test_selected_stories_model_wins_before_other_playable_recordings(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            voices = VoiceLibrary(root / "library")
+            recordings = {}
+            for provider, choice, model in (
+                ("moss-tts", None, "moss-tts"),
+                ("fish-s2-pro", None, "fish-s2-pro-8bit@revision"),
+                ("pocket-tts", None, "pocket-tts:english:revision"),
+                (
+                    "pocket-tts",
+                    "english_18m_2026-10",
+                    "pocket-tts:english_18m_2026-10:revision",
+                ),
+            ):
+                pack, line_id, text, digest, _ = self._recorded_pack(
+                    root / (choice or provider), voices, provider, model
+                )
+                recordings[provider, choice] = discover_prepared_audio(
+                    game_pack=pack
+                ).sources[0]
+
+            snapshot = PreparedAudioSnapshot(tuple(recordings.values()))
+            for (provider, choice), selected in recordings.items():
+                entry = selected.library.index.entries[0]
+                settings = AppSettings(
+                    speech_backend="coqui-xtts",
+                    offline_speech_backend=provider,
+                    offline_tts_model=choice,
+                )
+                current = CurrentVoiceSnapshot.capture(voices, settings)
+                library = snapshot.library_for(current)
+                self.assertIs(library.index.entries[0], entry)
+                self.assertIs(library.reserve(line_id, digest).entry, entry)
+                reader = GeneratedAudioFallbackBackend(
+                    None, library, snapshot.preloader, audio_output=FakeAudioOutput()
+                )
+                route = reader.prepare_route("Ada", text, line_id=line_id)
+                self.assertIsInstance(route, GeneratedAudioRoute)
+                self.assertEqual(route.prepared.audio_path, entry.audio)
+
+            current = CurrentVoiceSnapshot.capture(
+                voices, AppSettings(offline_speech_backend="fish-s2-pro")
+            )
+            moss = recordings["moss-tts", None]
+            fish = recordings["fish-s2-pro", None]
+            missing = PreparedAudioSnapshot((moss,)).library_for(current)
+            self.assertEqual(missing.find(line_id, digest).provider, "moss-tts")
+            fish.library.cache.clear()
+            fish.library.index.entries[0].audio.unlink()
+            broken = PreparedAudioSnapshot((moss, fish)).library_for(current)
+            self.assertEqual(broken.find(line_id, digest).provider, "moss-tts")
+
     def test_automatic_pack_routes_survive_generation_control_changes(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            pack, line_id, text, text_hash, generated_wav = write_synthetic_game_pack(
-                root
-            )
             voices = VoiceLibrary(root / "library")
-            reference = voices.discover("Ada", root / "voices" / "ada.wav")
-            voices.select("Ada", route="voice", source_sha256s=(reference.sha256,))
-            manifest = root / "generated-audio.json"
-            document = json.loads(manifest.read_text())
-            entry = document["entries"][0]
-            entry.update(
-                provider="coqui-xtts",
-                model="archived-model",
-                generation_profile="default",
-                voice_character="Ada",
-                synthesis_provenance_sha256="b" * 64,
+            pack, line_id, text, text_hash, generated_wav = self._recorded_pack(
+                root, voices, "coqui-xtts", "archived-model"
             )
-            entry["vntts.recorded_voice"] = {
-                "schema_version": 1,
-                "source_character": "Ada",
-                "speaker": "ada-v1",
-                "reference_sha256s": [reference.sha256],
-                **{
-                    name: entry[name]
-                    for name in (
-                        "provider",
-                        "model",
-                        "voice_character",
-                        "audio_sha256",
-                        "synthesis_provenance_sha256",
-                    )
-                },
-            }
-            manifest.write_text(json.dumps(document))
-            binding = json.loads(pack.read_text())
-            binding["components"]["generated_audio"]["manifest"]["sha256"] = (
-                sha256_file(manifest)
-            )
-            pack.write_text(json.dumps(binding))
             settings = AppSettings(
                 game_window_title="Synthetic Game",
                 offline_speech_backend="coqui-xtts",

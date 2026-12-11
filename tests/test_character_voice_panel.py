@@ -549,9 +549,16 @@ class CharacterVoicePanelTest(unittest.TestCase):
             self.group, candidates=(candidate,), candidate_inventory=(candidate,)
         )
         self.panel.start(replace(self.plan, groups=(group,)), group_id=group.group_id)
-        self.assertEqual(self.panel.a_reason.text(), "The verified original line.")
+        self.assertEqual(
+            self.panel.a_reason.text(),
+            "Game subtitle\nThe full original line.\n\n"
+            "Reference transcript\nThe verified original line.",
+        )
         self.panel.a_reason.setSelection(0, len(self.panel.a_reason.text()))
-        self.assertEqual(self.panel.a_reason.selectedText(), self.panel.a_reason.text())
+        self.assertEqual(
+            self.panel.a_reason.selectedText().replace("\u2029", "\n"),
+            self.panel.a_reason.text(),
+        )
 
     def test_editing_preview_text_replays_only_the_recording_for_that_phrase(self):
         original = self.group.sample_text
@@ -638,6 +645,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         plan = replace(self.plan, synthesis_backend="qwen-tts")
         self.panel.start(plan, group_id=self.group.group_id)
         old_candidate = self.panel._current_entry()[0]
+        self.panel.add_reference_transcript.click()
         self.panel.reference_transcript.setPlainText("Verified exact spoken words.")
         selected_plan, selected_group, selected_id = self.panel.current_selection
         candidate = next(

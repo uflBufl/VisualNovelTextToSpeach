@@ -322,8 +322,13 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self,
     ):
         previous, event, mixed = self.audio_event_lines()
+        sleepy = replace(
+            authority.story_line("zzzZZZZ ...", line_id="sleepy"), sequence=2
+        )
+        event = replace(event, sequence=3)
+        mixed = replace(mixed, sequence=4)
         controller, harness, library = self.ordinary(
-            (previous, event, mixed), prepared=(previous, mixed)
+            (previous, sleepy, event, mixed), prepared=(previous, sleepy, mixed)
         )
         controller.voice_router.registry = CharacterVoiceRegistry(
             [CharacterVoice("Narrator", "narrator")]
@@ -331,6 +336,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.allow_audio_event_omission(library, event)
         observations = {
             previous.line_id: (previous.text, 95, 95),
+            sleepy.line_id: ("zzz2zzz .", 10, 10),
             event.line_id: ("*“whimper*", 48, 48),
             mixed.line_id: ("*whimper™ ... Doris ...", 59, 78),
         }
@@ -374,6 +380,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 for index, (line, route_type) in enumerate(
                     (
                         (previous, GeneratedAudioRoute),
+                        (sleepy, GeneratedAudioRoute),
                         (event, AudioEventOmissionRoute),
                         (mixed, GeneratedAudioRoute),
                     ),
@@ -473,6 +480,135 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.assertTrue(resolution.ocr_result.source_text_confirmed)
         with self.assertRaises(OCRUncertainError):
             self.recognize(controller, replace(raw, text="The next complete"))
+
+    def test_dispatched_successor_accepts_complete_weak_ocr_edits(self):
+        previous = authority.story_line(
+            "The previous complete line.", line_id="previous"
+        )
+        for canonical, observed in (
+            ("zzzZZZZ ...", "zzz2zzz ."),
+            ("The next complete line.", "The next comp1ete line."),
+        ):
+            for after_image_change in (False, True):
+                with self.subTest(text=observed, after_image_change=after_image_change):
+                    line = replace(
+                        authority.story_line(canonical, "Ada", "next"), sequence=2
+                    )
+                    controller, harness, _ = self.ordinary(
+                        (previous, line), owner=previous
+                    )
+                    reader = harness.reader
+                    generation = reader.active_generation
+                    reader.last_auto_advance_dispatched_generation = generation
+                    if after_image_change:
+                        reader.pending_auto_advance_generation = generation
+                        reader._set_generation(generation + 1)
+                    raw = authority.observed(observed, "222", 0)
+                    resolution = controller._resolve_story_ocr_result(raw)
+                    self.assertEqual(resolution.line, line)
+                    self.assertEqual(
+                        resolution.match_result, "expected-complete-edit-distance"
+                    )
+                    self.assertEqual(resolution.ocr_result.confidence, raw.confidence)
+                    self.assertTrue(resolution.ocr_result.source_text_confirmed)
+                    self.assertEqual(
+                        self.recognize(controller, raw).line_id, line.line_id
+                    )
+
+    def test_weak_successor_edits_require_fresh_unambiguous_complete_transition(self):
+        previous = authority.story_line(
+            "The previous complete line.", line_id="previous"
+        )
+        line = replace(
+            authority.story_line("The next complete line.", "Ada", "next"), sequence=2
+        )
+        for case in (
+            "no dispatch",
+            "old run",
+            "cancelled owner",
+            "paused",
+            "expired origin",
+            "wrong speaker",
+            "duplicate position",
+            "duplicate text",
+            "nearby spelling",
+            "continuation",
+            "truncated word",
+            "truncated first character",
+            "truncated last character",
+            "too many edits",
+            "current text",
+            "later line",
+            "foreign chapter",
+        ):
+            with self.subTest(case=case):
+                rows = (previous, line)
+                raw = authority.observed("The next comp1ete line.", "222", 10)
+                if case == "duplicate position":
+                    rows += (replace(line, line_id="other", text="A different line."),)
+                elif case == "duplicate text":
+                    rows += (replace(line, line_id="duplicate", sequence=3),)
+                elif case == "nearby spelling":
+                    rows += (
+                        replace(
+                            line,
+                            line_id="nearby",
+                            sequence=3,
+                            text="The next comp1ete lines.",
+                        ),
+                    )
+                elif case == "continuation":
+                    rows += (
+                        replace(
+                            line,
+                            line_id="longer",
+                            sequence=3,
+                            text=line.text + " Wait for me.",
+                        ),
+                    )
+                elif case == "truncated word":
+                    raw = replace(raw, text="The next comp1ete")
+                elif case == "truncated first character":
+                    raw = replace(raw, text="he next comp1ete line.")
+                elif case == "truncated last character":
+                    raw = replace(raw, text="The next comp1ete lin.")
+                elif case == "too many edits":
+                    raw = replace(raw, text="The n3xt comp1ete l1ne.")
+                elif case == "current text":
+                    raw = replace(raw, text="The prev1ous complete line.")
+                elif case == "later line":
+                    later = replace(
+                        line, line_id="later", sequence=3, text="A later complete line."
+                    )
+                    rows += (later,)
+                    raw = replace(raw, text="A later comp1ete line.")
+                elif case == "foreign chapter":
+                    rows = (previous, replace(line, chapter="other"))
+                elif case == "wrong speaker":
+                    raw = replace(raw, character="Other", speaker_confidence=95)
+                controller, harness, library = self.ordinary(rows, owner=previous)
+                reader = harness.reader
+                if case != "no dispatch":
+                    reader.last_auto_advance_dispatched_generation = (
+                        reader.active_generation
+                    )
+                if case == "old run":
+                    reader.run_id = "other-run"
+                elif case == "cancelled owner":
+                    reader.cancelled_chunk_ids.update(reader.accepted_chunks)
+                elif case == "paused":
+                    reader.toggle_pause()
+                elif case == "expired origin":
+                    generation = reader.active_generation
+                    reader.pending_auto_advance_generation = generation
+                    reader._set_generation(generation + 1)
+                    reader._set_generation(generation + 2)
+                resolution = controller._resolve_story_ocr_result(raw)
+                self.assertIsNone(resolution.line)
+                self.assertIs(resolution.ocr_result, raw)
+                with self.assertRaises(OCRUncertainError):
+                    self.recognize(controller, raw)
+                library.find_with_preflight.assert_not_called()
 
     def test_pure_prepared_fish_event_requires_cue_inclusive_provenance(self):
         previous, event, mixed = self.audio_event_lines()

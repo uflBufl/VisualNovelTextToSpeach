@@ -397,8 +397,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
             panel.start(plan, group_id=group.group_id)
             self.assertTrue(panel.current_voice_box.isHidden())
-            self.assertFalse(panel.reference_transcript_label.isHidden())
-            self.assertTrue(panel.a_reason.isHidden())
+            self.assertTrue(panel.reference_transcript_label.isHidden())
+            self.assertIn("improve voice cloning", panel.a_reason.text())
             self.assertTrue(panel.a_original.isEnabled())
             self.assertTrue(panel.a_play.isEnabled())
             self.assertFalse(panel.reference_model.item(0, 0).icon().isNull())
@@ -408,6 +408,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             select_reference(panel, 0)
             self.assertEqual(panel._current_entry()[0], original)
             self.assertTrue(panel.current_voice_box.isHidden())
+            panel.add_reference_transcript.click()
             panel.reference_transcript.setPlainText("Different exact words")
             panel._refresh_sample_previews()
             self.assertFalse(panel.current_voice_box.isHidden())
@@ -417,8 +418,14 @@ class VoiceAuditionPanelTest(unittest.TestCase):
     def test_fish_reference_transcript_edits_change_saved_voice_conditioning(self):
         with TemporaryDirectory() as directory:
             plan, group, _manifest = ambiguous_fixture(Path(directory))
-            plan = replace(plan, synthesis_backend="fish-s2-pro")
-            candidate = group.candidate_inventory[0]
+            candidate = replace(
+                group.candidate_inventory[0],
+                reference_transcript="Exact reference words.",
+            )
+            group = replace(
+                group, candidates=(candidate,), candidate_inventory=(candidate,)
+            )
+            plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
             saved = replace(candidate, source_id="saved-alias")
             saved_group = replace(
                 group,
@@ -436,6 +443,10 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.start(plan, group_id=group.group_id)
             self.assertFalse(panel.reference_transcript.isHidden())
             self.assertEqual(
+                panel.reference_transcript.toPlainText(), "Exact reference words."
+            )
+            self.assertTrue(panel.add_reference_transcript.isHidden())
+            self.assertEqual(
                 panel.reference_transcript_label.text(),
                 "Reference transcript (optional)",
             )
@@ -444,6 +455,130 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.reference_transcript.setPlainText("Different exact words")
             self.assertFalse(panel.current_voice_box.isHidden())
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
+
+    def test_subtitle_only_reference_stays_visible_without_filling_transcript(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            subtitle = "A sentence from the game."
+            candidate = replace(
+                group.candidates[0],
+                source_excerpts=(subtitle,),
+                reference_transcript=None,
+            )
+            group = replace(
+                group, candidates=(candidate,), candidate_inventory=(candidate,)
+            )
+            plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
+            service, player, pool = Mock(), Mock(), ManualThreadPool()
+            service.generate.return_value = generated_preview(root)
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=service, player=player, thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(plan, group_id=group.group_id)
+            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+            self.assertFalse(panel.a_reason.isHidden())
+            self.assertTrue(panel.reference_transcript.isHidden())
+            self.assertTrue(panel.reference_transcript_label.isHidden())
+            self.assertTrue(panel.a_original.isEnabled())
+            panel.a_play.click()
+            self.finish_task(pool.tasks.pop(0))
+            self.assertIsNone(
+                service.generate.call_args.args[1].candidates[0].reference_transcript
+            )
+            self.assertTrue(panel.add_reference_transcript.isHidden())
+            self.assertEqual(panel.reference_transcript.toPlainText(), "")
+            self.assertIsNone(
+                panel.current_selection[1].candidates[0].reference_transcript
+            )
+
+    def test_game_text_survives_transcript_clear_and_reference_switch(self):
+        for backend in ("qwen-tts", "fish-s2-pro"):
+            with self.subTest(backend=backend), TemporaryDirectory() as directory:
+                plan, group, _manifest = ambiguous_fixture(Path(directory))
+                plan, group = with_second_candidate(plan, group)
+                subtitle = "The complete game line."
+                candidates = (
+                    replace(
+                        group.candidates[0],
+                        source_excerpts=(subtitle,),
+                        reference_transcript=subtitle,
+                    ),
+                    replace(
+                        group.candidates[1],
+                        source_excerpts=("Another game line.",),
+                        reference_transcript="Exact recorded words.",
+                    ),
+                )
+                group = replace(
+                    group, candidates=candidates, candidate_inventory=candidates
+                )
+                panel = VoiceAuditionPanel(
+                    Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+                )
+                self.addCleanup(panel.deleteLater)
+                self.addCleanup(panel.shutdown)
+                panel.start(
+                    replace(plan, groups=(group,), synthesis_backend=backend),
+                    group_id=group.group_id,
+                )
+                self.assertEqual(panel.reference_transcript.toPlainText(), subtitle)
+                self.assertFalse(panel.reference_transcript.isHidden())
+                self.assertIn("Game subtitle", panel.reference_transcript_label.text())
+                self.assertTrue(panel.a_reason.isHidden())
+                panel.reference_transcript.clear()
+                self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+                self.assertFalse(panel.a_reason.isHidden())
+                select_reference(panel, 1)
+                self.assertEqual(
+                    panel.a_reason.text(), "Game subtitle\nAnother game line."
+                )
+                self.assertEqual(
+                    panel.reference_transcript.toPlainText(), "Exact recorded words."
+                )
+                select_reference(panel, 0)
+                self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+                self.assertFalse(panel.a_reason.isHidden())
+                self.assertTrue(panel.reference_transcript.isHidden())
+                self.assertTrue(panel.add_reference_transcript.isHidden())
+                self.assertEqual(panel._current_entry()[0].reference_transcript, "")
+
+    def test_unknown_reference_text_is_optional_for_transcript_backends_only(self):
+        for backend in ("qwen-tts", "fish-s2-pro", "pocket-tts", "moss-tts"):
+            with self.subTest(backend=backend), TemporaryDirectory() as directory:
+                plan, group, _manifest = ambiguous_fixture(Path(directory))
+                candidate = replace(
+                    group.candidates[0], source_excerpts=(), reference_transcript=None
+                )
+                group = replace(
+                    group, candidates=(candidate,), candidate_inventory=(candidate,)
+                )
+                panel = VoiceAuditionPanel(
+                    Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
+                )
+                self.addCleanup(panel.deleteLater)
+                self.addCleanup(panel.shutdown)
+                panel.start(
+                    replace(plan, groups=(group,), synthesis_backend=backend),
+                    group_id=group.group_id,
+                )
+                supported = backend in {"qwen-tts", "fish-s2-pro"}
+                self.assertEqual(
+                    panel.add_reference_transcript.isHidden(), not supported
+                )
+                self.assertTrue(panel.reference_transcript.isHidden())
+                self.assertTrue(panel.a_use.isEnabled())
+                if supported:
+                    self.assertIn("optional", panel.add_reference_transcript.text())
+                    self.assertIn("improve voice cloning", panel.a_reason.text())
+                    panel.add_reference_transcript.click()
+                    self.assertFalse(panel.reference_transcript.isHidden())
+                    self.assertEqual(panel.reference_transcript.toPlainText(), "")
+                else:
+                    self.assertIn("Transcript unavailable", panel.a_reason.text())
+                self.assertIsNone(panel._current_entry()[0].reference_transcript)
 
     def test_multiline_transcript_edits_keep_original_and_apply_to_preview_and_save(
         self,
@@ -568,6 +703,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertIs(panel.current_selection[0], plan)
             self.assertTrue(panel.matches_saved_voice(candidate))
             changed.assert_not_called()
+            panel.add_reference_transcript.click()
             panel.reference_transcript.setPlainText("Different exact words")
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
 

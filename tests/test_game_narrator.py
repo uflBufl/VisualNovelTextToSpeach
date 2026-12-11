@@ -515,6 +515,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "catalog", source="character:rhiannon")
         panel = dialog.voice_panel
         self.assertFalse(dialog._settings_dirty)
+        panel.add_reference_transcript.click()
         panel.reference_transcript.setPlainText("The actual reference words.")
         self.assertTrue(dialog._settings_dirty)
         self.assertTrue(panel.a_use.isEnabled())
@@ -955,6 +956,33 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(self.player.play_bytes.call_args.args[0], original)
         self.assertTrue(panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
+
+    def test_game_reference_text_survives_clearing_an_exact_transcript(self):
+        subtitle = "A complete line from the game."
+        plan, group, _manifest = ambiguous_fixture(self.root / "game-transcript")
+        candidate = replace(
+            group.candidate_inventory[0],
+            source_excerpts=(subtitle,),
+            reference_transcript="The exact recorded words.",
+        )
+        group = replace(
+            group, candidates=(candidate,), candidate_inventory=(candidate,)
+        )
+        plan = replace(plan, groups=(group,), synthesis_backend="qwen-tts")
+        dialog = self.editor(settings=self.settings.updated(speech_backend="qwen-tts"))
+        dialog.set_voice_context(plan, character=group.character)
+        self.drain()
+        panel = dialog.voice_panel
+        self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+        self.assertFalse(panel.reference_transcript.isHidden())
+        self.assertEqual(
+            panel.reference_transcript.toPlainText(), "The exact recorded words."
+        )
+        panel.reference_transcript.clear()
+        self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+        self.assertFalse(panel.a_reason.isHidden())
+        self.assertTrue(panel.add_reference_transcript.isHidden())
+        self.assertEqual(panel._current_entry()[0].reference_transcript, "")
 
     def test_game_reference_excerpt_survives_save_and_reopen_without_becoming_transcript(
         self,

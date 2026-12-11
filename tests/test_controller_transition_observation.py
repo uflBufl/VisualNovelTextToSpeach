@@ -958,6 +958,39 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             finally:
                 harness.stop()
 
+    def test_weak_successor_edit_cannot_hide_a_longer_chapter_prefix(self):
+        for explicit_plan in (False, True):
+            for continuation in (False, True):
+                with self.subTest(
+                    explicit_plan=explicit_plan, continuation=continuation
+                ):
+                    texts = ("The previous complete line.", "Stop right there.")
+                    if continuation:
+                        texts += ("Stop right there and wait for me.",)
+                    controller, lines = self.controller(texts)
+                    backend = GeneratedAudioFallbackBackend(
+                        None,
+                        Mock(runtime_progress=False),
+                        controller.chapter_voice_preloader,
+                        audio_output=Mock(),
+                    )
+                    result = controller._resolve_prepared_line_confirmation(
+                        controller.chapter_voice_preloader,
+                        None if explicit_plan else lines[0],
+                        "",
+                        "St0p right there.",
+                        backend,
+                        fully_observed_line_id=None,
+                        transition_dispatched=not explicit_plan,
+                        sequence_line=lines[1] if explicit_plan else None,
+                    )
+                    if continuation:
+                        self.assertIsNone(result)
+                    else:
+                        self.assertEqual(
+                            result, (lines[1], "expected-complete-edit-distance")
+                        )
+
     def test_fresh_exact_text_confirms_the_same_accepted_prefix_occurrence(self):
         controller, lines, harness = self.expected_prefix_harness()
         with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):

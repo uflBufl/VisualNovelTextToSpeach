@@ -1557,6 +1557,11 @@ class AppController:
         except Exception as error:
             self.error_handler(error)
 
+    def update_recording_preference(self, selected: AppSettings) -> None:
+        """Rebind recordings on the next observation without restarting speech."""
+        with self.story_cursor_lock:
+            self.settings = self.settings.with_offline_preferences(selected)
+
     def _refresh_prepared_audio(self, *, force: bool = False) -> None:
         """Refresh session metadata without replacing capture or accepted speech."""
         if not force and self.prepared_audio_snapshot is None:
@@ -2666,7 +2671,22 @@ class AppController:
             and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
             and (plan := plan_inline_audio_events(row.text)).requires_composition
         }
-        if not events and successor is None:
+        # A dispatched next line can establish authority; fresh full observation
+        # keeps that authority while its accepted occurrence remains current.
+        speech = tuple(
+            row
+            for row in expected
+            if row not in events
+            and (
+                row == successor
+                or (
+                    fully_observed_line_id is not None
+                    and row.line_id == fully_observed_line_id
+                )
+            )
+            and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
+        )
+        if not events and not speech:
             return None
         context = preloader.current_match
         try:
@@ -2682,38 +2702,43 @@ class AppController:
             )
         finally:
             preloader.current_match = context
-        if (
-            candidate is None
-            and match != "expected-ambiguous"
-            and (
-                sequence_line is None
-                or sequence_line in events
-                or match != "expected-incomplete"
-            )
-        ):
+        if candidate is None and match != "expected-ambiguous":
             observed = prepare_text(text)
-            edit_candidates = (sequence_line,) if sequence_line else events
+            edit_candidates = tuple(events)
+            if match != "expected-incomplete":
+                edit_candidates += speech
             for expected_line in edit_candidates:
                 canonical = preloader.matching_shape(expected_line)
-                # Keep a majority of very short effects, even with a two-edit cap.
+                # Keep a majority of very short lines, even with a two-edit cap.
                 limit = max(0, min(2, (canonical.alphanumeric_length - 1) // 2))
                 evidence = compare_text(observed, canonical, limit=limit)
-                if evidence.complete and not any(
-                    row != expected_line
-                    and compare_text(
+                if not evidence.complete:
+                    continue
+                for row in rows:
+                    if row == expected_line:
+                        continue
+                    competing = compare_text(
                         observed,
                         preloader.matching_shape(row),
                         limit=evidence.distance + 1,
-                    ).distance
-                    <= evidence.distance + 1
-                    for row in rows
-                ):
+                    )
+                    if competing.distance <= evidence.distance + 1:
+                        break
+                    # A standalone cue can also start the next, longer spoken line.
+                    if (
+                        expected_line not in events
+                        and competing.prefix_distance is not None
+                        and competing.prefix_distance <= evidence.distance
+                        and competing.prefix_ends_at_boundary
+                    ):
+                        break
+                else:
                     candidate = expected_line
                     match = "expected-complete-edit-distance"
                     break
         if sequence_line is not None and candidate != sequence_line:
             return None
-        if candidate is not None and candidate == successor and candidate not in events:
+        if candidate is not None and candidate in speech:
             return candidate, match
         if candidate is None or candidate not in events:
             return None

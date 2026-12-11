@@ -5219,11 +5219,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _save_offline_preferences(self, selected: AppSettings) -> None:
         self.voice_auditions.cancel_warmup()
-        candidate = self.settings.updated(
-            offline_speech_backend=selected.offline_speech_backend,
-            offline_tts_model=selected.offline_tts_model,
-            offline_tts_profile=selected.offline_tts_profile,
-        )
+        candidate = self.settings.with_offline_preferences(selected)
         try:
             self._save_settings_candidate(candidate)
         except OSError as error:
@@ -5232,6 +5228,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.pregeneration_dialog.apply_narrator_settings(self.settings)
             return
         self.settings = candidate
+        self.controller.update_recording_preference(candidate)
+        if self._reading_window_retry_settings is not None:
+            self._reading_window_retry_settings = (
+                self._reading_window_retry_settings.with_offline_preferences(candidate)
+            )
         self.dashboard.set_configuration(candidate)
 
     def _read_prepared_story(self, require_preparation: bool) -> None:
