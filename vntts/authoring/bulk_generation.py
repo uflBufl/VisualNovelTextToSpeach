@@ -366,11 +366,36 @@ class _PrefetchedFishBatch:
 
 @dataclass
 class FishBatchPrefetch:
-    """One unpublished batch shared only within a retained Stories session."""
+    """Speculative work shared only within a retained Stories session."""
 
     next_queue_ids: tuple[str, ...] = ()
     priority_pending: Callable[[], bool] | None = None
     ready: _PrefetchedFishBatch | None = None
+    prepare_transcription: Callable[[], None] | None = None
+
+    def prepare_speech_check(self, items: Sequence[VoiceGenerationQueueItem]) -> None:
+        if self.prepare_transcription is not None and any(
+            _speech_check_text(item.text) for item in items
+        ):
+            self.prepare_transcription()
+            self.prepare_transcription = None
+
+
+def can_batch_fish(
+    provider: str,
+    count: int,
+    *,
+    repair_policy: FailureRepairPolicy,
+    regenerate_existing: bool,
+    progress_callback: Callable[[JsonDocument], None] | None,
+) -> bool:
+    return (
+        provider == "fish-s2-pro"
+        and 1 < count <= 3
+        and repair_policy.is_empty
+        and not regenerate_existing
+        and progress_callback is None
+    )
 
 
 @dataclass
@@ -1924,6 +1949,11 @@ def _prefetch_next_generation(
     )
 
 
+def _speech_check_text(text: str) -> str | None:
+    expected = spoken_text_for_tts(text)
+    return expected if len(normalize_speech_text(expected)) > 1 else None
+
+
 def _prefetch_fish_batch(
     run: _GenerationExecutionContext, batch: _FishGenerationBatch
 ) -> None:
@@ -1958,6 +1988,7 @@ def _prefetch_fish_batch(
             queue_sha256, run.provenance_sha256, queue_ids, lanes, batch.render(lanes)
         )
 
+    batch.prefetch.prepare_speech_check(batch.upcoming)
     batch.pending = run.render_prefetch.submit(render)
 
 
@@ -1971,7 +2002,7 @@ def _render_fish_batch(
         return None
     batch.attempted = True
     requests = [request]
-    future_ids = []
+    items = [run.candidates[item_index]]
     try:
         for candidate in run.candidates[item_index + 1 :]:
             following = _next_generation_request(run, candidate)
@@ -1981,9 +2012,11 @@ def _render_fish_batch(
                 key = _final_audio_key(run, following)
                 if key is not None and run.audio_store.get(key) is not None:
                     continue
-            future_ids.append(candidate.queue_id)
+            items.append(candidate)
             requests.append(following)
-        if not future_ids:
+        if request.cancellation_requested():
+            raise BulkGenerationError("Generation cancelled by user")
+        if len(items) == 1:
             return None
         prefetched = None
         if batch.prefetch is not None:
@@ -1994,13 +2027,14 @@ def _render_fish_batch(
             prefetched is not None
             and prefetched.queue_sha256 == run.state["queue_sha256"]
             and prefetched.provenance_sha256 == run.provenance_sha256
-            and prefetched.queue_ids
-            == (run.candidates[item_index].queue_id, *future_ids)
+            and prefetched.queue_ids == tuple(item.queue_id for item in items)
             and prefetched.requests == tuple(requests)
         ):
             with measure_generation_phase("fish-prefetch-hit"):
                 first, *rest = prefetched.results
         else:
+            if batch.prefetch is not None and run.transcribe_fish_batch is not None:
+                batch.prefetch.prepare_speech_check(items)
             first, *rest = batch.render(requests)
     except TTSError as error:
         if request.cancellation_requested():
@@ -2009,8 +2043,8 @@ def _render_fish_batch(
             "generation", "fish-batch-render-failed", error=str(error)
         )
         return None
-    for queue_id, following, result in zip(future_ids, requests[1:], rest, strict=True):
-        batch.ready[queue_id] = (following, result)
+    for item, following, result in zip(items[1:], requests[1:], rest, strict=True):
+        batch.ready[item.queue_id] = (following, result)
     _prefetch_fish_batch(run, batch)
     return first
 
@@ -2104,8 +2138,8 @@ def _validate_generation_wav(
         )
         file_sha256 = hashlib.sha256(payload).hexdigest()
     if check_content and run.transcribe_fish_batch is not None:
-        expected = spoken_text_for_tts(plan.item.text)
-        if len(normalize_speech_text(expected)) > 1:
+        expected = _speech_check_text(plan.item.text)
+        if expected is not None:
             with measure_generation_phase("speech-content"):
                 observed = run.transcribe_fish_batch(payload)
             if observed is not None and is_unrelated_speech_transcript(
@@ -2369,13 +2403,12 @@ def _execute_generation_candidates(
         and not run.regenerate_existing
     )
     fish_batch = None
-    if (
-        batch_render
-        and run.provider == "fish-s2-pro"
-        and 1 < len(candidates) <= 3
-        and run.repair_policy.is_empty
-        and not run.regenerate_existing
-        and run.progress_callback is None
+    if batch_render and can_batch_fish(
+        run.provider,
+        len(candidates),
+        repair_policy=run.repair_policy,
+        regenerate_existing=run.regenerate_existing,
+        progress_callback=run.progress_callback,
     ):
         render_batch = getattr(run.backend, "render_batch", None)
         if callable(render_batch):

@@ -11,6 +11,7 @@ from vntts_artifacts.voice_manifest import load_voice_manifest
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
+from vntts.authoring.bulk_generation import FishBatchPrefetch
 from vntts.authoring.cli import create_parser
 from vntts.authoring.cli_generation import (
     _load_stable_voice_registry,
@@ -125,6 +126,62 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
 
 
 class AuthoringGenerationVoiceInputTest(unittest.TestCase):
+    def test_new_fish_job_starts_whisper_before_worker_and_skips_finished_resume(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "reference.wav").write_bytes(b"voice")
+            manifest = root / "voices.json"
+            voice = {
+                "character": "Narrator",
+                "speaker": "narrator",
+                "references": ["reference.wav"],
+            }
+            manifest.write_text(json.dumps({"version": 2, "voices": [voice]}))
+            items = [queue_item(name, character="Narrator") for name in ("one", "two")]
+            queue = write_queue(root / "queue.jsonl", items)
+            args = create_parser().parse_args(
+                [
+                    "generate",
+                    "--backend",
+                    "fish-s2-pro",
+                    "--queue",
+                    str(queue),
+                    "--voice-manifest",
+                    str(manifest),
+                    "--output",
+                    str(root / "output"),
+                    "--queue-id",
+                    items[0]["queue_id"],
+                    "--queue-id",
+                    items[1]["queue_id"],
+                    "--approve-validated-audio",
+                ]
+            )
+            events = []
+
+            def create(*args, **kwargs):
+                events.append("fish")
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+                renderer.render_batch = lambda requests: [
+                    renderer.render(request).collect() for request in requests
+                ]
+                return renderer
+
+            check = Mock(side_effect=[item["text"] for item in items])
+            for _ in range(2):
+                run_generation(
+                    args,
+                    backend_factory=create,
+                    batch_render=True,
+                    transcribe_fish_batch=check,
+                    fish_prefetch=FishBatchPrefetch(
+                        prepare_transcription=lambda: events.append("whisper")
+                    ),
+                )
+            self.assertEqual(events, ["whisper", "fish", "fish"])
+            self.assertEqual(check.call_count, 2)
+
     def test_generation_skips_missing_wavs_without_replacing_a_pocket_preset(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -6,6 +6,7 @@ import argparse
 import hashlib
 from collections.abc import Mapping
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -23,6 +24,7 @@ from vntts.authoring.bulk_generation import (
     FishBatchPrefetch,
     GenerationProgressEvent,
     audio_event_spoken_projection,
+    can_batch_fish,
     fish_generation_text,
     is_spoken_queue_item,
     load_generation_state,
@@ -609,7 +611,47 @@ def _run_bulk_generation(
     batch_render: bool = False,
     transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
     fish_prefetch: FishBatchPrefetch | None = None,
+    initial_queue: VoiceGenerationQueue | None = None,
 ) -> BulkGenerationResult:
+    ready = partial(
+        _ready_spoken_item,
+        backend=arguments.backend,
+        model_name=arguments.model,
+        registry=registry,
+        narrator_reference=narrator_reference,
+        projection_ids=projection_ids,
+        synthesis_overrides=synthesis_overrides,
+        queue_overrides=queue_overrides,
+        reference_available=reference_available,
+    )
+    # Stories supplies the exact first group before the isolated worker starts.
+    # On resume, wait for the renderer to exclude already completed rows.
+    if (
+        initial_queue is not None
+        and batch_render
+        and fish_prefetch is not None
+        and transcribe_fish_batch is not None
+        and initial_queue.metadata.get("language") == "en"
+        and can_batch_fish(
+            arguments.backend,
+            len(arguments.queue_ids or ()),
+            repair_policy=repair_policy,
+            regenerate_existing=arguments.regenerate_existing,
+            progress_callback=progress_callback,
+        )
+    ):
+        items = [
+            item
+            for item in initial_queue.items
+            if item.queue_id in arguments.queue_ids
+            and item.action == "generate"
+            and ready(item)
+        ]
+        cancelled = cancellation is not None and (
+            cancellation() if callable(cancellation) else cancellation.is_set()
+        )
+        if not cancelled and len(items) > 1:
+            fish_prefetch.prepare_speech_check(items)
     cache_context = (
         nullcontext(arguments.cache_directory.expanduser().resolve())
         if arguments.cache_directory is not None
@@ -655,17 +697,7 @@ def _run_bulk_generation(
                 include_characters=arguments.characters,
                 include_queue_ids=arguments.queue_ids,
                 regenerate_existing=arguments.regenerate_existing,
-                item_filter=lambda item: _ready_spoken_item(
-                    item,
-                    backend=arguments.backend,
-                    model_name=arguments.model,
-                    registry=registry,
-                    narrator_reference=narrator_reference,
-                    projection_ids=projection_ids,
-                    synthesis_overrides=synthesis_overrides,
-                    queue_overrides=queue_overrides,
-                    reference_available=reference_available,
-                ),
+                item_filter=ready,
                 seed=arguments.seed,
                 control_files=control_files,
                 text_transform=text_transform,
@@ -701,16 +733,17 @@ def _run_bulk_generation(
             shutdown_speech_backend(backend, primary_error=primary_error)
 
 
-def _preflight_generation_output(output: Path, queue: Path) -> None:
-    """Reject missing/corrupt saved authority before constructing a model backend."""
+def _preflight_generation_output(output: Path, queue: Path) -> bool:
+    """Validate saved authority before model startup and report a fresh output."""
     output = output.expanduser()
     try:
         generation_database.require_registered_output(output)
         path = generation_database.state_path(output)
-        if path.is_file() and generation_database.read_progress(
-            path
-        ).queue_sha256 != sha256_file(queue):
+        if not path.is_file():
+            return True
+        if generation_database.read_progress(path).queue_sha256 != sha256_file(queue):
             raise ValueError("Generation queue changed; use a new output directory")
+        return False
     except (OSError, ValueError) as error:
         raise BulkGenerationError(str(error)) from error
 
@@ -727,7 +760,7 @@ def run_generation(
     transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
     fish_prefetch: FishBatchPrefetch | None = None,
 ) -> BulkGenerationResult:
-    _preflight_generation_output(arguments.output, arguments.queue)
+    fresh_output = _preflight_generation_output(arguments.output, arguments.queue)
     missing_policy = missing_voice_policy(arguments)
     repair_policy = failure_repair_policy(arguments)
     projection_ids = tuple(arguments.audio_event_spoken_projection_queue_ids or ())
@@ -786,6 +819,7 @@ def run_generation(
         batch_render,
         transcribe_fish_batch,
         fish_prefetch,
+        initial_queue=policy_queue if fresh_output else None,
     )
 
 

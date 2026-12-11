@@ -16,6 +16,7 @@ import numpy as np
 from vntts_artifacts.atomic_io import atomic_write_json
 from vntts_artifacts.audio import write_pcm16_wav
 from vntts_artifacts.file_integrity import sha256_file
+from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
 
 import vntts.authoring.bulk_generation as bulk_module
 import vntts.authoring.generation_failures as failure_module
@@ -5220,6 +5221,48 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                         {"expected": correct, "observed": wrong},
                     )
                     self.assertTrue((output / first["failure_audio"]["path"]).is_file())
+
+    def test_fish_prepares_whisper_only_for_batches_with_a_speech_check(self):
+        for language, texts, expected in (
+            ("en", ["Yes.", "No."], 0),
+            ("en", ["A single request."], 0),
+            ("fr", ["Bonjour tout le monde.", "Bonsoir tout le monde."], 0),
+            ("en", ["Yes.", "Check this recording."], 1),
+        ):
+            with self.subTest(texts=texts), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item(str(i), text=text) for i, text in enumerate(texts)]
+                queue = write_voice_generation_queue(
+                    root / "queue.jsonl",
+                    {"game": "Synthetic", "language": language},
+                    items,
+                )
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+                renderer.render_batch = lambda requests: [
+                    renderer.render(request).collect() for request in requests
+                ]
+                prepare, check = Mock(), Mock(return_value=texts[-1])
+                options = dict(
+                    provider="fish-s2-pro",
+                    model="synthetic-v1",
+                    batch_render=True,
+                    transcribe_fish_batch=check,
+                    approve_validated_audio=True,
+                    retries=0,
+                )
+                for _ in range(2):
+                    run_bulk_generation(
+                        queue,
+                        root / "fish",
+                        renderer,
+                        fish_prefetch=bulk_module.FishBatchPrefetch(
+                            prepare_transcription=prepare
+                        ),
+                        **options,
+                    )
+                self.assertEqual(prepare.call_count, expected)
+                self.assertEqual(check.call_count, expected)
 
     def test_fish_renders_one_unpublished_batch_during_content_check(self):
         with TemporaryDirectory() as directory:

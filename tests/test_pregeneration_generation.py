@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Thread, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -23,6 +23,7 @@ from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database, path_safety
 from vntts.authoring.bulk_generation import (
+    BulkGenerationError,
     GenerationProgressEvent,
     GenerationProgressItem,
     _generation_progress_event,
@@ -244,16 +245,34 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         queue = write_queue(self.root / "isolated-queue.jsonl", items)
         renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
         renderer.name = "fish-s2-pro"
-        renderer.render_batch = Mock(
-            side_effect=lambda requests: [
-                renderer.render(request).collect() for request in requests
-            ]
-        )
-        with self.worker.generation_session(self.generation_input, plan):
+        loading, rendering = Event(), Event()
+        owner = get_ident()
+        checks = []
+
+        def verify(wav):
+            checks.append(get_ident())
+            if len(checks) == 1:
+                raise WhisperDecodeLimit("incomplete")
+            return items[1]["text"]
+
+        def load():
+            loading.set()
+            self.assertTrue(rendering.wait(5))
+            return verify
+
+        def batch(requests):
+            rendering.set()
+            self.assertTrue(loading.wait(5))
+            return [renderer.render(request).collect() for request in requests]
+
+        renderer.render_batch = batch
+        with (
+            patch(
+                "vntts.pregeneration_generation._load_whisper", side_effect=load
+            ) as loader,
+            self.worker.generation_session(self.generation_input, plan),
+        ):
             session = self.worker._backend_session
-            session._transcribe = Mock(
-                side_effect=[WhisperDecodeLimit("incomplete"), items[1]["text"]]
-            )
             result = run_bulk_generation(
                 queue,
                 self.root / "fish",
@@ -262,10 +281,12 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 model="synthetic-v1",
                 batch_render=True,
                 retries=0,
+                fish_prefetch=session.fish_prefetch,
                 transcribe_fish_batch=session.transcribe_fish_batch,
                 approve_validated_audio=True,
             )
-            self.assertEqual(session._transcribe.call_count, 2)
+            loader.assert_called_once()
+            self.assertEqual(checks, [owner, owner])
             state = generation_database.read_state(result.state)
             first, second = (state["items"][item["queue_id"]] for item in items)
             self.assertEqual(first["status"], "failed")
@@ -273,6 +294,65 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             self.assertEqual(first["failure"]["error_type"], "SpeechCheckIncomplete")
             self.assertNotIn("speech_content", first["failure"])
             self.assertEqual(second["status"], "approved")
+
+    def test_cancel_during_whisper_startup_discards_the_late_result(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        started, release = Event(), Event()
+        abandoned = Mock()
+        replacement = Mock(return_value="New result")
+
+        def load():
+            started.set()
+            self.assertTrue(release.wait(5))
+            return abandoned
+
+        with patch("vntts.pregeneration_generation._load_whisper", side_effect=load):
+            try:
+                with self.worker.generation_session(self.generation_input, plan):
+                    session = self.worker._backend_session
+                    session.fish_prefetch.prepare_transcription()
+                    self.assertTrue(started.wait(5))
+                    pending = session._loading_whisper
+                    cancel = Mock()
+                    cancel.is_set.side_effect = [False, True]
+                    with self.assertRaisesRegex(BulkGenerationError, "cancelled"):
+                        session.transcribe_fish_batch(b"wav", cancel_event=cancel)
+                self.assertIsNone(self.worker._backend_session)
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            self.assertIs(pending.result(timeout=5), abandoned)
+            self.assertIsNone(session._transcribe)
+            self.assertIsNone(session._loading_whisper)
+        with (
+            patch(
+                "vntts.pregeneration_generation._load_whisper", return_value=replacement
+            ),
+            self.worker.generation_session(self.generation_input, plan),
+        ):
+            fresh = self.worker._backend_session
+            fresh.fish_prefetch.prepare_transcription()
+            self.assertEqual(fresh.transcribe_fish_batch(b"wav"), "New result")
+        abandoned.assert_not_called()
+
+    def test_unavailable_whisper_is_reported_once_and_keeps_optional_check_behavior(
+        self,
+    ):
+        from vntts.authoring.asr_model import ManagedAsrModelError
+
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        with (
+            patch(
+                "vntts.pregeneration_generation._load_whisper",
+                side_effect=ManagedAsrModelError("missing"),
+            ) as load,
+            self.worker.generation_session(self.generation_input, plan),
+        ):
+            session = self.worker._backend_session
+            session.fish_prefetch.prepare_transcription()
+            self.assertIsNone(session.transcribe_fish_batch(b"one"))
+            self.assertIsNone(session.transcribe_fish_batch(b"two"))
+            load.assert_called_once()
 
     def test_fish_without_a_retained_session_uses_subprocess_generation(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
