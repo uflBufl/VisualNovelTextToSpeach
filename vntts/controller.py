@@ -1245,8 +1245,8 @@ class AppController:
             isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
             and self.speech_backend.library is not None
         ):
-            tracker_options["early_dialogue_resolver"] = (
-                self._resolve_early_indexed_dialogue
+            tracker_options["early_dialogue_resolver"] = partial(
+                self._resolve_early_indexed_dialogue, stable=True
             )
         return {
             "interval_seconds": configuration["interval_seconds"],
@@ -1254,7 +1254,7 @@ class AppController:
         }
 
     def _resolve_early_indexed_dialogue(
-        self, character: str, text: str
+        self, character: str, text: str, *, stable: bool = False
     ) -> ChapterDialogue | None:
         backend = self.speech_backend
         if not isinstance(backend, GeneratedAudioFallbackBackend):
@@ -1265,7 +1265,19 @@ class AppController:
             text,
             prefer_synthesis=self.chapter_voice_preloader.current_match is None,
         )
-        if line is None or not backend.has_generated_line(line):
+        if (
+            line is None
+            and stable
+            and self.automatic_prepared_reading
+            and (
+                self.live_sequence_plan is None
+                or self.settings.live_sequence_mode == "off"
+            )
+        ):
+            line = self.chapter_voice_preloader.resolve_successor_prefix(text)
+            if line is not None and character != line.speaker:
+                return None
+        if line is None or not backend.reserve_generated_line_for_early_playback(line):
             return None
         return line
 
@@ -2189,7 +2201,9 @@ class AppController:
             outcome = "success"
             error_type: str | None = None
             try:
-                resolution = self._resolve_story_ocr_result(result, lease=lease)
+                resolution = self._resolve_story_ocr_result(
+                    result, lease=lease, allow_prefix_speaker=True
+                )
                 return resolution.ocr_result
             except BaseException as error:
                 outcome = "error"
@@ -2320,7 +2334,11 @@ class AppController:
         return self._resolve_story_ocr_result(result, lease=lease).ocr_result
 
     def _resolve_story_ocr_result(
-        self, result: OCRResult, *, lease: _StoryObservationLease | None = None
+        self,
+        result: OCRResult,
+        *,
+        lease: _StoryObservationLease | None = None,
+        allow_prefix_speaker: bool = False,
     ) -> _StoryOCRResolution:
         confidence = (
             result.confidence
@@ -2603,6 +2621,27 @@ class AppController:
                 and automatic_prepared_reading
                 and (plan is None or settings.live_sequence_mode == "off")
             ):
+                if (
+                    allow_prefix_speaker
+                    and match == "expected-incomplete"
+                    and not speaker
+                    and not result.is_readable(settings.ocr_minimum_confidence)
+                    and isinstance(backend, GeneratedAudioFallbackBackend)
+                ):
+                    successor = preloader.resolve_successor_prefix(result.text)
+                    if (
+                        successor is not None
+                        and backend.reserve_generated_line_for_early_playback(successor)
+                    ):
+                        # Recover only the name. The tracker still needs a stable
+                        # prefix and navigation still requires visual completion.
+                        result = replace(
+                            result,
+                            character=successor.speaker,
+                            confidence=confidence,
+                            speaker_note="Speaker from the next prepared story line",
+                        )
+                        match = "expected-prefix-speaker"
                 equivalent_speech = next(
                     iter(
                         preloader.equivalent_speech_candidates(

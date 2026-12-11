@@ -6,6 +6,40 @@ from vntts.live_tracking import IncrementalDialogTracker, SpeechChunk
 
 
 class IdentifiedDialogTransitionsTest(unittest.TestCase):
+    def test_confirmed_transition_uses_pending_frames_without_an_extra_ocr(self):
+        line = ChapterDialogue("B", "chapter", 2, "Bea", "The river runs deep.", None)
+        now = [0.0]
+        tracker = IncrementalDialogTracker(
+            complete_dialogue_only=True,
+            early_dialogue_resolver=lambda *_: line,
+            clock=lambda: now[0],
+        )
+        tracker.observe_canonical("Ada", "Listen.", "A")
+        tracker.expect_new_dialog()
+        self.assertEqual(tracker.observe("Bea", "The river ru"), [])
+        self.assertEqual(tracker.observe("Bea", ""), [])
+        self.assertEqual(tracker.observe("Bea", "The river ru"), [])
+        chunks = tracker.observe("Bea", "The river runs")
+        self.assertEqual([(c.text, c.line_id) for c in chunks], [(line.text, "B")])
+        now[0] += 2
+        self.assertEqual(tracker.observe("Bea", "The river runs d"), [])
+        self.assertFalse(tracker.is_idle_complete())
+        self.assertEqual(
+            tracker.observe_identified("Bea", line.text, "B", exact=True), []
+        )
+        self.assertTrue(tracker.is_idle_complete())
+
+    def test_shared_fragment_does_not_override_a_contradictory_longer_frame(self):
+        line = ChapterDialogue("B", "chapter", 2, "Bea", "The river runs deep.", None)
+        tracker = IncrementalDialogTracker(
+            complete_dialogue_only=True,
+            early_dialogue_resolver=lambda *_: line,
+        )
+        tracker.observe("Bea", "The river runs")
+        self.assertEqual(tracker.observe("Bea", "The river runs dry"), [])
+        self.assertIsNone(tracker.canonical_line_id)
+        self.assertFalse(tracker.accepted_line_ids)
+
     def test_identification_keeps_first_fragment_capture_time(self):
         now = [10.0]
         tracker = IncrementalDialogTracker(

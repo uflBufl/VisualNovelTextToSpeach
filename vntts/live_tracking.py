@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.dialog import is_symbol_only_text, symbol_text_key
+from vntts.story_text_matching import prepare_text
 
 if TYPE_CHECKING:
     from vntts.chapter_voice_preload import ChapterDialogue
@@ -183,7 +184,7 @@ class IncrementalDialogTracker:
             and self._is_speaker_noise_over_committed_text(character, text)
         ):
             character = self.character or character
-        if self._observation_is_blocked(character, text):
+        if self._observation_is_blocked(character, text, now):
             return []
 
         if self._is_new_dialog(character, text):
@@ -209,6 +210,11 @@ class IncrementalDialogTracker:
             self.stable_text = stable_text
             self.last_stable_change_at = now
         idle = now - self.last_change_at >= self.idle_flush_seconds
+        return self._emit_stable(character, stable_text, idle=idle)
+
+    def _emit_stable(
+        self, character: str, stable_text: str, *, idle: bool
+    ) -> list[SpeechChunk]:
         if (
             self.complete_dialogue_only
             and self.committed_position == 0
@@ -218,6 +224,13 @@ class IncrementalDialogTracker:
             if line is not None and line.line_id:
                 if line.line_id in self.accepted_line_ids:
                     self.admission_reason = "canonical-held"
+                    return []
+                source = prepare_text(line.text).key
+                if any(
+                    not source.startswith(prepare_text(sample).key)
+                    for sample in self.history
+                ):
+                    self.admission_reason = "waiting-stability"
                     return []
                 self.character = line.speaker
                 self.canonical_line_id = line.line_id
@@ -238,7 +251,7 @@ class IncrementalDialogTracker:
             return []
         return self._emit(stable_text, flush=idle)
 
-    def _observation_is_blocked(self, character: str, text: str) -> bool:
+    def _observation_is_blocked(self, character: str, text: str, now: float) -> bool:
         if (
             character == self.character
             and self.committed_text
@@ -271,6 +284,13 @@ class IncrementalDialogTracker:
             if observed_key == committed_key:
                 return False
             if observed_key and committed_key.startswith(observed_key):
+                # Speech already owns the full line, but the game is still
+                # typing. Restart the idle timer on progress, not on duplicates.
+                if self.early_dialogue_prefix is not None and len(observed_key) > len(
+                    self._comparison_key(self.latest_text)
+                ):
+                    self.latest_text = text
+                    self.last_stable_change_at = now
                 self._clear_pending_dialog()
                 self.admission_reason = "committed-prefix"
                 return True
@@ -526,7 +546,8 @@ class IncrementalDialogTracker:
         self.history.extend(candidate_history)
         stable_text = os.path.commonprefix(candidate_history)
         self.stable_text = stable_text
-        return self._emit(stable_text, flush=False)
+        # The pending frames already satisfied the same stability requirement.
+        return self._emit_stable(character, stable_text, idle=False)
 
     def _matches_pending_dialog(self, character: str, text: str) -> bool:
         if character != self.pending_character or not self.pending_history:

@@ -66,6 +66,113 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
             )
 
+    def test_readable_opening_recovers_only_the_speaker_before_full_confirmation(self):
+        previous = authority.story_line("Listen.", "Ada", "previous")
+        line = replace(
+            authority.story_line(
+                "The eulogy breaks in a wave of sobs.", line_id="next"
+            ),
+            sequence=2,
+        )
+        controller, harness, library = self.ordinary((previous, line))
+        preloader = controller.chapter_voice_preloader
+        preloader.select_line_id(previous.line_id)
+        owner = preloader.current_match
+        first = authority.observed("The eulogy b", ".y")
+        second = authority.observed("The eulogy breaks in a", ".y")
+        self.assertIs(controller._resolve_story_ocr_text(first), first)
+        harness.reader.tracker_options.update(
+            controller._get_live_configuration()["tracker_options"]
+        )
+        harness.reader.recognize_frame = lambda frame: self.recognize(
+            controller, authority.observed(frame["text"], ".y")
+        )
+        harness.start()
+        try:
+            harness.push(
+                ".y", first.text, background="first", expected=("Narrator", first.text)
+            )
+            self.assertEqual(harness.speech_executor.jobs, [])
+            harness.push(
+                ".y",
+                second.text,
+                background="second",
+                expected=("Narrator", second.text),
+            )
+            self.assertEqual(preloader.current_match, owner)
+            self.assertIsNone(harness.reader.fully_observed_dialog())
+            self.assertEqual(len(harness.speech_executor.jobs), 1)
+            chunk = harness.speech_executor.jobs[0][2][0]
+            self.assertEqual((chunk.line_id, chunk.text), (line.line_id, line.text))
+            library.find_with_preflight.assert_called_once_with(
+                line.line_id, line.text_sha256
+            )
+            harness.push(
+                ".y",
+                line.text,
+                background="full",
+                complete=True,
+                expected=("Narrator", line.text),
+            )
+            self.assertEqual(
+                harness.reader.fully_observed_dialog().line_id, line.line_id
+            )
+            self.assertEqual(len(harness.speech_executor.jobs), 1)
+        finally:
+            harness.stop()
+
+    def test_weak_name_cannot_force_an_unsafe_or_unavailable_prefix(self):
+        previous = authority.story_line("Listen.", "Ada", "previous")
+        line = replace(
+            authority.story_line(
+                "The eulogy breaks in a wave of sobs.", line_id="next"
+            ),
+            sequence=2,
+        )
+        other = replace(
+            authority.story_line("The eulogy begins quietly.", "Ada", "other"),
+            sequence=3,
+        )
+        for reason, competitor in (
+            ("unprepared", other),
+            ("similar", replace(other, text="The eulagy begins quietly.")),
+            ("foreign", replace(other, chapter="elsewhere")),
+            ("same position", replace(other, sequence=2, text="Something else.")),
+            ("skipped", replace(other, sequence=2, text="Something else.")),
+            ("unavailable", None),
+            ("override", None),
+            ("original", None),
+            ("weak text", None),
+            ("too short", None),
+        ):
+            with self.subTest(reason=reason):
+                target = replace(line, sequence=3) if reason == "skipped" else line
+                if reason == "original":
+                    target = replace(
+                        line,
+                        source_audio_status="available",
+                        source_audio_id="source",
+                        source_audio_main_story=True,
+                    )
+                rows = (
+                    (previous, target)
+                    if competitor is None
+                    else (previous, target, competitor)
+                )
+                controller, _, _ = self.ordinary(
+                    rows, prepared=() if reason == "unavailable" else (target,)
+                )
+                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                if reason == "override":
+                    controller.speech_backend.voice_override = lambda _: True
+                raw = authority.observed(
+                    "The eulogy" if reason == "too short" else "The eulogy b",
+                    ".y",
+                    30 if reason == "weak text" else 95,
+                )
+                with self.assertRaises(OCRUncertainError):
+                    self.recognize(controller, raw)
+
     def test_full_observation_allows_short_original_while_previous_audio_is_pending(
         self,
     ):

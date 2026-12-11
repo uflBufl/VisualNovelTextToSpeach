@@ -1039,7 +1039,8 @@ class LiveReplayRunner:
                 )
                 return (
                     line
-                    if line is not None and router.has_generated_line(line)
+                    if line is not None
+                    and router.reserve_generated_line_for_early_playback(line)
                     else None
                 )
 

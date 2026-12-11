@@ -2882,6 +2882,23 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(details["from_generation_started_ms"], 500)
         self.assertEqual(details["from_playback_started_ms"], 250)
 
+    def test_first_pcm_includes_typewriter_wait_without_backdating_replay(self):
+        events = []
+        reader = self.create_reader(
+            pipeline_event_handler=lambda stage, generation, occurred_at, **details: (
+                events.append(details)
+            )
+        )
+        reader.pipeline_metrics = replace(
+            reader.pipeline_metrics, last_text_visible_at=10.5
+        )
+        chunk = SpeechChunk(3, "Ada", "Hello.", first_observed_at=9.0)
+        reader.record_first_pcm(11.0, chunk=chunk)
+        reader.record_first_pcm(11.0, chunk=replace(chunk, explicit_replay=True))
+        self.assertEqual(
+            [event["from_text_visible_ms"] for event in events], [2000, 500]
+        )
+
     def test_first_pcm_keeps_origins_owned_by_the_playing_chunk(self):
         events = []
         reader = None

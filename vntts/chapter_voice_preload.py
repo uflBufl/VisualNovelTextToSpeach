@@ -1431,6 +1431,39 @@ class ChapterVoicePreloader:
                             break
         return tuple(candidates)
 
+    def resolve_successor_prefix(self, text: str) -> ChapterDialogue | None:
+        """Use a shorter stable opening only for an unambiguous next line."""
+        current = self.current_match
+        if current is None:
+            return None
+        observed = prepare_text(text)
+        if observed.alphanumeric_length < 10:
+            return None
+        rows = self.chapter_rows(current.chapter)
+        position = _story_position(current)
+        successor = next((row for row in rows if _story_position(row) > position), None)
+        if successor is None or not successor.line_id or not successor.text_sha256:
+            return None
+        shape = self.matching_shape(successor)
+        if compare_text(observed, shape, limit=0).prefix_distance != 0:
+            return None
+        # A noisy nameplate and the presence of a WAV cannot break a tie.
+        # Include unvoiced lines and near-identical openings by other speakers.
+        for row in rows:
+            self._check_matching_cancelled()
+            if row is successor:
+                continue
+            if _story_position(row) == _story_position(successor):
+                return None
+            evidence = compare_text(observed, self.matching_shape(row), limit=1)
+            if evidence.complete or evidence.prefix_distance is not None:
+                return None
+        # A scene change can invalidate the chapter hint before the next OCR.
+        for row in self.store.iter_candidates(observed.key, distance=0):
+            if row.chapter != current.chapter and self._matches_prefix(row, observed):
+                return None
+        return successor
+
     def resolve_unique_prefix(
         self,
         character: object,

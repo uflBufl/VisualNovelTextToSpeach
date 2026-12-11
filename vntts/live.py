@@ -3791,6 +3791,13 @@ class LiveDialogReader:
                 "from_playback_started_ms": previous.last_playback_started_at,
             }
             origins = dict(origins)
+            if (
+                chunk is not None
+                and not chunk.explicit_replay
+                and chunk.first_observed_at is not None
+            ):
+                # The last OCR update may already contain the entire typewriter line.
+                origins["from_text_visible_ms"] = chunk.first_observed_at
             if previous.last_canonical_full_text_generation == generation:
                 origins["from_canonical_full_text_ms"] = (
                     previous.last_canonical_full_text_at
