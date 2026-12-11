@@ -10,7 +10,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 
 from vntts_artifacts.generated_audio import (
@@ -23,6 +23,7 @@ from vntts_artifacts.story_index import StoryIndexError
 from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
+from vntts.dialogue_search import DialogueStore
 from vntts.document_identity import is_lowercase_sha256
 from vntts.generated_audio import (
     AudioEventOmissionDecision,
@@ -54,6 +55,7 @@ from vntts.prepared_dialogue_store import PreparedDialogueStore, canonical_ident
 from vntts.reading_catalog import ReadingCatalog
 from vntts.release_backends import speech_model_choice
 from vntts.settings import AppSettings
+from vntts.story_catalog import StoryCatalogError
 from vntts.voices import synthesis_character_for_line
 
 
@@ -73,13 +75,14 @@ class PreparedAudioSource:
     story_sha256: str | None = None
     reference_sources: RecordedReferenceSources | None = None
     context_plan: LiveSequencePlan | None = None
+    metadata_paths: tuple[Path, ...] = ()
 
     @property
     def scope(self) -> tuple[str, str]:
         return self.game_id, self.content_sha256
 
 
-type _PathSignature = tuple[int, int, int, frozenset[str] | None] | None
+type _PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,7 @@ class PreparedAudioSnapshot:
     sources: tuple[PreparedAudioSource, ...] = ()
     watched_paths: tuple[tuple[Path, _PathSignature], ...] = ()
     catalogs: tuple[ReadingCatalog, ...] = ()
+    metadata_signatures: tuple[tuple[Path, _PathSignature], ...] = ()
 
     def changed(self) -> bool:
         return any(
@@ -109,6 +113,7 @@ class PreparedAudioSnapshot:
                 for catalog in self.catalogs
                 if game_id is None or catalog.game_id == game_id
             ),
+            self.metadata_signatures,
         )
 
     def for_settings(self, settings: AppSettings) -> PreparedAudioSnapshot:
@@ -362,8 +367,8 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         candidates = self._candidates(line_id, text_sha256)
         if not candidates:
             return None
-        entry, _library = candidates[0]
-        return GeneratedAudioReference(entry)
+        entry, library = candidates[0]
+        return GeneratedAudioReference(entry, library.manifest_path.parent)
 
     def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
         return self.find_with_preflight(line_id, text_sha256)[0]
@@ -443,9 +448,17 @@ def _document(path: Path) -> dict[str, object]:
 
 def _signature(path: Path) -> _PathSignature:
     try:
-        info = path.stat()
+        info = path.lstat()
         names = frozenset(os.listdir(path)) if stat.S_ISDIR(info.st_mode) else None
-        return info.st_mtime_ns, info.st_ctime_ns, info.st_size, names
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_mode,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_size,
+            names,
+        )
     except OSError:
         return None
 
@@ -482,13 +495,19 @@ def discover_prepared_audio(
     previous: PreparedAudioSnapshot | None = None,
     catalog_root: Path | None = None,
     game_window_title: str | None = None,
+    revalidate_previous: bool = False,
 ) -> PreparedAudioSnapshot:
     """Capture known pack/progress metadata once; never recurse or read WAVs."""
     warn = warn or (lambda _message: None)
     sources: dict[Path, PreparedAudioSource] = {}
     watched: set[Path] = set()
+    admitted: dict[Path, _PathSignature] = {}
     stamps: dict[Path, _PathSignature] = {}
-    prior_stamps = dict(previous.watched_paths) if previous else {}
+    prior_stamps = (
+        dict((*previous.watched_paths, *previous.metadata_signatures))
+        if previous
+        else {}
+    )
     prior_sources = (
         {source.library.manifest_path: source for source in previous.sources}
         if previous
@@ -504,8 +523,39 @@ def discover_prepared_audio(
         else {}
     )
 
+    @cache
+    def observed(path: Path) -> _PathSignature:
+        return _signature(path)
+
+    def admit(path: Path) -> None:
+        # Capture before reading. Changes during discovery must be visible to
+        # the next refresh. Frozen pack data keeps its original stamp until setup.
+        if not revalidate_previous and path not in watched and path in prior_stamps:
+            admitted[path] = prior_stamps[path]
+        else:
+            admitted[path] = observed(path)
+
     def manifest_unchanged(path: Path) -> bool:
-        return path in prior_stamps and _signature(path) == prior_stamps[path]
+        return path in prior_stamps and observed(path) == prior_stamps[path]
+
+    def component_unchanged(path: Path) -> bool:
+        return manifest_unchanged(path) and manifest_unchanged(path.parent)
+
+    def store_open(dialogue: DialogueStore) -> bool:
+        try:
+            with dialogue.query():
+                return True
+        except StoryCatalogError:
+            return False
+
+    def source_unchanged(source: PreparedAudioSource) -> bool:
+        return (
+            not revalidate_previous
+            or (
+                bool(source.metadata_paths)
+                and all(manifest_unchanged(path) for path in source.metadata_paths)
+            )
+        ) and store_open(source.preloader.store)
 
     def add_source(
         story: Path,
@@ -523,17 +573,42 @@ def discover_prepared_audio(
         live_sequence_sha256: str | None = None,
     ) -> None:
         manifest = manifest.absolute()
-        if manifest.suffix == ".sqlite3":
-            require_registered_output(manifest.parent)
+        metadata_paths = {
+            manifest,
+            story,
+            story.with_name("source-audio-semantic-evidence.json"),
+        }
+        metadata_paths.update(
+            path
+            for path in (pack_manifest, voice_manifest, live_sequence_plan)
+            if path is not None
+        )
+        # A replaced parent may turn an admitted component into a link while
+        # preserving the target file's metadata.
+        metadata_paths.update(path.parent for path in tuple(metadata_paths))
+        if pack_manifest is not None:
+            root = pack_manifest.parent.resolve()
+            for path in tuple(metadata_paths):
+                if path.is_relative_to(root):
+                    metadata_paths.update(
+                        parent for parent in path.parents if parent.is_relative_to(root)
+                    )
         if pack_manifest is None:
             watched.add(manifest)
             if live_sequence_plan is not None:
                 watched.add(live_sequence_plan)
+        for path in metadata_paths:
+            admit(path)
+        if manifest.suffix == ".sqlite3":
+            require_registered_output(manifest.parent)
         if manifest in sources:
             return
         old = prior_sources.get(manifest.resolve())
         if (
             old is not None
+            and source_unchanged(old)
+            and old.pack_manifest == pack_manifest
+            and old.catalog_story_index == catalog_story_index
             and old.story_index == story
             and (not game or old.game_id == game)
             and (not content_hash or old.content_sha256 == content_hash)
@@ -556,6 +631,16 @@ def discover_prepared_audio(
         canonical_game: str | None
         if (
             old is not None
+            and (
+                not revalidate_previous
+                or (
+                    component_unchanged(story)
+                    and manifest_unchanged(
+                        story.with_name("source-audio-semantic-evidence.json")
+                    )
+                )
+            )
+            and store_open(old.preloader.store)
             and old.story_index == story
             and (story_hash is None or old.story_sha256 == story_hash)
             and (not content_hash or old.content_sha256 == content_hash)
@@ -578,7 +663,9 @@ def discover_prepared_audio(
             raise ValueError("Prepared story game identity changed")
         library = (
             old.library
-            if old is not None and manifest_unchanged(manifest)
+            if old is not None
+            and old.pack_manifest == pack_manifest
+            and component_unchanged(manifest)
             else GeneratedAudioLibrary.load_optional(
                 manifest, warn=warn, follow_updates=pack_manifest is None
             )
@@ -591,6 +678,7 @@ def discover_prepared_audio(
                 old is not None
                 and old.voice_manifest == voice_manifest
                 and old.voice_manifest_sha256 == voice_manifest_sha256
+                and component_unchanged(voice_manifest)
             ):
                 reference_sources = old.reference_sources
             elif voice_manifest_sha256 is not None:
@@ -639,6 +727,7 @@ def discover_prepared_audio(
             actual_hash,
             reference_sources,
             context_plan,
+            tuple(sorted(metadata_paths)),
         )
 
     def add_pack(
@@ -647,13 +736,18 @@ def discover_prepared_audio(
         content_hash: str = "",
         catalog_story_index: Path | None = None,
     ) -> None:
+        admit(path)
         old = prior_packs.get(path)
         if (
             old is not None
+            and source_unchanged(old)
+            and old.catalog_story_index == catalog_story_index
             and (not game or game == old.game_id)
             and (not content_hash or content_hash == old.content_sha256)
         ):
             sources[old.library.manifest_path] = old
+            for component in old.metadata_paths:
+                admit(component)
             return
         document = _document(path)
         if document.get("schema") != "vntts.game-pack" or document.get(
@@ -847,20 +941,41 @@ def discover_prepared_audio(
 
         def add_catalog() -> None:
             old = prior_catalogs.get(path)
-            if old is not None:
-                catalogs.append(old)
-                return
+            evidence = path.with_name("source-audio-semantic-evidence.json")
+            for component in (path, evidence, path.parent):
+                admit(component)
             known = next(
                 (source for source in sources.values() if source.story_index == path),
                 None,
             )
-            if known is None and game_window_title and not (game_pack or story_index):
+            match_title = (
+                f" {_name_key(game_window_title)} "
+                if known is None
+                and game_window_title
+                and not (game_pack or story_index)
+                else None
+            )
+            if (
+                old is not None
+                and (
+                    not revalidate_previous
+                    or (component_unchanged(path) and manifest_unchanged(evidence))
+                )
+                and store_open(old.store)
+            ):
+                if match_title:
+                    name = _name_key(old.game_name)
+                    if not name or f" {name} " not in match_title:
+                        return
+                catalogs.append(old)
+                return
+            if match_title:
                 with open_regular_text(path, encoding="utf-8") as stream:
                     header = json.loads(stream.readline())
                 if not isinstance(header, dict):
                     raise ValueError("Imported story metadata must be an object")
                 name = _name_key(header.get("game", ""))
-                if not name or f" {name} " not in f" {_name_key(game_window_title)} ":
+                if not name or f" {name} " not in match_title:
                     return
             game = (
                 known.game_id
@@ -891,9 +1006,10 @@ def discover_prepared_audio(
                 )
 
         attempt(add_catalog)
-    stamps.update((path, _signature(path)) for path in watched)
+    stamps.update((path, observed(path)) for path in watched)
     return PreparedAudioSnapshot(
         tuple(sources.values()),
         tuple(sorted(stamps.items())),
         tuple(catalogs),
+        tuple(sorted(admitted.items())),
     )

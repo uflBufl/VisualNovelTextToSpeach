@@ -27,6 +27,7 @@ from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import measure_generation_phase, measure_generation_run
 from vntts.pregeneration_contract import PlannedLiveFallback
 from vntts.pregeneration_generation import (
+    OfflineGenerationCancelled,
     OfflineGenerationError,
     OfflineGenerationResult,
     OfflineGenerationWorker,
@@ -38,6 +39,7 @@ from vntts.pregeneration_recovery import (
     OfflineRecoveryPlan,
     OfflineRecoveryResult,
     OfflineRecoveryWorker,
+    _fish_generation_batch,
     _ordered_generation_queue_ids,
     _terminalize_exhausted_failures,
     plan_automatic_recovery,
@@ -109,10 +111,12 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
                 ready_items=2,
                 narrator_fallback_roles=("Narrator",),
             )
-            queue_ids, _identities = _ordered_generation_queue_ids(
+            queue_ids, _identities, lengths = _ordered_generation_queue_ids(
                 generation_input, replace(voice_plan, synthesis_backend="fish-s2-pro")
             )
             self.assertEqual(queue_ids, (pure["queue_id"], mixed["queue_id"]))
+            self.assertEqual(lengths[pure["queue_id"]], len("[panting]"))
+            self.assertEqual(lengths[mixed["queue_id"]], len("[gasp] Hello."))
 
     def test_terminal_fallback_refreshes_in_memory_progress_after_commit(self):
         with TemporaryDirectory() as temporary_directory:
@@ -192,8 +196,9 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
             with patch.object(
                 generation_state, "read_regular_bytes", read_then_replace
             ):
-                queue_ids, _index = _ordered_generation_queue_ids(
-                    generation_input, voice_plan
+                queue_ids, _index, _lengths = _ordered_generation_queue_ids(
+                    generation_input,
+                    replace(voice_plan, synthesis_backend="fish-s2-pro"),
                 )
 
             self.assertEqual(replaced, [generation_input.queue])
@@ -201,6 +206,10 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
                 sha256_file(generation_input.queue), generation_input.queue_sha256
             )
             self.assertEqual(queue_ids, tuple(item["queue_id"] for item in items))
+            self.assertEqual(
+                _lengths,
+                {item["queue_id"]: len(item["text"]) for item in items},
+            )
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
@@ -461,6 +470,118 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
 
 
 class OfflineRecoveryWorkerTest(unittest.TestCase):
+    def test_fish_batches_match_lengths_within_window_and_preserve_source_order(self):
+        pending = {str(index): None for index in range(1, 14)}
+        lengths = {queue_id: 100 for queue_id in pending}
+        lengths.update({"first": 10, "2": 12, "4": 10, "12": 10})
+        batch = _fish_generation_batch("first", pending, {}, set(), lengths, 3)
+        self.assertEqual(batch, ("first", "2", "4"))
+        self.assertEqual(tuple(pending), tuple(str(index) for index in range(1, 14)))
+        for statuses, projections in (({"2": "failed"}, set()), ({}, {"2"})):
+            with self.subTest(statuses=statuses, projections=projections):
+                self.assertEqual(
+                    _fish_generation_batch(
+                        "first", pending, statuses, projections, lengths, 3
+                    ),
+                    ("first", "1"),
+                )
+
+    def test_fish_batch_prefetch_peeks_without_consuming_priority_or_pending_lines(
+        self,
+    ):
+        for priority, cancel in ((False, False), (True, False), (False, True)):
+            with (
+                self.subTest(priority=priority, cancel=cancel),
+                TemporaryDirectory() as directory,
+            ):
+                generation_input, current, voice_plan = inputs(Path(directory))
+                voice_plan = replace(voice_plan, synthesis_backend="fish-s2-pro")
+                current = replace(current, failed=0)
+                cancellation = Event()
+                events = []
+
+                class BatchGenerator(OfflineGenerationWorker):
+                    @property
+                    def generation_batch_size(self):
+                        return 3
+
+                    def generation_session(self, *_args):
+                        return nullcontext()
+
+                    def recover_unavailable_audio(self, *_args):
+                        pass
+
+                    def inspect(self, *_args):
+                        raise OfflineGenerationError("No saved state")
+
+                    def plan_fish_prefetch(self, queue_ids, priority_pending):
+                        self.priority_pending = priority_pending
+                        events.append(("prefetch", queue_ids))
+
+                    def generate(
+                        self, _input, _plan, cancel_event=None, *, queue_ids=None
+                    ):
+                        self_outer.assertIs(cancel_event, cancellation)
+                        events.append(("generate", queue_ids))
+                        if queue_ids == ("a", "c", "e"):
+                            if priority:
+                                worker.prioritize_line("priority", "hash")
+                            self_outer.assertEqual(self.priority_pending(), priority)
+                            if cancel:
+                                cancellation.set()
+                                raise OfflineGenerationCancelled("Cancelled")
+                        return current
+
+                self_outer = self
+                generator = BatchGenerator()
+                worker = OfflineRecoveryWorker(generator)
+                with (
+                    patch(
+                        "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                        return_value=(
+                            tuple("abcdefgh"),
+                            {("priority", "hash"): "g"},
+                            dict(
+                                zip(
+                                    "abcdefgh",
+                                    (10, 100, 11, 101, 12, 102, 13, 103),
+                                    strict=True,
+                                )
+                            ),
+                        ),
+                    ),
+                    patch.object(
+                        worker,
+                        "recover",
+                        return_value=OfflineRecoveryResult(current, 0, 0, 0, ()),
+                    ),
+                ):
+                    if cancel:
+                        with self.assertRaises(OfflineGenerationCancelled):
+                            worker.generate_and_recover(
+                                generation_input, voice_plan, cancellation
+                            )
+                    else:
+                        worker.generate_and_recover(
+                            generation_input, voice_plan, cancellation
+                        )
+                expected = [
+                    ("prefetch", ("b", "d", "f")),
+                    ("generate", ("a", "c", "e")),
+                ]
+                if not cancel:
+                    if priority:
+                        expected.append(("generate", ("g",)))
+                    else:
+                        expected.append(("prefetch", ("g", "h")))
+                    expected.extend(
+                        [
+                            ("generate", ("b", "d", "f")),
+                            ("generate", ("h",) if priority else ("g", "h")),
+                        ]
+                    )
+                self.assertEqual(events, expected)
+
     def test_terminal_silence_falls_back_and_generation_continues_for_any_engine(self):
         for provider in ("qwen-tts", "future-tts"):
             with self.subTest(provider=provider), TemporaryDirectory() as directory:
@@ -580,7 +701,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("first", "next"), {}),
+                    return_value=(("first", "next"), {}, {}),
                 ),
                 self.assertRaises(OfflineGenerationError) as caught,
             ):
@@ -625,7 +746,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 patch.object(worker, "recover", side_effect=recover),
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a", "b", "c"), {("priority", "hash"): "c"}),
+                    return_value=(("a", "b", "c"), {("priority", "hash"): "c"}, {}),
                 ),
             ):
                 recovered = worker.generate_and_recover(generation_input, voice_plan)
@@ -794,7 +915,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a", "b"), {}),
+                    return_value=(("a", "b"), {}, {}),
                 ),
                 patch(
                     "vntts.pregeneration_recovery._generation_queue_statuses",
@@ -979,7 +1100,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a", "b"), {}),
+                    return_value=(("a", "b"), {}, {}),
                 ),
                 patch(
                     "vntts.pregeneration_recovery.load_generation_state",
@@ -1007,7 +1128,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a", "b"), {}),
+                    return_value=(("a", "b"), {}, {}),
                 ),
                 patch(
                     "vntts.pregeneration_recovery.load_generation_state",
@@ -1056,6 +1177,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                             ("line:b", "b" * 64): "b",
                             ("line:c", "c" * 64): "c",
                         },
+                        {},
                     ),
                 ),
                 patch.object(
@@ -1078,7 +1200,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a",), {}),
+                    return_value=(("a",), {}, {}),
                 ),
                 patch(
                     "vntts.pregeneration_recovery._generation_queue_statuses",
@@ -1116,7 +1238,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(("a",), {}),
+                    return_value=(("a",), {}, {}),
                 ),
                 patch(
                     "vntts.pregeneration_recovery._generation_queue_statuses",

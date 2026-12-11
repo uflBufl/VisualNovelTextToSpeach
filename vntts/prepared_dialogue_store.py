@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from functools import cached_property, lru_cache
 
-from vntts.chapter_voice_preload import ChapterDialogue
+from vntts.chapter_voice_preload import ChapterDialogue, StoryMatchingCancelled
 from vntts.dialogue_search import DialogueStore
 
 
@@ -28,13 +29,21 @@ class PreparedDialogueStore(DialogueStore):
         self._cached_line = lru_cache(maxsize=512)(self._resolve_line)
         self._cached_chapter = lru_cache(maxsize=2)(self._resolve_chapter)
 
+        self._query_cancellation: ContextVar[Callable[[], bool] | None] = ContextVar(
+            "prepared_dialogue_query_cancellation", default=None
+        )
+
     def ensure_open(self) -> None:
+        cancelled = self._query_cancellation.get()
+        if cancelled is not None and cancelled():
+            raise StoryMatchingCancelled
         for store in self.stores:
             store.ensure_open()
 
     @contextmanager
     def query(self, cancelled: Callable[[], bool] | None = None) -> Iterator[None]:
-        with ExitStack() as stack:
+        inherited = self._query_cancellation.get()
+        with self._query_cancellation.set(cancelled or inherited), ExitStack() as stack:
             for store in self.stores:
                 stack.enter_context(store.query(cancelled))
             yield
@@ -87,17 +96,18 @@ class PreparedDialogueStore(DialogueStore):
     def _resolved(
         self, query: Callable[[DialogueStore], tuple[ChapterDialogue, ...]]
     ) -> tuple[ChapterDialogue, ...]:
-        candidates = tuple(line for store in self.stores for line in query(store))
-        identities = {canonical_identity(line) for line in candidates}
-        # A pack and its progress snapshots often contain the same chapter.
-        # Resolve each ID once, retaining source order and all identity witnesses.
-        ids = dict.fromkeys(row.line_id for row in candidates if row.line_id)
-        return tuple(
-            line
-            for line_id in ids
-            if (line := self._cached_line(line_id)) is not None
-            and canonical_identity(line) in identities
-        )
+        with self.query():
+            candidates = tuple(line for store in self.stores for line in query(store))
+            identities = {canonical_identity(line) for line in candidates}
+            # A pack and its progress snapshots often contain the same chapter.
+            # Resolve each ID once, retaining source order and all identity witnesses.
+            ids = dict.fromkeys(row.line_id for row in candidates if row.line_id)
+            return tuple(
+                line
+                for line_id in ids
+                if (line := self._cached_line(line_id)) is not None
+                and canonical_identity(line) in identities
+            )
 
     def __len__(self) -> int:
         return sum(1 for _line in self.iter_rows())

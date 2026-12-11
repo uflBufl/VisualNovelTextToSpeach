@@ -22,6 +22,7 @@ from typing import Protocol, cast
 from vntts_artifacts.story_index import StoryIndexError
 
 from vntts.authoring.bulk_generation import (
+    FishBatchPrefetch,
     GenerationCancellationWitness,
     GenerationProgressEvent,
     GenerationProgressItem,
@@ -172,6 +173,7 @@ class _GenerationBackendSession:
         self.reference_paths: frozenset[Path] | None = None
         self._transcribe: Callable[[bytes], str] | None = None
         self._transcription_unavailable = False
+        self.fish_prefetch = FishBatchPrefetch()
         self.runtime = RetainedWorkerRuntime(
             voice_plan.synthesis_backend, backend_factory=self._create_backend
         )
@@ -190,6 +192,7 @@ class _GenerationBackendSession:
     def shutdown(self) -> None:
         self.closed = True
         self._transcribe = None
+        self.fish_prefetch.ready = None
         self.runtime.shutdown()
 
     def transcribe_fish_batch(self, wav: bytes) -> str | None:
@@ -351,6 +354,14 @@ class OfflineGenerationWorker:
             3 if session is not None and session.runtime.backend == "fish-s2-pro" else 1
         )
 
+    def plan_fish_prefetch(
+        self, queue_ids: tuple[str, ...], priority_pending: Callable[[], bool]
+    ) -> None:
+        session = self._backend_session
+        if session is not None:
+            session.fish_prefetch.next_queue_ids = queue_ids
+            session.fish_prefetch.priority_pending = priority_pending
+
     def command(self) -> tuple[str, ...]:
         if self._configured_command:
             return self._configured_command
@@ -366,6 +377,7 @@ class OfflineGenerationWorker:
         *,
         queue_ids: object = None,
     ) -> OfflineGenerationResult:
+        self._check_generation_session(generation_input, voice_plan)
         try:
             return self._generate(
                 generation_input, voice_plan, cancel_event, queue_ids=queue_ids
@@ -375,6 +387,10 @@ class OfflineGenerationWorker:
             if checked is not None:
                 checked.discard(generation_input.identity)
             raise
+        finally:
+            if self._backend_session is not None:
+                self._backend_session.fish_prefetch.next_queue_ids = ()
+                self._backend_session.fish_prefetch.priority_pending = None
 
     def _generate(
         self,
@@ -384,7 +400,6 @@ class OfflineGenerationWorker:
         *,
         queue_ids: object = None,
     ) -> OfflineGenerationResult:
-        self._check_generation_session(generation_input, voice_plan)
         _preflight_generation_authority(generation_input)
         if queue_ids is None:
             with suppress(OfflineGenerationError):
@@ -773,6 +788,11 @@ class OfflineGenerationWorker:
                         startup_progress=self._set_startup_status,
                         progress_observer=record_progress,
                         batch_render=self.generation_batch_size > 1,
+                        fish_prefetch=(
+                            session.fish_prefetch
+                            if session is not None and parsed.backend == "fish-s2-pro"
+                            else None
+                        ),
                         transcribe_fish_batch=(
                             session.transcribe_fish_batch
                             if session is not None and parsed.backend == "fish-s2-pro"

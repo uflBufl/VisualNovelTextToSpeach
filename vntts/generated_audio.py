@@ -126,13 +126,14 @@ class GeneratedAudioReference:
     """A selected recording; accepted history must not retain decoded PCM."""
 
     entry: GeneratedAudioEntryLike
+    manifest_root: Path
 
     @property
     def line_id(self) -> str:
         return cast(str, self.entry.line_id)
 
     def load(self) -> tuple[PreparedGeneratedAudio | None, str]:
-        return _prepare_generated_audio(self.entry)
+        return _prepare_generated_audio(self.entry, self.manifest_root)
 
 
 @dataclass(frozen=True)
@@ -598,13 +599,19 @@ class GeneratedAudioLibrary:
             entry = self._entry(line_id, text_sha256)
         if entry is None:
             return None, "generated-audio-entry-not-found"
-        return _prepare_generated_audio(entry, cache=self.cache, warn=self._warn_once)
+        return _prepare_generated_audio(
+            entry, self.manifest_path.parent, cache=self.cache, warn=self._warn_once
+        )
 
     def reserve(self, line_id: str, text_sha256: str) -> GeneratedAudioReference | None:
         self._reload_if_changed()
         with self.reload_lock:
             entry = self._entry(line_id, text_sha256)
-        return GeneratedAudioReference(entry) if entry is not None else None
+        return (
+            GeneratedAudioReference(entry, self.manifest_path.parent)
+            if entry is not None
+            else None
+        )
 
     def find_live_fallback(
         self, line_id: str, text_sha256: str
@@ -667,6 +674,7 @@ def _entry_renders_audio_events(entry: GeneratedAudioEntryLike | None) -> bool:
 
 def _prepare_generated_audio(
     entry: GeneratedAudioEntryLike,
+    manifest_root: Path,
     *,
     cache: BoundedCache[tuple[str, str, str], tuple[NDArray[np.float32], int]]
     | None = None,
@@ -682,8 +690,9 @@ def _prepare_generated_audio(
     cached = cache.get(cache_key) if cache is not None else None
     if cached is None:
         try:
+            _validate_generated_audio_path(entry.audio, manifest_root)
             payload = read_regular_bytes(entry.audio)
-        except OSError:
+        except GeneratedAudioManifestError, OSError:
             warn(entry, f"Generated audio is missing or unreadable: {entry.audio}")
             return None, "generated-audio-entry-missing"
         try:

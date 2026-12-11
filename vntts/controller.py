@@ -1303,7 +1303,7 @@ class AppController:
         live_name = (
             self.settings.speech_backend if live_backend is None else live_backend.name
         )
-        self._refresh_prepared_audio(force=True)
+        self._refresh_prepared_audio(force=True, reuse_inventory=True)
         has_original = self.chapter_voice_preloader.has_original_speech
         if policy == "live-tts-only" and not has_original:
             logging.getLogger(__name__).info("Using live TTS only (%s)", live_name)
@@ -1562,7 +1562,9 @@ class AppController:
         with self.story_cursor_lock:
             self.settings = self.settings.with_offline_preferences(selected)
 
-    def _refresh_prepared_audio(self, *, force: bool = False) -> None:
+    def _refresh_prepared_audio(
+        self, *, force: bool = False, reuse_inventory: bool = False
+    ) -> None:
         """Refresh session metadata without replacing capture or accepted speech."""
         if not force and self.prepared_audio_snapshot is None:
             return
@@ -1611,8 +1613,13 @@ class AppController:
                 story_index=settings.story_index,
                 generated_audio_manifest=settings.generated_audio_manifest,
                 warn=self.status_handler,
-                previous=None if force else self.prepared_audio_inventory,
+                previous=(
+                    self.prepared_audio_inventory
+                    if not force or reuse_inventory
+                    else None
+                ),
                 game_window_title=settings.game_window_title,
+                revalidate_previous=reuse_inventory,
             )
             snapshot = inventory.for_settings(settings)
         else:
@@ -1632,7 +1639,17 @@ class AppController:
             if same_dialogue and self.discovered_story_preloader is not None
             else snapshot.preloader
         )
-        library = snapshot.library_for(voices)
+        same_routes = (
+            previous is not None
+            and previous.sources == snapshot.sources
+            and previous.catalogs == snapshot.catalogs
+            and not voices_changed
+        )
+        library = (
+            self.prepared_audio_library
+            if reuse_inventory and same_routes
+            else snapshot.library_for(voices)
+        )
         projection = (
             self.voice_assignments.project_current_voices(voices.library)
             if voices_changed and previous_voices is not None

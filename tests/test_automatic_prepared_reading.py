@@ -173,6 +173,32 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller._refresh_prepared_audio(force=True)
         self.assertIsNone(self.discovery.call_args.kwargs["previous"])
 
+    def test_backend_reconfiguration_reuses_inventory_and_unchanged_routes(self):
+        inventory = self.controller.prepared_audio_inventory
+        library = self.controller.prepared_audio_library
+        preloader = self.controller.chapter_voice_preloader
+        self.controller.chapter_voice_preloader = ChapterVoicePreloader()
+        with patch.object(
+            PreparedAudioSnapshot,
+            "library_for",
+            side_effect=AssertionError("unchanged routes rebuilt"),
+        ):
+            backend = self.controller._create_generated_audio_backend(self.live)
+        self.assertIs(self.discovery.call_args.kwargs["previous"], inventory)
+        self.assertIs(backend.library, library)
+        self.assertIs(backend.line_resolver, preloader)
+
+    def test_backend_reconfiguration_rebuilds_routes_after_voice_change(self):
+        old_library = self.controller.prepared_audio_library
+        voices = Mock(spec=CurrentVoiceSnapshot)
+        voices.matches.return_value = True
+        voices.settings = self.controller.settings
+        voices.library = Mock()
+        self.capture.return_value = voices
+        backend = self.controller._create_generated_audio_backend(self.live)
+        self.assertIsNot(backend.library, old_library)
+        self.assertIs(self.controller.current_voice_snapshot, voices)
+
     def test_named_complete_line_keeps_prepared_route_despite_other_speaker_continuation(
         self,
     ):

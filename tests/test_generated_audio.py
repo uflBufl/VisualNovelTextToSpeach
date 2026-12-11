@@ -1011,6 +1011,18 @@ class GeneratedAudioTest(unittest.TestCase):
         read_audio.assert_called_once_with(library.index.entries[0].audio)
         decode.assert_called_once()
 
+    def test_loaded_and_reserved_audio_recheck_paths_after_directory_swap(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, audio = self.create_library(root)
+            library = GeneratedAudioLibrary.load_optional(source.manifest_path)
+            reference = library.reserve("game:1", text_sha256("Hello."))
+            moved = root / "moved"
+            audio.parent.rename(moved)
+            symlink_or_skip(audio.parent, moved, target_is_directory=True)
+            self.assertIsNone(reference.load()[0])
+            self.assertIsNone(library.find("game:1", text_sha256("Hello.")))
+
     def test_optional_library_rejects_symlink_escape_from_manifest(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

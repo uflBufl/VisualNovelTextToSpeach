@@ -956,6 +956,40 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertIs(
                 new_progress.reference_sources, old_progress.reference_sources
             )
+            again = discover_prepared_audio(store, previous=incremental)
+            self.assertIn(new_progress, again.sources)
+            self.assertFalse(again.changed())
+
+    def test_setup_detects_catalog_replaced_while_opening_the_old_title(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "synthetic" / "synthetic"
+            write_synthetic_game_pack(directory)
+            story = directory / "story-index.jsonl"
+            rows = [json.loads(row) for row in story.read_text().splitlines()]
+            rows[0]["game_id"] = "synthetic-game"
+            story.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+            def open_then_replace(*args, **kwargs):
+                catalog = open_reading_catalog(*args, **kwargs)
+                rows[0]["game"] = "Updated Name"
+                story.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                return catalog
+
+            with patch(
+                "vntts.prepared_audio_discovery.open_reading_catalog", open_then_replace
+            ):
+                initial = discover_prepared_audio(
+                    catalog_root=root, game_window_title="Synthetic Game"
+                )
+            self.assertEqual(initial.catalogs[0].game_name, "Synthetic Game")
+            refreshed = discover_prepared_audio(
+                catalog_root=root,
+                game_window_title="Updated Name",
+                previous=initial,
+                revalidate_previous=True,
+            )
+            self.assertEqual(refreshed.catalogs[0].game_name, "Updated Name")
 
     def test_window_title_matches_a_complete_game_name(self):
         with TemporaryDirectory() as temporary:
@@ -1075,6 +1109,94 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertIsNotNone(refreshed.preloader.line_for_id(line_id))
             story_index = refreshed.catalogs[0].story_index
             self.assertNotIn(story_index, dict(refreshed.watched_paths))
+
+    def test_unchanged_setup_reuses_admitted_pack_and_catalog(self):
+        with TemporaryDirectory() as temporary:
+            pack, *_ = write_synthetic_game_pack(Path(temporary), include_sequence=True)
+            previous = discover_prepared_audio(game_pack=pack)
+            with patch(
+                "vntts.prepared_audio_discovery._bound_component",
+                side_effect=AssertionError("unchanged pack readmitted"),
+            ):
+                refreshed = discover_prepared_audio(
+                    game_pack=pack, previous=previous, revalidate_previous=True
+                )
+            self.assertIs(refreshed.sources[0], previous.sources[0])
+            self.assertEqual(refreshed.catalogs, previous.catalogs)
+
+    def test_changed_pack_components_cannot_reuse_admitted_source(self):
+        for component in ("pack", "story", "voices", "plan", "generated"):
+            with self.subTest(component=component), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                pack, *_ = write_synthetic_game_pack(root, include_sequence=True)
+                previous = discover_prepared_audio(game_pack=pack)
+                source = previous.sources[0]
+                binding = json.loads(pack.read_text())["components"]
+                path = {
+                    "pack": pack,
+                    "story": source.story_index,
+                    "voices": source.voice_manifest,
+                    "plan": root / binding["live_sequence_plan"]["path"],
+                    "generated": source.library.manifest_path,
+                }[component]
+                path.write_bytes(path.read_bytes() + b"\n")
+                refreshed = discover_prepared_audio(
+                    game_pack=pack, previous=previous, revalidate_previous=True
+                )
+                if component == "pack":
+                    self.assertIsNot(refreshed.sources[0], source)
+                elif component == "plan":
+                    self.assertIsNone(refreshed.sources[0].context_plan)
+                else:
+                    self.assertFalse(refreshed.sources)
+
+    def test_closed_catalog_owner_is_reopened_instead_of_reused(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root)
+            with (
+                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch(
+                    "vntts.pregeneration_setup.get_local_data_directory",
+                    return_value=root,
+                ),
+            ):
+                previous = discover_prepared_audio(game_pack=pack)
+                previous.sources[0].preloader.store.catalog.close()
+                refreshed = discover_prepared_audio(game_pack=pack, previous=previous)
+                self.assertIsNot(
+                    refreshed.sources[0].preloader, previous.sources[0].preloader
+                )
+                self.assertTrue(refreshed.preloader.has_dialogue)
+
+    def test_hot_refresh_does_not_readmit_changed_metadata_by_restamping_it(self):
+        with TemporaryDirectory() as temporary:
+            pack, *_ = write_synthetic_game_pack(Path(temporary))
+            previous = discover_prepared_audio(game_pack=pack)
+            story = previous.sources[0].story_index
+            story.write_bytes(story.read_bytes() + b"\n")
+            retained = discover_prepared_audio(game_pack=pack, previous=previous)
+            self.assertIs(retained.sources[0], previous.sources[0])
+            self.assertEqual(retained.metadata_signatures, previous.metadata_signatures)
+            refreshed = discover_prepared_audio(
+                game_pack=pack, previous=retained, revalidate_previous=True
+            )
+            self.assertFalse(refreshed.sources)
+
+    def test_setup_rechecks_component_links_instead_of_reusing_archive(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root)
+            previous = discover_prepared_audio(game_pack=pack)
+            source = previous.sources[0]
+            voices = source.voice_manifest
+            saved = voices.with_suffix(".saved")
+            voices.rename(saved)
+            symlink_or_skip(voices, saved)
+            refreshed = discover_prepared_audio(
+                game_pack=pack, previous=previous, revalidate_previous=True
+            )
+            self.assertFalse(refreshed.sources)
 
     def test_new_catalog_entries_with_unchanged_directory_timestamps(self):
         with TemporaryDirectory() as temporary:

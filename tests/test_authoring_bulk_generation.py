@@ -5221,6 +5221,148 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     )
                     self.assertTrue((output / first["failure_audio"]["path"]).is_file())
 
+    def test_fish_renders_one_unpublished_batch_during_content_check(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(str(i)) for i in range(6)]
+            queue = write_queue(root / "queue.jsonl", items)
+            ids = tuple(item["queue_id"] for item in items)
+            renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer.name = "fish-s2-pro"
+            rendering, checking = Event(), Event()
+            overlap = []
+
+            def batch(requests):
+                if requests[0].text == items[3]["text"]:
+                    rendering.set()
+                    overlap.append(checking.wait(5))
+                return [renderer.render(request).collect() for request in requests]
+
+            def transcribe(_wav):
+                checking.set()
+                overlap.append(rendering.wait(5))
+                return "Exact text"
+
+            renderer.render_batch = Mock(side_effect=batch)
+            prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[3:])
+            options = dict(
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                batch_render=True,
+                fish_prefetch=prefetch,
+                approve_validated_audio=True,
+                transcribe_fish_batch=transcribe,
+                retries=0,
+            )
+            result = run_bulk_generation(
+                queue, root / "fish", renderer, include_queue_ids=ids[:3], **options
+            )
+            self.assertEqual(renderer.render_batch.call_count, 2)
+            self.assertEqual(overlap, [True] * 4)
+            state = load_generation_state(result.state, queue)
+            self.assertEqual(set(state["items"]), set(ids[:3]))
+            self.assertEqual(len(list((root / "fish").rglob("*.wav"))), 3)
+            prefetch.next_queue_ids = ()
+            checked = Mock(return_value="Entirely unrelated speech")
+            options["transcribe_fish_batch"] = checked
+            result = run_bulk_generation(
+                queue, root / "fish", renderer, include_queue_ids=ids[3:], **options
+            )
+            self.assertEqual(renderer.render_batch.call_count, 2)
+            self.assertEqual(checked.call_count, 3)
+            state = load_generation_state(result.state, queue)
+            for key in ids[3:]:
+                self.assertEqual(
+                    state["items"][key]["failure"]["kind"], "speech_content"
+                )
+
+    def test_fish_prefetch_miss_or_failure_renders_the_actual_group(self):
+        for scenario in ("changed-seed", "changed-group", "error"):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item(str(i)) for i in range(5)]
+                queue = write_queue(root / "queue.jsonl", items)
+                ids = tuple(item["queue_id"] for item in items)
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+
+                def batch(requests):
+                    if scenario == "error" and renderer.render_batch.call_count == 2:
+                        raise RuntimeError("Speculative render failed")
+                    return [renderer.render(request).collect() for request in requests]
+
+                renderer.render_batch = Mock(side_effect=batch)
+                prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[2:])
+                options = dict(
+                    provider="fish-s2-pro",
+                    model="synthetic-v1",
+                    batch_render=True,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=lambda _: "Exact text",
+                    retries=0,
+                )
+                first = run_bulk_generation(
+                    queue, root / "fish", renderer, include_queue_ids=ids[:2], **options
+                )
+                self.assertEqual(first.generated, 2)
+                self.assertEqual(renderer.render_batch.call_count, 2)
+                prefetch.next_queue_ids = ()
+                selected = ids[2:4] if scenario == "changed-group" else ids[2:]
+                result = run_bulk_generation(
+                    queue,
+                    root / "fish",
+                    renderer,
+                    include_queue_ids=selected,
+                    seed=1 if scenario == "changed-seed" else 0,
+                    **options,
+                )
+                self.assertEqual(result.generated, len(selected))
+                self.assertEqual(renderer.render_batch.call_count, 3)
+                self.assertIsNone(prefetch.ready)
+
+    def test_fish_prefetch_respects_new_priority_and_discards_cancelled_work(self):
+        for priority in (True, False):
+            with self.subTest(priority=priority), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item(str(i)) for i in range(4)]
+                queue = write_queue(root / "queue.jsonl", items)
+                ids = tuple(item["queue_id"] for item in items)
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+                cancel, urgent = Event(), Event()
+                prefetch = bulk_module.FishBatchPrefetch(
+                    next_queue_ids=ids[2:], priority_pending=urgent.is_set
+                )
+
+                def batch(requests):
+                    if priority:
+                        urgent.set()
+                    return [renderer.render(request).collect() for request in requests]
+
+                def transcribe(_wav):
+                    if not priority:
+                        cancel.set()
+                    return "Exact text"
+
+                renderer.render_batch = Mock(side_effect=batch)
+                result = run_bulk_generation(
+                    queue,
+                    root / "fish",
+                    renderer,
+                    provider="fish-s2-pro",
+                    model="synthetic-v1",
+                    include_queue_ids=ids[:2],
+                    batch_render=True,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=transcribe,
+                    cancellation=cancel,
+                )
+                self.assertEqual(renderer.render_batch.call_count, 1 if priority else 2)
+                self.assertEqual(result.cancelled, not priority)
+                self.assertIsNone(prefetch.ready)
+                state = load_generation_state(result.state, queue)
+                self.assertFalse(set(state["items"]).intersection(ids[2:]))
+
     def test_fish_batch_cancellation_preserves_only_the_published_line(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

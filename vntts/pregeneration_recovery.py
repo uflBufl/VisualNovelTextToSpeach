@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
+from itertools import islice
 from threading import Event, Lock
 from typing import Protocol
 
@@ -15,6 +16,7 @@ from vntts_artifacts.voice_generation_queue import (
 )
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
+from vntts.authoring.audio_events import fish_audio_event_text
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     _state_items,
@@ -394,7 +396,7 @@ class OfflineRecoveryWorker:
         voice_plan: VoicePlan,
         cancel_event: Event | None,
     ) -> OfflineRecoveryResult:
-        queue_ids, line_queue_ids = _ordered_generation_queue_ids(
+        queue_ids, line_queue_ids, lengths = _ordered_generation_queue_ids(
             generation_input, voice_plan
         )
         if not queue_ids:
@@ -440,20 +442,34 @@ class OfflineRecoveryWorker:
                 "not_reproducible",
             }:
                 continue
-            batch = [queue_id]
+            batch: tuple[str, ...] = (queue_id,)
             if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
-                if priority is None and queue_id not in projections:
-                    while len(batch) < batch_size and pending:
-                        following = next(iter(pending))
-                        if following in statuses or following in projections:
-                            break
-                        pending.pop(following)
-                        batch.append(following)
+                if priority is None and batch_size > 1:
+                    batch = _fish_generation_batch(
+                        queue_id, pending, statuses, projections, lengths, batch_size
+                    )
+                    for following in batch[1:]:
+                        del pending[following]
+                    if len(batch) > 1 and pending:
+                        assert isinstance(self.generator, OfflineGenerationWorker)
+                        following_ids = iter(pending)
+                        next_batch = _fish_generation_batch(
+                            next(following_ids),
+                            following_ids,
+                            statuses,
+                            projections,
+                            lengths,
+                            batch_size,
+                        )
+                        if len(next_batch) > 1:
+                            self.generator.plan_fish_prefetch(
+                                next_batch, self._priority_pending
+                            )
                 current = self.generator.generate(
                     generation_input,
                     voice_plan,
                     cancel_event,
-                    queue_ids=tuple(batch),
+                    queue_ids=batch,
                 )
             if current is None:
                 raise OfflineRecoveryError("Offline generation produced no result")
@@ -485,6 +501,10 @@ class OfflineRecoveryWorker:
             tuple(sorted(remaining.items())),
             live_fallbacks,
         )
+
+    def _priority_pending(self) -> bool:
+        with self._priority_lock:
+            return self._priority_line is not None
 
     def _take_priority(
         self,
@@ -526,7 +546,7 @@ def _plan_contains(plan: OfflineRecoveryPlan, queue_id: str) -> bool:
 def _ordered_generation_queue_ids(
     generation_input: PregenerationInput,
     voice_plan: VoicePlan,
-) -> tuple[tuple[str, ...], dict[tuple[str, str], str]]:
+) -> tuple[tuple[str, ...], dict[tuple[str, str], str], dict[str, int]]:
     try:
         if (
             sha256_file(generation_input.voice_manifest)
@@ -578,11 +598,46 @@ def _ordered_generation_queue_ids(
     if len(queue_ids) != generation_input.ready_items:
         raise OfflineRecoveryError("Offline generation queue readiness changed")
     selected_ids = set(queue_ids)
-    return queue_ids, {
+    identities = {
         (item.line_id, item.text_sha256): item.queue_id
         for item in queue.items
         if item.queue_id in selected_ids
     }
+    lengths = (
+        {
+            item.queue_id: len(fish_audio_event_text(item.text))
+            for item in queue.items
+            if item.queue_id in selected_ids
+        }
+        if voice_plan.synthesis_backend == "fish-s2-pro"
+        else {}
+    )
+    return queue_ids, identities, lengths
+
+
+def _fish_generation_batch(
+    first: str,
+    following: Iterable[str],
+    statuses: Mapping[str, str],
+    projections: set[str],
+    lengths: Mapping[str, int],
+    batch_size: int,
+) -> tuple[str, ...]:
+    """Keep the first line ready soon and fill its batch with nearby lengths."""
+    if batch_size == 1 or first in statuses or first in projections:
+        return (first,)
+    candidates = []
+    for queue_id in islice(following, 11):
+        if queue_id in statuses or queue_id in projections:
+            break
+        candidates.append(queue_id)
+    anchor_length = lengths[first]
+    closest = set(
+        sorted(candidates, key=lambda queue_id: abs(lengths[queue_id] - anchor_length))[
+            : batch_size - 1
+        ]
+    )
+    return (first, *(queue_id for queue_id in candidates if queue_id in closest))
 
 
 def _generation_queue_statuses(

@@ -356,10 +356,51 @@ PrefetchedRender: TypeAlias = tuple[str, SynthesisRequest, Future[SynthesisResul
 
 
 @dataclass
+class _PrefetchedFishBatch:
+    queue_sha256: str
+    provenance_sha256: str
+    queue_ids: tuple[str, ...]
+    requests: tuple[SynthesisRequest, ...]
+    results: list[SynthesisResult]
+
+
+@dataclass
+class FishBatchPrefetch:
+    """One unpublished batch shared only within a retained Stories session."""
+
+    next_queue_ids: tuple[str, ...] = ()
+    priority_pending: Callable[[], bool] | None = None
+    ready: _PrefetchedFishBatch | None = None
+
+
+@dataclass
 class _FishGenerationBatch:
     render: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]]
     ready: dict[str, tuple[SynthesisRequest, SynthesisResult]]
+    prefetch: FishBatchPrefetch | None
+    upcoming: Sequence[VoiceGenerationQueueItem]
     attempted: bool = False
+    pending: Future[_PrefetchedFishBatch] | None = None
+
+    def finish_prefetch(self) -> None:
+        if self.pending is None:
+            return
+        assert self.prefetch is not None
+        with measure_generation_phase("fish-prefetch-wait"):
+            try:
+                rendered = self.pending.result()
+                if not rendered.requests[0].cancellation_requested() and all(
+                    result.completion is not SynthesisCompletion.CANCELLED
+                    for result in rendered.results
+                ):
+                    self.prefetch.ready = rendered
+            except Exception as error:
+                # The next group still has its ordinary first attempt available.
+                record_diagnostic_event(
+                    "generation", "fish-prefetch-failed", error=str(error)
+                )
+            finally:
+                self.pending = None
 
 
 class _CapturedSilenceFailure(TypedDict):
@@ -1883,6 +1924,43 @@ def _prefetch_next_generation(
     )
 
 
+def _prefetch_fish_batch(
+    run: _GenerationExecutionContext, batch: _FishGenerationBatch
+) -> None:
+    if not batch.upcoming or run.transcribe_fish_batch is None:
+        return
+    assert batch.prefetch is not None
+    if batch.prefetch.priority_pending and batch.prefetch.priority_pending():
+        return
+    requests = []
+    try:
+        for item in batch.upcoming:
+            request = _next_generation_request(run, item)
+            if request is None or request.cancellation_requested():
+                return
+            if run.synthesis_cache_policy is SynthesisCachePolicy.USE:
+                key = _final_audio_key(run, request)
+                if key is not None and run.audio_store.get(key) is not None:
+                    return
+            requests.append(request)
+    except Exception as error:
+        record_diagnostic_event("generation", "fish-prefetch-skipped", error=str(error))
+        return
+
+    # Only the model runs off-thread. The owner retains the lease and performs
+    # every cache lookup, content check, retry and publication in queue order.
+    queue_sha256 = str(run.state["queue_sha256"])
+    queue_ids = tuple(item.queue_id for item in batch.upcoming)
+    lanes = tuple(requests)
+
+    def render() -> _PrefetchedFishBatch:
+        return _PrefetchedFishBatch(
+            queue_sha256, run.provenance_sha256, queue_ids, lanes, batch.render(lanes)
+        )
+
+    batch.pending = run.render_prefetch.submit(render)
+
+
 def _render_fish_batch(
     run: _GenerationExecutionContext,
     item_index: int,
@@ -1907,7 +1985,23 @@ def _render_fish_batch(
             requests.append(following)
         if not future_ids:
             return None
-        first, *rest = batch.render(requests)
+        prefetched = None
+        if batch.prefetch is not None:
+            prefetched, batch.prefetch.ready = batch.prefetch.ready, None
+        # A priority change, repair, cache hit or new binding can change the
+        # lanes. Fish shares RNG state across them, so reuse only a full match.
+        if (
+            prefetched is not None
+            and prefetched.queue_sha256 == run.state["queue_sha256"]
+            and prefetched.provenance_sha256 == run.provenance_sha256
+            and prefetched.queue_ids
+            == (run.candidates[item_index].queue_id, *future_ids)
+            and prefetched.requests == tuple(requests)
+        ):
+            with measure_generation_phase("fish-prefetch-hit"):
+                first, *rest = prefetched.results
+        else:
+            first, *rest = batch.render(requests)
     except TTSError as error:
         if request.cancellation_requested():
             raise
@@ -1917,6 +2011,7 @@ def _render_fish_batch(
         return None
     for queue_id, following, result in zip(future_ids, requests[1:], rest, strict=True):
         batch.ready[queue_id] = (following, result)
+    _prefetch_fish_batch(run, batch)
     return first
 
 
@@ -1963,6 +2058,8 @@ def _render_generation_attempt(
                         run, item_index, attempt.request, fish_batch
                     )
                 if attempt.rendered is None:
+                    if fish_batch is not None:
+                        fish_batch.finish_prefetch()
                     attempt.rendered = run.render(attempt.request).collect()
                 else:
                     # The other lanes affect the waveform, so it has no scalar key.
@@ -2256,6 +2353,8 @@ def _execute_generation_candidates(
     run: _GenerationExecutionContext,
     *,
     batch_render: bool,
+    fish_prefetch: FishBatchPrefetch | None,
+    upcoming: Sequence[VoiceGenerationQueueItem],
 ) -> _GenerationExecutionResult:
     candidates = run.candidates
     generated = 0
@@ -2280,7 +2379,7 @@ def _execute_generation_candidates(
     ):
         render_batch = getattr(run.backend, "render_batch", None)
         if callable(render_batch):
-            fish_batch = _FishGenerationBatch(render_batch, {})
+            fish_batch = _FishGenerationBatch(render_batch, {}, fish_prefetch, upcoming)
 
     for item_index, item in enumerate(candidates):
         plan = _prepare_generation_item(run, item)
@@ -2298,6 +2397,8 @@ def _execute_generation_candidates(
             cancelled = True
             break
 
+    if fish_batch is not None:
+        fish_batch.finish_prefetch()
     return _GenerationExecutionResult(
         generated=generated,
         skipped_existing=skipped_existing,
@@ -2670,6 +2771,7 @@ def run_bulk_generation(
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
     batch_render: bool = False,
     transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
+    fish_prefetch: FishBatchPrefetch | None = None,
 ) -> BulkGenerationResult:
     """Render selected queue items with no device playback and resumable state."""
     configuration = _prepare_generation_configuration(
@@ -2808,6 +2910,7 @@ def run_bulk_generation(
         progress_observer=progress_observer,
         batch_render=batch_render,
         transcribe_fish_batch=transcribe_fish_batch,
+        fish_prefetch=fish_prefetch,
     )
 
 
@@ -2855,6 +2958,7 @@ def _run_generation_execution(
     progress_observer: Callable[[GenerationProgressEvent], None] | None,
     batch_render: bool,
     transcribe_fish_batch: Callable[[bytes], str | None] | None,
+    fish_prefetch: FishBatchPrefetch | None,
 ) -> BulkGenerationResult:
     with (
         _GenerationLease(
@@ -2863,7 +2967,7 @@ def _run_generation_execution(
             process_checker=process_checker or process_is_alive,
         ) as lease,
         ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="moss-generation-prefetch"
+            max_workers=1, thread_name_prefix="generation-prefetch"
         ) as render_prefetch,
     ):
         _assert_generation_workspace_identity(
@@ -2901,6 +3005,18 @@ def _run_generation_execution(
                 regenerate_existing=regenerate_existing,
             )
         )
+        upcoming: list[VoiceGenerationQueueItem] = []
+        if fish_prefetch is not None and fish_prefetch.next_queue_ids:
+            next_ids = fish_prefetch.next_queue_ids
+            upcoming = [
+                item
+                for item in queue.items
+                if item.queue_id in next_ids
+                and item.action == "generate"
+                and (item_filter is None or item_filter(item))
+            ]
+            if tuple(item.queue_id for item in upcoming) != next_ids:
+                upcoming = []
         execution = _execute_generation_candidates(
             _GenerationExecutionContext(
                 state_path=state_path,
@@ -2945,6 +3061,8 @@ def _run_generation_execution(
                 progress_observer=progress_observer,
             ),
             batch_render=batch_render,
+            fish_prefetch=fish_prefetch,
+            upcoming=upcoming,
         )
         return _finalize_generation_run(
             queue_path=queue_path,
