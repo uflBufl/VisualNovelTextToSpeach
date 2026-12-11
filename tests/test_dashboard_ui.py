@@ -32,6 +32,7 @@ from vntts.dashboard_ui import (  # noqa: E402
     configure_floating_window,
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
+from vntts.history import DialogueHistory  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
@@ -184,15 +185,19 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.resize(860, 560)
         dashboard.show()
         self.application.processEvents()
-        widgets = (dashboard.live_button, dashboard.pause_button, dashboard.game_window)
+        widgets = (
+            dashboard.live_button,
+            dashboard.history_button,
+            dashboard.game_window,
+        )
         positions = [
             widget.mapTo(dashboard, widget.rect().topLeft()) for widget in widgets
         ]
-        self.assertLess(
+        viewport = dashboard.content_scroll
+        self.assertLess(positions[2].y(), viewport.mapTo(dashboard, QPoint()).y())
+        self.assertGreater(
             positions[0].y(),
-            dashboard.content_scroll.mapTo(
-                dashboard, dashboard.content_scroll.rect().topLeft()
-            ).y(),
+            viewport.mapTo(dashboard, viewport.rect().bottomLeft()).y(),
         )
         for state, status in (
             (RuntimeControlState(ready=True), "Ready"),
@@ -217,15 +222,87 @@ class ControlDashboardTest(unittest.TestCase):
                 ],
                 positions,
             )
-            self.assertTrue(dashboard.pause_button.isVisibleTo(dashboard))
-            self.assertEqual(dashboard.live_button.text(), "")
-            self.assertEqual(dashboard.pause_button.text(), "")
-            self.assertTrue(dashboard.read_button.isVisibleTo(dashboard))
+            self.assertEqual(
+                dashboard.pause_button.isVisibleTo(dashboard), state.can_pause
+            )
+            self.assertEqual(
+                dashboard.read_button.isVisibleTo(dashboard), state.can_read
+            )
+            self.assertTrue(dashboard.live_button.text())
             self.assertTrue(dashboard.compact_button.isVisibleTo(dashboard))
             self.assertTrue(dashboard.dialogue_card.isVisibleTo(dashboard))
         dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
+
+    def test_recent_dialogue_keeps_prior_lines_and_follows_spoken_parts(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        dashboard.show_reading()
+        self.assertTrue(dashboard.recent_toggle.isHidden())
+        history = DialogueHistory()
+        for speaker, text in (
+            ("Narrator", "Oldest line"),
+            ("<Marcus>", "A <literal> & B"),
+            ("Hoffman", "Same words."),
+            ("Marcus", "Same words."),
+        ):
+            history.add(speaker, text)
+        dashboard.set_recent_dialogue(history.recent())
+        dashboard.set_dialogue("Marcus", "First part. Second part.")
+        expected = dashboard.recent_dialogue.toPlainText()
+        self.assertNotIn("Oldest line", expected)
+        self.assertIn("<Marcus>", expected)
+        self.assertIn("A <literal> & B", expected)
+        self.assertEqual(expected.count("Same words."), 2)
+        self.assertLess(expected.index("<Marcus>"), expected.index("Hoffman"))
+        for ordinal, text in enumerate(("First part.", "Second part."), 1):
+            history.add("Marcus", text, utterance=("game", 1), ordinal=ordinal)
+            dashboard.set_recent_dialogue(history.recent())
+            self.assertEqual(dashboard.recent_dialogue.toPlainText(), expected)
+        dashboard.set_dialogue("Hoffman", "Next line.")
+        self.assertIn(
+            "First part. Second part.", dashboard.recent_dialogue.toPlainText()
+        )
+        dashboard.set_recent_dialogue([])
+        self.assertTrue(dashboard.recent_toggle.isHidden())
+        self.assertTrue(dashboard.recent_dialogue.isHidden())
+        self.assertEqual(dashboard.recent_dialogue.toPlainText(), "")
+
+    def test_recent_dialogue_reflows_and_hides_independently_of_full_history(self):
+        dashboard = ControlDashboard(AppSettings(capture_mode="window"))
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.show_reading()
+        dashboard.set_dialogue("Marcus", "Current line.")
+        dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+        history = DialogueHistory()
+        history.add("Narrator", "Earlier. " * 100)
+        dashboard.set_recent_dialogue(history.recent())
+        dashboard.show()
+        self.application.processEvents()
+        self.assertTrue(dashboard.recent_dialogue.isReadOnly())
+        self.assertGreater(
+            dashboard.recent_dialogue.geometry().left(),
+            dashboard.dialogue_card.geometry().right(),
+        )
+        dashboard.resize(480, 440)
+        self.application.processEvents()
+        self.assertLessEqual(dashboard.width(), 480)
+        self.assertGreater(
+            dashboard.recent_dialogue.geometry().top(),
+            dashboard.dialogue_card.geometry().bottom(),
+        )
+        self.assertTrue(dashboard.live_button.isEnabled())
+        self.assertTrue(dashboard.history_button.isVisibleTo(dashboard))
+        dashboard.recent_toggle.click()
+        history.add("Hoffman", "Next.")
+        dashboard.set_recent_dialogue(history.recent())
+        self.assertTrue(dashboard.recent_dialogue.isHidden())
+        dashboard.recent_toggle.click()
+        self.assertTrue(dashboard.recent_dialogue.isVisibleTo(dashboard))
+        self.assertIn("Next.", dashboard.recent_dialogue.toPlainText())
+        self.assertEqual(dashboard.dialogue.toPlainText(), "Current line.")
 
     def test_reading_controls_fit_narrow_window(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="window"))
@@ -248,7 +325,6 @@ class ControlDashboardTest(unittest.TestCase):
         for widget in (
             dashboard.game_window,
             dashboard.live_button,
-            dashboard.pause_button,
             dashboard.read_button,
             dashboard.compact_button,
             dashboard.auto_advance_check,
@@ -259,15 +335,24 @@ class ControlDashboardTest(unittest.TestCase):
                     widget.mapTo(dashboard, widget.rect().bottomRight())
                 )
             )
-        self.assertEqual(dashboard.live_button.width(), dashboard.pause_button.width())
+        self.assertEqual(dashboard.live_button.text(), "Start reading")
+        self.assertLess(
+            dashboard.live_button.geometry().right(),
+            dashboard.read_button.geometry().left(),
+        )
+        dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+        self.application.processEvents()
+        self.assertEqual(dashboard.live_button.text(), "Stop reading")
+        self.assertEqual(dashboard.pause_button.text(), "Pause")
         self.assertLess(
             dashboard.live_button.geometry().right(),
             dashboard.pause_button.geometry().left(),
         )
         self.assertLess(
             dashboard.pause_button.geometry().right(),
-            dashboard.capture_source_label.geometry().left(),
+            dashboard.history_button.geometry().left(),
         )
+        self.assertLessEqual(dashboard.width(), 480)
         dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
@@ -298,31 +383,25 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.close()
         dashboard.deleteLater()
 
-    def test_transport_remains_visible_with_setup_and_screen_capture(self):
+    def test_setup_replaces_inactive_transport_with_screen_capture(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="screen"))
         dashboard.show_reading()
         dashboard.resize(480, 440)
         dashboard.show()
         dashboard.set_runtime_controls(RuntimeControlState())
         self.application.processEvents()
-        self.assertTrue(dashboard.live_button.isVisibleTo(dashboard))
-        self.assertFalse(dashboard.live_button.isEnabled())
-        self.assertTrue(dashboard.pause_button.isVisibleTo(dashboard))
-        self.assertFalse(dashboard.pause_button.isEnabled())
+        self.assertTrue(dashboard.live_button.isHidden())
+        self.assertTrue(dashboard.pause_button.isHidden())
+        self.assertTrue(dashboard.read_button.isHidden())
         self.assertTrue(dashboard.prepare_reading_button.isVisibleTo(dashboard))
         self.assertEqual(dashboard.prepare_reading_button.text(), "Set up and start")
         self.assertTrue(dashboard.capture_source_label.isVisibleTo(dashboard))
         self.assertEqual(dashboard.capture_source_label.text(), "Capture source")
         self.assertTrue(dashboard.game_window.isVisibleTo(dashboard))
         self.assertEqual(dashboard.game_window.currentText(), "Screen region")
-        self.assertLess(
-            dashboard.pause_button.geometry().right(),
-            dashboard.capture_source_label.geometry().left(),
-        )
-        for button in (dashboard.live_button, dashboard.pause_button):
-            self.assertEqual(button.text(), "")
-            self.assertTrue(button.accessibleName())
-            self.assertTrue(button.toolTip())
+        self.assertIn("reading areas", dashboard.reading_hint.text())
+        self.assertTrue(dashboard.reading_hint.isVisibleTo(dashboard))
+        self.assertTrue(dashboard.prepare_reading_button.isDefault())
         dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
@@ -387,7 +466,11 @@ class ControlDashboardTest(unittest.TestCase):
                         output_available=available,
                     )
                     controls.set_runtime_controls(state)
-                    self.assertEqual(controls.pause_button.text(), "")
+                    self.assertEqual(
+                        controls.pause_button.text(),
+                        "Resume" if controls is dashboard else "",
+                    )
+                    self.assertFalse(controls.pause_button.isHidden())
                     self.assertEqual(
                         controls.pause_button.accessibleName(), "Resume speech"
                     )
@@ -557,10 +640,11 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.show_reading()
         dashboard.set_ready(True)
         dashboard.show()
-        dashboard.compact_button.setFocus()
+        dashboard.history_button.setEnabled(True)
+        dashboard.history_button.setFocus()
         self.application.processEvents()
 
-        QTest.keyClick(dashboard.compact_button, Qt.Key.Key_Tab)
+        QTest.keyClick(dashboard.history_button, Qt.Key.Key_Tab)
         self.assertTrue(dashboard.auto_advance_check.hasFocus())
         requested = []
         dashboard.auto_advance_requested.connect(requested.append)
@@ -791,7 +875,7 @@ class ControlDashboardTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     controls.live_button.text(),
-                    "",
+                    "Start reading" if controls is dashboard else "",
                 )
                 self.assertEqual(
                     controls.reading_state.text()
@@ -1293,7 +1377,7 @@ class ControlDashboardTest(unittest.TestCase):
         )
         self.assertEqual(dashboard.reading_state.text(), hint)
         self.assertTrue(dashboard.action_reason.isHidden())
-        self.assertEqual(dashboard.live_button.text(), "")
+        self.assertEqual(dashboard.live_button.text(), "Stop reading")
         self.assertEqual(dashboard.live_button.accessibleName(), "Stop reading")
         dashboard.deleteLater()
 
@@ -1504,10 +1588,7 @@ class ControlDashboardTest(unittest.TestCase):
         )
         self.assertEqual(
             {group.title() for group in dashboard.findChildren(QGroupBox)},
-            {
-                "Current line",
-                "",
-            },
+            {"Current line"},
         )
         dashboard.deleteLater()
 
@@ -1544,7 +1625,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.loading_panel.isVisibleTo(dashboard))
         self.assertFalse(dashboard.prepare_reading_button.isVisibleTo(dashboard))
         self.assertTrue(dashboard.live_button.isVisibleTo(dashboard))
-        self.assertEqual(dashboard.live_button.text(), "")
+        self.assertEqual(dashboard.live_button.text(), "Loading voice")
         self.assertEqual(dashboard.live_button.accessibleName(), "Loading voice")
         self.assertEqual(dashboard.reading_state.text(), "Loading speech engine")
         self.assertFalse(dashboard.action_reason.isVisibleTo(dashboard))
@@ -1630,7 +1711,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.dialogue.isVisibleTo(dashboard))
         for widget in (
             dashboard.live_button,
-            dashboard.pause_button,
             dashboard.read_button,
             dashboard.compact_button,
         ):
@@ -2460,13 +2540,27 @@ class ControlDashboardTest(unittest.TestCase):
                 )
                 self.assertEqual(dashboard_state, expected)
                 self.assertEqual(compact_state, expected)
-                self.assertEqual(dashboard.live_button.text(), "")
+                self.assertEqual(
+                    dashboard.live_button.text(),
+                    "Cancel"
+                    if state.transition == "starting"
+                    else "Stopping..."
+                    if state.transition == "stopping"
+                    else "Stop reading"
+                    if state.active
+                    else "Start reading",
+                )
+                self.assertEqual(compact.live_button.text(), "")
                 self.assertEqual(
                     dashboard.live_button.accessibleName(),
                     compact.live_button.accessibleName(),
                 )
+                self.assertEqual(
+                    dashboard.pause_button.text(),
+                    "Resume" if state.paused or state.output_interrupted else "Pause",
+                )
+                self.assertEqual(compact.pause_button.text(), "")
                 for button in (dashboard.pause_button, compact.pause_button):
-                    self.assertEqual(button.text(), "")
                     self.assertEqual(button.accessibleName(), state.pause_label)
                     self.assertTrue(button.accessibleDescription())
                     self.assertTrue(button.toolTip())

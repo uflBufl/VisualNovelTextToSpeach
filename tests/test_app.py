@@ -79,6 +79,7 @@ from vntts.generated_audio import (  # noqa: E402
     AudioRouteTrace,
     PreparedSourceAudioPassThrough,
 )
+from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.live_tracking import SpeechChunk  # noqa: E402
@@ -1405,6 +1406,59 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIn(tray.settings_action, menu_actions)
         self.assertIn(tray.quit_action, menu_actions)
 
+    def test_reading_shows_played_dialogue_from_the_worker_on_the_ui_thread(self):
+        history = DialogueHistory()
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock(history=history)),
+        )
+        panel = tray.dashboard.recent_dialogue
+        threads = []
+        panel.textChanged.connect(lambda: threads.append(get_ident()))
+        worker = Thread(target=history.add, args=("Ada", "Now playing."))
+        worker.start()
+        worker.join()
+        self.assertEqual(threads, [])
+        self.application.processEvents()
+        self.assertIn("Now playing.", panel.toPlainText())
+        self.assertEqual(set(threads), {get_ident()})
+        tray.shutdown()
+        self.assertIsNone(history.changed_handler)
+
+    def test_reading_clears_queued_lines_when_switching_same_title_windows(self):
+        history = DialogueHistory()
+        original = WindowInfo(1, "Game", 10)
+        chosen = WindowInfo(2, "Game", 20)
+        controller = Mock(history=history, selected_game_window=original)
+        controller.select_game_window.side_effect = lambda window: setattr(
+            controller, "selected_game_window", window
+        )
+        tray = TrayApplication(
+            self.application,
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            controller_factory=Mock(return_value=controller),
+        )
+        tray.dashboard.set_dialogue("Ada", "Old line.")
+        worker = Thread(target=history.add, args=("Ada", "Old line."))
+        worker.start()
+        worker.join()
+        with (
+            patch("vntts.app.list_windows", return_value=[original, chosen]),
+            patch.object(tray, "_start_configuration_apply"),
+        ):
+            tray._apply_capture_source(chosen)
+        self.application.processEvents()
+        self.assertTrue(tray.dashboard.dialogue_card.isHidden())
+        panel = tray.dashboard.recent_dialogue
+        self.assertEqual(panel.toPlainText(), "")
+        history.add("Lucy", "New line.")
+        self.assertIn("New line.", panel.toPlainText())
+        self.assertNotIn("Old line.", panel.toPlainText())
+        self.assertEqual(
+            [entry.text for entry in history.snapshot()], ["Old line.", "New line."]
+        )
+
     def test_dashboard_history_button_uses_the_existing_history_handler(self):
         with patch.object(TrayApplication, "open_history") as open_history:
             tray = TrayApplication(
@@ -1634,7 +1688,9 @@ class TrayApplicationTest(unittest.TestCase):
             tray.compact_controller.pause_button,
         ):
             self.assertEqual(button.accessibleName(), "Pause speech")
-            self.assertEqual(button.text(), "")
+            self.assertEqual(
+                button.text(), "Pause" if button is tray.dashboard.pause_button else ""
+            )
         controller.toggle_live.assert_not_called()
         tray.shutdown()
 

@@ -5,6 +5,8 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from html import escape
+from itertools import pairwise
 from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,12 +23,12 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFocusFrame,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -40,6 +42,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStyle,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -72,11 +75,12 @@ from vntts.window_capture import WindowCaptureError, WindowInfo, list_windows
 if TYPE_CHECKING:
     from vntts.controller import LiveSequenceStatus
     from vntts.diagnostics import DiagnosticSnapshot
+    from vntts.history import DialogueHistoryEntry
     from vntts.voices import CharacterVoice
     from vntts.window_capture import WindowGeometry
 
 
-_INITIALIZE_READING_REASON = "Read prepares the speech engine, then starts reading."
+_INITIALIZE_READING_REASON = "The app prepares the speech engine, then starts reading."
 _READING_SETUP_REQUIRED = "Finish setup before reading."
 
 
@@ -218,7 +222,13 @@ def _apply_reading_capabilities(
     set_action_icon(
         pause_button, "play" if state.paused or state.output_interrupted else "pause"
     )
-    pause_button.setText("")
+    pause_button.setText(
+        ""
+        if icon_only
+        else "Resume"
+        if state.paused or state.output_interrupted
+        else "Pause"
+    )
     pause_button.setAccessibleName(state.pause_label)
     pause_button.setEnabled(state.can_pause)
     pause_reason = (
@@ -276,8 +286,8 @@ def _set_live_button_presentation(
     button: QPushButton, running: bool, *, icon_only: bool = False
 ) -> None:
     set_action_icon(button, "square" if running else "play")
-    button.setText("" if icon_only else "Stop" if running else "Read")
     button.setAccessibleName("Stop reading" if running else "Start reading")
+    button.setText("" if icon_only else button.accessibleName())
     button.setToolTip(button.accessibleName())
     button.setDefault(True)
     button.setAccessibleDescription(
@@ -322,10 +332,10 @@ class ControlDashboard(QMainWindow):
         self._capture_mode = settings.capture_mode
         self._initialize_state(settings)
         self._build_status_widgets()
-        reading_actions = self._build_action_buttons()
+        self._build_action_buttons()
         self._build_sequence_widgets()
         card = self._build_dialogue_card()
-        reading_page = self._build_reading_page(card, reading_actions)
+        reading_page = self._build_reading_page(card)
         stories_page = self._build_stories_page()
         voices_page = self._build_voices_page()
         self._build_shell(reading_page, stories_page, voices_page)
@@ -340,6 +350,7 @@ class ControlDashboard(QMainWindow):
         self._dialogue_current = False
         self._dialogue_speaker: str | None = None
         self._dialogue_text = ""
+        self._recent_entries: tuple[DialogueHistoryEntry, ...] = ()
         self._unavailable_reason: str | None = None
         self._sequence_expected_candidate_count = 0
         self._sequence_controls_available = False
@@ -421,8 +432,10 @@ class ControlDashboard(QMainWindow):
             tabChangesFocus=True,
         )
         self.dialogue.setAccessibleName("Full text of the line")
+        self.dialogue.setFrameShape(QFrame.Shape.NoFrame)
+        self.dialogue.viewport().setAutoFillBackground(False)
         dialogue_font = self.dialogue.font()
-        dialogue_font.setPointSize(dialogue_font.pointSize() + 2)
+        dialogue_font.setPointSizeF(dialogue_font.pointSizeF() * 1.45)
         self.dialogue.setFont(dialogue_font)
         self._fit_text_height(self.dialogue, 4)
         self.dialogue.installEventFilter(self)
@@ -439,20 +452,20 @@ class ControlDashboard(QMainWindow):
                 self._fit_text_height(self.dialogue, 4)
             elif watched is self.recognition:
                 self._fit_text_height(self.recognition, 2)
-            elif watched in (self.live_button, self.pause_button):
-                self._fit_live_action_width()
+        if (
+            event.type() == QEvent.Type.Resize
+            and watched is self.content_scroll.viewport()
+        ):
+            self._arrange_reading()
         return super().eventFilter(watched, event)
 
-    def _build_action_buttons(self) -> QHBoxLayout:
+    def _build_action_buttons(self) -> None:
         self.read_button = QPushButton("Read once")
         set_action_icon(self.read_button, "volume-2")
         self.live_button = QPushButton("")
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton("")
         set_action_icon(self.pause_button, "pause")
-        self._fit_live_action_width()
-        self.live_button.installEventFilter(self)
-        self.pause_button.installEventFilter(self)
         self.sequence_resync_button = QPushButton("Choose story line...")
         set_action_icon(self.sequence_resync_button, "locate-fixed")
         self.sequence_expected_button = QPushButton("Use expected next line")
@@ -482,12 +495,9 @@ class ControlDashboard(QMainWindow):
             self.sequence_expected_requested.emit
         )
 
-        reading_actions = QHBoxLayout()
-        reading_actions.addWidget(self.read_button)
         self.history_button = QPushButton("History")
         set_action_icon(self.history_button, "list")
         self.history_button.setEnabled(False)
-        reading_actions.addWidget(self.history_button)
         self.prepare_reading_button = QPushButton("Set up and start")
         set_action_icon(self.prepare_reading_button, "settings")
         self.prepare_reading_button.clicked.connect(self._request_reading_setup)
@@ -498,13 +508,6 @@ class ControlDashboard(QMainWindow):
         )
         self.prepare_audio_button.clicked.connect(self.pregeneration_requested.emit)
         self.loading_blocked_buttons = [self.prepare_audio_button]
-        return reading_actions
-
-    def _fit_live_action_width(self) -> None:
-        for button in (self.live_button, self.pause_button):
-            button.setFixedWidth(
-                max(button.iconSize().width(), button.fontMetrics().height()) + 20
-            )
 
     def _build_sequence_widgets(self) -> None:
         self.story_title = QLabel("No story position yet")
@@ -544,9 +547,12 @@ class ControlDashboard(QMainWindow):
         card = QGroupBox("Current line")
         self.dialogue_card = card
         card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 16, 16, 16)
         self.speaker.setStyleSheet("font-weight: 600;")
+        card_layout.addStretch(1)
         card_layout.addWidget(self.speaker)
         card_layout.addWidget(self.dialogue)
+        card_layout.addStretch(1)
         self.line_audio_summary = QWidget()
         line_audio = QHBoxLayout(self.line_audio_summary)
         line_audio.setContentsMargins(0, 0, 0, 0)
@@ -628,23 +634,64 @@ class ControlDashboard(QMainWindow):
         self.recognition_area.hide()
         return self.recognition_area
 
-    def _build_reading_page(
-        self,
-        card: QGroupBox,
-        reading_actions: QHBoxLayout,
-    ) -> QWidget:
+    def _build_reading_page(self, card: QGroupBox) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addWidget(self._build_capture_row())
+
         reading_content = QWidget()
-        layout = QVBoxLayout(reading_content)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.compact_button = QPushButton("Compact")
-        set_action_icon(self.compact_button, "shrink")
-        self.compact_button.clicked.connect(self.compact_requested.emit)
-        layout.addWidget(card)
-        layout.addWidget(self.story_context)
-        layout.addWidget(self.sequence_notice)
-        layout.addWidget(self.story_actions)
-        layout.addWidget(self._build_recognition_area())
-        layout.addStretch(1)
+        content = QVBoxLayout(reading_content)
+        content.setContentsMargins(0, 0, 0, 0)
+        self.reading_notice = QLabel()
+        self.reading_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.reading_notice.setWordWrap(True)
+        self.reading_notice.setAccessibleName("Reading continuation notice")
+        self.reading_notice.hide()
+        content.addWidget(self.reading_notice)
+        content.addWidget(self.action_notice)
+        content.addWidget(self.story_context)
+        content.addWidget(self.sequence_notice)
+        content.addWidget(self.story_actions)
+        content.addWidget(self._build_recognition_area())
+
+        self.empty_line = QWidget()
+        empty = QVBoxLayout(self.empty_line)
+        empty.setContentsMargins(12, 12, 12, 12)
+        empty.addStretch()
+        self.reading_hint = QLabel()
+        self.reading_hint.setFont(self.dialogue.font())
+        self.reading_hint.setWordWrap(True)
+        self.reading_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.reading_voice = QLabel()
+        self.reading_voice.setTextFormat(Qt.TextFormat.PlainText)
+        self.reading_voice.setWordWrap(True)
+        empty.addWidget(self.reading_hint)
+        empty.addWidget(self.reading_voice)
+        empty.addStretch()
+
+        self.recent_toggle = SectionButton("Recent dialogue")
+        self.recent_toggle.setChecked(True)
+        self.recent_toggle.hide()
+        self.recent_dialogue = QTextEdit(readOnly=True, tabChangesFocus=True)
+        self.recent_dialogue.setAccessibleName("Recent dialogue")
+        self.recent_dialogue.setFrameShape(QFrame.Shape.NoFrame)
+        self.recent_dialogue.viewport().setAutoFillBackground(False)
+        self.recent_dialogue.setMinimumHeight(120)
+        self.recent_dialogue.hide()
+        self.recent_toggle.toggled.connect(self.recent_dialogue.setVisible)
+        self.line_layout = QHBoxLayout()
+        self.line_layout.setSpacing(16)
+        self.line_layout.addWidget(self.empty_line, 2)
+        self.line_layout.addWidget(card, 2)
+        self.line_layout.addWidget(self.recent_dialogue, 1)
+        content.addLayout(self.line_layout, 1)
+
+        status = QHBoxLayout()
+        status.addWidget(self.reading_state, 1)
+        status.addWidget(self.recent_toggle)
+        layout.addLayout(status)
         self.content_scroll = QScrollArea()
         self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content_scroll.setWidgetResizable(True)
@@ -654,19 +701,21 @@ class ControlDashboard(QMainWindow):
         self.content_scroll.setWidget(reading_content)
         self.content_scroll.viewport().setAutoFillBackground(False)
         reading_content.setAutoFillBackground(False)
-        reading_page = QWidget()
-        reading_layout = QVBoxLayout(reading_page)
-        reading_layout.setContentsMargins(6, 6, 6, 6)
-        reading_layout.addWidget(self._build_reading_controls(reading_actions))
-        reading_layout.addWidget(self.content_scroll, 1)
-        return reading_page
+        layout.addWidget(self.content_scroll, 1)
+        transport = QHBoxLayout()
+        transport.addWidget(self.prepare_reading_button)
+        transport.addWidget(self.live_button)
+        transport.addWidget(self.pause_button)
+        transport.addWidget(self.read_button)
+        transport.addStretch()
+        transport.addWidget(self.history_button)
+        layout.addLayout(transport)
+        layout.addWidget(self.auto_advance_check)
+        layout.addWidget(self.auto_advance_reason)
+        self.content_scroll.viewport().installEventFilter(self)
+        return page
 
-    def _build_reading_controls(self, reading_actions: QHBoxLayout) -> QGroupBox:
-        controls = QGroupBox()
-        controls_layout = QVBoxLayout(controls)
-        controls_layout.setContentsMargins(9, 6, 9, 6)
-        controls_layout.setSpacing(4)
-        controls_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+    def _build_capture_row(self) -> QWidget:
         self.game_window = GameWindowPicker()
         self.game_window_model = QStandardItemModel(self.game_window)
         self.game_window.setModel(self.game_window_model)
@@ -687,35 +736,40 @@ class ControlDashboard(QMainWindow):
         self.capture_source_label.setBuddy(self.game_window)
         self.game_setup_button, self.game_setup_menu = self._command_menu("Game setup")
         self.ocr_button, self.ocr_menu = self._command_menu("OCR")
-        capture_heading = QHBoxLayout()
-        capture_heading.addWidget(self.capture_source_label)
-        capture_heading.addStretch()
-        capture_heading.addWidget(self.game_setup_button)
-        capture_heading.addWidget(self.ocr_button)
-        primary_actions = QGridLayout()
-        primary_actions.addLayout(capture_heading, 0, 2)
-        primary_actions.addWidget(self.live_button, 1, 0)
-        primary_actions.addWidget(self.pause_button, 1, 1)
-        primary_actions.addWidget(self.game_window, 1, 2)
-        primary_actions.setColumnStretch(2, 1)
-        controls_layout.addLayout(primary_actions)
-        control_status = QHBoxLayout()
-        control_status.addWidget(self.prepare_reading_button)
-        control_status.addWidget(self.reading_state, 1)
-        controls_layout.addLayout(control_status)
-        self.reading_notice = QLabel()
-        self.reading_notice.setTextFormat(Qt.TextFormat.PlainText)
-        self.reading_notice.setWordWrap(True)
-        self.reading_notice.setAccessibleName("Reading continuation notice")
-        self.reading_notice.hide()
-        controls_layout.addWidget(self.reading_notice)
-        controls_layout.addWidget(self.action_notice)
-        reading_actions.addWidget(self.compact_button)
-        reading_actions.addStretch()
-        controls_layout.addLayout(reading_actions)
-        controls_layout.addWidget(self.auto_advance_check)
-        controls_layout.addWidget(self.auto_advance_reason)
-        return controls
+        self.compact_button = QPushButton("Compact")
+        set_action_icon(self.compact_button, "shrink")
+        self.compact_button.clicked.connect(self.compact_requested.emit)
+        source = QHBoxLayout()
+        source.addWidget(self.capture_source_label)
+        source.addWidget(self.game_window, 1)
+        commands = QHBoxLayout()
+        commands.addWidget(self.game_setup_button)
+        commands.addWidget(self.ocr_button)
+        commands.addStretch()
+        commands.addWidget(self.compact_button)
+        # A horizontal layout's minimum would prevent the window from shrinking
+        # far enough to switch to two rows.
+        bar = QWidget()
+        bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.capture_row = QVBoxLayout(bar)
+        self.capture_row.setContentsMargins(0, 0, 0, 0)
+        self.capture_row.addLayout(source, 1)
+        self.capture_row.addLayout(commands)
+        bar.setMinimumWidth(
+            max(source.minimumSize().width(), commands.minimumSize().width())
+        )
+        return bar
+
+    def _arrange_reading(self) -> None:
+        width = self.content_scroll.width()
+        wide = width >= self.fontMetrics().averageCharWidth() * 92
+        direction = (
+            QBoxLayout.Direction.LeftToRight
+            if wide
+            else QBoxLayout.Direction.TopToBottom
+        )
+        self.capture_row.setDirection(direction)
+        self.line_layout.setDirection(direction)
 
     def _build_stories_page(self) -> QWidget:
         stories_page = QWidget()
@@ -870,15 +924,24 @@ class ControlDashboard(QMainWindow):
         self.set_configuration(settings)
         self.set_status("")
         make_text_copyable(self)
-        self.setTabOrder(self.live_button, self.pause_button)
-        self.setTabOrder(self.pause_button, self.game_window)
-        self.setTabOrder(self.game_window, self.game_setup_button)
-        self.setTabOrder(self.game_setup_button, self.ocr_button)
-        self.setTabOrder(self.ocr_button, self.read_button)
-        self.setTabOrder(self.read_button, self.history_button)
-        self.setTabOrder(self.history_button, self.compact_button)
-        self.setTabOrder(self.compact_button, self.auto_advance_check)
-        self.setTabOrder(self.auto_advance_check, self.dialogue_info_button)
+        reading_order = (
+            self.game_window,
+            self.game_setup_button,
+            self.ocr_button,
+            self.compact_button,
+            self.recent_toggle,
+            self.dialogue,
+            self.dialogue_info_button,
+            self.recent_dialogue,
+            self.prepare_reading_button,
+            self.live_button,
+            self.pause_button,
+            self.read_button,
+            self.history_button,
+            self.auto_advance_check,
+        )
+        for before, after in pairwise(reading_order):
+            self.setTabOrder(before, after)
         self.setTabOrder(self.settings_button, self.help_button)
         for form in self.findChildren(QFormLayout):
             form.setFieldGrowthPolicy(
@@ -1164,6 +1227,11 @@ class ControlDashboard(QMainWindow):
             )
         )
         self.speech_configuration.setToolTip(reading_policy_label(settings))
+        self.reading_voice.setText(
+            f"Live narrator · {rows[0][1]}  ·  {rows[1][1]}"
+            if settings.live_model_selected
+            else ""
+        )
 
     def _set_capture_configuration(self, settings: AppSettings) -> None:
         capture = (
@@ -1332,13 +1400,43 @@ class ControlDashboard(QMainWindow):
 
     def set_dialogue(self, speaker: str | None, text: str | None) -> None:
         text = text or ""
-        if (speaker, text) != (self._dialogue_speaker, self._dialogue_text):
+        changed = (speaker, text) != (self._dialogue_speaker, self._dialogue_text)
+        if changed:
             self._clear_line_audio()
         self._dialogue_speaker = speaker
         self._dialogue_text = text
         self.speaker.setText(speaker or "Narrator")
         self.dialogue_card.setVisible(bool(text))
+        if changed:
+            self._refresh_recent_dialogue()
         self._update_dialogue_title()
+
+    def set_recent_dialogue(self, entries: Sequence[DialogueHistoryEntry]) -> None:
+        recent = tuple(entries)
+        if recent != self._recent_entries:
+            self._recent_entries = recent
+            self._refresh_recent_dialogue()
+
+    def _refresh_recent_dialogue(self) -> None:
+        entries = self._recent_entries
+        # History can contain just the first spoken part of the current line.
+        if entries and entries[-1].character == (self._dialogue_speaker or "Narrator"):
+            current = " ".join(self._dialogue_text.split())
+            spoken = entries[-1].text
+            if current == spoken or current.startswith(spoken + " "):
+                entries = entries[:-1]
+        self.recent_toggle.setVisible(bool(entries))
+        self.recent_dialogue.setVisible(
+            bool(entries) and self.recent_toggle.isChecked()
+        )
+        self.recent_dialogue.setHtml(
+            "".join(
+                f"<p><b>{escape(entry.character)}</b><br>{escape(entry.text)}</p>"
+                for entry in entries[-3:]
+            )
+        )
+        scroll = self.recent_dialogue.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
 
     def _clear_line_audio(self) -> None:
         self.dialogue_info_button.setChecked(False)
@@ -1446,15 +1544,9 @@ class ControlDashboard(QMainWindow):
         )
 
     def _update_dialogue_title(self) -> None:
-        text = self._dialogue_text or (
-            "Waiting for text in the game."
-            if self._live
-            else "Start reading to follow text in the game."
-            if self._ready
-            else "The detected text will appear here."
-        )
-        if self.dialogue.toPlainText() != text:
-            self.dialogue.setPlainText(text)
+        if self.dialogue.toPlainText() != self._dialogue_text:
+            self.dialogue.setPlainText(self._dialogue_text)
+        self.empty_line.setVisible(not self._dialogue_text)
         self.dialogue_card.setTitle(
             "Current line"
             if self._dialogue_current or not self._dialogue_text
@@ -1543,6 +1635,10 @@ class ControlDashboard(QMainWindow):
             if not state.ready
             else "Finding current line"
             if state.starting
+            else "Speaking"
+            if state.speaking
+            and state.speaking_character
+            and state.speaking_character == self._dialogue_speaker
             else f"Speaking: {state.speaking_character}"
             if state.speaking and state.speaking_character
             else "Reading current line"
@@ -1558,6 +1654,26 @@ class ControlDashboard(QMainWindow):
         )
         self.prepare_reading_button.setVisible(needs_setup)
         self.prepare_reading_button.setText(self._reading_setup_action())
+        self.live_button.setVisible(not needs_setup)
+        self.pause_button.setVisible(
+            (state.active or state.output_interrupted) and not state.transition
+        )
+        self.read_button.setVisible(state.can_read)
+        self.reading_hint.setText(
+            ""
+            if loading
+            or state.window_hint
+            or state.unavailable_reason
+            or state.transition
+            else "Connect an audio output device."
+            if not state.output_available
+            else "Open a dialogue scene to set the reading areas."
+            if needs_setup
+            else "Keep the dialogue visible in the game."
+            if state.active
+            else "Open a dialogue scene, then start reading."
+        )
+        self.reading_voice.setVisible(not needs_setup and not loading)
         self.story_actions.setVisible(state.ready and self._sequence_controls_available)
         self.sequence_resync_button.setEnabled(
             state.ready and self._sequence_controls_available
@@ -1581,10 +1697,10 @@ class ControlDashboard(QMainWindow):
             read_button=self.read_button,
             live_button=self.live_button,
             pause_button=self.pause_button,
-            icon_only=True,
         )
         if loading and not state.active and not state.transition:
             self.live_button.setAccessibleName("Loading voice")
+            self.live_button.setText("Loading voice")
             self.live_button.setEnabled(False)
         self.prepare_reading_button.setDefault(
             not state.ready and not state.active and not state.can_initialize
@@ -1641,7 +1757,7 @@ class ControlDashboard(QMainWindow):
         if running:
             self.show_reading()
         self._update_dialogue_title()
-        _set_live_button_presentation(self.live_button, running, icon_only=True)
+        _set_live_button_presentation(self.live_button, running)
         if self._ready:
             self._set_action_reason(
                 "Reading is active; Stop reading ends speech immediately."

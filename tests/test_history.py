@@ -38,6 +38,45 @@ from vntts.support import PerformanceLog  # noqa: E402
 
 
 class DialogueHistoryTest(unittest.TestCase):
+    def test_recent_returns_a_bounded_chronological_copy_and_keeps_the_archive(self):
+        history = DialogueHistory()
+        entries = [history.add("Ada", f"Line {index}.") for index in range(8)]
+
+        recent = history.recent(4)
+
+        self.assertEqual(recent, entries[-4:])
+        recent.clear()
+        self.assertEqual(history.recent(4), entries[-4:])
+        self.assertEqual(history.snapshot(), entries)
+        self.assertEqual(history.recent(0), [])
+
+    def test_recent_boundary_survives_new_chunks_and_history_eviction(self):
+        history = DialogueHistory(maximum_entries=3)
+        boundary = history.add("Ada", "Old source.", utterance=("old", 1))
+        history.add("Ada", "Another chunk.", utterance=("old", 1), ordinal=2)
+        self.assertEqual(history.recent(after=boundary.id), [])
+        newer = history.add("Lucy", "New source.", utterance=("new", 1))
+        self.assertEqual(history.recent(after=boundary.id), [newer])
+        history.add("Lucy", "Continue.")
+        latest = history.add("Lucy", "Last line.")
+        self.assertEqual(history.recent(1, after=boundary.id), [latest])
+        self.assertEqual(history.recent(after=boundary.id), history.snapshot())
+
+    def test_changes_notify_after_new_entries_and_appended_chunks_only(self):
+        observed = []
+        history = DialogueHistory(
+            changed_handler=lambda: observed.append(history.recent())
+        )
+        first = history.add("Ada", "First.", utterance=("run", 1), ordinal=1)
+        merged = history.add("Ada", "Second.", utterance=("run", 1), ordinal=2)
+        history.add("Ada", "Second.", utterance=("run", 1), ordinal=2)
+        history.add("Ada", " ")
+
+        self.assertEqual(observed, [[first], [merged]])
+        history.changed_handler = None
+        history.add("Lucy", "Next.")
+        self.assertEqual(observed, [[first], [merged]])
+
     def test_export_groups_played_chunks_by_utterance_and_preserves_repetitions(self):
         history = DialogueHistory()
         first = history.add("Marcus", "Wait.", utterance=("run", 1), ordinal=1)

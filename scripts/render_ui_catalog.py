@@ -2578,6 +2578,12 @@ def _render_stories(
         dashboard.resize(1040, 760)
         dashboard.set_status("Reading the selected game window.")
         dashboard.set_live(True)
+        history = DialogueHistory()
+        history.add("Marcus", "We should get back before dark.")
+        history.add("Narrator", "She checked the station clock.")
+        history.add("Hoffman", "There's still time.")
+        dashboard.set_recent_dialogue(history.snapshot())
+        dashboard.history_button.setEnabled(True)
         dashboard.set_dialogue(
             "Believer IV",
             "They at least paid with their lives. What about you?",

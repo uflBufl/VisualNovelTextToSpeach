@@ -26,6 +26,7 @@ class DialogueHistory:
         maximum_entries: int = 1000,
         maximum_audio_bytes: int = MAX_REPLAY_AUDIO_BYTES,
         clock: Callable[[], datetime] | None = None,
+        changed_handler: Callable[[], object] | None = None,
     ) -> None:
         if maximum_entries < 1:
             raise ValueError("maximum_entries must be positive")
@@ -34,6 +35,7 @@ class DialogueHistory:
         self._audio: dict[str, dict[int, ReplayAudio | None]] = {}
         self._audio_bytes = 0
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.changed_handler = changed_handler
         self._entries: list[DialogueHistoryEntry] = []
         self._last_utterance: tuple[str, int] | None = None
         self._last_ordinal = 0
@@ -55,27 +57,30 @@ class DialogueHistory:
             part = 1 if ordinal is None else ordinal
             if utterance is not None and utterance == self._last_utterance:
                 previous = self._entries[-1]
-                if part > self._last_ordinal:
-                    self._entries[-1] = replace(
-                        previous, text=f"{previous.text} {text}"
-                    )
-                    self._last_ordinal = part
-                    if previous.id in self._audio:
-                        self._audio[previous.id][part] = None
-                return self._entries[-1]
-            entry = DialogueHistoryEntry(
-                id=uuid4().hex,
-                recorded_at=self.clock().isoformat(),
-                character=character,
-                text=text,
-            )
-            self._entries.append(entry)
-            self._audio[entry.id] = {part: None}
-            if len(self._entries) > self.maximum_entries:
-                self._drop_audio(self._entries.pop(0).id)
-            self._last_utterance = utterance
-            self._last_ordinal = part
-            return entry
+                if part <= self._last_ordinal:
+                    return previous
+                entry = replace(previous, text=f"{previous.text} {text}")
+                self._entries[-1] = entry
+                self._last_ordinal = part
+                if previous.id in self._audio:
+                    self._audio[previous.id][part] = None
+            else:
+                entry = DialogueHistoryEntry(
+                    id=uuid4().hex,
+                    recorded_at=self.clock().isoformat(),
+                    character=character,
+                    text=text,
+                )
+                self._entries.append(entry)
+                self._audio[entry.id] = {part: None}
+                if len(self._entries) > self.maximum_entries:
+                    self._drop_audio(self._entries.pop(0).id)
+                self._last_utterance = utterance
+                self._last_ordinal = part
+            changed_handler = self.changed_handler
+        if changed_handler is not None:
+            changed_handler()
+        return entry
 
     def retain_audio(
         self, entry_id: str, ordinal: int | None, clip: ReplayAudio
@@ -113,6 +118,18 @@ class DialogueHistory:
     def snapshot(self) -> list[DialogueHistoryEntry]:
         with self._lock:
             return list(self._entries)
+
+    def recent(
+        self, limit: int = 4, *, after: str | None = None
+    ) -> list[DialogueHistoryEntry]:
+        """Return a bounded chronological tail after an optional entry boundary."""
+        with self._lock:
+            entries = self._entries[-limit:] if limit > 0 else []
+            if after is not None:
+                for index, entry in enumerate(entries):
+                    if entry.id == after:
+                        return entries[index + 1 :]
+            return entries
 
     def search(self, query: str | None = "") -> list[DialogueHistoryEntry]:
         query = " ".join((query or "").split()).casefold()

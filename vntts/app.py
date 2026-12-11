@@ -138,6 +138,7 @@ from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import apply_game_pack, game_pack_component_paths
 from vntts.game_window_picker import GameWindowPicker
 from vntts.generated_audio import AudioRouteTrace
+from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
 from vntts.hotkeys import validate_hotkey_assignments
@@ -337,6 +338,7 @@ def _window_recovery_hint(error: BaseException) -> str | None:
 class AppSignals(QObject):
     status_changed = Signal(str)
     dialog_changed = Signal(str, str)
+    history_changed = Signal()
     screen_observation_changed = Signal(object)
     ready_changed = Signal(bool)
     live_changed = Signal(bool)
@@ -2093,6 +2095,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if isinstance(self.controller, AppController):
             self.controller.moss_backend_factory = self.moss_runtime
             self.controller.pocket_backend_factory = self.pocket_runtime
+        self._recent_dialogue_after: str | None = None
+        self._recent_dialogue_source = self._dialogue_source()
         self.session_owner = PlayerSessionOwner(self.controller)
 
     def _record_pipeline_event(
@@ -2425,6 +2429,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.signals.status_changed.connect(self._set_controller_status)
         self.signals.dialog_changed.connect(self.set_dialog)
+        self.signals.history_changed.connect(self._refresh_recent_dialogue)
+        history = getattr(self.controller, "history", None)
+        if isinstance(history, DialogueHistory):
+            history.changed_handler = self.signals.history_changed.emit
+        self._refresh_recent_dialogue()
         self.signals.screen_observation_changed.connect(self.set_screen_observation)
         self.signals.ready_changed.connect(self.set_ready)
         self.signals.live_changed.connect(self.set_live)
@@ -2650,7 +2659,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if window is not None:
             self.controller.select_game_window(window)
         self.compact_controller.reset_session()
-        self.dashboard.set_dialogue(None, None)
+        self._sync_recent_dialogue_source()
         self.dashboard.set_recognition(None)
         self.dashboard.set_configuration(self._runtime_settings())
         self._update_auto_advance_action()
@@ -6652,8 +6661,42 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialogue = f"{character}: {text}"
         self.dialog_action.setText(self._bounded_menu_text(dialogue))
         self.dialog_action.setToolTip(dialogue)
+        self._sync_recent_dialogue_source()
         self.dashboard.set_dialogue(character, text)
         self._apply_runtime_control_state(self._runtime_control_state())
+
+    def _refresh_recent_dialogue(self) -> None:
+        history = getattr(self.controller, "history", None)
+        if isinstance(history, DialogueHistory) and not self._shutting_down:
+            self._sync_recent_dialogue_source()
+            self.dashboard.set_recent_dialogue(
+                history.recent(4, after=self._recent_dialogue_after)
+            )
+
+    def _dialogue_source(
+        self,
+    ) -> tuple[tuple[str | None, ...], tuple[int, int, str] | None]:
+        # Two game windows can have the same title and saved settings.
+        selected = getattr(self.controller, "selected_game_window", None)
+        window = (
+            selected.identity
+            if self.settings.capture_mode == "window"
+            and isinstance(selected, WindowInfo)
+            else None
+        )
+        return self._playback_source(self.settings), window
+
+    def _sync_recent_dialogue_source(self) -> None:
+        source = self._dialogue_source()
+        if source == self._recent_dialogue_source:
+            return
+        self._recent_dialogue_source = source
+        history = getattr(self.controller, "history", None)
+        if isinstance(history, DialogueHistory):
+            entries = history.recent(1)
+            self._recent_dialogue_after = entries[-1].id if entries else None
+        self.dashboard.set_dialogue(None, None)
+        self.dashboard.set_recent_dialogue([])
 
     @staticmethod
     def _bounded_menu_text(message: str, *, limit: int = 96) -> str:
@@ -6950,6 +6993,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _apply_controller_action_state(self) -> None:
+        self._sync_recent_dialogue_source()
         enabled = (
             self._controller_ready
             and not self._controller_busy
@@ -7227,6 +7271,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.speech_runtime_timer.stop()
         self._shutting_down = True
+        history = getattr(self.controller, "history", None)
+        if isinstance(history, DialogueHistory):
+            history.changed_handler = None
         if self._settings_area_dialog is not None:
             self._settings_area_dialog.reject()
             self._settings_area_dialog = None
