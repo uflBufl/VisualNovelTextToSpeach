@@ -322,12 +322,14 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                     )
                     # The codec pads every lane to the longest code sequence.
                     width = len(active)
-                    if (
-                        width > FISH_BASE_BATCH_SIZE
-                        and max(frames.shape[1] for frames in codes) * width
-                        > _FISH_MAX_DECODE_BATCH_FRAMES
-                    ):
-                        width = FISH_BASE_BATCH_SIZE
+                    longest = max(frames.shape[1] for frames in codes)
+                    if longest * width > _FISH_MAX_DECODE_BATCH_FRAMES:
+                        # Even a pair of long lines can exceed the decode budget.
+                        # Keep a single waveform intact regardless of its length.
+                        width = min(
+                            FISH_BASE_BATCH_SIZE,
+                            max(1, _FISH_MAX_DECODE_BATCH_FRAMES // longest),
+                        )
                     for start in range(0, len(active), width):
                         chunk = slice(start, start + width)
                         decoded = self._fish_model._decode_codes_batch(codes[chunk])

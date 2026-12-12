@@ -16,10 +16,10 @@ from vntts_artifacts.voice_generation_queue import (
 )
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
-from vntts.authoring.audio_events import fish_audio_event_text
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     _state_items,
+    fish_generation_text,
     is_spoken_queue_item,
     load_generation_state,
 )
@@ -609,7 +609,7 @@ def _ordered_generation_queue_ids(
     }
     lengths = (
         {
-            item.queue_id: len(fish_audio_event_text(item.text))
+            item.queue_id: len(fish_generation_text(item.text))
             for item in queue.items
             if item.queue_id in selected_ids
         }

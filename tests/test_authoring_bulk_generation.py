@@ -5350,6 +5350,49 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     state["items"][key]["failure"]["kind"], "speech_content"
                 )
 
+    def test_fish_retry_waits_for_prefetch_before_asking_worker_for_cache_key(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(str(i)) for i in range(4)]
+            queue = write_queue(root / "queue.jsonl", items)
+            ids = tuple(item["queue_id"] for item in items)
+            prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[2:])
+            renderer = SyntheticRenderer(
+                [SynthesisCompletion.LIMITED], diagnostics_backend="fish-s2-pro"
+            )
+            renderer.name = "fish-s2-pro"
+            renderer.render_batch = Mock(
+                side_effect=lambda requests: [
+                    renderer.render(request).collect() for request in requests
+                ]
+            )
+            retry_lookups = []
+
+            def synthesis_key(request):
+                if request.seed == 1:
+                    retry_lookups.append(prefetch.ready is not None)
+                return None
+
+            renderer.synthesis_key = synthesis_key
+            options = dict(
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                batch_render=True,
+                fish_prefetch=prefetch,
+                transcribe_fish_batch=lambda _: "Exact text",
+            )
+            first = run_bulk_generation(
+                queue, root / "fish", renderer, include_queue_ids=ids[:2], **options
+            )
+            self.assertEqual(first.generated, 2)
+            self.assertEqual(retry_lookups, [True])
+            prefetch.next_queue_ids = ()
+            second = run_bulk_generation(
+                queue, root / "fish", renderer, include_queue_ids=ids[2:], **options
+            )
+            self.assertEqual(second.generated, 2)
+            self.assertEqual(renderer.render_batch.call_count, 2)
+
     def test_fish_prefetch_miss_or_failure_renders_the_actual_group(self):
         for scenario in ("changed-seed", "changed-group", "error"):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:

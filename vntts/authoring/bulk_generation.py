@@ -2107,8 +2107,6 @@ def _render_generation_attempt(
                         run, item_index, attempt.request, fish_batch
                     )
                 if attempt.rendered is None:
-                    if fish_batch is not None:
-                        fish_batch.finish_prefetch()
                     attempt.rendered = run.render(attempt.request).collect()
                 else:
                     # The other lanes affect the waveform, so it has no scalar key.
@@ -2180,6 +2178,10 @@ def _render_and_publish_generation_attempt(
         attempt.rendered = staged[1]
         saved = final_key = None
     else:
+        # A retry's synthesis key uses the same worker lock as the next batch.
+        # Measure that wait before the key lookup can absorb it.
+        if fish_batch is not None:
+            fish_batch.finish_prefetch()
         final_key = _final_audio_key(run, attempt.request, plan.repair_document)
         saved, prefetched_render, final_key = _render_generation_attempt(
             run, plan, attempt, prefetched_render, final_key, item_index, fish_batch

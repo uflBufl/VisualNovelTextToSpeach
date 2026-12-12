@@ -94,12 +94,14 @@ def inputs(root):
 
 
 class OfflineRecoveryPlanTest(unittest.TestCase):
-    def test_fish_recovery_sequences_cue_only_and_mixed_records(self):
+    def test_fish_recovery_groups_by_transformed_synthesis_text_length(self):
         with TemporaryDirectory() as directory:
             generation_input, _result, voice_plan = inputs(Path(directory))
             pure = queue_item("pure-fish", character="Narrator", text="*panting*")
             mixed = queue_item("mixed-fish", character="Narrator", text="*gasp* Hello.")
-            write_queue(generation_input.queue, [pure, mixed])
+            short = queue_item("short-fish", character="Narrator", text="Wait ...")
+            items = [pure, mixed, short]
+            write_queue(generation_input.queue, items)
             generation_input.voice_manifest.write_text(
                 '{"version": 2, "voices": []}', encoding="utf-8"
             )
@@ -107,16 +109,17 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
                 generation_input,
                 queue_sha256=sha256_file(generation_input.queue),
                 voice_manifest_sha256=sha256_file(generation_input.voice_manifest),
-                queue_items=2,
-                ready_items=2,
+                queue_items=len(items),
+                ready_items=len(items),
                 narrator_fallback_roles=("Narrator",),
             )
             queue_ids, _identities, lengths = _ordered_generation_queue_ids(
                 generation_input, replace(voice_plan, synthesis_backend="fish-s2-pro")
             )
-            self.assertEqual(queue_ids, (pure["queue_id"], mixed["queue_id"]))
+            self.assertEqual(queue_ids, tuple(item["queue_id"] for item in items))
             self.assertEqual(lengths[pure["queue_id"]], len("[panting]"))
             self.assertEqual(lengths[mixed["queue_id"]], len("[gasp] Hello."))
+            self.assertEqual(lengths[short["queue_id"]], len("Wait."))
 
     def test_terminal_fallback_refreshes_in_memory_progress_after_commit(self):
         with TemporaryDirectory() as temporary_directory:
