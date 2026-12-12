@@ -62,6 +62,24 @@ class DialogueHistoryTest(unittest.TestCase):
         self.assertEqual(history.recent(1, after=boundary.id), [latest])
         self.assertEqual(history.recent(after=boundary.id), history.snapshot())
 
+    def test_previous_lines_keep_source_boundary_across_chunks_and_eviction(self):
+        history = DialogueHistory(maximum_entries=4)
+        history.add("Ada", "Earlier.", utterance=("old", 1))
+        boundary = history.add("Ada", "Old source.", utterance=("old", 2))
+        self.assertEqual(history.previous_lines(3, after=boundary.id), [])
+        first = history.add("Ada", "Same.", utterance=("new", 1))
+        self.assertEqual(history.previous_lines(3, after=boundary.id), [])
+        second = history.add("Ada", "Same.", utterance=("new", 2))
+        third = history.add("Ada", "Part one.", utterance=("new", 3))
+        self.assertEqual(history.previous_lines(3, after=boundary.id), [first, second])
+        merged = history.add("Ada", "Part two.", utterance=("new", 3), ordinal=2)
+        self.assertEqual(history.previous_lines(3, after=boundary.id), [first, second])
+        self.assertEqual(merged.id, third.id)
+        history.add("Ada", "Next run.", utterance=("next", 3))
+        self.assertEqual(
+            history.previous_lines(3, after=boundary.id), [first, second, merged]
+        )
+
     def test_changes_notify_after_new_entries_and_appended_chunks_only(self):
         observed = []
         history = DialogueHistory(

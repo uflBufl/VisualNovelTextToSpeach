@@ -1427,6 +1427,32 @@ class TrayApplicationTest(unittest.TestCase):
         tray.shutdown()
         self.assertIsNone(history.changed_handler)
 
+    def test_reading_shifts_the_previous_three_only_when_a_new_line_starts(self):
+        history = DialogueHistory()
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=Mock(history=history)),
+        )
+        self.addCleanup(tray.shutdown)
+        tray.set_live(True)
+        panel = tray.dashboard.recent_dialogue
+        for generation, line in enumerate(("First.", "Second.", "Third.", "Wait."), 1):
+            tray.set_dialog("Ada", line)
+            history.add("Ada", line, utterance=("game", generation))
+        previous = "Ada\nFirst.\nAda\nSecond.\nAda\nThird."
+        self.assertEqual(panel.toPlainText(), previous)
+        for speaker, text in (("Narrator", "Wait"), ("Ada", "Wait."), ("Ada", "W")):
+            tray.set_dialog(speaker, text)
+            self.assertEqual(panel.toPlainText(), previous)
+        # A new utterance can repeat the exact same words and speaker.
+        history.add("Ada", "Wait.", utterance=("game", 5))
+        tray.set_dialog("Ada", "Wait.")
+        self.assertEqual(panel.toPlainText(), "Ada\nSecond.\nAda\nThird.\nAda\nWait.")
+        self.assertEqual(
+            [entry.text for entry in history.snapshot()][-2:], ["Wait."] * 2
+        )
+
     def test_reading_clears_queued_lines_when_switching_same_title_windows(self):
         history = DialogueHistory()
         original = WindowInfo(1, "Game", 10)

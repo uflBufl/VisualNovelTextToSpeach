@@ -608,6 +608,12 @@ class ControlDashboard(QMainWindow):
         )
         self.dialogue_info_button.setToolTip("Voice and audio for this line")
         self.dialogue_info_button.toggled.connect(self._set_current_audio_expanded)
+        # A new observation can clear the audio details before playback starts.
+        # Keep the card and the history below it at the same positions.
+        for widget in (self.line_audio_summary, self.dialogue_info_button):
+            policy = widget.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            widget.setSizePolicy(policy)
         self.dialogue_info_button.hide()
         line_audio.addWidget(self.dialogue_info_button)
         self.line_audio_summary.hide()
@@ -716,18 +722,24 @@ class ControlDashboard(QMainWindow):
         empty.addStretch()
 
         self.recent_toggle = SectionButton("Recent dialogue")
+        self.recent_toggle.setToolTip("Show or hide the previous three spoken lines")
         self.recent_toggle.setChecked(True)
         self.recent_toggle.hide()
         self.recent_dialogue = QTextEdit(readOnly=True, tabChangesFocus=True)
         self.recent_dialogue.setProperty("recent", True)
         self.recent_dialogue.setAccessibleName("Recent dialogue")
+        self.recent_dialogue.setPlaceholderText("Previous lines will appear here.")
         self.recent_dialogue.setFrameShape(QFrame.Shape.NoFrame)
         self.recent_dialogue.viewport().setAutoFillBackground(False)
-        self.recent_dialogue.setMinimumHeight(120)
+        # Allow three speaker/text pairs without the editor's large default
+        # size hint pushing the history below the viewport in narrow windows.
+        self.recent_dialogue.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored
+        )
+        self.recent_dialogue.setStyleSheet("min-height: 8em;")
         self.recent_dialogue.hide()
         self.recent_toggle.toggled.connect(self.recent_dialogue.setVisible)
         self.line_layout = QHBoxLayout()
-        self.line_layout.setSpacing(16)
         self.line_layout.addWidget(self.empty_line, 2)
         self.line_layout.addWidget(card, 2)
         self.line_layout.addWidget(self.recent_dialogue, 1)
@@ -825,6 +837,7 @@ class ControlDashboard(QMainWindow):
             else QBoxLayout.Direction.TopToBottom
         )
         self.capture_row.setDirection(direction)
+        self.line_layout.setSpacing(16 if wide else 8)
         self.line_layout.setDirection(direction)
 
     def _build_stories_page(self) -> QWidget:
@@ -1464,36 +1477,29 @@ class ControlDashboard(QMainWindow):
         self._dialogue_text = text
         self.speaker.setText(speaker or "Narrator")
         self.dialogue_card.setVisible(bool(text))
-        if changed:
-            self._refresh_recent_dialogue()
         self._update_dialogue_title()
 
     def set_recent_dialogue(self, entries: Sequence[DialogueHistoryEntry]) -> None:
-        recent = tuple(entries)
-        if recent != self._recent_entries:
-            self._recent_entries = recent
-            self._refresh_recent_dialogue()
-
-    def _refresh_recent_dialogue(self) -> None:
-        entries = self._recent_entries
-        # History can contain just the first spoken part of the current line.
-        if entries and entries[-1].character == (self._dialogue_speaker or "Narrator"):
-            current = " ".join(self._dialogue_text.split())
-            spoken = entries[-1].text
-            if current == spoken or current.startswith(spoken + " "):
-                entries = entries[:-1]
-        self.recent_toggle.setVisible(bool(entries))
-        self.recent_dialogue.setVisible(
-            bool(entries) and self.recent_toggle.isChecked()
-        )
+        recent = tuple(entries[-3:])
+        if recent == self._recent_entries:
+            return
+        self._recent_entries = recent
+        self._update_recent_visibility()
         self.recent_dialogue.setHtml(
             "".join(
-                f"<p><b>{escape(entry.character)}</b><br>{escape(entry.text)}</p>"
-                for entry in entries[-3:]
+                f'<p style="margin: 8px 0"><b>{escape(entry.character)}</b>'
+                f"<br>{escape(entry.text)}</p>"
+                for entry in recent
             )
         )
         scroll = self.recent_dialogue.verticalScrollBar()
         scroll.setValue(scroll.maximum())
+
+    def _update_recent_visibility(self) -> None:
+        # Reserve the column (or row) before the first spoken line arrives.
+        available = self._live or bool(self._recent_entries)
+        self.recent_toggle.setVisible(available)
+        self.recent_dialogue.setVisible(available and self.recent_toggle.isChecked())
 
     def _clear_line_audio(self) -> None:
         self.dialogue_info_button.setChecked(False)
@@ -1821,6 +1827,7 @@ class ControlDashboard(QMainWindow):
             self.set_recognition(None)
             self._recognition_allowed = False
         self._live = bool(running)
+        self._update_recent_visibility()
         if running:
             self.show_reading()
         self._update_dialogue_title()

@@ -6763,7 +6763,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if isinstance(history, DialogueHistory) and not self._shutting_down:
             self._sync_recent_dialogue_source()
             self.dashboard.set_recent_dialogue(
-                history.recent(4, after=self._recent_dialogue_after)
+                history.previous_lines(3, after=self._recent_dialogue_after)
             )
 
     def _dialogue_source(

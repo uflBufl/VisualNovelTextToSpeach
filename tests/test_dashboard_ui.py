@@ -268,7 +268,7 @@ class ControlDashboardTest(unittest.TestCase):
             ("Marcus", "Same words."),
         ):
             history.add(speaker, text)
-        dashboard.set_recent_dialogue(history.recent())
+        dashboard.set_recent_dialogue(history.previous_lines(3))
         dashboard.set_dialogue("Marcus", "First part. Second part.")
         expected = dashboard.recent_dialogue.toPlainText()
         self.assertNotIn("Oldest line", expected)
@@ -276,11 +276,16 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertIn("A <literal> & B", expected)
         self.assertEqual(expected.count("Same words."), 2)
         self.assertLess(expected.index("<Marcus>"), expected.index("Hoffman"))
+        changes = QSignalSpy(dashboard.recent_dialogue.textChanged)
         for ordinal, text in enumerate(("First part.", "Second part."), 1):
             history.add("Marcus", text, utterance=("game", 1), ordinal=ordinal)
-            dashboard.set_recent_dialogue(history.recent())
+            dashboard.set_recent_dialogue(history.previous_lines(3))
             self.assertEqual(dashboard.recent_dialogue.toPlainText(), expected)
         dashboard.set_dialogue("Hoffman", "Next line.")
+        self.assertEqual(changes.count(), 0)
+        history.add("Hoffman", "Next line.", utterance=("game", 2))
+        dashboard.set_recent_dialogue(history.previous_lines(3))
+        self.assertEqual(changes.count(), 1)
         self.assertIn(
             "First part. Second part.", dashboard.recent_dialogue.toPlainText()
         )
@@ -288,6 +293,73 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.recent_toggle.isHidden())
         self.assertTrue(dashboard.recent_dialogue.isHidden())
         self.assertEqual(dashboard.recent_dialogue.toPlainText(), "")
+
+    def test_live_history_reserves_space_and_keeps_selection_during_ocr_updates(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.set_live(True)
+        dashboard.set_dialogue("Ada", "First line.")
+        dashboard.show()
+        history = DialogueHistory()
+        history.changed_handler = lambda: dashboard.set_recent_dialogue(
+            history.previous_lines(3)
+        )
+        self.application.processEvents()
+        self.assertTrue(dashboard.recent_dialogue.isVisible())
+        self.assertEqual(dashboard.recent_dialogue.toPlainText(), "")
+        before = dashboard.dialogue_card.geometry()
+        history.add("Ada", "First line.", utterance=("game", 1))
+        dashboard.set_dialogue("Ada", "First line")
+        self.application.processEvents()
+        self.assertEqual(dashboard.recent_dialogue.toPlainText(), "")
+        self.assertEqual(dashboard.dialogue_card.geometry(), before)
+        history.add("Ada", "Second line.", utterance=("game", 2))
+        self.application.processEvents()
+        self.assertEqual(dashboard.dialogue_card.geometry(), before)
+        panel = dashboard.recent_dialogue
+        panel.selectAll()
+        selection = panel.textCursor().selectedText()
+        self.assertIn("First line.", selection)
+        for text in ("Second", "Second line.", "Second line. More."):
+            dashboard.set_dialogue("Ada", text)
+        history.add("Ada", "More.", utterance=("game", 2), ordinal=2)
+        self.assertEqual(panel.textCursor().selectedText(), selection)
+
+    def test_narrow_history_stays_in_place_when_line_audio_appears(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.resize(490, 600)
+        dashboard.set_live(True)
+        dashboard.set_dialogue("Ada", "Wait.")
+        history = DialogueHistory()
+        for line in ("One.", "Two.", "Three."):
+            history.add("Ada", line)
+        dashboard.set_recent_dialogue(history.previous_lines(3))
+        dashboard.show()
+        self.application.processEvents()
+        panel = dashboard.recent_dialogue
+        before = panel.geometry()
+        self.assertGreater(before.top(), dashboard.dialogue_card.geometry().bottom())
+        self.assertEqual(panel.verticalScrollBar().maximum(), 0)
+        dashboard.set_runtime_controls(
+            RuntimeControlState(
+                ready=True,
+                live=True,
+                speaking=True,
+                speaking_character="Ada",
+                speaking_text="Wait.",
+                audio_source="Live TTS (pocket-tts)",
+            )
+        )
+        self.application.processEvents()
+        self.assertTrue(dashboard.line_audio_summary.isVisible())
+        self.assertEqual(panel.geometry(), before)
+        dashboard.set_dialogue("Ada", "Wait. Listen.")
+        self.application.processEvents()
+        self.assertTrue(dashboard.line_audio_summary.isHidden())
+        self.assertEqual(panel.geometry(), before)
 
     def test_recent_dialogue_reflows_and_hides_independently_of_full_history(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="window"))

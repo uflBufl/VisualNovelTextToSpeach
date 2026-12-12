@@ -131,6 +131,16 @@ class DialogueHistory:
                         return entries[index + 1 :]
             return entries
 
+    def previous_lines(
+        self, limit: int, *, after: str | None = None
+    ) -> list[DialogueHistoryEntry]:
+        """Keep the latest playback utterance separate until the next one starts."""
+        with self._lock:
+            if self._last_utterance is None:
+                return self.recent(limit, after=after)
+            # Apply the source boundary before dropping the in-progress entry.
+            return self.recent(limit + 1, after=after)[:-1]
+
     def search(self, query: str | None = "") -> list[DialogueHistoryEntry]:
         query = " ".join((query or "").split()).casefold()
         entries = self.snapshot()
