@@ -10,9 +10,10 @@ from scripts import dependency_report
 
 
 class DependencyCompatibilityTest(unittest.TestCase):
-    def test_zonos_lock_is_checked_on_every_host_but_wheels_only_on_macos(self) -> None:
+    def test_locks_are_checked_everywhere_and_wheels_on_supported_hosts(self) -> None:
         root = dependency_report.ROOT
         zonos = root / "backends/zonos3-mini"
+        fish = root / "backends/fish-s2-pro"
         for platform in ("win32", "linux", "darwin"):
             with (
                 self.subTest(platform=platform),
@@ -20,7 +21,9 @@ class DependencyCompatibilityTest(unittest.TestCase):
                     dependency_report, "sys", SimpleNamespace(platform=platform)
                 ),
                 patch.object(sys, "argv", ["dependency_report"]),
-                patch.object(dependency_report, "projects", return_value=(root, zonos)),
+                patch.object(
+                    dependency_report, "projects", return_value=(root, zonos, fish)
+                ),
                 patch.object(dependency_report, "run") as run,
                 redirect_stdout(io.StringIO()),
             ):
@@ -35,6 +38,9 @@ class DependencyCompatibilityTest(unittest.TestCase):
                 ]
                 if platform == "darwin":
                     expected.append(("sync", str(zonos)))
+                expected.append(("lock", str(fish)))
+                if platform in {"darwin", "win32"}:
+                    expected.append(("sync", str(fish)))
                 self.assertEqual(commands, expected)
 
     def test_installed_runtime_modules_import_in_a_fresh_process(self):

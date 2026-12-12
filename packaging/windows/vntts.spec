@@ -35,6 +35,11 @@ for required_path in (
     speech_runtimes_directory / "runtime-manifest.json",
     speech_runtimes_directory / "qwen-tts" / "python.exe",
     speech_runtimes_directory / "qwen-tts-runtime-manifest.json",
+    speech_runtimes_directory / "fish-s2-pro" / "python.exe",
+    speech_runtimes_directory / "fish-s2-pro-runtime-manifest.json",
+    speech_runtimes_directory
+    / "fish-s2-pro/third-party-licenses/fish-audio/LICENSE.md",
+    speech_runtimes_directory / "fish-s2-pro/third-party-licenses/fish-audio/Notice",
     decoder_directory / "vgmstream-cli.exe",
     decoder_directory / "licenses" / "COPYING",
     capture_worker,

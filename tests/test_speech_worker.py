@@ -1836,6 +1836,17 @@ class SpeechWorkerTest(unittest.TestCase):
                     self.assertNotIn("accelerator", metadata)
                     mlx.device_info.assert_not_called()
 
+    def test_mlx_cuda_metadata_preserves_selected_device_and_card(self):
+        mlx = SimpleNamespace(
+            cpu="cpu",
+            gpu="gpu",
+            default_device=lambda: SimpleNamespace(type="gpu"),
+            device_info=lambda _device: {"device_name": "NVIDIA test card"},
+        )
+        metadata = _backend_runtime_metadata(SimpleNamespace(_mlx=mlx, device="cuda"))
+        self.assertEqual(metadata["device"], "cuda")
+        self.assertEqual(metadata["accelerator"], {"name": "NVIDIA test card"})
+
     def test_missing_mlx_device_details_do_not_fail_worker_startup(self):
         failures = (
             AttributeError("missing"),
@@ -2833,6 +2844,31 @@ print("worker-import-ready")
                             cache_policy=SynthesisCachePolicy.BYPASS,
                         )
                     )
+
+    def test_windows_fish_probe_requires_cuda_before_mlx_imports(self):
+        incoming, outgoing = BytesIO(), BytesIO()
+        _write_frame(
+            incoming,
+            {"type": "runtime_probe", "backend": "fish-s2-pro", "runtime_site": "."},
+        )
+        incoming.seek(0)
+        with (
+            patch("vntts.speech_worker.is_windows_x64", return_value=True),
+            patch(
+                "vntts.speech_worker.load_fish_cuda",
+                side_effect=TTSConfigurationError("NVIDIA driver missing"),
+            ),
+            patch("vntts.speech_worker._module_health") as modules,
+            patch("sys.stderr", new_callable=StringIO),
+        ):
+            self.assertEqual(
+                worker_main(input_stream=incoming, output_stream=outgoing), 1
+            )
+        modules.assert_not_called()
+        outgoing.seek(0)
+        error, _ = _read_frame(outgoing)
+        self.assertEqual(error["type"], "fatal")
+        self.assertIn("NVIDIA driver", error["error"])
 
     def test_runtime_probe_preserves_packaged_dll_error_before_system_fallback(self):
         def load_failed(_site, _names):

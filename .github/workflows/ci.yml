@@ -36,6 +36,7 @@ jobs:
           - {backend: pocket-tts, os: ubuntu-latest}
           - {backend: moss-tts, os: macos-15}
           - {backend: fish-s2-pro, os: macos-15}
+          - {backend: fish-s2-pro, os: windows-latest}
           - {backend: zonos3-mini, os: macos-15}
           - {backend: chatterbox-nano, project: chatterbox-nano-mlx, python: "3.12", os: macos-15}
           - {backend: chatterbox-nano, os: windows-latest}
@@ -71,7 +72,7 @@ jobs:
         run: uv sync --project backends/${{ matrix.project || matrix.backend }} --locked --python ${{ matrix.python || '3.14' }} --no-dev
 
       - name: Prepare the Windows smoke process launcher
-        if: runner.os == 'Windows' && (matrix.backend == 'pocket-tts' || matrix.backend == 'chatterbox-nano')
+        if: runner.os == 'Windows' && (matrix.backend == 'pocket-tts' || matrix.backend == 'chatterbox-nano' || matrix.backend == 'fish-s2-pro')
         shell: pwsh
         run: |
           $launcher = Join-Path $env:RUNNER_TEMP 'speech-smoke-host'
@@ -86,7 +87,8 @@ jobs:
           uv run --project backends/${{ matrix.project || matrix.backend }} --no-sync
           python -m scripts.smoke_speech_runtime ${{ matrix.backend }}
           --output runtime-smoke.json
-          ${{ (matrix.backend == 'moss-tts' || matrix.backend == 'fish-s2-pro' || matrix.backend == 'zonos3-mini' || matrix.project == 'chatterbox-nano-mlx') && '--allow-unavailable-metal' || '' }}
+          ${{ runner.os == 'macOS' && (matrix.backend == 'moss-tts' || matrix.backend == 'fish-s2-pro' || matrix.backend == 'zonos3-mini' || matrix.project == 'chatterbox-nano-mlx') && '--allow-unavailable-metal' || '' }}
+          ${{ runner.os == 'Windows' && matrix.backend == 'fish-s2-pro' && '--allow-unavailable-cuda' || '' }}
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"

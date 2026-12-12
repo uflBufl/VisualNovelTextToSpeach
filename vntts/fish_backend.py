@@ -1,7 +1,8 @@
-"""Local Fish S2 Pro cloning through the isolated Apple Silicon worker."""
+"""Local Fish S2 Pro cloning through the isolated MLX worker."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
 
@@ -13,6 +14,7 @@ from vntts.fish_batch import FISH_BASE_BATCH_SIZE, FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import MODEL_IDENTITY as FISH_MODEL_IDENTITY
 from vntts.fish_model import fish_model_directory
+from vntts.runtime_platform import is_windows_x64
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
     MossTTSPreparedSpeech,
@@ -36,6 +38,23 @@ from vntts.voices import (
 
 FISH_NARRATOR = "Fish S2 Pro reference voice"
 _FISH_MAX_DECODE_BATCH_FRAMES = 384
+
+
+@cache
+def load_fish_cuda() -> None:
+    """Initialize the worker GPU before importing MLX Audio or opening weights."""
+    from vntts.fish_cuda import prepare_fish_cuda
+
+    if not prepare_fish_cuda():
+        raise TTSConfigurationError("Fish S2 Pro requires an NVIDIA driver on Windows")
+    import mlx.core as mx
+
+    # cuda.is_available() reports the compiled backend even with zero devices.
+    if not mx.cuda.is_available() or not mx.is_available(mx.gpu):
+        raise TTSConfigurationError(
+            "Fish S2 Pro requires an NVIDIA CUDA GPU and a compatible driver on Windows"
+        )
+    mx.set_default_device(mx.gpu)
 
 
 class _FishGeneration(Protocol):
@@ -115,15 +134,21 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
     ) -> None:
         from platform import machine, system
 
-        if system() != "Darwin" or machine() != "arm64":
-            raise TTSConfigurationError("Fish S2 Pro requires Apple Silicon")
+        cuda = is_windows_x64()
+        if not cuda and (system() != "Darwin" or machine() != "arm64"):
+            raise TTSConfigurationError(
+                "Fish S2 Pro requires Apple Silicon or Windows x64 with NVIDIA CUDA"
+            )
         model_source = model_name
 
         def load_fish_model(model_name: str, *, lazy: bool) -> Any:
+            if cuda:
+                load_fish_cuda()
+
             import mlx.core as mx
             from mlx_audio.tts.utils import load_model
 
-            if not mx.metal.is_available():
+            if not cuda and not mx.metal.is_available():
                 raise TTSConfigurationError("Fish S2 Pro requires an Apple Silicon GPU")
             if asset_progress is not None:
                 asset_progress("Verifying local Fish S2 Pro weights...")
@@ -141,7 +166,7 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         )
         self._fish_model = cast(_FishModel, self.model)
         self.narrator_speaker = FISH_NARRATOR
-        self.device = "metal"
+        self.device = "cuda" if cuda else "metal"
 
     def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
         narrator_reference = self.narrator_reference
@@ -262,6 +287,8 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             replace(request, cache_policy=SynthesisCachePolicy.BYPASS)
             for request in requests
         ]
+        if self.device == "cuda":
+            return [self.render(request).collect() for request in requests]
         prepared = [self._prepare_request(request) for request in requests]
         text_budgets = [self._text_token_budget(item.text) for item in prepared]
         max_tokens = max(item.max_tokens for item in prepared)

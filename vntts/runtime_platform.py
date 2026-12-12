@@ -14,6 +14,13 @@ RUNTIME_ENVIRONMENT_VARIABLES = {
 }
 
 
+def is_windows_x64() -> bool:
+    return sys.platform == "win32" and platform.machine().casefold() in {
+        "amd64",
+        "x86_64",
+    }
+
+
 def uses_chatterbox_mlx() -> bool:
     return sys.platform == "darwin" and platform.machine().casefold() in {
         "arm64",

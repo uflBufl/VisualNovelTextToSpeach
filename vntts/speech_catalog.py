@@ -49,7 +49,11 @@ from vntts.release_backends import (
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
 )
-from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
+from vntts.runtime_platform import (
+    is_windows_x64,
+    runtime_project_name,
+    uses_chatterbox_mlx,
+)
 from vntts.services.tts_engine import TTSConfigurationError
 
 if TYPE_CHECKING:
@@ -309,14 +313,15 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             ),
         )
     if backend == "fish-s2-pro":
+        cuda = is_windows_x64()
         return SpeechModelDetails(
             "80+ languages",
-            "Apple Silicon (MLX)",
+            "NVIDIA CUDA (MLX)" if cuda else "Apple Silicon (MLX)",
             f"~{sum(FISH_MODEL_FILES.values()) / 1e9:.1f} GB",
             "None",
             "Included",
             voice_notes="Clones a voice from a recording with an optional transcript.",
-            memory=SpeechModelMemory(7.4, "unified memory"),
+            memory=None if cuda else SpeechModelMemory(7.4, "unified memory"),
             attribution="Built with Fish Audio",
             license_url=FISH_LICENSE_URL,
         )

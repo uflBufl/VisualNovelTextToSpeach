@@ -9,7 +9,7 @@ from vntts.runtime_paths import (
     find_bundled_speech_runtime,
     get_bundle_root,
 )
-from vntts.runtime_platform import uses_chatterbox_mlx
+from vntts.runtime_platform import is_windows_x64, uses_chatterbox_mlx
 
 SPEECH_BACKEND_LABELS = {
     "pocket-tts": "Pocket TTS",
@@ -69,10 +69,11 @@ def packaged_speech_backend_available(
         return (
             sys.platform == "darwin"
             and platform.machine().casefold() == "arm64"
-            and (
-                bundle_root is None
-                or find_bundled_speech_runtime(backend, bundle_root) is not None
-            )
+            or backend == "fish-s2-pro"
+            and is_windows_x64()
+        ) and (
+            bundle_root is None
+            or find_bundled_speech_runtime(backend, bundle_root) is not None
         )
     if bundle_root is None:
         return backend in SPEECH_BACKEND_LABELS and (

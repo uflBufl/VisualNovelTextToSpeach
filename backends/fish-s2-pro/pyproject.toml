@@ -4,6 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "mlx-audio==0.6.10",
+    # MLX 0.32.5 only pulls in the CUDA extra on Linux.
+    "mlx==0.32.5 ; sys_platform == 'win32'",
+    "mlx-cuda-12==0.32.5 ; sys_platform == 'win32'",
     "platformdirs>=4.3,<5",
     "scipy>=1.11,<2",
     "vntts-artifacts[audio]",
@@ -11,6 +14,9 @@ dependencies = [
 
 [tool.uv]
 package = false
+required-environments = ["sys_platform == 'win32'"]
+# The Linux MLX wheel lists NCCL. Its Windows counterpart does not ship or use it.
+exclude-dependencies = ["nvidia-nccl-cu12"]
 
 [tool.uv.sources]
 vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "dd0459df41d596d649a5a3e33fb03f93024d5af9" }

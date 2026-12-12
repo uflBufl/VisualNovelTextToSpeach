@@ -237,6 +237,17 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self._check_worker_reuse_during_generation(plan)
         self.cpp.assert_not_called()
 
+    def test_fish_cuda_renders_one_story_line_even_with_abundant_host_ram(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        with (
+            patch("vntts.fish_batch.sys", SimpleNamespace(platform="win32")),
+            patch("psutil.virtual_memory") as memory,
+            self.worker.generation_session(self.generation_input, plan),
+        ):
+            self.assertEqual(self.worker.generation_batch_size, 1)
+            memory.assert_not_called()
+
+    @patch("vntts.fish_batch.sys", SimpleNamespace(platform="darwin"))
     def test_fish_batch_capacity_is_stable_for_the_session_and_follows_memory(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         for total, available, capacity in ((32, 8, 6), (24, 16, 3), (36, 7, 3)):

@@ -13,6 +13,7 @@ from typing import Literal, Never, TypedDict
 from vntts.cleanup import temporary_directory
 from vntts.runtime_platform import (
     RUNTIME_ENVIRONMENT_VARIABLES,
+    is_windows_x64,
     runtime_project_name,
     uses_chatterbox_mlx,
 )
@@ -27,6 +28,7 @@ class _RuntimeReport(TypedDict, total=False):
     package_version: str
     worker_dependencies: dict[str, object]
     unavailable_metal: str
+    unavailable_cuda: str
     torch: str
     cuda_runtime: str
     no_cuda: str
@@ -82,7 +84,10 @@ def _qwen_without_cuda() -> str:
 
 
 def check_runtime(
-    backend: str, *, allow_unavailable_metal: bool = False
+    backend: str,
+    *,
+    allow_unavailable_metal: bool = False,
+    allow_unavailable_cuda: bool = False,
 ) -> _RuntimeReport:
     runtime = (
         ROOT
@@ -96,6 +101,18 @@ def check_runtime(
         "runtime": str(runtime),
         "python": platform.python_version(),
     }
+    if backend == "fish-s2-pro" and is_windows_x64():
+        from vntts.fish_cuda import fish_module_origins, prepare_fish_cuda
+
+        report["package_version"] = version("mlx-cuda-12")
+        if not prepare_fish_cuda():
+            if not allow_unavailable_cuda:
+                raise RuntimeError("Fish S2 Pro requires an NVIDIA CUDA driver")
+            report["worker_dependencies"] = {
+                name: {"origin": path} for name, path in fish_module_origins().items()
+            }
+            report["unavailable_cuda"] = "The NVIDIA CUDA driver is unavailable"
+            return report
     if backend == "moss-soundeffect-v2":
         report["package_version"] = version("moss-soundeffect-v2")
     elif backend == "chatterbox-nano" and uses_chatterbox_mlx():
@@ -199,6 +216,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="report a hosted Mac without Metal as hardware-unavailable, not a passed import check",
     )
+    parser.add_argument(
+        "--allow-unavailable-cuda",
+        action="store_true",
+        help="report a Windows host without an NVIDIA driver as hardware-unavailable",
+    )
     arguments = parser.parse_args(argv)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -212,10 +234,13 @@ def main(argv: list[str] | None = None) -> int:
             check_runtime(
                 arguments.backend,
                 allow_unavailable_metal=arguments.allow_unavailable_metal,
+                allow_unavailable_cuda=arguments.allow_unavailable_cuda,
             )
         )
         report["status"] = (
-            "hardware-unavailable" if "unavailable_metal" in report else "passed"
+            "hardware-unavailable"
+            if "unavailable_metal" in report or "unavailable_cuda" in report
+            else "passed"
         )
     except Exception as error:
         report.update(
@@ -230,9 +255,10 @@ def main(argv: list[str] | None = None) -> int:
     arguments.output.write_text(payload + "\n", encoding="utf-8")
     print(payload)
     if report["status"] == "hardware-unavailable" and os.environ.get("GITHUB_ACTIONS"):
+        device = "CUDA" if "unavailable_cuda" in report else "Metal"
         print(
-            f"::warning title={arguments.backend} import gate incomplete::Metal is unavailable. "
-            f"Validate {arguments.backend} imports and rendering on a real Metal host."
+            f"::warning title={arguments.backend} import gate incomplete::{device} is unavailable. "
+            f"Validate {arguments.backend} imports and rendering on a real {device} host."
         )
     return 1 if report["status"] == "failed" else 0
 

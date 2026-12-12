@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BINARY_PACKAGES = (
     "mlx",
+    "mlx-cuda-12",
     "numpy",
     "onnxruntime",
     "pyside6",
@@ -17,13 +18,13 @@ BINARY_PACKAGES = (
     "torchcodec",
     "torchvision",
 )
-RUNTIME_PLATFORMS = {
-    "moss-soundeffect-v2": "linux",
-    "moss-tts": "darwin",
-    "fish-s2-pro": "darwin",
-    "chatterbox-nano-mlx": "darwin",
-    "qwen-tts": "win32",
-    "zonos3-mini": "darwin",
+RUNTIME_PLATFORMS: dict[str, tuple[str, ...]] = {
+    "moss-soundeffect-v2": ("linux",),
+    "moss-tts": ("darwin",),
+    "fish-s2-pro": ("darwin", "win32"),
+    "chatterbox-nano-mlx": ("darwin",),
+    "qwen-tts": ("win32",),
+    "zonos3-mini": ("darwin",),
 }
 
 
@@ -76,7 +77,7 @@ def main() -> None:
                 python_version,
             ]
         )
-        if RUNTIME_PLATFORMS.get(project.name, sys.platform) != sys.platform:
+        if sys.platform not in RUNTIME_PLATFORMS.get(project.name, (sys.platform,)):
             print(f"wheel check skipped: unsupported on {sys.platform}", flush=True)
             continue
         command = [

@@ -44,6 +44,7 @@ from vntts.fish_backend import (
     FISH_MODEL_IDENTITY,
     FISH_NARRATOR,
     FishTTSVoiceRouterBackend,
+    load_fish_cuda,
 )
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
@@ -68,7 +69,11 @@ from vntts.runtime_paths import (
     is_bundled_path,
     resolve_speech_runtime_root,
 )
-from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
+from vntts.runtime_platform import (
+    is_windows_x64,
+    runtime_project_name,
+    uses_chatterbox_mlx,
+)
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.speech_backend import (
@@ -900,7 +905,9 @@ def _backend_runtime_metadata(backend: object) -> FrameDocument:
             if selected.type != mlx_module.gpu:
                 return metadata
             metadata["device"] = "gpu"
-            if mlx_module.metal.is_available():
+            if device == "cuda":
+                metadata["device"] = "cuda"
+            elif mlx_module.metal.is_available():
                 metadata["device"] = "metal"
         except AttributeError, OSError, RuntimeError, TypeError, ValueError:
             return metadata
@@ -985,7 +992,14 @@ def worker_main(
         runtime_site = Path(_required_text(document, "runtime_site")).resolve()
         checking_runtime = True
         with redirect_stdout(sys.stderr):
-            modules = _module_health(runtime_site, required_modules[backend_name])
+            names = required_modules[backend_name]
+            if (
+                backend_name == "fish-s2-pro"
+                and is_windows_x64()
+                and "mlx.core" in names
+            ):
+                load_fish_cuda()
+            modules = _module_health(runtime_site, names)
         checking_runtime = False
         if document["type"] == "runtime_probe":
             _write_frame(

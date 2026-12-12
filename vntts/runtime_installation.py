@@ -35,7 +35,11 @@ from vntts.runtime_paths import (
     managed_runtime_location,
     source_runtime_project,
 )
-from vntts.runtime_platform import runtime_python_version, uses_chatterbox_mlx
+from vntts.runtime_platform import (
+    is_windows_x64,
+    runtime_python_version,
+    uses_chatterbox_mlx,
+)
 from vntts.runtime_preparation import (
     Cancellation,
     ProgressCallback,
@@ -93,11 +97,8 @@ def runtime_installation_available(backend: str) -> bool:
             and sys.platform == "darwin"
             and machine in {"arm64", "aarch64"}
         )
-        or (
-            backend == "qwen-tts"
-            and sys.platform == "win32"
-            and machine in {"amd64", "x86_64"}
-        )
+        or backend in {"qwen-tts", "fish-s2-pro"}
+        and is_windows_x64()
     )
     project = source_runtime_project(backend)
     return bool(
@@ -165,7 +166,9 @@ def _ensure_speech_runtime(
     check_runtime_cancelled(cancellation)
     try:
         paths = resolve_speech_runtime_paths(backend, runtime_directory)
-        if owned_generation(backend, paths[0]) is not None:
+        if owned_generation(backend, paths[0]) is not None or (
+            backend == "fish-s2-pro" and is_windows_x64()
+        ):
             report("Checking installed speech runtime...")
             probe_speech_runtime(backend, paths, cancellation=cancellation)
         return paths
@@ -206,10 +209,17 @@ def _install_runtime_generation(
                 "machine": platform.machine(),
                 "nvidia_driver": _nvidia_driver_status(cancellation),
             }
+            fish_cuda = backend == "fish-s2-pro" and is_windows_x64()
+            if fish_cuda and hardware["nvidia_driver"] == "unknown":
+                from vntts.fish_cuda import has_nvidia_driver
+
+                hardware["nvidia_driver"] = (
+                    "detected" if has_nvidia_driver() else "not-detected"
+                )
             device = {
                 "pocket-tts": "CPU",
                 "moss-tts": "Apple Silicon",
-                "fish-s2-pro": "Apple Silicon",
+                "fish-s2-pro": "NVIDIA CUDA" if fish_cuda else "Apple Silicon",
                 "zonos3-mini": "Apple Silicon",
                 "chatterbox-nano": "Apple Silicon",
                 "qwen-tts": "NVIDIA CUDA",
@@ -222,9 +232,11 @@ def _install_runtime_generation(
                 "chatterbox-nano": "Chatterbox Nano",
                 "qwen-tts": "Qwen3-TTS",
             }[backend]
-            if backend == "qwen-tts" and hardware["nvidia_driver"] == "not-detected":
+            if (backend == "qwen-tts" or fish_cuda) and hardware[
+                "nvidia_driver"
+            ] == "not-detected":
                 raise TTSConfigurationError(
-                    "Qwen3-TTS requires a working NVIDIA driver on Windows"
+                    f"{label} requires a working NVIDIA driver on Windows"
                 )
             action = (
                 "Repairing" if (location / "verified.json").exists() else "Preparing"
@@ -233,7 +245,8 @@ def _install_runtime_generation(
                 f"{action} {label} runtime for {device} in a separate copy. Downloading locked dependencies; this may take several minutes..."
                 + (
                     " NVIDIA detected; Pocket TTS currently uses the CPU runtime."
-                    if hardware["nvidia_driver"] == "detected"
+                    if backend == "pocket-tts"
+                    and hardware["nvidia_driver"] == "detected"
                     else ""
                 )
             )

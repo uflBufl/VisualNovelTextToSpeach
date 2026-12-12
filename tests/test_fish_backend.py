@@ -10,13 +10,87 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from vntts.fish_backend import FishTTSVoiceRouterBackend
+from vntts.fish_backend import FishTTSVoiceRouterBackend, load_fish_cuda
+from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_backend import MossTTSVoiceRouterBackend, TTSSynthesisError
 from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class FishBackendTests(unittest.TestCase):
+    @contextmanager
+    def windows_gpu(self):
+        mlx = SimpleNamespace(
+            cuda=SimpleNamespace(is_available=MagicMock(return_value=True)),
+            gpu="gpu",
+            is_available=MagicMock(return_value=True),
+            set_default_device=MagicMock(),
+        )
+        load_fish_cuda.cache_clear()
+        self.addCleanup(load_fish_cuda.cache_clear)
+        with (
+            patch("vntts.fish_backend.is_windows_x64", return_value=True),
+            patch("vntts.fish_cuda.prepare_fish_cuda", return_value=True) as prepare,
+            patch.dict(
+                sys.modules, {"mlx": SimpleNamespace(core=mlx), "mlx.core": mlx}
+            ),
+        ):
+            yield mlx, prepare
+
+    def test_windows_uses_cuda_for_the_same_local_weights_and_serializes_batches(self):
+        model = SimpleNamespace(sample_rate=44100)
+        loader = MagicMock(return_value=model)
+        with (
+            self.windows_gpu() as (mlx, prepare),
+            patch.dict(
+                sys.modules, {"mlx_audio.tts.utils": SimpleNamespace(load_model=loader)}
+            ),
+            patch(
+                "vntts.fish_backend.fish_model_directory", return_value=Path("fish")
+            ) as resolve,
+            TemporaryDirectory() as directory,
+        ):
+            backend = FishTTSVoiceRouterBackend(
+                CharacterVoiceRegistry(),
+                model_name="local-fish",
+                persistent_audio_cache_directory=Path(directory),
+            )
+            self.assertEqual(backend.device, "cuda")
+            self.assertIs(backend._mlx, mlx)
+            prepare.assert_called_once_with()
+            mlx.is_available.assert_called_once_with(mlx.gpu)
+            mlx.set_default_device.assert_called_once_with(mlx.gpu)
+            resolve.assert_called_once_with("local-fish")
+            loader.assert_called_once_with(Path("fish"), lazy=False)
+            requests = [
+                SynthesisRequest("Ada", text, seed=3) for text in ("One.", "Two.")
+            ]
+            with patch.object(backend, "render") as render:
+                render.return_value.collect.side_effect = ["first", "second"]
+                self.assertEqual(backend.render_batch(requests), ["first", "second"])
+                self.assertEqual(
+                    [call.args[0] for call in render.call_args_list],
+                    [
+                        replace(item, cache_policy=SynthesisCachePolicy.BYPASS)
+                        for item in requests
+                    ],
+                )
+
+    def test_windows_refuses_unavailable_driver_backend_or_gpu_before_loading(self):
+        for missing in ("driver", "backend", "gpu"):
+            with (
+                self.subTest(missing=missing),
+                self.windows_gpu() as (mlx, prepare),
+                patch("vntts.fish_backend.fish_model_directory") as weights,
+            ):
+                prepare.return_value = missing != "driver"
+                mlx.cuda.is_available.return_value = missing != "backend"
+                mlx.is_available.return_value = missing != "gpu"
+                with self.assertRaisesRegex(TTSConfigurationError, "NVIDIA"):
+                    FishTTSVoiceRouterBackend(CharacterVoiceRegistry())
+                weights.assert_not_called()
+                mlx.set_default_device.assert_not_called()
+
     @contextmanager
     def batch_backend(self):
         class Conversation:

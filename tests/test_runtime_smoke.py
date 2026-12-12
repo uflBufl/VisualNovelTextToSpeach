@@ -105,6 +105,69 @@ class RuntimeSmokeTest(unittest.TestCase):
                 if failure:
                     self.assertEqual(report["error_type"], "ImportError")
 
+    def test_windows_fish_checks_dlls_and_requires_explicit_hardware_opt_in(self):
+        runtime = ROOT / "backends/fish-s2-pro/.venv"
+        with (
+            patch("sys.prefix", str(runtime)),
+            patch("scripts.smoke_speech_runtime.is_windows_x64", return_value=True),
+            patch("scripts.smoke_speech_runtime.version", return_value="0.32.5"),
+            patch("vntts.fish_cuda.prepare_fish_cuda", return_value=False) as prepare,
+            patch(
+                "vntts.fish_cuda.fish_module_origins",
+                return_value={"mlx.core": "mlx/core.pyd"},
+            ) as origins,
+            patch("vntts.speech_worker.probe_speech_runtime") as probe,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "NVIDIA CUDA driver"):
+                check_runtime("fish-s2-pro")
+            report = check_runtime("fish-s2-pro", allow_unavailable_cuda=True)
+            self.assertIn("unavailable_cuda", report)
+            origins.assert_called_once_with()
+            self.assertIn("mlx.core", report["worker_dependencies"])
+            self.assertEqual(report["package_version"], "0.32.5")
+            probe.assert_not_called()
+            for error in (ImportError("CUDA DLL is missing"), OSError("bad CUDA DLL")):
+                with self.subTest(error=type(error).__name__):
+                    prepare.side_effect = error
+                    with self.assertRaises(type(error)):
+                        check_runtime("fish-s2-pro", allow_unavailable_cuda=True)
+
+    def test_windows_fish_with_driver_runs_production_import_gate(self):
+        runtime = ROOT / "backends/fish-s2-pro/.venv"
+        with (
+            patch("sys.prefix", str(runtime)),
+            patch("scripts.smoke_speech_runtime.is_windows_x64", return_value=True),
+            patch("scripts.smoke_speech_runtime.version", return_value="0.32.5"),
+            patch("vntts.fish_cuda.prepare_fish_cuda", return_value=True),
+            patch("vntts.speech_worker.resolve_speech_runtime_paths", return_value=()),
+            patch("vntts.speech_worker.probe_speech_runtime", return_value={}) as probe,
+        ):
+            report = check_runtime("fish-s2-pro", allow_unavailable_cuda=True)
+            self.assertEqual(report["worker_dependencies"], {})
+            self.assertNotIn("unavailable_cuda", report)
+            probe.assert_called_once_with("fish-s2-pro", ())
+
+    def test_cli_records_unavailable_cuda_as_incomplete(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch("builtins.print"),
+            patch(
+                "scripts.smoke_speech_runtime.check_runtime",
+                return_value={"unavailable_cuda": "no driver"},
+            ) as check,
+        ):
+            output = Path(directory) / "report.json"
+            self.assertEqual(
+                main(
+                    ["fish-s2-pro", "--allow-unavailable-cuda", "--output", str(output)]
+                ),
+                0,
+            )
+            self.assertEqual(
+                json.loads(output.read_text())["status"], "hardware-unavailable"
+            )
+            self.assertTrue(check.call_args.kwargs["allow_unavailable_cuda"])
+
     def test_metal_absence_requires_explicit_opt_in_and_does_not_hide_other_errors(
         self,
     ):
@@ -114,6 +177,9 @@ class RuntimeSmokeTest(unittest.TestCase):
             with (
                 self.subTest(backend=backend),
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
+                patch(
+                    "scripts.smoke_speech_runtime.is_windows_x64", return_value=False
+                ),
                 patch(
                     "vntts.speech_worker.resolve_speech_runtime_paths", return_value=()
                 ),
@@ -171,7 +237,7 @@ class RuntimeSmokeTest(unittest.TestCase):
         )
         self.assertEqual(
             {row["os"] for row in rows if row["backend"] == "fish-s2-pro"},
-            {"macos-15"},
+            {"macos-15", "windows-latest"},
         )
         setup_uv = next(
             step

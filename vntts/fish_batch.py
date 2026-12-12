@@ -1,11 +1,17 @@
 """Fish batch limits shared by Stories and the isolated speech runtime."""
 
+import sys
+
 FISH_BASE_BATCH_SIZE = 3
 FISH_MAX_BATCH_SIZE = 6
 
 
 def fish_batch_capacity(*, model_loaded: bool) -> int:
     """Budget unified memory in the Stories process, outside the MLX runtime."""
+    if sys.platform == "win32":
+        # Host RAM does not measure the discrete GPU's available VRAM.
+        return 1
+
     import psutil
 
     try:

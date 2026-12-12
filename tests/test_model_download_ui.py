@@ -839,6 +839,9 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = ManualThreadPool()
         with (
+            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch("vntts.speech_catalog.sys", SimpleNamespace(platform="win32")),
+            patch("platform.machine", return_value="AMD64"),
             patch(
                 "vntts.speech_catalog.speech_catalog_entries",
                 return_value={"fish-s2-pro": ("Fish S2 Pro", None)},
@@ -857,6 +860,9 @@ class ModelDownloadUITest(unittest.TestCase):
             owner = QDialog()
             panel = ModelCatalogPanel(setup, owner)
             labels = panel._cells["fish-s2-pro"][0].findChildren(QLabel)
+            self.assertIn("NVIDIA CUDA (MLX)", [label.text() for label in labels])
+            memory_labels = panel._cells["fish-s2-pro"][2].findChildren(QLabel)
+            self.assertIn("No estimate", [label.text() for label in memory_labels])
             self.assertIn(
                 "Clones a voice from a recording with an optional transcript.",
                 [label.text() for label in labels],

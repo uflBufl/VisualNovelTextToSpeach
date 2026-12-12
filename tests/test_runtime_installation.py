@@ -932,12 +932,15 @@ class RuntimeInstallationTest(unittest.TestCase):
             ("darwin", "arm64", "moss-tts", True),
             ("darwin", "arm64", "fish-s2-pro", True),
             ("darwin", "x86_64", "fish-s2-pro", False),
-            ("win32", "AMD64", "fish-s2-pro", False),
+            ("win32", "AMD64", "fish-s2-pro", True),
+            ("win32", "x86_64", "fish-s2-pro", True),
+            ("win32", "arm64", "fish-s2-pro", False),
             ("linux", "x86_64", "fish-s2-pro", False),
         ):
             with (
                 self.subTest(host=host, machine=machine, backend=backend),
                 patch("vntts.runtime_installation.sys", SimpleNamespace(platform=host)),
+                patch("vntts.runtime_platform.sys", SimpleNamespace(platform=host)),
                 patch(
                     "vntts.runtime_installation.platform.machine", return_value=machine
                 ),
@@ -947,6 +950,81 @@ class RuntimeInstallationTest(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(runtime_installation_available(backend), expected)
+
+    def test_fish_windows_install_requires_the_same_driver_check_as_qwen(self):
+        for backend in ("fish-s2-pro", "qwen-tts"):
+            project = self.root / "backends" / backend
+            project.mkdir()
+            (project / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+            (project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        for backend, label, driver in (
+            ("fish-s2-pro", "Fish S2 Pro", "not-detected"),
+            ("fish-s2-pro", "Fish S2 Pro", "unknown"),
+            ("qwen-tts", "Qwen3-TTS", "not-detected"),
+        ):
+            with (
+                self.subTest(backend=backend, driver=driver),
+                patch(
+                    "vntts.runtime_installation.sys", SimpleNamespace(platform="win32")
+                ),
+                patch("vntts.runtime_installation.is_windows_x64", return_value=True),
+                patch(
+                    "vntts.runtime_installation.platform.machine", return_value="AMD64"
+                ),
+                patch(
+                    "vntts.runtime_installation._nvidia_driver_status",
+                    return_value=driver,
+                ),
+                patch("vntts.fish_cuda.has_nvidia_driver", return_value=False),
+                patch("vntts.runtime_installation.run_runtime_command") as run,
+                self.assertRaisesRegex(
+                    TTSConfigurationError,
+                    f"{label} requires a working NVIDIA driver on Windows",
+                ),
+            ):
+                ensure_speech_runtime(backend)
+            run.assert_not_called()
+
+    def test_fish_windows_checks_an_existing_runtime_before_downloading_weights(self):
+        paths = self.make_environment(self.root / "fish")
+        with (
+            patch("vntts.runtime_installation.is_windows_x64", return_value=True),
+            patch(
+                "vntts.speech_worker.probe_speech_runtime",
+                side_effect=TTSConfigurationError("NVIDIA driver unavailable"),
+            ) as probe,
+            patch("vntts.runtime_installation.run_runtime_command") as run,
+            self.assertRaisesRegex(TTSConfigurationError, "NVIDIA driver"),
+        ):
+            ensure_speech_runtime("fish-s2-pro", runtime_directory=paths[0])
+        probe.assert_called_once_with("fish-s2-pro", paths, cancellation=None)
+        run.assert_not_called()
+
+    def test_fish_windows_install_preserves_locked_recipe_and_python(self):
+        self.project = self.project.rename(self.root / "backends/fish-s2-pro")
+        with (
+            patch("vntts.runtime_installation.is_windows_x64", return_value=True),
+            patch(
+                "vntts.runtime_installation._nvidia_driver_status",
+                return_value="unknown",
+            ),
+            patch("vntts.fish_cuda.has_nvidia_driver", return_value=True) as driver,
+            patch(
+                "vntts.runtime_installation.run_runtime_command",
+                side_effect=self.install,
+            ) as run,
+            patch("vntts.speech_worker.probe_speech_runtime", return_value={}) as probe,
+            self.assertLogs("vntts.runtime_installation", level="INFO") as logged,
+        ):
+            paths = ensure_speech_runtime("fish-s2-pro")
+        command = run.call_args.args[0]
+        self.assertIn("--locked", command)
+        self.assertEqual(command[command.index("--python") + 1], "3.14")
+        self.assertEqual(command[command.index("--project") + 1], str(self.project))
+        self.assertEqual(probe.call_args.args, ("fish-s2-pro", paths))
+        self.assertIn("Fish S2 Pro runtime for NVIDIA CUDA", logged.output[0])
+        self.assertNotIn("Pocket TTS", logged.output[0])
+        driver.assert_called_once_with()
 
     def test_apple_chatterbox_install_selects_python312_without_using_legacy_venv(self):
         from vntts.runtime_platform import runtime_python_version

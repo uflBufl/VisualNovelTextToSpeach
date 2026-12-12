@@ -20,6 +20,24 @@ class _Response(BytesIO):
 
 
 class DependencyAuditTests(unittest.TestCase):
+    def test_fish_audits_macos_and_windows_even_if_first_target_fails(self):
+        fish = dependency_audit.ROOT / "backends/fish-s2-pro"
+        with (
+            patch.object(dependency_audit, "projects", return_value=(fish,)),
+            patch.object(dependency_audit, "query_osv", return_value={}),
+            patch.object(
+                dependency_audit,
+                "run_process",
+                side_effect=[subprocess.CalledProcessError(1, "uv"), None],
+            ) as run,
+            self.assertRaisesRegex(SystemExit, r"fish-s2-pro \[darwin\]"),
+        ):
+            dependency_audit.main()
+        self.assertEqual(
+            [call.args[0][7:9] for call in run.call_args_list],
+            [["--python-platform", "macos"], ["--python-platform", "windows"]],
+        )
+
     @patch("scripts.dependency_audit.query_osv", return_value={})
     @patch("scripts.dependency_audit.run_process")
     def test_qwen_exceptions_do_not_hide_new_findings_or_other_projects(

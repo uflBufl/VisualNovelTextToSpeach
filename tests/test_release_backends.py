@@ -69,15 +69,18 @@ class ReleaseBackendsTest(unittest.TestCase):
                         supported,
                     )
 
-    def test_fish_uses_apple_silicon_and_requires_runtime_in_bundle(self):
+    def test_fish_supports_apple_silicon_and_windows_x64_with_bundled_runtime(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "speech-runtimes/fish-s2-pro").mkdir(parents=True)
             for system, arch, supported in (
                 ("darwin", "arm64", True),
                 ("darwin", "x86_64", False),
-                ("win32", "AMD64", False),
+                ("win32", "AMD64", True),
+                ("win32", "x86_64", True),
+                ("win32", "arm64", False),
                 ("linux", "aarch64", False),
+                ("linux", "x86_64", False),
             ):
                 with (
                     self.subTest(system=system, arch=arch),
@@ -94,6 +97,14 @@ class ReleaseBackendsTest(unittest.TestCase):
                         packaged_speech_backend_available("fish-s2-pro", root),
                         supported,
                     )
+                    available = {
+                        backend
+                        for _label, backend, enabled in speech_backend_options(
+                            None, root
+                        )
+                        if enabled
+                    }
+                    self.assertEqual("fish-s2-pro" in available, supported)
 
     def test_fish_selection_drops_stale_custom_model_and_uses_own_profile(self):
         self.assertEqual(

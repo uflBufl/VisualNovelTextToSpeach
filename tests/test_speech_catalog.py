@@ -395,9 +395,21 @@ class SpeechCatalogTest(unittest.TestCase):
             self.assertEqual(
                 speech_model_throughput("fish-s2-pro", "local-weights"), speed
             )
-        details = speech_model_details("fish-s2-pro", None)
-        self.assertEqual(details.memory.loaded_gib, 7.4)
-        self.assertEqual(details.memory.pool, "unified memory")
+            details = speech_model_details("fish-s2-pro", None)
+            self.assertEqual(details.hardware, "Apple Silicon (MLX)")
+            self.assertEqual(details.memory.loaded_gib, 7.4)
+            self.assertEqual(details.memory.pool, "unified memory")
+
+    def test_fish_windows_details_do_not_reuse_apple_memory_or_throughput(self):
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch("platform.machine", return_value="AMD64"),
+        ):
+            details = speech_model_details("fish-s2-pro", None)
+            self.assertEqual(details.hardware, "NVIDIA CUDA (MLX)")
+            self.assertIsNone(details.memory)
+            self.assertIsNone(speech_model_throughput("fish-s2-pro", DEFAULT_FISH))
+            self.assertEqual(details.attribution, "Built with Fish Audio")
 
     def test_native_managed_truncated_weights_are_unavailable(self):
         from vntts.moss_cpp_installation import MODEL_REVISION, MODELS

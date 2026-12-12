@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from textwrap import dedent
 
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import sha256_file
@@ -243,15 +244,29 @@ def _run_checked(
     )
 
 
-def _probe_script(modules: tuple[str, ...] = PROBE_MODULES) -> str:
-    module_names = repr(modules)
-    return (
-        "import importlib,json,sys;"
-        f"names={module_names};"
-        "loaded={name:importlib.import_module(name) for name in names};"
-        "print(json.dumps({'executable':sys.executable,'prefix':sys.prefix,"
-        "'base_prefix':sys.base_prefix,'modules':{name:getattr(module,'__file__',"
-        "'') for name,module in loaded.items()}},sort_keys=True))"
+def _probe_script(
+    modules: tuple[str, ...] = PROBE_MODULES, *, backend: str = BACKEND
+) -> str:
+    return dedent(
+        f"""\
+        import importlib
+        import json
+        import sys
+
+        origins = {{}}
+        report = {{'executable': sys.executable, 'prefix': sys.prefix,
+                  'base_prefix': sys.base_prefix, 'modules': origins, 'status': 'passed'}}
+        if {backend!r} == 'fish-s2-pro' and sys.platform == 'win32':
+            from vntts.fish_cuda import fish_module_origins, prepare_fish_cuda
+            if not prepare_fish_cuda():
+                origins.update(fish_module_origins())
+                report['status'] = 'hardware-unavailable'
+                report['unavailable_cuda'] = 'The NVIDIA CUDA driver is unavailable'
+        for name in {modules!r}:
+            if name not in origins:
+                origins[name] = getattr(importlib.import_module(name), '__file__', '')
+        print(json.dumps(report, sort_keys=True))
+        """
     )
 
 
@@ -317,7 +332,13 @@ def _probe_relocated_runtime(
         interpreter = _runtime_interpreter(runtime_root, platform_name)
         completed = _run_checked(
             run,
-            (interpreter, "-I", "-B", "-c", _probe_script(probe_modules)),
+            (
+                interpreter,
+                "-I",
+                "-B",
+                "-c",
+                _probe_script(probe_modules, backend=backend),
+            ),
             capture_output=True,
         )
         stdout = getattr(completed, "stdout", None)
@@ -385,10 +406,20 @@ def stage_speech_runtime(
         raise ValueError(f"Unsupported release runtime {backend}")
     if backend == "qwen-tts" and platform_name != "win32":
         raise ValueError("The Qwen release runtime currently supports Windows only")
-    if backend in {"zonos3-mini", "chatterbox-nano", "fish-s2-pro"} and (
+    if backend in {"zonos3-mini", "chatterbox-nano"} and (
         platform_name != "darwin" or platform.machine().casefold() != "arm64"
     ):
         raise ValueError(f"The {backend} release runtime requires Apple Silicon")
+    if backend == "fish-s2-pro" and not (
+        (platform_name == "darwin" and platform.machine().casefold() == "arm64")
+        or (
+            platform_name == "win32"
+            and platform.machine().casefold() in {"amd64", "x86_64"}
+        )
+    ):
+        raise ValueError(
+            "The fish-s2-pro release runtime requires Apple Silicon or Windows x64"
+        )
     python_version = python_version or runtime_python_version(backend)
     project_root = Path(project_root).resolve()
     backend_project = project_root / "backends" / runtime_project_name(backend)
