@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -344,7 +345,16 @@ class ConfigurationPage(QWizardPage):
             recommended_form.addRow(self.speech_divider)
             recommended_form.addRow(self.speech_panel)
             self._add_section_heading(recommended_form, "Reading options", divider=True)
-            recommended_form.addRow("Text language", self.ocr_language)
+            code_hint = QLabel("Use a code like eng (English) or jpn (Japanese).")
+            code_hint.setWordWrap(True)
+            self.ocr_language.setAccessibleDescription(code_hint.text())
+            language_row = QHBoxLayout()
+            language_row.setSpacing(12)
+            language_row.addWidget(self.ocr_language, 1)
+            language_row.addWidget(code_hint, 2)
+            _add_composite_form_row(
+                recommended_form, "Text language", self.ocr_language, language_row
+            )
             recommended_form.addRow("Auto-advance", self.auto_advance)
         else:
             recommended_form.addRow(self.auto_advance)
@@ -815,7 +825,7 @@ class ConfigurationPage(QWizardPage):
                 self.flow.draft_settings = self.flow.draft_settings.with_live_model(
                     self.live_model_choice
                 )
-                self.flow.test_page.successful = False
+                self.flow.test_page.invalidate_result()
             self.update_validation_summary()
 
     def _speech_backend_selected(self) -> None:
@@ -826,7 +836,7 @@ class ConfigurationPage(QWizardPage):
                 self.flow.draft_settings = self.flow.draft_settings.with_live_model(
                     backend
                 )
-                self.flow.test_page.successful = False
+                self.flow.test_page.invalidate_result()
             self.update_validation_summary()
 
     def _connect_validation_updates(self) -> None:
@@ -1577,7 +1587,7 @@ class CalibrationPage(QWizardPage):
         self.flow.draft_settings = self.flow.draft_settings.updated(
             discover_text_layouts=enabled
         )
-        self.flow.test_page.successful = False
+        self.flow.test_page.invalidate_result()
         if self.flow.diagnostics_page is not None:
             self.flow.diagnostics_page.complete = False
         self._refresh_areas()
@@ -1799,7 +1809,7 @@ class CalibrationPage(QWizardPage):
 
     def finish_calibration(self, region: DialogRegion) -> None:
         if region != self.capture_region or not self.calibrated:
-            self.flow.test_page.successful = False
+            self.flow.test_page.invalidate_result()
         self.capture_region = region
         self.calibrated = True
         if self.story_region is not None and not self.story_region.contains(region):
@@ -1826,7 +1836,7 @@ class CalibrationPage(QWizardPage):
             )
             return
         if region != self.story_region or not self.story_calibrated:
-            self.flow.test_page.successful = False
+            self.flow.test_page.invalidate_result()
         self.story_region = region
         self.story_calibrated = True
         self._refresh_areas()
@@ -1886,9 +1896,19 @@ class EndToEndTestPage(QWizardPage):
         self.progress.hide()
         self.status = QLabel("The test has not run.")
         self.status.setWordWrap(True)
+        self.sample = QGroupBox("Recognized line")
+        self.sample_text = QLabel()
+        self.sample_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.sample_text.setWordWrap(True)
+        self.sample_text.setAccessibleName("Recognized line from the speech test")
+        sample_layout = QVBoxLayout(self.sample)
+        sample_layout.setContentsMargins(12, 12, 12, 12)
+        sample_layout.addWidget(self.sample_text)
+        self.sample.hide()
         self.error_notice = InlineNotice()
         self.error_notice.label.setAccessibleName("Reading test error")
         layout = QVBoxLayout(self)
+        layout.setSpacing(12)
         self.speech_controls: QWidget | None = None
         if speech_form is not None:
             self.speech_slot = QVBoxLayout()
@@ -1903,14 +1923,21 @@ class EndToEndTestPage(QWizardPage):
         actions.addStretch()
         layout.addLayout(actions)
         layout.addWidget(self.progress)
+        layout.addWidget(self.sample)
         layout.addWidget(self.status)
         layout.addWidget(self.error_notice)
         layout.addStretch()
 
+    def invalidate_result(self) -> None:
+        if self.successful:
+            self.sample.hide()
+            self.sample_text.clear()
+            self.status.clear()
+        self.successful = False
+
     def initializePage(self) -> None:
         if self.successful:
             return
-        self.successful = False
         self.running = False
         self.cancelling = False
         self.button.setEnabled(True)
@@ -1942,7 +1969,7 @@ class EndToEndTestPage(QWizardPage):
             self.flow.draft_settings = self.flow.draft_settings.updated(
                 xtts_terms_accepted=config.terms.isChecked()
             )
-        self.successful = False
+        self.invalidate_result()
         self.running = True
         self.cancelling = False
         self.button.setEnabled(True)
@@ -2003,6 +2030,8 @@ class EndToEndTestPage(QWizardPage):
             message if failed else "", QStyle.StandardPixmap.SP_MessageBoxCritical
         )
         self.status.setVisible(not failed)
+        self.sample.setVisible(successful)
+        self.sample_text.setText(message if successful else "")
         if successful:
             if self.flow.reading_setup:
                 next_step = (
@@ -2010,12 +2039,12 @@ class EndToEndTestPage(QWizardPage):
                     if self.flow.start_live_after_save
                     else "Save setup to return to Reading, then choose Start reading."
                 )
-                message += (
-                    "\n\nTest completed. If you heard no sound, check system output and read the line again. "
-                    + next_step
+                message = (
+                    next_step
+                    + "\nIf you heard no sound, check system output and read the line again."
                 )
             else:
-                message += "\n\nSetup is ready. Finish setup, then choose Prepare offline audio to select stories and voices, or use Start reading immediately."
+                message = "Finish setup, then choose Prepare offline audio to select stories and voices, or use Start reading immediately."
         self.status.setText("" if failed else message)
         self.completeChanged.emit()
         if successful:
@@ -2187,6 +2216,7 @@ class OnboardingWizard(QDialog):
             self.pages.append(page)
             if page is not self.configuration_page:
                 scroll = QScrollArea()
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
                 scroll.setWidgetResizable(True)
                 scroll.setHorizontalScrollBarPolicy(
                     Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -2347,7 +2377,7 @@ class OnboardingWizard(QDialog):
                 self._restore_capture_areas()
             elif had_explicit_window and self.capture_binding() != prior_binding:
                 self._restore_capture_areas(use_remembered=False)
-            self.test_page.successful = False
+            self.test_page.invalidate_result()
         if self.current_page_index < len(self.pages) - 1:
             self.show_page(self.current_page_index + 1)
             if (
@@ -2578,7 +2608,7 @@ class OnboardingWizard(QDialog):
                 else None
             )
             self._restore_capture_areas()
-        self.test_page.successful = False
+        self.test_page.invalidate_result()
         self.show_page(
             self.pages.index(page) if capture_changed else self.current_page_index
         )
@@ -2602,7 +2632,7 @@ class OnboardingWizard(QDialog):
         if previous.live_model_choice != backend:
             if self.diagnostics_page is not None:
                 self.diagnostics_page.complete = False
-            self.test_page.successful = False
+            self.test_page.invalidate_result()
         page.update_validation_summary()
 
     def speech_terms_accepted(self) -> bool:

@@ -22,6 +22,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
+    QFont,
     QHideEvent,
     QKeyEvent,
     QKeySequence,
@@ -32,6 +33,10 @@ from PySide6.QtGui import (
     QPixmap,
     QResizeEvent,
     QShowEvent,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,6 +44,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
@@ -68,6 +74,7 @@ from vntts.ocr import (
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.qt_images import pixmap_from_pil
+from vntts.theme import set_style_flag
 from vntts.ui_text import shortcut_tooltip
 from vntts.window_capture import (
     DisplayCaptureTarget,
@@ -184,6 +191,17 @@ def capture_calibration_preview(
         target.close()
 
 
+class _ReviewText(QTextEdit):
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        # The image and progress bar can resize the viewport after OCR completes.
+        # Keep the last line in sight if the reader scrolled all the way down.
+        scroll = self.verticalScrollBar()
+        at_end = scroll.maximum() > 0 and scroll.value() == scroll.maximum()
+        super().resizeEvent(event)
+        if at_end:
+            scroll.setValue(scroll.maximum())
+
+
 class CalibrationReviewDialog(QDialog):
     DrawAgain = 2
 
@@ -205,7 +223,7 @@ class CalibrationReviewDialog(QDialog):
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._recognition_finished)
         self.setWindowTitle("Confirm dialogue capture")
-        self.resize(760, 380)
+        self.resize(760, 460)
         self.preview_pixmap = pixmap_from_pil(image)
         self._scaled_previews: dict[QLabel, tuple[int, int, float]] = {}
         self.capture_preview: QDialog | None = None
@@ -216,8 +234,12 @@ class CalibrationReviewDialog(QDialog):
         self.preview.setAccessibleDescription(
             "Frozen screenshot crop used for calibration review"
         )
-        self.result_text = QTextEdit()
-        self.result_text.setReadOnly(True)
+        self.result_text = _ReviewText(readOnly=True, tabChangesFocus=True)
+        self.result_text.setProperty("transcript", True)
+        # Allow short results to fit the space left by the image above them.
+        self.result_text.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored
+        )
         self.result_text.setMinimumHeight(120)
         self.result_text.setAccessibleName("Calibration OCR result")
         self.result_text.setAccessibleDescription(
@@ -230,20 +252,19 @@ class CalibrationReviewDialog(QDialog):
         self.progress.setAccessibleDescription(
             "Progress while recognizing the frozen calibration preview"
         )
-        note = QLabel(
-            "Compare the complete speaker name and dialogue in the image with the OCR result. "
-            'Use "Draw again" if the area is too small.'
-        )
+        note = QLabel("Check that the full name and dialogue match the image.")
         note.setWordWrap(True)
         self.guidance_note = note
         buttons = self._create_buttons()
         body = QWidget()
         body_layout = QVBoxLayout(body)
-        body_layout.addWidget(note)
-        body_layout.addWidget(self.preview, 1)
-        body_layout.addWidget(
-            self.enlarge_button, alignment=Qt.AlignmentFlag.AlignRight
-        )
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+        header = QHBoxLayout()
+        header.addWidget(note, 1, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.enlarge_button)
+        body_layout.addLayout(header)
+        body_layout.addWidget(self.preview)
         body_layout.addWidget(self.result_text, 1)
         self._create_story_text_preview(body_layout)
         for widget in (self.preview, self.story_text_preview, note):
@@ -253,9 +274,11 @@ class CalibrationReviewDialog(QDialog):
         self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.body_scroll.setWidgetResizable(True)
         self.body_scroll.setWidget(body)
+        self.body_scroll.viewport().setAutoFillBackground(False)
+        body.setAutoFillBackground(False)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(16)
         layout.addWidget(self.body_scroll, 1)
         layout.addWidget(buttons)
         self.setTabOrder(self.enlarge_button, self.result_text)
@@ -306,9 +329,7 @@ class CalibrationReviewDialog(QDialog):
         self.result_text.setAccessibleName("Story area recognition result")
         self.result_text.clear()
         self.result_text.hide()
-        self.save_button.setText("Confirm story area")
-        self.save_button.setAccessibleName("Confirm story area")
-        self.save_button.setToolTip("Save the allowed story text area")
+        self._set_save_action("Confirm story area", "Save the allowed story text area")
         self.progress.hide()
         self.save_button.setEnabled(True)
         self.check_story_button.setVisible(story_preview is not None)
@@ -377,19 +398,10 @@ class CalibrationReviewDialog(QDialog):
         set_action_icon(self.retry_button, "pencil")
         self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         set_action_icon(self.cancel_button, "x")
-        self.save_button.setText("Save region")
+        self._set_save_action(
+            "Save region", "Save the current normalized dialogue region"
+        )
         self.save_button.setEnabled(False)
-        self.save_button.setAccessibleName("Save calibrated dialogue region")
-        self.save_button.setAccessibleDescription(
-            "Save the current normalized dialogue region"
-        )
-        self.save_button.setShortcut(QKeySequence("Ctrl+Return"))
-        self.save_button.setToolTip(
-            shortcut_tooltip(
-                self.save_button.accessibleName(),
-                self.save_button.shortcut(),
-            )
-        )
         self.retry_button.setText("Draw again")
         self.retry_button.setAccessibleName("Draw calibration region again")
         self.retry_button.setAccessibleDescription(
@@ -410,6 +422,24 @@ class CalibrationReviewDialog(QDialog):
         self.retry_button.clicked.connect(lambda: self.done(self.DrawAgain))
         buttons.rejected.connect(self.reject)
         return buttons
+
+    def _set_save_action(
+        self, caption: str, description: str, *, retry: bool = False
+    ) -> None:
+        self.save_button.setText(caption)
+        self.save_button.setAccessibleName(caption)
+        self.save_button.setAccessibleDescription(description)
+        # Changing a Qt button caption also resets its shortcut.
+        self.save_button.setShortcut(QKeySequence("Ctrl+Return"))
+        self.save_button.setToolTip(
+            shortcut_tooltip(description, self.save_button.shortcut())
+        )
+        for button, primary in (
+            (self.save_button, not retry),
+            (self.retry_button, retry),
+        ):
+            set_style_flag(button, "mainAction", primary)
+            button.setDefault(primary)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched in (self.preview, self.story_text_preview):
@@ -482,43 +512,66 @@ class CalibrationReviewDialog(QDialog):
         if self.story_area:
             self._story_recognition_finished(result, error)
             return
-        if error is not None:
-            self.result_text.setPlainText(
-                f"OCR preview failed: {self._recognition_error(error)}\n\nDraw again, or save the selected area without recognized text."
+        if error is not None or not isinstance(result, OCRResult):
+            reason = (
+                self._recognition_error(error)
+                if error is not None
+                else "The recognizer returned an invalid result."
             )
-            self.save_button.setText("Save without OCR")
-            self.save_button.setAccessibleName("Save selected area without OCR preview")
+            self._show_result(
+                "OCR preview failed",
+                reason,
+                "You can still save the area without recognized text.",
+            )
+            retry = not isinstance(error, RecognitionFilesUnavailable)
+        elif not result.text.strip():
+            hint = (
+                RecognitionFilesUnavailable.recovery
+                if result.sparse_model_needed
+                else 'Choose "Draw again" and include the full line of dialogue.'
+            )
+            self._show_result("No dialogue recognized", hint, result.speaker_note)
+            retry = not result.sparse_model_needed
+        else:
+            confidence = result.dialogue_confidence
+            if confidence is None:
+                confidence = result.confidence
+            detail = f"Dialogue confidence {confidence:.1f}%"
+            if result.speaker_confidence is not None:
+                detail = (
+                    f"Speaker confidence {result.speaker_confidence:.1f}%  ·  {detail}"
+                )
+            self._show_result(
+                result.speaker_note or result.character or "No name recognized",
+                result.text.strip(),
+                detail,
+            )
             self.save_button.setEnabled(True)
             return
-        if not isinstance(result, OCRResult):
-            self.result_text.setPlainText(
-                "OCR preview returned an invalid result.\n\nDraw again, or save the selected area without recognized text."
-            )
-            self.save_button.setText("Save without OCR")
-            self.save_button.setAccessibleName("Save selected area without OCR preview")
-            self.save_button.setEnabled(True)
-            return
-        speaker = result.speaker_note or result.character or "No name recognized"
-        dialogue = result.text.strip()
-        empty_dialogue = (
-            RecognitionFilesUnavailable.recovery
-            if result.sparse_model_needed
-            else "No dialogue recognized. Draw again, or save without OCR to keep the selected area."
+        self._set_save_action(
+            "Save without OCR",
+            "Save the selected area without recognized text",
+            retry=retry,
         )
-        confidence = (
-            f"Speaker OCR confidence: {result.speaker_confidence:.1f}%\n"
-            if result.speaker_confidence is not None
-            else ""
-        )
-        confidence += f"Dialogue OCR confidence: {(result.dialogue_confidence if result.dialogue_confidence is not None else result.confidence):.1f}%"
-        self.result_text.setPlainText(
-            f"Speaker: {speaker}\n\n"
-            + (dialogue or empty_dialogue)
-            + f"\n\n{confidence}"
-        )
-        self.save_button.setText("Save without OCR" if not dialogue else "Save region")
-        self.save_button.setAccessibleName(self.save_button.text())
         self.save_button.setEnabled(True)
+
+    def _show_result(self, heading: str, line: str, detail: str) -> None:
+        # Insert OCR output literally, keeping the whole result selectable as one text.
+        self.result_text.clear()
+        cursor = self.result_text.textCursor()
+        title = QTextCharFormat()
+        title.setFontWeight(QFont.Weight.DemiBold)
+        cursor.insertText(heading, title)
+        paragraph = QTextBlockFormat()
+        paragraph.setTopMargin(8)
+        dialogue = QTextCharFormat()
+        dialogue.setProperty(QTextFormat.Property.FontSizeAdjustment, 1)
+        cursor.insertBlock(paragraph)
+        cursor.insertText(line, dialogue)
+        if detail:
+            cursor.insertBlock(paragraph)
+            cursor.insertText(detail, QTextCharFormat())
+        self.result_text.moveCursor(QTextCursor.MoveOperation.Start)
 
     def _story_recognition_finished(
         self, result: object, error: Exception | None

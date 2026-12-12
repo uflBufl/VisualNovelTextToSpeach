@@ -2321,11 +2321,10 @@ def _onboarding_test_story(
         page.request_cancel()
     elif state != "test-running":
         outcomes = {
-            "test-success": (True, "Recognized Marcus: The storm has passed."),
+            "test-success": (True, "Marcus: The storm has passed."),
             "test-prepared-success": (
                 True,
-                "Success. Recognized Marcus: The storm has passed.\n"
-                "Audio: Prepared recording",
+                "Marcus: The storm has passed.\nAudio: Prepared recording",
             ),
             "test-failure": (
                 False,

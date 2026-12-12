@@ -2422,6 +2422,60 @@ class ControlDashboardTest(unittest.TestCase):
         controller.close()
         controller.deleteLater()
 
+    def test_reading_and_compact_transport_actions_work_with_tab_and_space(self):
+        dashboard = ControlDashboard(AppSettings())
+        dashboard.show_reading()
+        dashboard._quitting = True
+        compact = CompactController(platform="win32")
+        for controls in (dashboard, compact):
+            self.addCleanup(controls.deleteLater)
+            self.addCleanup(controls.close)
+            with self.subTest(controls=type(controls).__name__):
+                requested = []
+                controls.pause_requested.connect(lambda: requested.append("pause"))
+                controls.live_requested.connect(lambda: requested.append("stop"))
+                controls.set_runtime_controls(RuntimeControlState(ready=True))
+                controls.show()
+                controls.activateWindow()
+                self.application.processEvents()
+                controls.live_button.setFocus()
+                self.assertTrue(controls.live_button.hasFocus())
+                QTest.keyClick(controls.live_button, Qt.Key.Key_Tab)
+                self.assertIs(
+                    self.application.focusWidget(),
+                    controls.read_button
+                    if controls is dashboard
+                    else controls.full_button,
+                )
+
+                controls.set_runtime_controls(
+                    RuntimeControlState(ready=True, live=True, speaking=True)
+                )
+                self.application.processEvents()
+                self.assertFalse(controls.read_button.isVisibleTo(controls))
+                controls.live_button.setFocus()
+                QTest.keyClick(controls.live_button, Qt.Key.Key_Tab)
+                self.assertTrue(controls.pause_button.hasFocus())
+                QTest.keyClick(controls.pause_button, Qt.Key.Key_Space)
+                self.assertEqual(requested, ["pause"])
+
+                controls.set_runtime_controls(
+                    RuntimeControlState(ready=True, live=True, paused=True)
+                )
+                self.application.processEvents()
+                self.assertTrue(controls.pause_button.hasFocus())
+                QTest.keyClick(controls.pause_button, Qt.Key.Key_Space)
+                self.assertEqual(requested, ["pause", "pause"])
+                QTest.keyClick(
+                    controls.pause_button,
+                    Qt.Key.Key_Tab,
+                    Qt.KeyboardModifier.ShiftModifier,
+                )
+                self.assertTrue(controls.live_button.hasFocus())
+                QTest.keyClick(controls.live_button, Qt.Key.Key_Space)
+                self.assertEqual(requested, ["pause", "pause", "stop"])
+                controls.close()
+
     def test_runtime_capability_state_matches_dashboard_and_compact_controls(self):
         dashboard = ControlDashboard(AppSettings())
         compact = CompactController(platform="win32")

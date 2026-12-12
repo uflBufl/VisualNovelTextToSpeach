@@ -103,6 +103,10 @@ def _stylesheet(c: _Colors) -> str:
         background: transparent; border: 1px solid transparent;
     }}
     QTextEdit[recent="true"] {{ color: {c.label}; padding: 6px 1px; }}
+    QTextEdit[transcript="true"] {{
+        background: {c.panel}; border: 1px solid {c.divider};
+        border-radius: 10px; padding: 8px 10px;
+    }}
 
     QTabWidget::pane {{ border: none; border-top: 1px solid {c.divider}; margin-top: 12px; }}
     QTabBar::tab {{

@@ -125,6 +125,27 @@ class CalibrationReviewPreviewTest(unittest.TestCase):
         self.assertEqual(pixmap.width(), dialog.preview.width() * 2)
         self.assertEqual(dialog.preview_pixmap.size(), QSize(1400, 300))
 
+    def test_review_keeps_the_end_visible_only_if_already_scrolled_there(self):
+        dialog = self.review(Image.new("RGB", (1200, 250)))
+        self.wait_for(
+            lambda: not dialog.runner.active and self.fills_width(dialog.preview)
+        )
+        text = dialog.result_text
+        text.setPlainText("\n".join(f"Dialogue line {i}" for i in range(80)))
+        scroll = text.verticalScrollBar()
+        self.wait_for(lambda: scroll.maximum() > 0)
+        scroll.setValue(scroll.maximum())
+        previous = scroll.maximum()
+        dialog.resize(dialog.width(), dialog.height() - 50)
+        self.wait_for(lambda: scroll.maximum() > previous)
+        self.assertEqual(scroll.value(), scroll.maximum())
+        scroll.setValue(scroll.maximum() // 2)
+        previous = scroll.maximum()
+        dialog.resize(dialog.width(), dialog.height() + 50)
+        self.wait_for(lambda: scroll.maximum() < previous)
+        self.assertGreater(scroll.value(), 0)
+        self.assertLess(scroll.value(), scroll.maximum())
+
     def test_missing_ocr_files_offer_desktop_recovery_and_still_allow_save(self):
         for story_area, error in (
             (

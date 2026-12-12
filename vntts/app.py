@@ -4719,7 +4719,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             preview_succeeded = True
             return (
                 True,
-                f"Success. Recognized {character}: {text}"
+                (f"{character}: {text}" if character else text)
                 + (
                     "\nAudio: "
                     + playback_labels(

@@ -942,6 +942,15 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show()
         page = wizard.configuration_page
         self.assertTrue(page.ocr_language.isVisibleTo(wizard))
+        hint = page.ocr_language.accessibleDescription()
+        self.assertIn("eng", hint)
+        self.assertIn("jpn", hint)
+        self.assertTrue(
+            any(
+                label.text() == hint and label.isVisibleTo(wizard)
+                for label in page.findChildren(QLabel)
+            )
+        )
         self.assertTrue(page.advanced_toggle.isHidden())
         page.ocr_language.setText("jpn")
         self.assertTrue(page.validatePage())
@@ -1379,13 +1388,33 @@ class OnboardingWizardTest(unittest.TestCase):
             self.assertTrue(page.progress.isHidden())
             self.assertTrue(page.button.isEnabled())
             self.assertEqual(wizard.finish_button.isEnabled(), successful)
-            label = page.status if successful else page.error_notice.label
+            label = page.sample_text if successful else page.error_notice.label
             self.assertEqual(page.error_notice.isHidden(), successful)
             final_text = label.text()
             self.assertIn(message, final_text)
             page.set_playing(True)
             self.assertEqual(label.text(), final_text)
         wizard.deleteLater()
+
+    def test_completed_line_is_literal_and_clears_when_retrying(self):
+        wizard = OnboardingWizard(AppSettings(), reading_setup=True)
+        self.addCleanup(wizard.deleteLater)
+        wizard.show_page(len(wizard.pages) - 1)
+        page = wizard.test_page
+        message = "<b>Marcus</b>: Is this it?\nAudio: Prepared recording"
+        page.set_result(True, message)
+        self.assertFalse(page.sample.isHidden())
+        self.assertEqual(page.sample_text.textFormat(), Qt.TextFormat.PlainText)
+        self.assertEqual(page.sample_text.text(), message)
+        self.assertNotIn(message, page.status.text())
+        page.run_test()
+        self.assertTrue(page.running)
+        self.assertTrue(page.sample.isHidden())
+        self.assertEqual(page.sample_text.text(), "")
+        page.request_cancel()
+        page.set_result(True, "Late line")
+        self.assertTrue(page.sample.isHidden())
+        self.assertEqual(page.sample_text.text(), "")
 
     def test_cancelled_test_ignores_late_updates_and_allows_retry(self):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
@@ -1460,6 +1489,8 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(wizard.test_page.successful)
         self.assertFalse(wizard.finish_button.isEnabled())
         self.assertEqual(wizard.test_page.status.text(), "")
+        self.assertTrue(wizard.test_page.sample.isHidden())
+        self.assertEqual(wizard.test_page.sample_text.text(), "")
         self.assertEqual(wizard.test_page.button.text(), "Read this line")
         wizard.test_page.set_result(True, "Spoke from changed area")
         wizard.previous_page()

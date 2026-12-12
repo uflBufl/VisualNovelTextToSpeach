@@ -1047,7 +1047,40 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.assertEqual(dialog.save_button.text(), "Save without OCR")
         self.assertTrue(dialog.save_button.isEnabled())
         self.assertTrue(dialog.progress.isHidden())
+        self.assertTrue(dialog.retry_button.isDefault())
+        self.assertEqual(dialog.save_button.shortcut(), QKeySequence("Ctrl+Return"))
         dialog.deleteLater()
+
+    def test_short_review_shows_literal_speaker_line_and_confidence_without_scrolling(
+        self,
+    ):
+        result = OCRResult(
+            "<b>Marcus</b>",
+            "A line with <tags> & numbers.",
+            68,
+            "gray",
+            1,
+            speaker_confidence=0,
+            dialogue_confidence=96.2,
+        )
+        dialog = CalibrationReviewDialog(
+            Image.new("RGB", (1200, 250)), recognizer=lambda _image: result
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.wait_for(
+            lambda: not dialog.runner.active and dialog.preview.pixmap() is not None
+        )
+        self.application.processEvents()
+        text = dialog.result_text.toPlainText()
+        self.assertTrue(text.startswith(f"{result.character}\n{result.text}\n"))
+        self.assertIn("96.2%", text)
+        self.assertIn("0.0%", text)
+        self.assertEqual(dialog.body_scroll.verticalScrollBar().maximum(), 0)
+        self.assertEqual(dialog.result_text.verticalScrollBar().maximum(), 0)
+        self.assertTrue(dialog.result_text.tabChangesFocus())
+        self.assertTrue(dialog.save_button.isDefault())
 
     def test_review_keeps_unreadable_name_warning_and_requires_explicit_empty_save(
         self,
@@ -1070,6 +1103,8 @@ class DialogRegionOverlayTest(unittest.TestCase):
         self.assertIn(result.speaker_note, dialog.result_text.toPlainText())
         self.assertNotIn("Speaker: Narrator", dialog.result_text.toPlainText())
         self.assertIn("No dialogue recognized", dialog.result_text.toPlainText())
+        self.assertIn("Draw again", dialog.result_text.toPlainText())
+        self.assertTrue(dialog.retry_button.isDefault())
         self.assertEqual(dialog.save_button.text(), "Save without OCR")
         font = dialog.font()
         font.setPointSize(20)

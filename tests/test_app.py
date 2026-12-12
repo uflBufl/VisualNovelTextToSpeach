@@ -14129,7 +14129,7 @@ class TrayApplicationTest(unittest.TestCase):
         wizard = tray_application.onboarding_wizard
         wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
         wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
-        wizard.test_page.set_result(True, "Success. Recognized Rhiannon: Hello.")
+        wizard.test_page.set_result(True, "Rhiannon: Hello.")
 
         with patch(
             "vntts.app.TrayApplication._save_settings_candidate",
@@ -14510,9 +14510,7 @@ class TrayApplicationTest(unittest.TestCase):
                         )
                     )
                     if outcome == "success":
-                        self.assertEqual(
-                            results, [(True, f"Success. Recognized Ada: {full_text}")]
-                        )
+                        self.assertEqual(results, [(True, f"Ada: {full_text}")])
                     else:
                         self.assertFalse(results[0][0])
                     controller.toggle_live.assert_not_called()
