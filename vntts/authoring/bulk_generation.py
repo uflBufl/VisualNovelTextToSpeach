@@ -293,6 +293,11 @@ from vntts.authoring.workspace_foundation import (
     load_json_object,
 )
 from vntts.document_identity import file_sha256, sha256_file
+from vntts.fish_batch import (
+    FISH_BASE_BATCH_SIZE,
+    FISH_MAX_BATCH_SIZE,
+    fish_batch_capacity,
+)
 from vntts.fish_context import (
     FISH_CONTEXT_INSTRUCTION_FIELD,
     validate_fish_instruction,
@@ -391,7 +396,7 @@ def can_batch_fish(
 ) -> bool:
     return (
         provider == "fish-s2-pro"
-        and 1 < count <= 3
+        and 1 < count <= FISH_MAX_BATCH_SIZE
         and repair_policy.is_empty
         and not regenerate_existing
         and progress_callback is None
@@ -400,12 +405,22 @@ def can_batch_fish(
 
 @dataclass
 class _FishGenerationBatch:
-    render: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]]
+    render_batch: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]]
     ready: dict[str, tuple[SynthesisRequest, SynthesisResult]]
     prefetch: FishBatchPrefetch | None
     upcoming: Sequence[VoiceGenerationQueueItem]
     attempted: bool = False
     pending: Future[_PrefetchedFishBatch] | None = None
+
+    def render(self, requests: Sequence[SynthesisRequest]) -> list[SynthesisResult]:
+        # Keep the planned queue IDs intact if memory pressure rises mid-run.
+        if len(requests) > FISH_BASE_BATCH_SIZE and len(requests) > fish_batch_capacity(
+            model_loaded=True
+        ):
+            return self.render_batch(
+                requests[:FISH_BASE_BATCH_SIZE]
+            ) + self.render_batch(requests[FISH_BASE_BATCH_SIZE:])
+        return self.render_batch(requests)
 
     def finish_prefetch(self) -> None:
         if self.pending is None:

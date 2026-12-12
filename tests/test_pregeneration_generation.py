@@ -237,6 +237,22 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self._check_worker_reuse_during_generation(plan)
         self.cpp.assert_not_called()
 
+    def test_fish_batch_capacity_is_stable_for_the_session_and_follows_memory(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        for total, available, capacity in ((32, 8, 6), (24, 16, 3), (36, 7, 3)):
+            with (
+                self.subTest(total=total, available=available),
+                patch("psutil.virtual_memory") as memory,
+            ):
+                memory.return_value = SimpleNamespace(
+                    total=total * 2**30, available=available * 2**30
+                )
+                with self.worker.generation_session(self.generation_input, plan):
+                    self.assertEqual(self.worker.generation_batch_size, capacity)
+                    memory.return_value.available = 0
+                    self.assertEqual(self.worker.generation_batch_size, capacity)
+                self.assertEqual(self.worker.generation_batch_size, 1)
+
     def test_whisper_loop_blocks_only_the_unverified_fish_recording(self):
         from vntts.authoring.robustness_asr import WhisperDecodeLimit
 

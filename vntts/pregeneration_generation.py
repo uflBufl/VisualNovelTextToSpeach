@@ -46,6 +46,7 @@ from vntts.chapter_voice_preload import (
 )
 from vntts.cleanup import cleanup_on_exit
 from vntts.document_identity import sha256_file
+from vntts.fish_batch import fish_batch_capacity
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
@@ -190,6 +191,11 @@ class _GenerationBackendSession:
         self._transcribe: Callable[[bytes], str] | None = None
         self._loading_whisper: Future[Callable[[bytes], str]] | None = None
         self._transcription_unavailable = False
+        self.batch_size = (
+            fish_batch_capacity(model_loaded=False)
+            if voice_plan.synthesis_backend == "fish-s2-pro"
+            else 1
+        )
         self.fish_prefetch = FishBatchPrefetch(
             prepare_transcription=self._prepare_transcription
             if voice_plan.synthesis_backend == "fish-s2-pro"
@@ -397,9 +403,7 @@ class OfflineGenerationWorker:
     @property
     def generation_batch_size(self) -> int:
         session = self._backend_session
-        return (
-            3 if session is not None and session.runtime.backend == "fish-s2-pro" else 1
-        )
+        return session.batch_size if session is not None else 1
 
     def plan_fish_prefetch(
         self, queue_ids: tuple[str, ...], priority_pending: Callable[[], bool]

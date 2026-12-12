@@ -72,7 +72,7 @@ class FishBackendTests(unittest.TestCase):
             ),
         ):
             voices = []
-            for name in ("Ada", "Bea", "Cleo"):
+            for name in ("Ada", "Bea", "Cleo", "Dana", "Eva", "Fay"):
                 reference = Path(directory) / f"{name}.wav"
                 reference.write_bytes(b"mock reference")
                 voices.append(
@@ -94,9 +94,7 @@ class FishBackendTests(unittest.TestCase):
     ):
         with self.batch_backend() as (backend, model, mlx):
             requests = [
-                SynthesisRequest(
-                    name, text, seed=7, instruction=f"Context: {name}"
-                )
+                SynthesisRequest(name, text, seed=7, instruction=f"Context: {name}")
                 for name, text in (
                     ("Ada", "Hello."),
                     ("Bea", "Bea speaks here."),
@@ -142,6 +140,119 @@ class FishBackendTests(unittest.TestCase):
                 )
                 self.assertEqual(result.diagnostics.cache_source, "fresh-generation")
             self.assertFalse(backend.persistent_audio_cache.store.has_saved_entries())
+
+    def test_batch_decodes_by_actual_padded_code_size_and_preserves_lanes(self):
+        cases = (
+            ((4, 48, 5, 7, 8, 9), (6,)),
+            ((64,) * 6, (6,)),
+            ((65,) * 6, (3, 3)),
+            ((4, 4, 4, 65, 4, 4), (3, 3)),
+            ((129,) * 3, (3,)),
+        )
+        for counts, batch_sizes in cases:
+            with (
+                self.subTest(counts=counts),
+                self.batch_backend() as (
+                    backend,
+                    model,
+                    mlx,
+                ),
+            ):
+                names = ("Ada", "Bea", "Cleo", "Dana", "Eva", "Fay")
+                requests = [
+                    SynthesisRequest(name, f"{name} speaks here.", seed=7)
+                    for name in names[: len(counts)]
+                ]
+                codes = [
+                    np.full((2, count), index + 1) for index, count in enumerate(counts)
+                ]
+                model._generate_codes_for_text_batch.return_value = codes
+                events = []
+
+                def decode(batch):
+                    events.append(("decode", len(batch)))
+                    return [
+                        np.full(1024, frames[0, 0] / 10, dtype=np.float32)
+                        for frames in batch
+                    ]
+
+                model._decode_codes_batch.side_effect = decode
+                mlx.eval.side_effect = lambda *audio: events.append(
+                    ("eval", len(audio))
+                )
+                results = backend.render_batch(requests)
+                model._generate_codes_for_text_batch.assert_called_once()
+                self.assertEqual(
+                    model._generate_codes_for_text_batch.call_args.args[1],
+                    [f"<|speaker:0|>{request.text}" for request in requests],
+                )
+                mlx.random.seed.assert_called_once_with(7)
+                self.assertEqual(
+                    events,
+                    [
+                        event
+                        for size in batch_sizes
+                        for event in (("decode", size), ("eval", size))
+                    ],
+                )
+                decoded_codes = [
+                    frames
+                    for call in model._decode_codes_batch.call_args_list
+                    for frames in call.args[0]
+                ]
+                self.assertTrue(
+                    all(
+                        actual is expected
+                        for actual, expected in zip(decoded_codes, codes, strict=True)
+                    )
+                )
+                self.assertEqual(len(results), len(requests))
+                for index, (result, count) in enumerate(
+                    zip(results, counts, strict=True)
+                ):
+                    np.testing.assert_array_equal(
+                        result.pcm,
+                        np.full((1024, 1), (index + 1) / 10, dtype=np.float32),
+                    )
+                    self.assertIs(
+                        result.completion,
+                        SynthesisCompletion.LIMITED
+                        if count >= 48
+                        else SynthesisCompletion.COMPLETE,
+                    )
+
+    def test_split_decode_keeps_cancellation_local_to_its_lane(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            cancellation = Event()
+            requests = [
+                SynthesisRequest(
+                    name,
+                    f"{name} speaks here.",
+                    cancellation=cancellation if index == 1 else None,
+                )
+                for index, name in enumerate(
+                    ("Ada", "Bea", "Cleo", "Dana", "Eva", "Fay")
+                )
+            ]
+            model._generate_codes_for_text_batch.return_value = [
+                np.full((2, 65), index + 1) for index in range(len(requests))
+            ]
+
+            def decode(codes):
+                cancellation.set()
+                return [
+                    np.full(1024, frames[0, 0], dtype=np.float32) for frames in codes
+                ]
+
+            model._decode_codes_batch.side_effect = decode
+            results = backend.render_batch(requests)
+            self.assertIs(results[1].completion, SynthesisCompletion.CANCELLED)
+            self.assertEqual(results[1].pcm.shape, (0, 1))
+            for index in (0, 2, 3, 4, 5):
+                self.assertIs(results[index].completion, SynthesisCompletion.LIMITED)
+                np.testing.assert_array_equal(
+                    results[index].pcm, np.full((1024, 1), index + 1)
+                )
 
     def test_batch_falls_back_to_scalar_if_a_shared_cap_or_seed_changes_a_lane(self):
         with self.batch_backend() as (backend, model, _mlx):

@@ -45,6 +45,7 @@ from vntts.fish_backend import (
     FISH_NARRATOR,
     FishTTSVoiceRouterBackend,
 )
+from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import MODEL_REPO as FISH_MODEL_REPO
 from vntts.huggingface_assets import AssetProgress
@@ -1142,10 +1143,11 @@ def worker_main(
                     if (
                         backend_name != "fish-s2-pro"
                         or not isinstance(lanes, list)
-                        or not 1 <= len(lanes) <= 3
+                        or not 1 <= len(lanes) <= FISH_MAX_BATCH_SIZE
                     ):
                         raise TTSConfigurationError(
-                            "Only Fish S2 Pro accepts batches of 1 to 3 requests"
+                            "Only Fish S2 Pro accepts batches of 1 to "
+                            f"{FISH_MAX_BATCH_SIZE} requests"
                         )
                     requests = [
                         _synthesis_request_from_document(
@@ -1909,9 +1911,10 @@ class IsolatedSpeechBackend:
         self, requests: Sequence[SynthesisRequest]
     ) -> list[SynthesisResult]:
         """Render independent Fish lanes on the existing worker, bypassing caches."""
-        if self.name != "fish-s2-pro" or not 1 <= len(requests) <= 3:
+        if self.name != "fish-s2-pro" or not 1 <= len(requests) <= FISH_MAX_BATCH_SIZE:
             raise TTSConfigurationError(
-                "Only Fish S2 Pro accepts batches of 1 to 3 requests"
+                "Only Fish S2 Pro accepts batches of 1 to "
+                f"{FISH_MAX_BATCH_SIZE} requests"
             )
         if any(not isinstance(request, SynthesisRequest) for request in requests):
             raise TTSConfigurationError("Isolated backend received an invalid request")

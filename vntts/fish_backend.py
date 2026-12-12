@@ -9,6 +9,7 @@ import numpy as np
 
 from vntts.authoring.audio_events import fish_audio_event_text
 from vntts.document_identity import canonical_document_sha256
+from vntts.fish_batch import FISH_BASE_BATCH_SIZE, FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import MODEL_IDENTITY as FISH_MODEL_IDENTITY
 from vntts.fish_model import fish_model_directory
@@ -34,6 +35,7 @@ from vntts.voices import (
 )
 
 FISH_NARRATOR = "Fish S2 Pro reference voice"
+_FISH_MAX_DECODE_BATCH_FRAMES = 384
 
 
 class _FishGeneration(Protocol):
@@ -248,8 +250,10 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         self, requests: Sequence[SynthesisRequest]
     ) -> list[SynthesisResult]:
         """Render independent lanes without reading or populating scalar caches."""
-        if not 1 <= len(requests) <= 3:
-            raise TTSConfigurationError("Fish S2 Pro batches require 1 to 3 requests")
+        if not 1 <= len(requests) <= FISH_MAX_BATCH_SIZE:
+            raise TTSConfigurationError(
+                f"Fish S2 Pro batches require 1 to {FISH_MAX_BATCH_SIZE} requests"
+            )
         if any(not isinstance(request, SynthesisRequest) for request in requests):
             raise TTSConfigurationError(
                 "Fish S2 Pro received an invalid render request"
@@ -316,14 +320,23 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                         top_k=30,
                         temperature=0.7,
                     )
-                    audio = self._fish_model._decode_codes_batch(codes)
-                    mx.eval(*audio)
-                    generated = {
-                        index: (waveform, frames.shape[1])
+                    # The codec pads every lane to the longest code sequence.
+                    width = len(active)
+                    if (
+                        width > FISH_BASE_BATCH_SIZE
+                        and max(frames.shape[1] for frames in codes) * width
+                        > _FISH_MAX_DECODE_BATCH_FRAMES
+                    ):
+                        width = FISH_BASE_BATCH_SIZE
+                    for start in range(0, len(active), width):
+                        chunk = slice(start, start + width)
+                        decoded = self._fish_model._decode_codes_batch(codes[chunk])
+                        # Finish lazy codec work before constructing the next graph.
+                        mx.eval(*decoded)
                         for index, frames, waveform in zip(
-                            active, codes, audio, strict=True
-                        )
-                    }
+                            active[chunk], codes[chunk], decoded, strict=True
+                        ):
+                            generated[index] = (waveform, frames.shape[1])
         except TTSConfigurationError, TTSSynthesisError:
             raise
         except Exception as error:

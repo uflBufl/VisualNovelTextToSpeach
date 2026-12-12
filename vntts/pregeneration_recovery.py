@@ -33,6 +33,7 @@ from vntts.authoring.generation_state import (
     load_stable_generation_queue,
 )
 from vntts.document_identity import is_lowercase_sha256, sha256_file
+from vntts.fish_batch import FISH_BASE_BATCH_SIZE
 from vntts.generation_database import measure_generation_run
 from vntts.generation_database import state_path as generation_state_path
 from vntts.pregeneration_contract import (
@@ -427,6 +428,8 @@ class OfflineRecoveryWorker:
             else 1
         )
         projections = set(generation_input.audio_event_projection_queue_ids)
+        # Preserve time to first audio, including when resuming a partial job.
+        current_limit = min(batch_size, FISH_BASE_BATCH_SIZE)
         while pending:
             priority = self._take_priority(line_queue_ids, pending)
             if priority is None:
@@ -446,7 +449,7 @@ class OfflineRecoveryWorker:
             if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
                 if priority is None and batch_size > 1:
                     batch = _fish_generation_batch(
-                        queue_id, pending, statuses, projections, lengths, batch_size
+                        queue_id, pending, statuses, projections, lengths, current_limit
                     )
                     for following in batch[1:]:
                         del pending[following]
@@ -471,6 +474,7 @@ class OfflineRecoveryWorker:
                     cancel_event,
                     queue_ids=batch,
                 )
+                current_limit = batch_size
             if current is None:
                 raise OfflineRecoveryError("Offline generation produced no result")
             for queue_id in batch:
@@ -615,6 +619,9 @@ def _ordered_generation_queue_ids(
     return queue_ids, identities, lengths
 
 
+_FISH_SHORT_LINE_CHARS = 48
+
+
 def _fish_generation_batch(
     first: str,
     following: Iterable[str],
@@ -626,18 +633,29 @@ def _fish_generation_batch(
     """Keep the first line ready soon and fill its batch with nearby lengths."""
     if batch_size == 1 or first in statuses or first in projections:
         return (first,)
+    window = 36 if batch_size > FISH_BASE_BATCH_SIZE else 12
     candidates = []
-    for queue_id in islice(following, 11):
+    for queue_id in islice(following, window - 1):
         if queue_id in statuses or queue_id in projections:
             break
         candidates.append(queue_id)
     anchor_length = lengths[first]
-    closest = set(
-        sorted(candidates, key=lambda queue_id: abs(lengths[queue_id] - anchor_length))[
-            : batch_size - 1
-        ]
+    closest = sorted(
+        candidates, key=lambda queue_id: abs(lengths[queue_id] - anchor_length)
     )
-    return (first, *(queue_id for queue_id in candidates if queue_id in closest))
+    selected = closest[: min(batch_size, FISH_BASE_BATCH_SIZE) - 1]
+    if batch_size > FISH_BASE_BATCH_SIZE and anchor_length <= _FISH_SHORT_LINE_CHARS:
+        # Every lane waits for the longest one. Widen only for a close match.
+        tolerance = max(4, anchor_length // 4)
+        similar = [
+            key
+            for key in closest
+            if lengths[key] <= _FISH_SHORT_LINE_CHARS
+            and abs(lengths[key] - anchor_length) <= tolerance
+        ]
+        if len(similar) >= FISH_BASE_BATCH_SIZE:
+            selected = similar[: batch_size - 1]
+    return (first, *(key for key in candidates if key in selected))
 
 
 def _generation_queue_statuses(

@@ -470,6 +470,76 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
 
 
 class OfflineRecoveryWorkerTest(unittest.TestCase):
+    def test_wide_fish_groups_require_similar_short_lines_within_36_items(self):
+        pending = [str(n) for n in range(1, 37)]
+        lengths = dict.fromkeys(pending, 100)
+        lengths.update(
+            first=40,
+            **{
+                "1": 44,
+                "3": 30,
+                "5": 29,
+                "7": 49,
+                "20": 45,
+                "31": 48,
+                "35": 40,
+                "36": 40,
+            },
+        )
+        self.assertEqual(
+            _fish_generation_batch("first", pending, {}, set(), lengths, 6),
+            ("first", "1", "3", "20", "31", "35"),
+        )
+        for statuses, projections in (({"31": "failed"}, set()), ({}, {"31"})):
+            self.assertEqual(
+                _fish_generation_batch(
+                    "first", pending, statuses, projections, lengths, 6
+                ),
+                ("first", "1", "3", "20"),
+            )
+        lengths["first"] = 100
+        self.assertEqual(
+            _fish_generation_batch("first", pending, {}, set(), lengths, 6),
+            ("first", "2", "4"),
+        )
+
+    def test_first_pending_fish_group_stays_small_then_prefetch_matches_wide_group(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            generation_input, current, plan = inputs(Path(directory))
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            current = replace(current, failed=0)
+            generator = Mock(spec=OfflineGenerationWorker)
+            generator.generation_batch_size = 6
+            generator.inspect.return_value = current
+            generator.generate.return_value = current
+            worker = OfflineRecoveryWorker(generator)
+            ids = tuple("abcdefghij")
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(ids, {}, dict.fromkeys(ids, 24)),
+                ),
+                patch(
+                    "vntts.pregeneration_recovery._generation_queue_statuses",
+                    return_value={"a": "approved"},
+                ),
+                patch.object(
+                    worker,
+                    "recover",
+                    return_value=OfflineRecoveryResult(current, 0, 0, 0, ()),
+                ),
+            ):
+                worker.generate_and_recover(generation_input, plan)
+            groups = [
+                call.kwargs["queue_ids"] for call in generator.generate.call_args_list
+            ]
+            self.assertEqual(groups, [tuple("bcd"), tuple("efghij")])
+            generator.plan_fish_prefetch.assert_called_once_with(
+                groups[1], worker._priority_pending
+            )
+
     def test_fish_batches_match_lengths_within_window_and_preserve_source_order(self):
         pending = {str(index): None for index in range(1, 14)}
         lengths = {queue_id: 100 for queue_id in pending}

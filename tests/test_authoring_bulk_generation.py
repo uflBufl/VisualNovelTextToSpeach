@@ -78,6 +78,7 @@ from vntts.synthesis import (
     SynthesisCompletion,
     SynthesisDiagnostics,
     SynthesisLimits,
+    SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
 )
@@ -5275,10 +5276,28 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(prepare.call_count, expected)
                 self.assertEqual(check.call_count, expected)
 
-    def test_fish_renders_one_unpublished_batch_during_content_check(self):
+    def test_fish_wide_batch_splits_in_order_when_available_memory_drops(self):
+        requests = [SynthesisRequest("Ada", str(i)) for i in range(6)]
+        render = Mock(side_effect=lambda group: list(group))
+        batch = bulk_module._FishGenerationBatch(render, {}, None, ())
+        with patch("psutil.virtual_memory") as memory:
+            memory.return_value.total = 32 * 2**30
+            memory.return_value.available = 4 * 2**30
+            self.assertEqual(batch.render(requests), requests)
+            render.assert_called_once_with(requests)
+            memory.return_value.available -= 1
+            render.reset_mock()
+            self.assertEqual(batch.render(requests), requests)
+            self.assertEqual(
+                [call.args[0] for call in render.call_args_list],
+                [requests[:3], requests[3:]],
+            )
+
+    @patch("vntts.authoring.bulk_generation.fish_batch_capacity", return_value=6)
+    def test_fish_renders_one_unpublished_batch_during_content_check(self, capacity):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            items = [queue_item(str(i)) for i in range(6)]
+            items = [queue_item(str(i)) for i in range(9)]
             queue = write_queue(root / "queue.jsonl", items)
             ids = tuple(item["queue_id"] for item in items)
             renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
@@ -5311,6 +5330,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             result = run_bulk_generation(
                 queue, root / "fish", renderer, include_queue_ids=ids[:3], **options
             )
+            capacity.assert_called_once_with(model_loaded=True)
             self.assertEqual(renderer.render_batch.call_count, 2)
             self.assertEqual(overlap, [True] * 4)
             state = load_generation_state(result.state, queue)
@@ -5323,7 +5343,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 queue, root / "fish", renderer, include_queue_ids=ids[3:], **options
             )
             self.assertEqual(renderer.render_batch.call_count, 2)
-            self.assertEqual(checked.call_count, 3)
+            self.assertEqual(checked.call_count, 6)
             state = load_generation_state(result.state, queue)
             for key in ids[3:]:
                 self.assertEqual(
