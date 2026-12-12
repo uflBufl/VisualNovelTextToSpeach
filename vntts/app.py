@@ -252,7 +252,7 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
-from vntts.theme import install_north_theme
+from vntts.theme import add_section_heading, install_north_theme
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -900,12 +900,14 @@ class SettingsDialog(QDialog):
     ) -> QFormLayout:
         capture_form = QFormLayout()
         self.capture_form = capture_form
+        add_section_heading(capture_form, "Game")
         capture_form.addRow("Capture source", self.capture_mode)
         _add_composite_form_row(
             capture_form, "Game window", self.game_window, window_layout
         )
         self.game_window_layout = window_layout
         capture_form.addRow(self.game_window_help)
+        add_section_heading(capture_form, "Text areas", divider=True)
         for title, button, summary in (
             ("Dialogue area", self.dialogue_area_button, self.dialogue_area_summary),
             ("Story area", self.story_area_button, self.story_area_summary),
@@ -916,8 +918,9 @@ class SettingsDialog(QDialog):
             area_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
             area_layout.addWidget(summary)
             _add_composite_form_row(capture_form, title, button, area_layout)
-        capture_form.addRow("Minimum OCR confidence", self.ocr_minimum_confidence)
+        add_section_heading(capture_form, "Text recognition", divider=True)
         capture_form.addRow("OCR language", self.ocr_language)
+        capture_form.addRow("Minimum OCR confidence", self.ocr_minimum_confidence)
         capture_form.addRow("OCR diagnostics", self.retain_uncertain_frames)
         return capture_form
 
@@ -939,6 +942,7 @@ class SettingsDialog(QDialog):
             picker.setAccessibleName(label)
             speech_form.addRow(label, ModelPickerRow(picker, button))
 
+        add_section_heading(speech_form, "Speech engines")
         add_model_row("Live reading engine", self.speech_backend)
         if self.moss_runtime_action is not None:
             self.moss_runtime_button = QPushButton()
@@ -950,10 +954,11 @@ class SettingsDialog(QDialog):
             speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
             self._update_moss_runtime_controls()
+        speech_form.addRow("Live reading model", self.tts_model)
         add_model_row("Offline preparation engine", self.offline_speech_backend)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
+        add_section_heading(speech_form, "Audio routing", divider=True)
         speech_form.addRow("Audio source", self.audio_source_policy)
-        speech_form.addRow("Live reading model", self.tts_model)
         speech_form.addRow("TTS language", self.tts_language)
         _add_composite_form_row(
             speech_form, "Game pack", self.game_pack, game_pack_layout
@@ -1010,6 +1015,7 @@ class SettingsDialog(QDialog):
         generated_audio_manifest_layout: QHBoxLayout,
     ) -> QFormLayout:
         playback_form = QFormLayout()
+        add_section_heading(playback_form, "Audio output")
         playback_form.addRow("Output volume", self.output_volume)
         speed_layout = QHBoxLayout()
         speed_layout.addWidget(self.speech_rate, 1)
@@ -1018,10 +1024,11 @@ class SettingsDialog(QDialog):
             playback_form, "Speaking speed", self.speech_rate, speed_layout
         )
         playback_form.addRow(self.speech_rate_notice)
+        playback_form.addRow("Speaker announcements", self.speaker_announcement_mode)
+        add_section_heading(playback_form, "Auto advance", divider=True)
         playback_form.addRow(self.auto_advance)
         playback_form.addRow(self.auto_advance_reason)
         playback_form.addRow("Sequence-first rollout", self.live_sequence_mode)
-        playback_form.addRow("Speaker announcements", self.speaker_announcement_mode)
         playback_form.addRow("Advance key", self.auto_advance_key)
         playback_form.addRow("Advance delay", self.auto_advance_delay)
 
@@ -1046,9 +1053,11 @@ class SettingsDialog(QDialog):
 
     def _build_application_form(self) -> QFormLayout:
         application_form = QFormLayout()
+        add_section_heading(application_form, "Startup and reading")
         application_form.addRow(self.warm_up_voices)
         application_form.addRow(self.launch_at_login)
         application_form.addRow(self.keep_running_on_close)
+        add_section_heading(application_form, "Storage", divider=True)
         self.data_folder = DataFolderPanel(self)
         application_form.addRow("Data folder", self.data_folder)
         return application_form
@@ -1257,8 +1266,16 @@ class SettingsDialog(QDialog):
             QEvent.Type.Resize,
             QEvent.Type.FontChange,
         }:
-            stacked = viewport.width() < viewport.fontMetrics().horizontalAdvance(
-                "Offline preparation engine   A useful editable value"
+            metrics = viewport.fontMetrics()
+            # Leave room for the audio policy, including the combo arrow and padding.
+            stacked = viewport.width() < (
+                metrics.horizontalAdvance(self.offline_speech_backend.accessibleName())
+                + self.speech_form.horizontalSpacing()
+                + max(
+                    metrics.horizontalAdvance(text)
+                    for text in audio_source_policy_labels.values()
+                )
+                + 3 * metrics.height()
             )
             for region in self.settings_regions:
                 form = region.layout()
@@ -1277,6 +1294,9 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _settings_region(title: str, form: QFormLayout) -> QWidget:
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(14)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setLabelAlignment(

@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QDir, Qt
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QApplication, QFormLayout, QFrame, QLabel, QWidget
 
 
 @dataclass(frozen=True)
@@ -228,7 +228,12 @@ def _stylesheet(c: _Colors) -> str:
         padding: 3px 8px; border-radius: 6px;
     }}
     QLabel[storyTotals="true"] {{ color: {c.text}; font-weight: 600; }}
-    QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"],
+    QFrame[readinessAction="true"] {{
+        background: {c.panel}; border: 1px solid {c.divider}; border-radius: 10px;
+    }}
+    QTableView[readiness="true"] QHeaderView::section {{ padding-left: 9px; }}
+    QTableView[readiness="true"]::item {{ padding: 5px 7px; border: none; }}
+    QTableView[readiness="true"], QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"],
     QListWidget[voiceRoutes="true"] {{
         border: 1px solid {c.divider}; border-radius: 8px; background: {c.field};
     }}
@@ -236,7 +241,7 @@ def _stylesheet(c: _Colors) -> str:
     QListWidget[voiceRoles="true"]::item {{ border-radius: 8px; padding: 5px 6px; }}
     QTableView[voiceReferences="true"]::item {{ padding-left: 4px; border: none; }}
     QListWidget[voiceRoles="true"]::item:selected, QListWidget[voiceRoutes="true"]::item:selected,
-    QTableView[voiceReferences="true"]::item:selected {{
+    QTableView[readiness="true"]::item:selected, QTableView[voiceReferences="true"]::item:selected {{
         background: {c.selection}; color: {c.on_selection};
     }}
     QMenu {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; }}
@@ -256,6 +261,29 @@ def _stylesheet(c: _Colors) -> str:
     QPushButton[mainAction="true"]:focus,
     QTabBar::tab:selected:focus {{ border-color: {c.on_accent}; }}
     """
+
+
+def heading_label(text: str = "", *, page: bool = False) -> QLabel:
+    heading = QLabel(text)
+    heading.setProperty("heading", True)
+    font = QApplication.font()
+    font.setPointSizeF(font.pointSizeF() * (1.55 if page else 1.15))
+    font.setWeight(QFont.Weight.DemiBold)
+    heading.setFont(font)
+    return heading
+
+
+def section_divider() -> QFrame:
+    divider = QFrame()
+    divider.setFixedHeight(1)
+    divider.setProperty("divider", True)
+    return divider
+
+
+def add_section_heading(form: QFormLayout, text: str, *, divider: bool = False) -> None:
+    if divider:
+        form.addRow(section_divider())
+    form.addRow(heading_label(text))
 
 
 def set_style_flag(widget: QWidget, name: str, enabled: bool) -> None:

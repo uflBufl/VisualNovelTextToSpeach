@@ -20,7 +20,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QCloseEvent,
     QDesktopServices,
-    QFont,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -93,7 +92,12 @@ from vntts.settings import (
 )
 from vntts.speech_backend import default_moss_tts_model
 from vntts.speech_presentation import speech_configuration_rows
-from vntts.theme import set_style_flag
+from vntts.theme import (
+    add_section_heading,
+    heading_label,
+    section_divider,
+    set_style_flag,
+)
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable, set_labeled_text
 from vntts.voices import application_voice_library, find_default_voice_manifest
@@ -331,7 +335,7 @@ class ConfigurationPage(QWizardPage):
             QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
         )
         if self.reading_setup:
-            self._add_section_heading(recommended_form, "Game")
+            add_section_heading(recommended_form, "Game")
         recommended_form.addRow("Capture source", self.capture_mode)
         self.game_window_row = _add_composite_form_row(
             recommended_form, "Game window", self.game_window, self.window_layout
@@ -341,10 +345,10 @@ class ConfigurationPage(QWizardPage):
         if self.reading_setup:
             self.speech_panel = QWidget()
             self.speech_panel.setLayout(self.speech_slot)
-            self.speech_divider = self._section_divider()
+            self.speech_divider = section_divider()
             recommended_form.addRow(self.speech_divider)
             recommended_form.addRow(self.speech_panel)
-            self._add_section_heading(recommended_form, "Reading options", divider=True)
+            add_section_heading(recommended_form, "Reading options", divider=True)
             code_hint = QLabel("Use a code like eng (English) or jpn (Japanese).")
             code_hint.setWordWrap(True)
             self.ocr_language.setAccessibleDescription(code_hint.text())
@@ -370,7 +374,7 @@ class ConfigurationPage(QWizardPage):
             compact=self.reading_setup,
         )
         if self.reading_setup:
-            self._add_section_heading(self.speech_form, "Speech")
+            add_section_heading(self.speech_form, "Speech")
             self.speech_form.addRow("Model", self.model_picker_row)
         else:
             self.speech_form.addRow("Speech model", self.model_picker_row)
@@ -406,26 +410,6 @@ class ConfigurationPage(QWizardPage):
             self.speech_form.addRow(self.speech_summary)
             self.speech_form.addRow(self.choose_narrator_button)
         return recommended_form
-
-    @staticmethod
-    def _section_divider() -> QFrame:
-        divider = QFrame()
-        divider.setFixedHeight(1)
-        divider.setProperty("divider", True)
-        return divider
-
-    def _add_section_heading(
-        self, form: QFormLayout, text: str, *, divider: bool = False
-    ) -> None:
-        if divider:
-            form.addRow(self._section_divider())
-        heading = QLabel(text)
-        heading.setProperty("heading", True)
-        font = QFont(QApplication.font())
-        font.setPointSizeF(font.pointSizeF() * 1.15)
-        font.setWeight(QFont.Weight.DemiBold)
-        heading.setFont(font)
-        form.addRow(heading)
 
     def _build_advanced_form(
         self, reading_setup: bool, recommended_form: QFormLayout
@@ -2234,16 +2218,11 @@ class OnboardingWizard(QDialog):
         self.step_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        self.page_title = QLabel()
-        self.page_title.setProperty("heading", True)
+        self.page_title = heading_label(page=True)
         self.page_title.setWordWrap(True)
         self.page_title.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
-        font = QFont(QApplication.font())
-        font.setPointSizeF(font.pointSizeF() * 1.55)
-        font.setWeight(QFont.Weight.DemiBold)
-        self.page_title.setFont(font)
         self.page_subtitle = QLabel()
         self.page_subtitle.setWordWrap(True)
         self.back_button = QPushButton("Back")

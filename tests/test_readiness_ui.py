@@ -46,7 +46,7 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertFalse(dialog.remediation_button.isEnabled())
         dialog._run_selected_remediation()
         selected.assert_called_once_with()
-        self.assertTrue(dialog.remediation_reason.isHidden())
+        self.assertFalse(dialog.remediation_reason.isVisibleTo(dialog))
 
         dialog.set_story_reading_enabled(True)
         changed.assert_called_once_with(False)
@@ -326,6 +326,45 @@ class ReadinessDialogTest(unittest.TestCase):
         dialog.close()
         dialog.deleteLater()
 
+    def test_long_reason_scrolls_without_displacing_the_fix_or_the_selected_row(self):
+        pool = ManualThreadPool()
+        diagnostics = Mock()
+        message = "Cannot open the selected window <Game>. " * 25
+        diagnostics.run.return_value = (
+            DiagnosticResult("Capture source", "error", message, "settings"),
+            DiagnosticResult(
+                "Permissions", "error", "Screen recording denied", "permissions"
+            ),
+        )
+        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
+        dialog.resize(620, 440)
+        dialog.show()
+        pool.run_next()
+        self.application.processEvents()
+        self.assertEqual(dialog.remediation_reason.text(), message)
+        self.assertEqual(
+            dialog.remediation_reason.textFormat(), Qt.TextFormat.PlainText
+        )
+        scroll = dialog.reason_scroll.verticalScrollBar()
+        self.assertGreater(scroll.maximum(), 0)
+        scroll.setValue(scroll.maximum())
+        self.assertTrue(
+            dialog.table.visualItemRect(dialog.table.item(0, 0)).intersects(
+                dialog.table.viewport().rect()
+            )
+        )
+        button = dialog.remediation_button
+        self.assertTrue(
+            dialog.rect().contains(button.mapTo(dialog, button.rect().bottomRight()))
+        )
+        self.assertTrue(button.isDefault())
+        QTest.keyClick(dialog.table, Qt.Key.Key_Down)
+        self.application.processEvents()
+        self.assertEqual(scroll.value(), 0)
+        self.assertEqual(dialog.remediation_reason.text(), "Screen recording denied")
+        self.assertEqual(button.text(), "Open Permissions")
+        self.assertTrue(button.isDefault())
+
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
@@ -357,8 +396,9 @@ class ReadinessDialogTest(unittest.TestCase):
         pool.run_next()
         self.application.processEvents()
 
-        self.assertIn("Errors: 1", dialog.summary.text())
-        self.assertIn("Warnings: 1", dialog.summary.text())
+        self.assertEqual(dialog.summary.text(), "Cannot start reading")
+        self.assertEqual(dialog.totals.text(), "1 error · 1 warning")
+        self.assertIn(dialog.totals.text(), dialog._report_text())
         self.assertFalse(dialog.copy_all.isHidden())
         self.assertFalse(dialog.refresh_button.isHidden())
         self.assertEqual(dialog.table.rowCount(), 2)
@@ -660,6 +700,8 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertFalse(dialog.remediation_button.isEnabled())
         dialog.table.selectRow(1)
         self.assertEqual(dialog.remediation_button.text(), "Open Settings")
+        self.assertEqual(dialog.check_name.text(), "Capture source")
+        self.assertEqual(dialog.remediation_reason.text(), "Select a window")
         self.assertEqual(
             dialog.remediation_button.property("vnttsActionIcon"), "settings"
         )
@@ -842,7 +884,10 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertTrue(dialog.reading_button.isVisibleTo(dialog))
         self.assertTrue(dialog.reading_button.isDefault())
         self.assertFalse(dialog.remediation_button.isDefault())
-        self.assertIn("fallback", dialog.summary.text())
+        self.assertEqual(dialog.totals.text(), "1 warning")
+        self.assertIn("Narrator fallback", dialog.remediation_reason.text())
+        QTest.keyClick(dialog.table, Qt.Key.Key_Return)
+        self.assertEqual(requested, [True, True])
 
         diagnostics.results = (DiagnosticResult("Tesseract OCR", "error", "Missing"),)
         dialog.refresh()

@@ -6236,6 +6236,38 @@ class TrayApplicationTest(unittest.TestCase):
         )
         delete_dialog(dialog)
 
+    def test_settings_section_headings_keep_visible_controls(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(delete_dialog, dialog)
+        dialog.show()
+        groups = {
+            "Game": dialog.capture_mode,
+            "Text areas": dialog.dialogue_area_button,
+            "Text recognition": dialog.ocr_language,
+            "Speech engines": dialog.speech_backend,
+            "Audio routing": dialog.audio_source_policy,
+            "Audio output": dialog.output_volume,
+            "Auto advance": dialog.auto_advance,
+            "Startup and reading": dialog.warm_up_voices,
+            "Storage": dialog.data_folder,
+        }
+        headings = {
+            label.text(): label
+            for label in dialog.findChildren(QLabel)
+            if label.property("heading")
+        }
+        self.assertEqual(headings.keys(), groups.keys())
+        for expanded in (False, True):
+            dialog.advanced_settings.setChecked(expanded)
+            for index in range(dialog.section_navigation.count()):
+                dialog.section_navigation.setCurrentIndex(index)
+                for title, control in groups.items():
+                    with self.subTest(expanded=expanded, section=index, group=title):
+                        self.assertEqual(
+                            headings[title].isVisibleTo(dialog),
+                            control.isVisibleTo(dialog),
+                        )
+
     def test_settings_section_switch_keeps_advanced_draft_and_scrolls_to_last_field(
         self,
     ):
@@ -6859,6 +6891,16 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     dialog.settings_scroll.horizontalScrollBar().maximum(), 0
+                )
+                policy = dialog.audio_source_policy
+                metrics = policy.fontMetrics()
+                self.assertGreaterEqual(
+                    policy.width(),
+                    min(
+                        viewport.width(),
+                        metrics.horizontalAdvance(policy.currentText())
+                        + 2 * metrics.height(),
+                    ),
                 )
                 self.assertTrue(
                     viewport.rect().contains(

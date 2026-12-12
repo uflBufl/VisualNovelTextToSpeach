@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QDesktopServices,
+    QFont,
     QKeySequence,
     QPalette,
     QShortcut,
@@ -24,12 +25,14 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -47,6 +50,7 @@ from vntts.onboarding import (
 )
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
+from vntts.theme import heading_label, set_style_flag
 from vntts.ui_text import copy_text_button, make_text_copyable, shortcut_tooltip
 from vntts.window_capture import WindowInfo
 
@@ -63,8 +67,16 @@ class ReadinessDialog(QDialog):
 
     def _create_results_table(self) -> None:
         self.table = QTableWidget(0, 3)
+        self.table.setProperty("readiness", True)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
         self.table.setHorizontalHeaderLabels(["Status", "Component", "Details"])
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setMinimumSectionSize(30)
+        self.table.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -73,11 +85,13 @@ class ReadinessDialog(QDialog):
             "Select a check to see its exact remediation action"
         )
         header = self.table.horizontalHeader()
+        header.setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._update_remediation)
-        self.table.installEventFilter(self)
 
     def __init__(
         self,
@@ -101,22 +115,24 @@ class ReadinessDialog(QDialog):
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._checks_finished)
         self.setWindowTitle("Check readiness")
-        self.resize(760, 470)
+        self.resize(760, 520)
 
-        self.summary = QLabel()
+        self.summary = heading_label(page=True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
-        summary_font = self.summary.font()
-        summary_font.setBold(True)
-        self.summary.setFont(summary_font)
         self.summary.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
+        self.totals = QLabel(wordWrap=True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
         self._create_results_table()
-        self.selected_details = QPlainTextEdit()
+        self.selected_details = QPlainTextEdit(tabChangesFocus=True)
         self.selected_details.setReadOnly(True)
+        self.selected_details.setMinimumHeight(
+            self.fontMetrics().lineSpacing() * 2 + 12
+        )
         self.selected_details.setMaximumHeight(90)
         self.selected_details.setAccessibleName("Full details of the selected check")
         self.selected_details.hide()
@@ -125,9 +141,8 @@ class ReadinessDialog(QDialog):
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         self.details_toggle.toggled.connect(self.selected_details.setVisible)
-        self.copy_selected = copy_text_button(
-            "Copy selected check", self._selected_text
-        )
+        self.copy_selected = copy_text_button("Copy check", self._selected_text)
+        self.copy_selected.setAccessibleName("Copy selected check")
         self.copy_all = copy_text_button("Copy report", self._report_text)
         for secondary in (self.copy_selected, self.copy_all):
             secondary.setAutoDefault(False)
@@ -141,32 +156,54 @@ class ReadinessDialog(QDialog):
             )
         )
 
-        remediation = QHBoxLayout()
+        self.next_step = QFrame()
+        self.next_step.setProperty("readinessAction", True)
+        remediation = QHBoxLayout(self.next_step)
+        remediation.setContentsMargins(14, 12, 14, 12)
+        guidance = QVBoxLayout()
+        guidance.setSpacing(4)
+        self.check_name = heading_label()
+        self.check_name.setWordWrap(True)
+        self.check_name.setTextFormat(Qt.TextFormat.PlainText)
+        guidance.addWidget(self.check_name)
         self.remediation_reason = QLabel()
+        self.remediation_reason.setTextFormat(Qt.TextFormat.PlainText)
         self.remediation_reason.setWordWrap(True)
         self.remediation_reason.setAccessibleName("Selected readiness action status")
-        remediation.addWidget(self.remediation_reason, 1)
+        self.reason_scroll = QScrollArea()
+        self.reason_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.reason_scroll.setWidgetResizable(True)
+        self.reason_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.reason_scroll.setWidget(self.remediation_reason)
+        self.remediation_reason.setAutoFillBackground(False)
+        self.reason_scroll.viewport().setAutoFillBackground(False)
+        guidance.addWidget(self.reason_scroll)
         self.story_reading = QCheckBox(STORY_READING_LABEL)
         self.story_reading.setToolTip(STORY_READING_HINT)
         self.story_reading.setChecked(settings.discover_text_layouts)
         self.story_reading.toggled.connect(self._story_reading_toggled)
         self.story_reading.hide()
-        remediation.addWidget(self.story_reading)
+        guidance.addWidget(self.story_reading)
+        remediation.addLayout(guidance, 1)
         self.remediation_button = QPushButton("Fix selected issue")
         self.remediation_button.setAccessibleName("Fix selected readiness issue")
         self.remediation_button.clicked.connect(self._run_selected_remediation)
         self.remediation_button.hide()
         remediation.addWidget(self.remediation_button)
-        controls = QHBoxLayout()
-        controls.addWidget(self.copy_selected)
-        controls.addWidget(self.copy_all)
-        controls.addStretch()
+        heading = QHBoxLayout()
+        status = QVBoxLayout()
+        status.setSpacing(4)
+        status.addWidget(self.summary)
+        status.addWidget(self.totals)
+        heading.addLayout(status, 1)
         self.refresh_button = QPushButton("Run checks")
         set_action_icon(self.refresh_button, "refresh-cw")
         self.refresh_button.setAccessibleName("Run readiness checks again")
         self.refresh_button.setToolTip("Run readiness checks again")
         self.refresh_button.clicked.connect(self.refresh)
-        controls.addWidget(self.refresh_button)
+        heading.addWidget(self.refresh_button)
         self.cancel_button = QPushButton("Cancel")
         set_action_icon(self.cancel_button, "x")
         self.cancel_button.setAccessibleName("Cancel readiness checks")
@@ -174,7 +211,7 @@ class ReadinessDialog(QDialog):
         self.cancel_button.clicked.connect(self.cancel_checks)
         self.cancel_button.setEnabled(False)
         self.cancel_button.hide()
-        controls.addWidget(self.cancel_button)
+        heading.addWidget(self.cancel_button)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         set_action_icon(buttons.button(QDialogButtonBox.StandardButton.Close), "x")
@@ -185,23 +222,27 @@ class ReadinessDialog(QDialog):
         self.reading_button.setAccessibleName("Open Reading")
         self.reading_button.setToolTip("Open Reading")
         self.reading_button.clicked.connect(self._open_reading)
-        reading_font = self.reading_button.font()
-        reading_font.setBold(True)
-        self.reading_button.setFont(reading_font)
+        self.reading_button.setProperty("mainAction", True)
         self.reading_button.hide()
         buttons.rejected.connect(self.close)
+        controls = QHBoxLayout()
+        controls.addWidget(self.copy_selected)
+        controls.addWidget(self.copy_all)
+        controls.addStretch()
+        controls.addWidget(buttons)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
-        layout.addWidget(self.summary)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+        layout.addLayout(heading)
         layout.addWidget(self.progress)
         layout.addWidget(self.table, 1)
+        layout.addWidget(self.next_step)
         layout.addWidget(self.details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.selected_details)
-        layout.addLayout(remediation)
         layout.addLayout(controls)
-        layout.addWidget(buttons)
         make_text_copyable(self)
+        self.table.installEventFilter(self)
+        self.reason_scroll.viewport().installEventFilter(self)
         self.refresh()
 
     def _selected_text(self) -> str:
@@ -214,7 +255,7 @@ class ReadinessDialog(QDialog):
 
     def _report_text(self) -> str:
         return (
-            self.summary.text()
+            " ".join(filter(None, (self.summary.text(), self.totals.text())))
             + "\n\n"
             + "\n\n".join(
                 f"{result.status.upper()} | {result.name}\n{result.message}"
@@ -293,6 +334,8 @@ class ReadinessDialog(QDialog):
 
     def _set_checks_running(self, running: bool) -> None:
         self._checks_running = running
+        self.totals.clear()
+        self.totals.hide()
         self.progress.setVisible(running)
         for widget in (self.copy_selected, self.copy_all, self.refresh_button):
             widget.setVisible(not running)
@@ -305,6 +348,18 @@ class ReadinessDialog(QDialog):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.table and event.type() == QEvent.Type.PaletteChange:
             self._update_status_colors()
+        if watched is self.reason_scroll.viewport() and event.type() in (
+            QEvent.Type.LayoutRequest,
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+        ):
+            label = self.remediation_reason
+            self.reason_scroll.setFixedHeight(
+                min(
+                    label.heightForWidth(self.reason_scroll.width()),
+                    4 * label.fontMetrics().lineSpacing(),
+                )
+            )
         return super().eventFilter(watched, event)
 
     def _update_status_colors(self) -> None:
@@ -319,22 +374,30 @@ class ReadinessDialog(QDialog):
             if item is not None:
                 item.setForeground(colors[self._results[row].status])
 
+    @staticmethod
+    def _display_message(result: DiagnosticResult) -> str:
+        message = result.message
+        if message.startswith("Installed at "):
+            return "Installed and ready"
+        if message.startswith("Cached at "):
+            return "Downloaded and ready"
+        if message.startswith("Missing voice reference: "):
+            return (
+                "Voice recording missing: "
+                + message.replace("\\", "/").rsplit("/", 1)[-1]
+            )
+        return message
+
     def _populate_results_table(self) -> None:
         self.table.setRowCount(len(self._results))
+        status_font = self.table.font()
+        status_font.setWeight(QFont.Weight.DemiBold)
         for row, result in enumerate(self._results):
-            message = result.message
-            if message.startswith("Installed at "):
-                message = "Installed and ready"
-            elif message.startswith("Cached at "):
-                message = "Downloaded and ready"
-            elif message.startswith("Missing voice reference: "):
-                message = (
-                    "Voice recording missing: "
-                    + message.replace("\\", "/").rsplit("/", 1)[-1]
-                )
-            values = (result.status.upper(), result.name, message)
+            values = (result.status.upper(), result.name, self._display_message(result))
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setFont(status_font)
                 item.setToolTip(result.message if column == 2 else value)
                 self.table.setItem(row, column, item)
         self._update_status_colors()
@@ -360,21 +423,21 @@ class ReadinessDialog(QDialog):
         self._populate_results_table()
         errors = sum(result.status == "error" for result in results)
         warnings = sum(result.status == "warning" for result in results)
-        if errors:
-            self.summary.setText(
-                f"Cannot start reading. Errors: {errors}."
-                + (f" Warnings: {warnings}." if warnings else "")
-            )
-        elif warnings:
-            self.summary.setText(
-                f"Ready for live reading. Warnings: {warnings}; fallback available."
-            )
-        else:
-            self.summary.setText("Ready for live reading.")
+        self.summary.setText(
+            "Cannot start reading" if errors else "Ready for live reading"
+        )
+        counts = [
+            f"{count} {name}" + ("s" if count != 1 else "")
+            for count, name in ((errors, "error"), (warnings, "warning"))
+            if count
+        ]
+        self.totals.setText(" · ".join(counts))
+        self.totals.setVisible(bool(counts))
         self.reading_button.setVisible(errors == 0)
         if self._results:
             self.table.selectRow(0)
             self.table.scrollToTop()
+            self.table.setFocus()
         self._update_remediation()
         if self._requested_check is not None:
             self.select_check(self._requested_check)
@@ -424,6 +487,7 @@ class ReadinessDialog(QDialog):
                 or "your selected OCR language"
             )
             self.remediation_reason.setText(
+                f"{self._display_message(result)}\n"
                 "Install the Tesseract OCR library with language "
                 f"data for {language_name}. "
                 "Restart VNTTS, then run checks again."
@@ -449,6 +513,17 @@ class ReadinessDialog(QDialog):
         )
         self.story_reading.setVisible(story_selected)
         self.story_reading.setEnabled(bool(story_selected))
+        self.next_step.setVisible(
+            has_result
+            and result is not None
+            and (story_selected or result.status != "ok")
+        )
+        self.check_name.setText(result.name if result is not None else "")
+        set_style_flag(
+            self.remediation_button,
+            "mainAction",
+            result is not None and result.status == "error",
+        )
         if not has_result:
             self.details_toggle.setChecked(False)
         self.details_toggle.setVisible(has_result)
@@ -460,7 +535,7 @@ class ReadinessDialog(QDialog):
         self.refresh_button.setDefault(not self._checks_running)
         self.reading_button.setDefault(not self.reading_button.isHidden())
         self.remediation_button.hide()
-        self.remediation_reason.hide()
+        self.reason_scroll.hide()
         if self._checks_running or self._suspended:
             self.remediation_reason.setText(
                 "Wait for the readiness checks to finish before opening a fix."
@@ -478,7 +553,8 @@ class ReadinessDialog(QDialog):
                 f"{result.name} is ready; no remediation is needed."
             )
             return
-        self.remediation_reason.show()
+        self.reason_scroll.show()
+        self.reason_scroll.verticalScrollBar().setValue(0)
         if result.remediation == "external-ocr":
             self._show_ocr_remediation(result)
             return
@@ -492,6 +568,7 @@ class ReadinessDialog(QDialog):
             return
         if result.remediation == "external-audio":
             self.remediation_reason.setText(
+                f"{self._display_message(result)}\n"
                 "Connect an audio output device and select it in system sound "
                 "settings, then run checks again."
             )
@@ -511,8 +588,8 @@ class ReadinessDialog(QDialog):
                 result.message
                 if result.status == "warning" and remediation is None
                 else (
-                    f"No automatic fix for {result.name}. Review the full details, "
-                    "then run checks again; copy the report if you need support."
+                    f"{self._display_message(result)}\n"
+                    "No automatic fix is available. Review the full details and run checks again."
                 )
             )
             return
@@ -523,25 +600,14 @@ class ReadinessDialog(QDialog):
         self.remediation_button.setEnabled(True)
         self.remediation_button.setDefault(result.status == "error")
         self.remediation_button.show()
-        if result.status == "warning":
-            blocker = any(item.status == "error" for item in self._results)
-            self.remediation_reason.setText(
-                result.message
-                if remediation == "story-area"
-                else f"{result.name} has a fallback. "
-                + (
-                    "Resolve the errors before reading. "
-                    if blocker
-                    else "Reading can continue. "
-                )
-                + "Changing this fallback is optional."
+        reason = self._display_message(result)
+        if result.status == "warning" and remediation != "story-area":
+            reason += (
+                "\nResolve the errors before reading."
+                if any(item.status == "error" for item in self._results)
+                else "\nReading can continue."
             )
-        elif remediation == "retry-capture":
-            self.remediation_reason.setText(result.message)
-        else:
-            self.remediation_reason.setText(
-                f"{result.name}: fix this check, then run checks again."
-            )
+        self.remediation_reason.setText(reason)
 
     def _run_selected_remediation(self) -> None:
         result = self._selected_result()
