@@ -182,6 +182,7 @@ from vntts.ocr import (
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.ocr_corrections_ui import OCRCorrectionsDialog
+from vntts.ocr_language_ui import OcrLanguagePicker
 from vntts.ocr_review_ui import OCRReviewDialog
 from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
@@ -660,8 +661,7 @@ class SettingsDialog(QDialog):
             target.setFocus()
 
     def _build_speech_routing_controls(self, settings: AppSettings) -> None:
-        self.ocr_language = QLineEdit(settings.ocr_language)
-        self.ocr_language.setPlaceholderText("Language code, e.g. eng or jpn")
+        self.ocr_language = OcrLanguagePicker(settings.ocr_language)
         self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
         self.discover_text_layouts.setChecked(settings.discover_text_layouts)
         self.discover_text_layouts.setToolTip(STORY_READING_HINT)
@@ -1422,8 +1422,8 @@ class SettingsDialog(QDialog):
         )
         for recorder in self.hotkey_recorders:
             recorder.keySequenceChanged.connect(self.update_validation_summary)
+        self.ocr_language.currentTextChanged.connect(self.update_validation_summary)
         for text_field in (
-            self.ocr_language,
             self.tts_model,
             self.offline_tts_model,
             self.tts_language,
@@ -1514,8 +1514,8 @@ class SettingsDialog(QDialog):
             and not self.game_window.selected_text().strip()
         ):
             add(self.game_window, "Capture source: select the game window.")
-        if not self.ocr_language.text().strip():
-            add(self.ocr_language, "OCR language: enter a Tesseract language code.")
+        if not self.ocr_language.code():
+            add(self.ocr_language, "Choose the OCR language shown in the game.")
         if (
             self.speech_backend.currentData() == "coqui-xtts"
             or self.offline_speech_backend.currentData() == "coqui-xtts"
@@ -1858,7 +1858,7 @@ class SettingsDialog(QDialog):
                 "capture_mode": self.capture_mode.currentData(),
                 "game_window_title": self.game_window.selected_text().strip() or None,
                 "ocr_minimum_confidence": self.ocr_minimum_confidence.value(),
-                "ocr_language": self.ocr_language.text().strip(),
+                "ocr_language": self.ocr_language.code(),
                 "discover_text_layouts": self.discover_text_layouts.isChecked(),
                 "speech_backend": live,
                 "live_model_selected": self._live_model_selected,
@@ -1964,6 +1964,12 @@ class SettingsDialog(QDialog):
             "Read once": self.read_hotkey.hotkey(),
             "Live reading": self.live_hotkey.hotkey(),
         }
+
+
+@dataclass(frozen=True)
+class _OnboardingPreview:
+    line: tuple[str, str]
+    message: str
 
 
 class _OnboardingModelSetupRequired(RuntimeError):
@@ -4810,6 +4816,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             cancel_event,
             capture_regions,
             window if isinstance(window, WindowInfo) else None,
+            self.onboarding_wizard.test_page.preview_line
+            if self.onboarding_wizard
+            else None,
         )
 
     def _onboarding_needs_model_setup(self, settings: AppSettings) -> bool:
@@ -4826,7 +4835,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.model_setup.require_pocket_repair(repair_reason)
         self.signals.onboarding_test_finished.emit(
             False,
-            "Choose a ready speech model. Models are available in Settings > Models.",
+            "Choose an installed speech model or install one here to read this line.",
         )
 
     def _onboarding_runtime_settings(self, settings: AppSettings) -> AppSettings:
@@ -4856,7 +4865,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         generation: int,
         capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
         window: WindowInfo | None = None,
-    ) -> tuple[bool, str] | _OnboardingModelSetupRequired:
+        preview_line: tuple[str, str] | None = None,
+    ) -> tuple[bool, str] | _OnboardingPreview | _OnboardingModelSetupRequired:
         started = preview_succeeded = False
 
         try:
@@ -4888,22 +4898,29 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             def capture_context() -> AbstractContextManager[None]:
                 return self._onboarding_capture(generation, cancel_event)
 
-            region, story_region = capture_regions or (None, None)
-            self.signals.onboarding_test_progress.emit(
-                generation, ReadingTestPhase.RECOGNIZING
-            )
-            character, text = self.controller.test_current_dialog(
-                **({"window": window} if window is not None else {}),
-                capture_context=capture_context,
-                prepare_live=prepare_live if prepared_route_test else None,
-                region=region,
-                story_region=story_region,
-            )
+            live_fallback = prepare_live if prepared_route_test else None
+            if preview_line is None:
+                region, story_region = capture_regions or (None, None)
+                self.signals.onboarding_test_progress.emit(
+                    generation, ReadingTestPhase.RECOGNIZING
+                )
+                character, text = self.controller.test_current_dialog(
+                    **({"window": window} if window is not None else {}),
+                    capture_context=capture_context,
+                    prepare_live=live_fallback,
+                    region=region,
+                    story_region=story_region,
+                )
+            else:
+                character, text = preview_line
+                self.controller.replay_test_dialog(
+                    character, text, prepare_live=live_fallback
+                )
             if cancel_event.is_set():
                 return False, "OCR-to-speech test cancelled."
             preview_succeeded = True
-            return (
-                True,
+            return _OnboardingPreview(
+                (character, text),
                 (f"{character}: {text}" if character else text)
                 + (
                     "\nAudio: "
@@ -5023,7 +5040,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         cancel_event: Event,
         capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
         window: WindowInfo | None = None,
-    ) -> tuple[bool, str] | _OnboardingModelSetupRequired:
+        preview_line: tuple[str, str] | None = None,
+    ) -> tuple[bool, str] | _OnboardingPreview | _OnboardingModelSetupRequired:
         started_at = monotonic()
 
         def playback_started() -> None:
@@ -5044,7 +5062,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         try:
             with observe_playback_start(playback_started):
-                stale_result: tuple[bool, str] | _OnboardingModelSetupRequired = (
+                stale_result: (
+                    tuple[bool, str]
+                    | _OnboardingPreview
+                    | _OnboardingModelSetupRequired
+                ) = (
                     False,
                     "OCR-to-speech test cancelled.",
                 )
@@ -5057,6 +5079,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                         generation,
                         capture_regions,
                         window,
+                        preview_line,
                     ),
                     stale_result,
                 )
@@ -5145,7 +5168,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _onboarding_test_finished(
         self,
-        result: tuple[bool, str] | _OnboardingModelSetupRequired | None,
+        result: tuple[bool, str]
+        | _OnboardingPreview
+        | _OnboardingModelSetupRequired
+        | None,
         error: Exception | None,
     ) -> None:
         generation = self._onboarding_test_generation
@@ -5166,7 +5192,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             wizard = self.onboarding_wizard
             settings = result.settings
             if wizard is not None and wizard.test_page.speech_controls is not None:
-                wizard.test_page.speech_controls.show()
+                wizard.needs_live_speech = True
+                wizard.configuration_page._refresh_speech_models()
             if (
                 settings.live_model_selected
                 and settings.speech_backend == "coqui-xtts"
@@ -5184,6 +5211,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if error is not None:
             result = False, format_runtime_error(error)
+        if isinstance(result, _OnboardingPreview):
+            if (
+                self.onboarding_wizard is not None
+                and self.onboarding_wizard.reading_setup
+            ):
+                self.onboarding_wizard.test_page.preview_line = result.line
+            self.signals.onboarding_test_finished.emit(True, result.message)
+            return
         assert result is not None
         self.signals.onboarding_test_finished.emit(*result)
 
@@ -6992,9 +7027,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         if self._capture_setup_pending and not self.settings.onboarding_completed:
             enabled = False
-            unavailable_reason = (
-                unavailable_reason or "Set up the reading area before reading."
-            )
         loaded = getattr(self.controller, "settings", None)
         if enabled and isinstance(loaded, AppSettings):
             runtime_settings = (

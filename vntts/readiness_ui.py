@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
+from vntts.ocr_language_ui import LANGUAGE_NAMES
 from vntts.onboarding import (
     DiagnosticResult,
     OnboardingDiagnostics,
@@ -474,20 +475,9 @@ class ReadinessDialog(QDialog):
 
     def _show_ocr_remediation(self, result: DiagnosticResult) -> None:
         if result.remediation == "external-ocr":
-            language_names = {
-                "eng": "English",
-                "jpn": "Japanese",
-                "rus": "Russian",
-                "deu": "German",
-                "fra": "French",
-                "spa": "Spanish",
-                "kor": "Korean",
-                "chi_sim": "Simplified Chinese",
-                "chi_tra": "Traditional Chinese",
-            }
             language_name = (
                 ", ".join(
-                    f"{language_names.get(code, 'selected OCR language')} ({code})"
+                    f"{LANGUAGE_NAMES.get(code, 'selected OCR language')} ({code})"
                     for code in self.settings.ocr_language.split("+")
                     if code
                 )

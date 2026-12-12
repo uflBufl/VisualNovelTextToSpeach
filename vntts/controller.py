@@ -1121,6 +1121,11 @@ class AppController:
     ) -> DiagnosticSnapshot:
         return self._publish_diagnostic(snapshot, notify=False)
 
+    def replay_test_dialog(
+        self, character: str, text: str, *, prepare_live: Callable[[], None] | None
+    ) -> None:
+        self.diagnostics.test_dialog_audio(character, text, prepare_live)
+
     def test_current_dialog(
         self,
         *,

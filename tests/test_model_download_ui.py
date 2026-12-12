@@ -34,11 +34,16 @@ from vntts.model_download_ui import (  # noqa: E402
     ModelCatalogPanel,
     ModelDownloadPanel,
     ModelSetup,
+    ReadingModelDialog,
 )
 from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
-from vntts.release_backends import POCKET_18M_MODEL, SPEECH_BACKEND_LABELS  # noqa: E402
+from vntts.release_backends import (  # noqa: E402
+    POCKET_18M_MODEL,
+    SPEECH_BACKEND_LABELS,
+    speech_model_choice,
+)
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.speech_catalog import (  # noqa: E402
@@ -1011,6 +1016,175 @@ class ModelDownloadUITest(unittest.TestCase):
             download.assert_called_once_with(COQUI_BACKEND, "story-xtts")
             panel.rows[COQUI_BACKEND][1].click()
             self.assertEqual(download.call_args.args, (COQUI_BACKEND, "live-xtts"))
+
+    def test_reading_picker_preserves_custom_live_model_without_story_overrides(self):
+        from vntts.speech_catalog import DEFAULT_MOSS
+
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        settings = AppSettings(
+            speech_backend=COQUI_BACKEND,
+            tts_model="custom-live-xtts",
+            offline_speech_backend=MOSS_BACKEND,
+            offline_tts_model="custom-story-moss",
+        )
+        with (
+            patch(
+                "vntts.speech_catalog.packaged_speech_backend_available",
+                return_value=True,
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=True),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+        ):
+            dialog = ReadingModelDialog(setup, settings, owner)
+            self.addCleanup(dialog.close)
+            selected = Mock()
+            dialog.model_selected.connect(selected)
+            dialog.open()
+            self.app.processEvents()
+            self.assertIs(dialog.parentWidget(), owner)
+            self.assertEqual(dialog.windowModality(), Qt.WindowModality.WindowModal)
+            catalog = dialog.catalog
+            self.assertEqual(set(catalog._roles), {ModelCatalogPanel.LIVE})
+            self.assertEqual(catalog._row_models[COQUI_BACKEND][2], "custom-live-xtts")
+            self.assertEqual(catalog._row_models[MOSS_BACKEND][2], DEFAULT_MOSS)
+            self.assertTrue(all(isinstance(key, str) for key in catalog.rows))
+            choice = catalog._choices[
+                ModelCatalogPanel.LIVE, COQUI_BACKEND, "custom-live-xtts"
+            ]
+            self.assertTrue(choice.isChecked())
+            selected.assert_not_called()
+            choice.click()
+            selected.assert_called_once_with(COQUI_BACKEND)
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertEqual(settings.tts_model, "custom-live-xtts")
+            self.assertEqual(settings.offline_tts_model, "custom-story-moss")
+
+    def test_reading_picker_download_requires_license_and_explicit_installed_choice(
+        self,
+    ):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        installed = set()
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={COQUI_BACKEND: ("XTTS", "configured-xtts")},
+            ),
+            patch.object(
+                setup,
+                "is_ready_for_use",
+                side_effect=lambda backend, **_: backend in installed,
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+            patch.object(setup, "download_backend") as download,
+        ):
+            dialog = ReadingModelDialog(setup, AppSettings(), owner)
+            self.addCleanup(dialog.close)
+            selected = Mock()
+            dialog.model_selected.connect(selected)
+            dialog.open()
+            self.app.processEvents()
+            catalog = dialog.catalog
+            self.assertTrue(catalog._role_controls[COQUI_BACKEND].isHidden())
+            button = catalog.rows[COQUI_BACKEND][1]
+            self.assertFalse(button.isEnabled())
+            catalog.xtts_terms.click()
+            button.click()
+            download.assert_called_once_with(COQUI_BACKEND, "configured-xtts")
+            self.assertTrue(dialog.isVisible())
+            selected.assert_not_called()
+
+            installed.add(COQUI_BACKEND)
+            setup.models_changed.emit()
+            self.assertTrue(dialog.isVisible())
+            selected.assert_not_called()
+            self.assertFalse(catalog._role_controls[COQUI_BACKEND].isHidden())
+            setup._operation = "download"
+            setup.changed.emit()
+            self.assertFalse(catalog._role_controls[COQUI_BACKEND].isEnabled())
+            setup._operation = None
+            setup.changed.emit()
+            catalog._choices[
+                ModelCatalogPanel.LIVE, COQUI_BACKEND, "configured-xtts"
+            ].click()
+            selected.assert_called_once_with(COQUI_BACKEND)
+
+    def test_reading_picker_emits_concrete_pocket_variant_and_scrolls_small_windows(
+        self,
+    ):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={
+                    POCKET_BACKEND: ("Pocket TTS", None),
+                    POCKET_18M_MODEL: ("Pocket TTS 18M", POCKET_18M_MODEL),
+                    QWEN_BACKEND: ("Qwen", None),
+                },
+            ),
+            patch.object(
+                setup,
+                "is_ready_for_use",
+                side_effect=lambda backend, model_name=None: (
+                    speech_model_choice(backend, model_name) == POCKET_18M_MODEL
+                ),
+            ),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+        ):
+            dialog = ReadingModelDialog(setup, AppSettings(), owner)
+            self.addCleanup(dialog.close)
+            selected = Mock()
+            dialog.model_selected.connect(selected)
+            dialog.resize(420, 300)
+            dialog.open()
+            self.app.processEvents()
+            self.assertTrue(dialog.catalog._compact)
+            self.assertGreater(dialog.catalog_scroll.verticalScrollBar().maximum(), 0)
+            self.assertEqual(dialog.catalog_scroll.horizontalScrollBar().maximum(), 0)
+            dialog.catalog._choices[
+                ModelCatalogPanel.LIVE, POCKET_18M_MODEL, None
+            ].click()
+            selected.assert_called_once_with(POCKET_18M_MODEL)
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_reading_picker_cancel_does_not_select_model_or_cancel_shared_work(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={QWEN_BACKEND: ("Qwen", None)},
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=True),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+        ):
+            dialog = ReadingModelDialog(setup, AppSettings(), owner)
+            self.addCleanup(dialog.close)
+            selected = Mock()
+            dialog.model_selected.connect(selected)
+            dialog.open()
+            self.app.processEvents()
+            dialog.reject()
+            selected.assert_not_called()
+            self.assertFalse(setup._cancel.is_set())
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
 
     def test_zonos_catalogue_filters_unverified_files_and_prepares_shared_setup(self):
         setup = ModelSetup()

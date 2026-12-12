@@ -2034,12 +2034,18 @@ class DiagnosticsComponent:
             controller.uncertain_frame_recorder.reset()
         if is_empty(text):
             raise OCRError("No dialogue text was detected in the calibrated region")
+        self.test_dialog_audio(character, text, prepare_live)
+        return character, text
+
+    def test_dialog_audio(
+        self, character: str, text: str, prepare_live: Callable[[], None] | None
+    ) -> None:
+        controller = self.controller
         controller.status_handler(f"Testing OCR and speech with {character}")
         try:
             self._test_audio_route(character, text, prepare_live)
         finally:
             controller._refresh_diagnostic_metrics()
-        return character, text
 
     def _test_audio_route(
         self, character: str, text: str, prepare_live: Callable[[], None] | None

@@ -49,6 +49,81 @@ from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
 class ControlDashboardTest(unittest.TestCase):
+    def test_first_reading_offers_compact_guidance_and_keyboard_setup(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.show_reading()
+        dashboard.resize(480, 440)
+        dashboard.show()
+        self.application.processEvents()
+        requested = QSignalSpy(dashboard.reading_setup_requested)
+
+        card = dashboard.first_reading_card
+        button = dashboard.first_reading_button
+        self.assertTrue(card.isVisibleTo(dashboard))
+        self.assertLess(card.height(), dashboard.content_scroll.height())
+        self.assertIn("dialogue scene", dashboard.first_reading_guidance.text())
+        self.assertIn("preview", dashboard.first_reading_guidance.text())
+        self.assertTrue(button.isDefault())
+        self.assertTrue(button.accessibleDescription())
+        for widget in (
+            dashboard.empty_line,
+            dashboard.dialogue_card,
+            dashboard.capture_toolbar,
+            dashboard.reading_status_bar,
+            dashboard.reading_controls,
+        ):
+            self.assertFalse(widget.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.prepare_reading_button.isDefault())
+        button.setFocus()
+        self.assertTrue(button.hasFocus())
+        QTest.keyClick(button, Qt.Key.Key_Return)
+        self.assertEqual(requested.count(), 1)
+        self.assertTrue(card.isVisibleTo(dashboard))
+
+    def test_first_reading_yields_to_setup_completion_and_runtime_blockers(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.show_reading()
+        dashboard.show()
+        for state in (
+            RuntimeControlState(ready=True),
+            RuntimeControlState(can_initialize=True),
+            RuntimeControlState(starting=True, transition="starting"),
+            RuntimeControlState(transition="stopping"),
+            RuntimeControlState(loading_voice=True),
+            RuntimeControlState(output_available=False),
+            RuntimeControlState(window_hint="Selected game window is unavailable."),
+            RuntimeControlState(
+                unavailable_reason="Screen capture permission missing",
+                needs_readiness_check=True,
+            ),
+        ):
+            with self.subTest(state=state):
+                dashboard.set_runtime_controls(state)
+                self.assertTrue(dashboard.first_reading_card.isHidden())
+                self.assertTrue(dashboard.capture_toolbar.isVisibleTo(dashboard))
+                self.assertTrue(dashboard.reading_state.isVisibleTo(dashboard))
+                self.assertTrue(dashboard.reading_controls.isVisibleTo(dashboard))
+                self.assertFalse(dashboard.first_reading_button.isDefault())
+                dashboard.set_runtime_controls(RuntimeControlState())
+                self.assertFalse(dashboard.first_reading_card.isHidden())
+
+        dashboard.set_configuration(AppSettings(onboarding_completed=True))
+        self.assertTrue(dashboard.first_reading_card.isHidden())
+        self.assertTrue(dashboard.empty_line.isVisibleTo(dashboard))
+        self.assertTrue(dashboard.prepare_reading_button.isVisibleTo(dashboard))
+        self.assertTrue(dashboard.prepare_reading_button.isDefault())
+        dashboard.set_configuration(AppSettings(onboarding_completed=False))
+        self.assertFalse(dashboard.first_reading_card.isHidden())
+        dashboard.set_loading(True)
+        self.assertTrue(dashboard.first_reading_card.isHidden())
+        self.assertEqual(dashboard.reading_state.text(), "Loading speech engine")
+        dashboard.set_loading(False)
+        self.assertFalse(dashboard.first_reading_card.isHidden())
+
     def test_focus_game_on_start_is_local_opt_in_for_macos_window_capture(self):
         with patch("vntts.dashboard_ui.sys.platform", "darwin"):
             dashboard = ControlDashboard(AppSettings(capture_mode="window"))
@@ -126,7 +201,11 @@ class ControlDashboardTest(unittest.TestCase):
         first = WindowInfo(7, "Game", 100)
         second = WindowInfo(8, "Other game", 101)
         dashboard = ControlDashboard(
-            AppSettings(capture_mode="window", game_window_title="Game"),
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                onboarding_completed=True,
+            ),
             window_provider=lambda: [first, second],
         )
         dashboard.show_reading()
@@ -546,7 +625,9 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.deleteLater()
 
     def test_setup_replaces_inactive_transport_with_screen_capture(self):
-        dashboard = ControlDashboard(AppSettings(capture_mode="screen"))
+        dashboard = ControlDashboard(
+            AppSettings(capture_mode="screen", onboarding_completed=True)
+        )
         dashboard.show_reading()
         dashboard.resize(480, 440)
         dashboard.show()
@@ -1086,9 +1167,9 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.action_reason.isHidden())
         self.assertEqual(dashboard.action_reason.text(), "")
         self.assertFalse(dashboard.prepare_reading_button.isHidden())
-        self.assertTrue(dashboard.prepare_reading_button.isDefault())
+        self.assertTrue(dashboard.first_reading_button.isDefault())
         self.assertFalse(dashboard.live_button.isEnabled())
-        dashboard.prepare_reading_button.click()
+        dashboard.first_reading_button.click()
         self.assertEqual(requested, ["readiness", "engine"])
         dashboard.deleteLater()
 
@@ -2028,7 +2109,7 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.deleteLater()
 
     def test_contextual_commands_are_keyboard_accessible_in_a_narrow_window(self):
-        dashboard = ControlDashboard(AppSettings())
+        dashboard = ControlDashboard(AppSettings(onboarding_completed=True))
         self.addCleanup(dashboard.deleteLater)
         self.addCleanup(dashboard.close)
         requests = []

@@ -6647,15 +6647,15 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.show()
         dialog.navigation.select("Capture and OCR")
         dialog.ocr_options.setChecked(True)
-        dialog.ocr_language.setText("jpn")
+        dialog.ocr_language.set_code("jpn")
         dialog.navigation.select("Speech")
         dialog.navigation.select("Capture and OCR")
-        self.assertEqual(dialog.ocr_language.text(), "jpn")
+        self.assertEqual(dialog.ocr_language.code(), "jpn")
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
         self.assertTrue(dialog.ocr_options.isChecked())
         dialog.ocr_options.setChecked(False)
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
-        self.assertEqual(dialog.ocr_language.text(), "jpn")
+        self.assertEqual(dialog.ocr_language.code(), "jpn")
         dialog.ocr_options.setChecked(True)
         dialog.navigation.select("Speech")
         self.assertFalse(dialog.content_files.isChecked())
@@ -6929,7 +6929,7 @@ class TrayApplicationTest(unittest.TestCase):
                     ),
                 )
                 dialog.game_window.setCurrentText("Another window")
-                dialog.ocr_language.setText("jpn")
+                dialog.ocr_language.set_code("jpn")
                 self.assertFalse(dialog.game_pack_runner.active)
                 apply.assert_not_called()
                 discover.assert_not_called()
@@ -14284,7 +14284,8 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             tray.start()
             tray._load_initial_library()
-            self.assertTrue(tray.dashboard.game_window.isVisible())
+            self.assertTrue(tray.dashboard.first_reading_button.isVisible())
+            self.assertFalse(tray.dashboard.game_window.isVisible())
             self.assertEqual(
                 tray.dashboard.sections.tabText(tray.dashboard.sections.currentIndex()),
                 "Reading",
@@ -14994,6 +14995,29 @@ class TrayApplicationTest(unittest.TestCase):
         pool.run_next()
         self.application.processEvents()
         self.assertFalse(wizard.test_page.running)
+
+    def test_replay_uses_the_recognized_dialogue_until_setup_changes(self):
+        _, controller, tray, pool, wizard = self._onboarding_preview_case("success")
+        self.addCleanup(tray.shutdown)
+        self._complete_onboarding_preview(wizard, pool)
+        page = wizard.test_page
+        self.assertEqual(page.button.text(), "Play again")
+        controller.test_current_dialog.return_value = ("Other", "New line.")
+        page.button.click()
+        pool.run_next()
+        self.application.processEvents()
+        controller.test_current_dialog.assert_called_once()
+        controller.replay_test_dialog.assert_called_once_with(
+            "Narrator", "Test dialogue.", prepare_live=None
+        )
+        self.assertEqual(page.sample_text.text(), "Narrator: Test dialogue.")
+        wizard.previous_page()
+        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.7, 0.25))
+        wizard.next_button.click()
+        pool.run_next()
+        self.application.processEvents()
+        self.assertEqual(page.sample_text.text(), "Other: New line.")
+        self.assertEqual(controller.test_current_dialog.call_count, 2)
 
     def test_onboarding_preview_uses_draft_areas_without_saving_them(self):
         saved_dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)

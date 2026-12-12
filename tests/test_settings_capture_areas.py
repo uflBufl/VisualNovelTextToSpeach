@@ -69,11 +69,11 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog = self.dialog()
         dialog.show()
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
-        dialog.ocr_language.clear()
+        dialog.ocr_language.clearEditText()
         self.assertIn("OCR language", dialog.validation_summary.toPlainText())
         dialog.validate_and_accept()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-        dialog.ocr_language.setText("jpn")
+        dialog.ocr_language.set_code("jpn")
         self.assertNotIn("OCR language", dialog.validation_summary.toPlainText())
         self.assertEqual(dialog.settings().ocr_language, "jpn")
 

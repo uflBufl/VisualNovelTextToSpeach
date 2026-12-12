@@ -817,16 +817,16 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show_page(wizard.pages.index(wizard.test_page))
         wizard.test_page.set_result(True, "Read the visible dialogue.")
         self.application.processEvents()
-        self.assertGreater(
-            wizard.stack.currentWidget().verticalScrollBar().maximum(), 0
-        )
+        self.assertTrue(wizard.test_page.change_voice.isVisibleTo(wizard))
+        self.assertEqual(wizard.test_page.button.text(), "Play again")
+        self.assertFalse(page.speech_controls.isVisibleTo(wizard))
         self.assertTrue(wizard.finish_button.isVisibleTo(wizard))
         self.assertIn("Save setup to return to Reading", wizard.test_page.status.text())
         wizard.show_page(wizard.pages.index(wizard.test_page))
         requested = []
         wizard.voices_requested.connect(lambda: requested.append(True))
         with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
-            page.choose_narrator_button.click()
+            wizard.test_page.change_voice.click()
         picker.assert_not_called()
         self.assertEqual(requested, [True])
         self.assertFalse(wizard.isVisible())
@@ -942,28 +942,23 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show()
         page = wizard.configuration_page
         self.assertTrue(page.ocr_language.isVisibleTo(wizard))
-        hint = page.ocr_language.accessibleDescription()
-        self.assertIn("eng", hint)
-        self.assertIn("jpn", hint)
-        self.assertTrue(
-            any(
-                label.text() == hint and label.isVisibleTo(wizard)
-                for label in page.findChildren(QLabel)
-            )
-        )
+        self.assertEqual(page.ocr_language.currentText(), "English")
         self.assertTrue(page.advanced_toggle.isHidden())
-        page.ocr_language.setText("jpn")
+        page.ocr_language.setCurrentIndex(page.ocr_language.findText("Japanese"))
         self.assertTrue(page.validatePage())
         self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
         wizard.resume_after_editor(
             page.original_settings.updated(output_volume_percent=80)
         )
-        self.assertEqual(page.ocr_language.text(), "jpn")
+        self.assertEqual(page.ocr_language.currentText(), "Japanese")
         self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
-        page.ocr_language.clear()
+        page.ocr_language.clearEditText()
         self.assertFalse(page.validatePage())
         self.assertIn("OCR language", page.validation_summary.text())
         self.assertEqual(wizard.draft_settings.ocr_language, "jpn")
+        page.ocr_language.setEditText("eng+jpn")
+        self.assertTrue(page.validatePage())
+        self.assertEqual(wizard.draft_settings.ocr_language, "eng+jpn")
         wizard.close()
 
     def test_reading_screen_region_hides_window_and_explains_auto_advance(self):
@@ -980,6 +975,8 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertEqual(page.title(), "Set up reading")
         self.assertFalse(page.game_window.isVisibleTo(wizard))
+        self.assertFalse(page.auto_advance.isVisibleTo(wizard))
+        page.options_toggle.click()
         self.assertTrue(page.auto_advance.isVisibleTo(wizard))
         self.assertFalse(page.auto_advance.isEnabled())
         self.assertTrue(page.auto_advance_reason.isVisibleTo(wizard))
@@ -1173,7 +1170,7 @@ class OnboardingWizardTest(unittest.TestCase):
             self.assertEqual(page.hotkey_assignments()["Read once"], "<cmd>+j")
             wizard.deleteLater()
 
-    def test_reading_requires_both_areas_before_running_first_line(self):
+    def test_reading_allows_optional_captions_before_running_first_line(self):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
         self.addCleanup(wizard.deleteLater)
         wizard.show_page(wizard.pages.index(wizard.calibration_page))
@@ -1192,7 +1189,8 @@ class OnboardingWizardTest(unittest.TestCase):
             wizard.calibration_page.story_instructions.text(),
         )
         self.assertFalse(wizard.next_button.isEnabled())
-        self.assertTrue(wizard.calibration_page.story_button.isDefault())
+        self.assertFalse(wizard.calibration_page.story_button.isDefault())
+        self.assertTrue(wizard.dialogue_only_button.isDefault())
         wizard.next_page(read_line=True)
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.calibration_page)
         self.assertEqual(requests, [])
@@ -1276,6 +1274,11 @@ class OnboardingWizardTest(unittest.TestCase):
                 self.assertIn("dialogue", page.status.text().lower())
                 self.assertEqual(page.button.text(), "Set dialogue area...")
                 self.assertEqual(page.story_button.text(), "Set story area...")
+                if reading_setup:
+                    self.assertFalse(page.story_button.isVisibleTo(wizard))
+                    page.story_options.click()
+                    self.application.processEvents()
+                self.assertTrue(page.story_button.isVisibleTo(wizard))
                 self.assertEqual(page.button.width(), page.story_button.width())
                 self.assertEqual(
                     page.button.mapTo(page, page.button.rect().topLeft()).x(),
@@ -1630,7 +1633,8 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.calibration_page.button.isDefault())
         wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.2, 0.4, 0.16))
         self.assertFalse(wizard.next_button.isEnabled())
-        self.assertTrue(wizard.calibration_page.story_button.isDefault())
+        self.assertFalse(wizard.calibration_page.story_button.isDefault())
+        self.assertTrue(wizard.dialogue_only_button.isDefault())
         wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
         self.assertTrue(wizard.next_button.isEnabled())
         self.assertTrue(wizard.next_button.isDefault())
@@ -1776,7 +1780,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show()
         page.speech_backend.setCurrentIndex(page.speech_backend.findData("coqui-xtts"))
         page.tts_model.clear()
-        page.ocr_language.clear()
+        page.ocr_language.clearEditText()
         page.tts_language.clear()
         page.terms.setChecked(False)
 
@@ -1792,7 +1796,7 @@ class OnboardingWizardTest(unittest.TestCase):
 
         page.capture_mode.setCurrentIndex(page.capture_mode.findData("screen"))
         page.speech_backend.setCurrentIndex(page.speech_backend.findData("pocket-tts"))
-        page.ocr_language.setText("eng")
+        page.ocr_language.set_code("eng")
         self.assertEqual(page.validation_summary.text(), "")
         self.assertTrue(page.validation_summary.isHidden())
         self.assertTrue(page.validatePage())

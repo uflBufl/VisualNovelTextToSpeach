@@ -1,4 +1,4 @@
-"""Speech consumers select installed models without launching downloads."""
+"""Speech consumers use installed models and download only on explicit request."""
 
 import os
 import unittest
@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Signal  # noqa: E402
+from PySide6.QtCore import QObject, Qt, Signal  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QPushButton,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
+from vntts.model_download_ui import ModelSetup, ReadingModelDialog  # noqa: E402
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
@@ -33,6 +35,8 @@ from vntts.voice_library import VoiceLibrary  # noqa: E402
 
 
 class InstalledModels(QObject):
+    changed = Signal()
+    can_install_inline = True
     models_changed = Signal()
     pocket_cloning_installed = Signal()
 
@@ -53,6 +57,100 @@ class ReadyModelConsumersTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def test_inline_install_handles_failure_cancel_and_retry_without_losing_game(self):
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        setup.runner.thread_pool = pool = ManualThreadPool()
+        self.enterContext(patch.object(setup, "ready_models", return_value={}))
+        self.enterContext(patch.object(setup, "is_ready_for_use", return_value=False))
+        download = self.enterContext(
+            patch.object(setup, "_download", side_effect=TimeoutError("Offline"))
+        )
+        wizard = OnboardingWizard(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Selected game",
+                live_model_selected=False,
+            ),
+            model_setup=setup,
+            reading_setup=True,
+            auto_discover_windows=False,
+        )
+        self.addCleanup(wizard.deleteLater)
+        self.addCleanup(wizard.reject)
+        wizard.show()
+        page = wizard.configuration_page
+        panel = page.install_panel
+        self.assertTrue(panel.install.isDefault())
+        self.assertIn("Pocket TTS", panel.description.text())
+        self.assertIn("CPU", panel.description.text())
+        self.assertFalse(pool.tasks)
+        panel.install.click()
+        self.assertFalse(panel.other.isEnabled())
+        self.assertFalse(panel.install.isDefault())
+        QTest.keyClick(wizard, Qt.Key.Key_Return)
+        self.assertFalse(setup._cancel.is_set())
+        pool.run_next()
+        self.application.processEvents()
+        self.assertIn("Check your connection", panel.status.text())
+        self.assertTrue(panel.install.isEnabled())
+        self.assertTrue(panel.install.isDefault())
+        panel.install.click()
+        panel.install.click()
+        pool.run_next()
+        self.application.processEvents()
+        self.assertTrue(download.call_args.args[0].is_set())
+        self.assertIn("Download stopped", panel.status.text())
+        self.assertFalse(wizard.next_button.isEnabled())
+        self.assertFalse(wizard.draft_settings.live_model_selected)
+        self.assertEqual(page.game_window.selected_text(), "Selected game")
+        page.ocr_language.set_code("jpn")
+        self.assertTrue(panel.isHidden())
+        self.assertTrue(page.choose_model_button.isVisibleTo(wizard))
+        page.ocr_language.set_code("eng")
+        panel.install.click()
+        wizard.reject()
+        pool.run_next()
+        self.application.processEvents()
+        self.assertTrue(download.call_args.args[0].is_set())
+
+    def test_manual_reading_model_keeps_the_game_and_story_draft(self):
+        setup = ModelSetup()
+        self.addCleanup(setup.shutdown)
+        installed = {
+            "pocket-tts": "Pocket TTS",
+            "english_18m_2026-10": "Pocket TTS 18M",
+        }
+        self.enterContext(patch.object(setup, "ready_models", return_value=installed))
+        self.enterContext(patch.object(setup, "is_ready_for_use", return_value=True))
+        settings = AppSettings(
+            capture_mode="window",
+            game_window_title="Old game",
+            live_model_selected=False,
+            offline_speech_backend="moss-tts",
+            offline_tts_model="story.gguf",
+        )
+        wizard = OnboardingWizard(
+            settings, model_setup=setup, reading_setup=True, auto_discover_windows=False
+        )
+        self.addCleanup(wizard.deleteLater)
+        self.addCleanup(wizard.reject)
+        wizard.show()
+        page = wizard.configuration_page
+        page.game_window.setCurrentText("New game")
+        page.choose_model_button.click()
+        catalog = wizard.findChild(ReadingModelDialog)
+        self.assertTrue(catalog.isVisible())
+        self.assertTrue(page.validation_summary.isHidden())
+        self.assertIsNone(catalog.catalog._roles["Live reading"].checkedButton())
+        catalog.catalog._choices["Live reading", "english_18m_2026-10", None].click()
+        self.assertFalse(catalog.isVisible())
+        self.assertEqual(page.game_window.selected_text(), "New game")
+        self.assertTrue(page.validatePage())
+        self.assertEqual(wizard.draft_settings.game_window_title, "New game")
+        self.assertEqual(wizard.draft_settings.live_model_choice, "english_18m_2026-10")
+        self.assertEqual(wizard.draft_settings.offline_tts_model, "story.gguf")
 
     def test_selected_window_cannot_skip_model_choice_before_calibration(self):
         setup = InstalledModels({})
@@ -142,17 +240,11 @@ class ReadyModelConsumersTest(unittest.TestCase):
         self.assertEqual(wizard.test_page.speech_slot.indexOf(controls), -1)
         setup.models.clear()
         setup.models_changed.emit()
-        self.assertTrue(page.choose_model_button.isVisibleTo(wizard))
+        self.assertTrue(page.install_panel.isVisibleTo(wizard))
         self.assertFalse(page.speech_form.isRowVisible(page.narrator_row))
-        self.assertTrue(page.model_picker_row.empty.isVisibleTo(wizard))
-        self.assertGreaterEqual(
-            page.model_picker_row.empty.width(),
-            page.model_picker_row.empty.fontMetrics().horizontalAdvance(
-                page.model_picker_row.empty.text()
-            ),
-        )
+        self.assertFalse(page.model_picker_row.isVisibleTo(wizard))
         self.assertFalse(wizard.next_button.isEnabled())
-        self.assertTrue(page.choose_model_button.isDefault())
+        self.assertTrue(page.install_panel.install.isDefault())
 
     def test_compact_picker_keeps_the_hint_after_the_action_and_wraps_models(self):
         picker, button = InstalledModelPicker(), QPushButton()
@@ -335,8 +427,10 @@ class ReadyModelConsumersTest(unittest.TestCase):
         wizard.test_requested.connect(request)
         wizard.test_page.run_test()
         request.assert_not_called()
-        page.choose_model_button.click()
-        setup.open_catalog.assert_called_once_with()
+        with patch("vntts.onboarding_ui.ReadingModelDialog") as dialog:
+            page.choose_model_button.click()
+            dialog.return_value.open.assert_called_once_with()
+        setup.open_catalog.assert_not_called()
         setup.request_ready.assert_not_called()
         wizard.reject()
 
@@ -389,8 +483,13 @@ class ReadyModelConsumersTest(unittest.TestCase):
                 self.assertEqual(page.validation_summary.text(), "")
                 self.assertFalse(wizard.speech_model_ready())
                 self.assertEqual(wizard.draft_settings, settings)
-                page.choose_model_button.click()
-                setup.open_catalog.assert_called_once_with()
+                with patch("vntts.onboarding_ui.ReadingModelDialog") as dialog:
+                    page.choose_model_button.click()
+                    if reading_setup:
+                        dialog.return_value.open.assert_called_once_with()
+                        setup.open_catalog.assert_not_called()
+                    else:
+                        setup.open_catalog.assert_called_once_with()
                 setup.request_ready.assert_not_called()
                 wizard.reject()
 
@@ -435,7 +534,12 @@ class ReadyModelConsumersTest(unittest.TestCase):
                 setup.open_catalog.side_effect = lambda: setup.models.update(
                     {"pocket-tts": "Pocket TTS"}
                 )
-                page.choose_model_button.click()
+                with patch("vntts.onboarding_ui.ReadingModelDialog") as dialog:
+                    page.choose_model_button.click()
+                    if reading_setup:
+                        dialog.return_value.open.assert_called_once_with()
+                        setup.models.update({"pocket-tts": "Pocket TTS"})
+                        setup.models_changed.emit()
                 self.assertEqual(page.speech_backend.currentData(), "pocket-tts")
                 self.assertEqual(page.choose_model_button.text(), "Manage models…")
                 self.assertTrue(wizard.draft_settings.live_model_selected)
@@ -457,8 +561,10 @@ class ReadyModelConsumersTest(unittest.TestCase):
         self.assertTrue(page.speech_summary.isHidden())
         self.assertEqual(page.speech_summary.text(), "")
         self.assertEqual(page.choose_model_button.text(), "Manage models…")
-        wizard.select_live_model("qwen-tts")
-        setup.open_catalog.assert_called_once_with()
+        with patch("vntts.onboarding_ui.ReadingModelDialog") as dialog:
+            wizard.select_live_model("qwen-tts")
+            dialog.return_value.open.assert_called_once_with()
+        setup.open_catalog.assert_not_called()
         setup.request_ready.assert_not_called()
         wizard.reject()
 

@@ -68,7 +68,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                     (
                         dialog.isVisible(),
                         dialog.navigation.current_section,
-                        dialog.ocr_language.text(),
+                        dialog.ocr_language.code(),
                         dialog.focusWidget(),
                     )
                 )
@@ -101,7 +101,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                 loop.quit()
 
             def start():
-                dialog.ocr_language.setText("unsaved")
+                dialog.ocr_language.set_code("unsaved")
                 dialog.dialogue_area_button.setFocus()
                 dialog.dialogue_area_button.click()
                 QTimer.singleShot(0, cancel)

@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -835,6 +836,7 @@ class ModelSetup(QObject):
         self._catalog_download = False
         self._cancel_pending()
         self._reset_configured_model()
+        self.changed.emit()
 
     def action(self) -> None:
         if self._closing:
@@ -856,9 +858,7 @@ class ModelSetup(QObject):
                     self._cloning_panel.start()
             return
         if self._operation == "download":
-            self._cancel_pending()
-            self._cancel.set()
-            self.changed.emit()
+            self.cancel_download()
         elif self._ready:
             if self.backend in POCKET_MODELS and self._pending is None:
                 self._repair_reason = (
@@ -890,6 +890,34 @@ class ModelSetup(QObject):
             self._snapshot = None
         self.changed.emit()
         self.models_changed.emit()
+
+    @property
+    def can_install_inline(self) -> bool:
+        return not (
+            self._closing
+            or self._pending is not None
+            or self._dialog is not None
+            or self.runner.active
+            or model_activities()
+        )
+
+    def install_pocket(self, choice: str) -> None:
+        """The wizard already shows the pinned package size and obtains consent."""
+        if not self.can_install_inline:
+            return
+        self.select_backend(choice, check=False)
+        self._repair_reason = self._pocket_repair_required
+        self._checked = True
+        self._ready = False
+        self._snapshot = None
+        self._notice = ""
+        self.action()
+
+    def cancel_download(self) -> None:
+        if self._operation == "download":
+            self._cancel_pending()
+            self._cancel.set()
+            self.changed.emit()
 
     def download_backend(self, backend: str, model_name: str | None = None) -> None:
         backend = speech_model_choice(backend, model_name)
@@ -1574,7 +1602,12 @@ class ModelCatalogPanel(QWidget):
     model_installed = Signal(QWidget)
 
     def __init__(
-        self, setup: ModelSetup, parent: QWidget, *, settings: AppSettings | None = None
+        self,
+        setup: ModelSetup,
+        parent: QWidget,
+        *,
+        settings: AppSettings | None = None,
+        live_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1586,14 +1619,20 @@ class ModelCatalogPanel(QWidget):
         )
 
         self.setup = setup
+        self._live_only = live_only
         self.rows: dict[CatalogKey, tuple[QLabel, QPushButton, QAction]] = {}
         self._management: dict[CatalogKey, QPushButton] = {}
-        entries = speech_catalog_entries(settings)
+        catalog_settings = (
+            settings.updated(offline_tts_model=None)
+            if settings is not None and live_only
+            else settings
+        )
+        entries = speech_catalog_entries(catalog_settings)
         self._row_models: dict[CatalogKey, tuple[str, str, str | None]] = {
             backend: (speech_model_selection(backend)[0], label, model)
             for backend, (label, model) in entries.items()
         }
-        if settings is not None:
+        if settings is not None and not live_only:
             backend = settings.offline_speech_backend
             custom = configurable_model(backend, settings.offline_tts_model)
             story_model = custom or settings.offline_tts_model
@@ -1736,7 +1775,8 @@ class ModelCatalogPanel(QWidget):
         self._role_controls: dict[CatalogKey, QWidget] = {}
         self._choices: dict[tuple[str, str, str | None], QRadioButton] = {}
         if settings is not None:
-            self._roles = {name: QButtonGroup(self) for name in (self.LIVE, self.STORY)}
+            roles = (self.LIVE,) if live_only else (self.LIVE, self.STORY)
+            self._roles = {name: QButtonGroup(self) for name in roles}
         self._pocket_options: dict[str, tuple[QCheckBox, QAction]] = {}
         self._compact: bool | None = None
         self._layout_state: (
@@ -1991,8 +2031,9 @@ class ModelCatalogPanel(QWidget):
         buttons.setContentsMargins(0, 3, 0, 0)
         buttons.setSpacing(14)
         for role, group in self._roles.items():
-            button = QRadioButton(role)
-            button.setAccessibleName(f"{role}: {label}")
+            caption = "Use for reading" if self._live_only else role
+            button = QRadioButton(caption)
+            button.setAccessibleName(f"{caption}: {label}")
             self._choices[role, choice, custom] = button
             group.addButton(button)
             button.clicked.connect(
@@ -2323,3 +2364,49 @@ class ModelCatalogPanel(QWidget):
                 if key in self._installed - previous and key in self._role_controls:
                     self.model_installed.emit(self._role_controls[key])
                     break
+
+
+class ReadingModelDialog(QDialog):
+    """Explicit live model choice with the shared installation catalogue."""
+
+    model_selected = Signal(str)
+
+    def __init__(
+        self, setup: ModelSetup, settings: AppSettings, parent: QWidget
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Choose a reading model")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        layout = QVBoxLayout(self)
+        introduction = QLabel(
+            "Choose an installed model for reading, or download another model first.",
+            wordWrap=True,
+        )
+        layout.addWidget(introduction)
+        self.catalog_scroll = QScrollArea()
+        self.catalog_scroll.setWidgetResizable(True)
+        self.catalog_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.catalog = ModelCatalogPanel(setup, self, settings=settings, live_only=True)
+        self.catalog_scroll.setWidget(self.catalog)
+        layout.addWidget(self.catalog_scroll, 1)
+        self.catalog.set_selection(
+            ModelCatalogPanel.LIVE,
+            settings.live_model_choice if settings.live_model_selected else None,
+            settings.tts_model or "",
+        )
+        self.catalog.model_selected.connect(self._select_model)
+        self.catalog.model_installed.connect(
+            lambda widget: self.catalog_scroll.ensureWidgetVisible(widget, 0, 16)
+        )
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        from vntts.ui_text import make_text_copyable
+
+        make_text_copyable(self)
+        available = self.screen().availableGeometry()
+        self.resize(min(960, available.width()), min(700, available.height()))
+
+    def _select_model(self, _role: str, choice: str, _model: str | None) -> None:
+        self.model_selected.emit(choice)
+        self.accept()
