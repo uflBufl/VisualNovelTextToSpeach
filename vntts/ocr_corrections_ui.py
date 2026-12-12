@@ -269,13 +269,13 @@ class OCRCorrectionsDialog(QDialog):
         inspection_hint.setWordWrap(True)
         table.model().rowsInserted.connect(refresh_empty)
         table.model().rowsRemoved.connect(refresh_empty)
-        refresh_empty()
         layout = QVBoxLayout(page)
         layout.addWidget(label)
         layout.addWidget(empty_hint)
         layout.addWidget(table)
         layout.addLayout(actions)
         layout.addWidget(inspection_hint)
+        refresh_empty()
         return page
 
     @staticmethod

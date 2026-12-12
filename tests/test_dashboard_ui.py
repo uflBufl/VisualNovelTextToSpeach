@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
 from vntts.controller import LiveSequenceStatus  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
@@ -963,30 +964,24 @@ class ControlDashboardTest(unittest.TestCase):
             dashboard = ControlDashboard(AppSettings())
             dashboard.show()
             self.application.processEvents()
-            before = {
-                widget
-                for widget in self.application.topLevelWidgets()
-                if widget.isVisible()
-            }
-            dialog = OfflineAudioPreparationDialog(
-                AppSettings(),
-                discovery=lambda: ContentDiscovery(()),
-                job_store=PregenerationJobStore(Path(directory) / "jobs"),
-                parent=dashboard,
-            )
-            dashboard.embed_preparation(dialog)
-            for _ in range(2):
-                dialog._set_discovery_loading(True)
-                dialog._discovery_finished(ContentDiscovery(()), None)
-                self.application.processEvents()
-                self.assertEqual(
-                    {
-                        widget
-                        for widget in self.application.topLevelWidgets()
-                        if widget.isVisible()
-                    },
-                    before,
+            with observe_window_shows(self.application) as shown:
+                dialog = OfflineAudioPreparationDialog(
+                    AppSettings(),
+                    discovery=lambda: ContentDiscovery(()),
+                    job_store=PregenerationJobStore(Path(directory) / "jobs"),
+                    parent=dashboard,
                 )
+                dashboard.embed_preparation(dialog)
+                self.application.processEvents()
+                # Empty Stories intentionally offers the source menu once.
+                self.assertEqual(shown, [dialog.game_source_menu])
+                dialog.game_source_menu.close()
+                shown.clear()
+                for _ in range(2):
+                    dialog._set_discovery_loading(True)
+                    dialog._discovery_finished(ContentDiscovery(()), None)
+                    self.application.processEvents()
+                    self.assertEqual(shown, [])
             dialog.reject()
             dashboard.close()
             dashboard.deleteLater()

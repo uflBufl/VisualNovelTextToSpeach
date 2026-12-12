@@ -52,6 +52,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     fixture,
 )
 from tests.qt_task_fixtures import ManualThreadPool, destruction_threads  # noqa: E402
+from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import (  # noqa: E402
     SettingsDialog,
@@ -75,6 +76,7 @@ from vntts.controller_components import (  # noqa: E402
 from vntts.dashboard_ui import RuntimeControlState
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame, ScreenCaptureError  # noqa: E402
+from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
 from vntts.game_pack import apply_game_pack, import_game_pack  # noqa: E402
 from vntts.generated_audio import (  # noqa: E402
     AudioRouteTrace,
@@ -122,6 +124,7 @@ from vntts.settings import (  # noqa: E402
     preserve_loaded_runtime_settings,
     settings_schema_version,
 )
+from vntts.storage_ui import StorageDialog  # noqa: E402
 from vntts.text_detection import StoryTextModelRequired  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
@@ -6450,18 +6453,54 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(apply.called, action == "save")
                 delete_dialog(dialog)
 
-    def test_settings_never_shows_controls_as_separate_windows(self):
-        class WindowObserver(QObject):
-            def eventFilter(self, watched, event):
-                if (
-                    event.type() == QEvent.Type.Show
-                    and isinstance(watched, QWidget)
-                    and watched.isWindow()
-                ):
-                    shown.append((type(watched).__name__, watched.accessibleName()))
-                return False
+    def test_dialogs_never_show_controls_as_separate_windows(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("vntts.storage_ui.cleanup_pending", return_value=False))
+        settings = AppSettings(speech_backend="pocket-tts", live_model_selected=True)
+        stories = partial(
+            OfflineAudioPreparationDialog,
+            settings,
+            discovery=lambda: ContentDiscovery(()),
+            thread_pool=ManualThreadPool(),
+        )
+        for name, create in (
+            ("storage", lambda: StorageDialog(root, thread_pool=ManualThreadPool())),
+            (
+                "empty rules",
+                lambda: OCRCorrectionsDialog(
+                    store=OCRCorrectionStore(root / "ocr.json")
+                ),
+            ),
+            (
+                "voice presets",
+                lambda: GameNarratorDialog(
+                    settings, use_offline_engine=False, thread_pool=ManualThreadPool()
+                ),
+            ),
+            ("stories", stories),
+            ("stories with chooser", lambda: stories(game_narrator_chooser=Mock())),
+            (
+                "reading setup",
+                lambda: OnboardingWizard(
+                    settings.with_live_model("coqui-xtts"),
+                    reading_setup=True,
+                    auto_discover_windows=False,
+                ),
+            ),
+        ):
+            with (
+                self.subTest(dialog=name),
+                observe_window_shows(self.application) as shown,
+            ):
+                dialog = create()
+                try:
+                    self.assertEqual(shown, [])
+                    dialog.show()
+                    self.assertEqual(shown, [dialog])
+                finally:
+                    delete_dialog(dialog)
 
-        observer = WindowObserver()
+    def test_settings_never_shows_controls_as_separate_windows(self):
         models = {"pocket-tts": "Pocket TTS"}
         action = QAction("Load OpenMOSS")
         for live, offline, runtime in (
@@ -6471,9 +6510,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             with self.subTest(live=bool(live), offline=bool(offline), runtime=runtime):
                 action.setVisible(runtime)
-                shown = []
-                self.application.installEventFilter(observer)
-                try:
+                with observe_window_shows(self.application) as shown:
                     with patch(
                         "vntts.model_download_ui.ModelSetup.ready_models",
                         side_effect=[live, offline],
@@ -6483,9 +6520,7 @@ class TrayApplicationTest(unittest.TestCase):
                         )
                     self.assertEqual(shown, [])
                     dialog.show()
-                    self.assertEqual(
-                        shown, [("SettingsDialog", dialog.accessibleName())]
-                    )
+                    self.assertEqual(shown, [dialog])
                     dialog.navigation.select("Speech")
                     self.assertEqual(
                         dialog.moss_runtime_button.isVisibleTo(dialog), runtime
@@ -6496,11 +6531,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(
                         dialog.offline_speech_backend.isVisibleTo(dialog), bool(offline)
                     )
-                    self.assertEqual(
-                        shown, [("SettingsDialog", dialog.accessibleName())]
-                    )
-                finally:
-                    self.application.removeEventFilter(observer)
+                    self.assertEqual(shown, [dialog])
                 delete_dialog(dialog)
 
     def test_settings_model_rows_follow_available_choices(self):

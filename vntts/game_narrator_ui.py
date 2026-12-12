@@ -510,11 +510,11 @@ class GameNarratorDialog(QDialog):
             self.presets.addItem(built_in_speaker_label(name), f"preset:{name}")
         if presets:
             self.voice_tabs.addTab("Built-in")
-        self.voice_tabs.setVisible(bool(presets))
         self.presets.setCurrentIndex(-1)
         self.presets.hide()
         picker.addWidget(self.presets, 1)
         choices.addLayout(picker)
+        self.voice_tabs.setVisible(bool(presets))
 
         actions = QHBoxLayout()
         self.own_recordings = QPushButton("Own recordings")

@@ -316,7 +316,7 @@ class ConfigurationPage(QWizardPage):
             QSizePolicy.Policy.Fixed,
         )
         self.manage_assets_button.clicked.connect(self.manage_assets)
-        self.macos_permissions_button = QPushButton("Check macOS permissions...")
+        self.macos_permissions_button = QPushButton("Check macOS permissions...", self)
         set_action_icon(self.macos_permissions_button, "key-round")
         self.macos_permissions_button.setVisible(sys.platform == "darwin")
         self.macos_permissions_button.clicked.connect(self.open_macos_permissions)
@@ -365,8 +365,14 @@ class ConfigurationPage(QWizardPage):
         else:
             recommended_form.addRow(self.auto_advance)
         recommended_form.addRow(self.auto_advance_reason)
-        self.speech_form = QFormLayout() if self.reading_setup else recommended_form
-        self.speech_form.setContentsMargins(0, 0, 0, 0)
+        self.speech_controls = None
+        self.speech_form = recommended_form
+        if self.reading_setup:
+            # Give rows a widget parent before validation changes their visibility.
+            self.speech_controls = QWidget(self.speech_panel)
+            self.speech_form = QFormLayout(self.speech_controls)
+            self.speech_form.setFieldGrowthPolicy(recommended_form.fieldGrowthPolicy())
+            self.speech_form.setContentsMargins(0, 0, 0, 0)
         self.choose_model_button = QPushButton()
         self.choose_model_button.clicked.connect(self.manage_assets)
         self.model_picker_row = ModelPickerRow(
@@ -1862,7 +1868,7 @@ class EndToEndTestPage(QWizardPage):
     cancel_requested = Signal()
 
     def __init__(
-        self, speech_form: QFormLayout | None = None, *, needs_live_speech: bool = True
+        self, speech_controls: QWidget | None = None, *, needs_live_speech: bool = True
     ) -> None:
         super().__init__()
         self.flow: OnboardingWizard
@@ -1872,7 +1878,7 @@ class EndToEndTestPage(QWizardPage):
         self.setTitle("Test OCR and speech")
         self.instructions = QLabel(
             "Keep the line visible in the game and listen to the result."
-            if speech_form is not None
+            if speech_controls is not None
             else "Keep the line visible in the selected area. The test uses your audio "
             "source setting. Lines voiced by the game are skipped."
         )
@@ -1900,12 +1906,10 @@ class EndToEndTestPage(QWizardPage):
         self.error_notice.label.setAccessibleName("Reading test error")
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
-        self.speech_controls: QWidget | None = None
-        if speech_form is not None:
+        self.speech_controls = speech_controls
+        if self.speech_controls is not None:
             self.speech_slot = QVBoxLayout()
             layout.addLayout(self.speech_slot)
-            self.speech_controls = QWidget()
-            self.speech_controls.setLayout(speech_form)
             self.speech_slot.addWidget(self.speech_controls)
             self.speech_controls.setVisible(needs_live_speech)
         layout.addWidget(self.instructions)
@@ -2175,7 +2179,7 @@ class OnboardingWizard(QDialog):
             discover_text_layouts=settings.discover_text_layouts,
         )
         self.test_page = EndToEndTestPage(
-            self.configuration_page.speech_form if reading_setup else None,
+            self.configuration_page.speech_controls,
             needs_live_speech=self.needs_live_speech,
         )
         self.test_page.test_requested.connect(self.test_requested.emit)

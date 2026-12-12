@@ -719,7 +719,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._build_source_controls()
         story_filters, selection_actions = self._build_story_selection_controls()
         self._build_progress_panel()
-        self._build_voice_confirmation(game_narrator_chooser)
+        self._build_voice_confirmation()
         self._build_discovery_panel()
         self._build_buttons()
         self._build_layout(model_controls, story_filters, selection_actions)
@@ -1339,9 +1339,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_details_toggle.toggled.connect(self.progress_details.setVisible)
         self.progress_panel.hide()
 
-    def _build_voice_confirmation(
-        self, game_narrator_chooser: Callable[..., AppSettings | None] | None
-    ) -> None:
+    def _build_voice_confirmation(self) -> None:
         self.voice_confirmation = QWidget()
         self.voice_confirmation.installEventFilter(self.summary_voice_preview)
         self.voice_confirmation.setVisible(False)
@@ -1364,13 +1362,11 @@ class OfflineAudioPreparationDialog(QDialog):
         self.play_summary_narrator.setToolTip("Play the narrator preview.")
         self.play_summary_narrator.clicked.connect(self._play_summary_narrator)
         self.edit_confirmed_narrator.clicked.connect(self._choose_game_narrator)
-        self.edit_confirmed_narrator.setVisible(game_narrator_chooser is not None)
         self.change_summary = QLabel()
         self.change_summary.setWordWrap(True)
         self.change_summary.setAccessibleName("Changes before generation")
-        self.confirmed_narrator.setVisible(game_narrator_chooser is not None)
         self._build_generation_estimate()
-        self._build_narrator_confirmation_controls(game_narrator_chooser)
+        self._build_narrator_confirmation_controls()
         self._build_voice_route_confirmation_controls()
         self.voice_confirmation_status = QLabel()
         self.voice_confirmation_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -1387,6 +1383,10 @@ class OfflineAudioPreparationDialog(QDialog):
             )
         )
         self._layout_voice_confirmation()
+        uses_chooser = self.game_narrator_chooser is not None
+        self.edit_confirmed_narrator.setVisible(uses_chooser)
+        self.confirmed_narrator.setVisible(uses_chooser)
+        self.narrator_controls.setVisible(not uses_chooser)
 
     def _build_generation_estimate(self) -> None:
         self.generation_estimate = QWidget()
@@ -1415,9 +1415,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self._generation_values[caption] = (metric, value)
         self.generation_estimate.hide()
 
-    def _build_narrator_confirmation_controls(
-        self, game_narrator_chooser: Callable[..., AppSettings | None] | None
-    ) -> None:
+    def _build_narrator_confirmation_controls(self) -> None:
         self.narrator_choice = QComboBox()
         self.narrator_choice.setAccessibleName("Narrator voice for offline generation")
         self.narrator_choice.currentIndexChanged.connect(self._narrator_choice_changed)
@@ -1432,7 +1430,6 @@ class OfflineAudioPreparationDialog(QDialog):
         narrator_choice_row.addWidget(self.play_narrator_reference)
         self.narrator_controls = QWidget()
         self.narrator_controls.setLayout(narrator_choice_row)
-        self.narrator_controls.setVisible(game_narrator_chooser is None)
 
     def _build_voice_route_confirmation_controls(self) -> None:
         self.voice_search = _LibrarySearch()
