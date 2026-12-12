@@ -24,7 +24,6 @@ from vntts.authoring.bulk_generation import (
     FishBatchPrefetch,
     GenerationProgressEvent,
     audio_event_spoken_projection,
-    can_batch_fish,
     fish_generation_text,
     is_spoken_queue_item,
     load_generation_state,
@@ -628,17 +627,11 @@ def _run_bulk_generation(
     # On resume, wait for the renderer to exclude already completed rows.
     if (
         initial_queue is not None
-        and batch_render
+        and arguments.backend == "fish-s2-pro"
+        and arguments.queue_ids
         and fish_prefetch is not None
         and transcribe_fish_batch is not None
         and initial_queue.metadata.get("language") == "en"
-        and can_batch_fish(
-            arguments.backend,
-            len(arguments.queue_ids or ()),
-            repair_policy=repair_policy,
-            regenerate_existing=arguments.regenerate_existing,
-            progress_callback=progress_callback,
-        )
     ):
         items = [
             item
@@ -647,11 +640,7 @@ def _run_bulk_generation(
             and item.action == "generate"
             and ready(item)
         ]
-        cancelled = cancellation is not None and (
-            cancellation() if callable(cancellation) else cancellation.is_set()
-        )
-        if not cancelled and len(items) > 1:
-            fish_prefetch.prepare_speech_check(items)
+        fish_prefetch.prepare_speech_check(items, cancellation=cancellation)
     cache_context = (
         nullcontext(arguments.cache_directory.expanduser().resolve())
         if arguments.cache_directory is not None

@@ -715,13 +715,45 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     sorted(failed, key=lambda name: name != requested),
                 )
                 self.assertEqual(renderer.render_batch.call_count, 3)
-                # An urgent standalone line uses the normal singleton path.
-                self.assertEqual(check.call_count, len(items) - int(requested == "g"))
+                # The urgent standalone line needs the same check as the batch.
+                self.assertEqual(check.call_count, len(items))
                 self.assertEqual(result.generation.generated, len(items))
                 self.assertEqual(result.remaining_failed, 0)
                 before = len(renderer.requests)
                 worker.generate_and_recover(source, plan)
                 self.assertEqual(len(renderer.requests), before)
+
+    def test_fish_seek_retries_unrelated_speech_before_approving_a_single_line(self):
+        with TemporaryDirectory() as directory:
+            items = [queue_item(name) for name in "abcd"]
+            renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer.render_batch = Mock(
+                side_effect=lambda requests: [
+                    renderer.render(req).collect() for req in requests
+                ]
+            )
+            worker, source, plan = self._fish_session(directory, items, renderer)
+            urgent = items[-1]
+            worker.prioritize_line(urgent["line_id"], urgent["text_sha256"])
+            check = Mock(
+                side_effect=[
+                    "Wrong speech",
+                    urgent["text"],
+                    *(item["text"] for item in items[:-1]),
+                ]
+            )
+            with patch(
+                "vntts.pregeneration_generation._load_whisper", return_value=check
+            ):
+                result = worker.generate_and_recover(source, plan)
+
+            self.assertEqual(
+                [(r.text, r.seed) for r in renderer.requests[:2]],
+                [(urgent["text"], 0), (urgent["text"], 1)],
+            )
+            self.assertEqual(check.call_count, len(items) + 1)
+            self.assertEqual(result.generation.generated, len(items))
+            self.assertEqual(result.remaining_failed, 0)
 
     def test_stopped_fish_session_resumes_only_the_unfinished_retry(self):
         with TemporaryDirectory() as directory:

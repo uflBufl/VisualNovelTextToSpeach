@@ -5164,6 +5164,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
     def test_fish_batch_checks_unrelated_speech_before_automatic_approval(self):
         cases = (
             ("But not me. I never saw it that way.", "I'm Emmo Calla Ray the High."),
+            ("We arrived before sunset.", "She had love. We arrived before sunset."),
             (
                 "Doris was the only one left. To the Nymphs born on Ephaistonos, "
                 "it's a history soaked in horror.",
@@ -5234,10 +5235,12 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     )
                     self.assertTrue((output / first["failure_audio"]["path"]).is_file())
 
-    def test_fish_prepares_whisper_only_for_batches_with_a_speech_check(self):
+    def test_fish_prepares_whisper_only_for_recordings_with_a_speech_check(self):
         for language, texts, expected in (
             ("en", ["Yes.", "No."], 0),
-            ("en", ["A single request."], 0),
+            ("en", ["Yes."], 0),
+            ("en", ["A single request."], 1),
+            ("fr", ["Bonjour tout le monde."], 0),
             ("fr", ["Bonjour tout le monde.", "Bonsoir tout le monde."], 0),
             ("en", ["Yes.", "Check this recording."], 1),
         ):
@@ -5275,6 +5278,34 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     )
                 self.assertEqual(prepare.call_count, expected)
                 self.assertEqual(check.call_count, expected)
+
+    def test_cancelled_fish_singleton_does_not_start_whisper(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = write_queue(root / "queue.jsonl", [queue_item()])
+            renderer = SyntheticRenderer(
+                [SynthesisCompletion.CANCELLED], diagnostics_backend="fish-s2-pro"
+            )
+            renderer.name = "fish-s2-pro"
+            cancel = Event()
+            cancel.set()
+            prepare, check = Mock(), Mock()
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                provider=renderer.name,
+                model=renderer.model_name,
+                cancellation=cancel,
+                batch_render=True,
+                fish_prefetch=bulk_module.FishBatchPrefetch(
+                    prepare_transcription=prepare
+                ),
+                transcribe_fish_batch=check,
+            )
+            self.assertTrue(result.cancelled)
+            prepare.assert_not_called()
+            check.assert_not_called()
 
     def test_fish_wide_batch_splits_in_order_when_available_memory_drops(self):
         requests = [SynthesisRequest("Ada", str(i)) for i in range(6)]

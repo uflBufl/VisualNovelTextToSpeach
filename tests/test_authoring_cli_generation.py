@@ -127,6 +127,11 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
 
 class AuthoringGenerationVoiceInputTest(unittest.TestCase):
     def test_new_fish_job_starts_whisper_before_worker_and_skips_finished_resume(self):
+        for names in (("one",), ("one", "two")):
+            with self.subTest(names=names):
+                self._check_fish_startup(names)
+
+    def _check_fish_startup(self, names):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "reference.wav").write_bytes(b"voice")
@@ -137,7 +142,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                 "references": ["reference.wav"],
             }
             manifest.write_text(json.dumps({"version": 2, "voices": [voice]}))
-            items = [queue_item(name, character="Narrator") for name in ("one", "two")]
+            items = [queue_item(name, character="Narrator") for name in names]
             queue = write_queue(root / "queue.jsonl", items)
             args = create_parser().parse_args(
                 [
@@ -150,10 +155,11 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                     str(manifest),
                     "--output",
                     str(root / "output"),
-                    "--queue-id",
-                    items[0]["queue_id"],
-                    "--queue-id",
-                    items[1]["queue_id"],
+                    *(
+                        arg
+                        for item in items
+                        for arg in ("--queue-id", item["queue_id"])
+                    ),
                     "--approve-validated-audio",
                 ]
             )
@@ -180,7 +186,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                     ),
                 )
             self.assertEqual(events, ["whisper", "fish", "fish"])
-            self.assertEqual(check.call_count, 2)
+            self.assertEqual(check.call_count, len(items))
 
     def test_generation_skips_missing_wavs_without_replacing_a_pocket_preset(self):
         with TemporaryDirectory() as directory:

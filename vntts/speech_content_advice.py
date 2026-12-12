@@ -89,7 +89,7 @@ _CONNECTING_WORDS = frozenset("a an the at by for from in of on to with".split()
 
 
 def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bool:
-    """Flag a different English phrase or one replaced sentence in a Fish take."""
+    """Flag unrelated speech, including an added or replaced English sentence."""
     expected = normalize_speech_text(expected_text)
     observed = normalize_speech_text(observed_text)
     if len(expected) < 2 or len(observed) < 2 or "".join(expected) == "".join(observed):
@@ -99,13 +99,40 @@ def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bo
     if set(expected).isdisjoint(observed):
         return True
 
-    # Split the script only. Whisper can merge or add sentence breaks, especially
-    # around unfamiliar names. Require exact agreement outside one whole sentence.
     from vntts.authoring.failure_repair import (
         DEFAULT_MIN_SEGMENT_WORDS,
         safe_sentence_segments,
     )
 
+    def unrelated_phrases(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+        # Neither an isolated name nor a repeated word is enough evidence.
+        written = set(left) - _CONNECTING_WORDS
+        heard = set(right) - _CONNECTING_WORDS
+        return (
+            len(written) >= DEFAULT_MIN_SEGMENT_WORDS
+            and len(heard) >= DEFAULT_MIN_SEGMENT_WORDS
+            and written.isdisjoint(heard)
+        )
+
+    # Fish can add a sentence and still read the entire script. Only use an
+    # ASR boundary when removing that sentence restores the exact script.
+    extra = len(observed) - len(expected)
+    if extra >= DEFAULT_MIN_SEGMENT_WORDS:
+        start = 0
+        for sentence in safe_sentence_segments(observed_text):
+            words = normalize_speech_text(sentence)
+            end = start + len(words)
+            if expected[start:end] != words:
+                if (
+                    len(words) == extra
+                    and observed[end:] == expected[start:]
+                    and unrelated_phrases(expected, words)
+                ):
+                    return True
+                break
+            start = end
+
+    # For replacements, split the script only. Whisper can merge sentences.
     sentences = safe_sentence_segments(expected_text)
     if len(sentences) == 1:
         return False
@@ -121,14 +148,7 @@ def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bo
         if stop <= start or observed[stop:] != suffix:
             return False
 
-        # Neither an isolated name nor a repeated word is enough evidence.
-        written = set(words) - _CONNECTING_WORDS
-        heard = set(observed[start:stop]) - _CONNECTING_WORDS
-        return (
-            len(written) >= DEFAULT_MIN_SEGMENT_WORDS
-            and len(heard) >= DEFAULT_MIN_SEGMENT_WORDS
-            and written.isdisjoint(heard)
-        )
+        return unrelated_phrases(words, observed[start:stop])
     return False
 
 

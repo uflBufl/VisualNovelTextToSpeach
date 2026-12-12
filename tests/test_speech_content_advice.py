@@ -8,6 +8,32 @@ from vntts.speech_content_advice import (
 
 
 class SpeechContentAdviceTest(unittest.TestCase):
+    def test_extra_sentence_requires_an_intact_script_and_distinct_speech(self):
+        first = "We arrived before sunset."
+        last = "Nobody was waiting outside."
+        script = f"{first} {last}"
+        extra = "She had love."
+        for observed in (
+            f"{extra} {first} {last}",
+            f"{first} {extra} {last}",
+            f"{first} {last} {extra}",
+            f"{extra} We arrived before sunset, nobody was waiting outside.",
+        ):
+            with self.subTest(observed=observed):
+                self.assertTrue(is_unrelated_speech_transcript(script, observed))
+
+        for observed in (
+            f"No, no, no! {script}",
+            f"Not now. {script}",
+            f"She arrived today. {script}",
+            f"She had love, {script}",
+            f"{extra} We arrived before sunrise. {last}",
+            f"Trains depart at 12:45. {script}",
+            f"{script} {last}",
+        ):
+            with self.subTest(observed=observed):
+                self.assertFalse(is_unrelated_speech_transcript(script, observed))
+
     def test_replaced_sentence_uses_script_boundaries_even_if_asr_merges_lines(self):
         for before, after in (
             ("", " We found the others."),

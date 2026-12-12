@@ -381,10 +381,19 @@ class FishBatchPrefetch:
     # the next group. Ordinary bulk calls finish all retries in place.
     deferred_retries: list[str] | None = None
 
-    def prepare_speech_check(self, items: Sequence[VoiceGenerationQueueItem]) -> None:
-        if self.prepare_transcription is not None and any(
-            _speech_check_text(item.text) for item in items
+    def prepare_speech_check(
+        self,
+        items: Sequence[VoiceGenerationQueueItem],
+        *,
+        cancellation: SynthesisCancellation = None,
+    ) -> None:
+        if self.prepare_transcription is None:
+            return
+        if cancellation is not None and (
+            cancellation() if callable(cancellation) else cancellation.is_set()
         ):
+            return
+        if any(_speech_check_text(item.text) for item in items):
             self.prepare_transcription()
             self.prepare_transcription = None
 
@@ -2179,14 +2188,9 @@ def _validate_generation_wav(
     if fish_batch is not None and fish_batch.ready and fish_batch.upcoming:
         _prefetch_fish_batch(run, fish_batch)
         fish_batch.upcoming = ()
-    if run.transcribe_fish_batch is not None and (
-        fish_batch is not None
-        or plan.resuming_fish_retry
-        # A stopped batch or retry can resume as a singleton. Its interrupted
-        # record replaces the original failure and still needs verification.
-        or normalized_failure_record(plan.existing).get("kind")
-        in {"speech_content", "cancelled", "interrupted"}
-    ):
+    # A seek or the last line of a job can go straight to scalar synthesis.
+    # The speech check follows the recording, regardless of how it was rendered.
+    if run.transcribe_fish_batch is not None:
         expected = _speech_check_text(plan.item.text)
         if expected is not None:
             with measure_generation_phase("speech-content"):
@@ -2478,6 +2482,12 @@ def _execute_generation_candidates(
         if plan is None:
             skipped_existing += 1
             continue
+        if (
+            fish_batch is None
+            and fish_prefetch is not None
+            and run.transcribe_fish_batch is not None
+        ):
+            fish_prefetch.prepare_speech_check((item,), cancellation=run.cancellation)
         item_result = _execute_generation_item(
             run, item_index, plan, prefetched_render, pipeline_enabled, fish_batch
         )
