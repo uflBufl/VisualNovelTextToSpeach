@@ -599,6 +599,28 @@ class SettingsDialog(QDialog):
         if hasattr(self, "speech_form"):
             self.update_speech_backend_controls()
             self.update_validation_summary()
+            self._sync_catalog_selection()
+
+    def _sync_catalog_selection(self) -> None:
+        self.model_catalog.set_selection(
+            ModelCatalogPanel.LIVE,
+            self.speech_backend.currentData(),
+            self.tts_model.text().strip(),
+        )
+        self.model_catalog.set_selection(
+            ModelCatalogPanel.STORY,
+            self.offline_speech_backend.currentData(),
+            self.offline_tts_model.text().strip(),
+        )
+
+    def _select_catalog_model(self, role: str, choice: str, model: str | None) -> None:
+        if role == ModelCatalogPanel.LIVE:
+            self._remember_live_choice(choice)
+            self.tts_model.setText(model or "")
+        else:
+            self._offline_choice = choice
+            self.offline_tts_model.setText(model or "")
+        self._refresh_ready_models()
 
     def _remember_live_choice(self, choice: str) -> None:
         if self._live_choice != choice:
@@ -1034,6 +1056,8 @@ class SettingsDialog(QDialog):
         self.model_catalog = ModelCatalogPanel(
             self.model_setup, self, settings=self.original_settings
         )
+        self.model_catalog.model_selected.connect(self._select_catalog_model)
+        self.model_catalog.model_installed.connect(self._reveal_setting)
         models_form = QFormLayout()
         models_form.addRow(self.model_catalog)
         pages = (
@@ -1329,7 +1353,8 @@ class SettingsDialog(QDialog):
             region.setVisible(name == title)
         note = ""
         if title == "Models":
-            note = "Downloads and removals take effect immediately."
+            self._sync_catalog_selection()
+            note = "Save to apply your choices. Downloads and removals take effect immediately."
         elif title == "Keyboard shortcuts" and sys.platform != "darwin":
             note = "Hotkey changes take effect when saved."
         self.section_note.setText(note)
@@ -1742,9 +1767,15 @@ class SettingsDialog(QDialog):
         self.navigation.select(section)
         if section == "Speech" and not widget.isVisibleTo(self):
             self.content_files.setChecked(True)
+        if section == "Models" and not widget.isVisibleTo(self):
+            self.model_catalog.without_recording.setChecked(False)
         widget.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._reveal_setting(widget)
 
+    def _reveal_setting(self, widget: QWidget) -> None:
         def reveal_field() -> None:
+            if not widget.isVisibleTo(self):
+                return
             # ensureWidgetVisible can scroll just the text cursor into view.
             area = self.settings_scroll
             center = widget.mapTo(self.settings_content, widget.rect().center())

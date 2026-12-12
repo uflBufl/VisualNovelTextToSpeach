@@ -184,7 +184,17 @@ def _stylesheet(c: _Colors) -> str:
     QComboBox QLineEdit, QAbstractSpinBox QLineEdit, QAbstractItemView QLineEdit {{
         background: transparent; border: none; padding: 0px; min-height: 0px;
     }}
-    QCheckBox {{ spacing: 8px; }}
+    QCheckBox, QRadioButton {{ spacing: 8px; }}
+    QRadioButton::indicator {{
+        width: 14px; height: 14px; border: 1px solid {c.muted};
+        border-radius: 8px; background: {c.field};
+    }}
+    QRadioButton::indicator:checked {{
+        border-color: {c.accent};
+        background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+            stop:0.59 {c.accent}, stop:0.67 {c.field});
+    }}
+    QRadioButton::indicator:hover, QRadioButton::indicator:focus {{ border-color: {c.text}; }}
     QCheckBox::indicator, QTreeWidget[stories="true"]::indicator {{
         width: 15px; height: 15px; border: 1px solid {c.muted};
         border-radius: 4px; background: {c.field};

@@ -343,6 +343,15 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     raise ValueError(f"Unknown speech model {backend}")
 
 
+def configurable_model(backend: str, model: str | None) -> str | None:
+    """Resolve the model field for engines with an editable model in Settings."""
+    if backend == "coqui-xtts":
+        return model or DEFAULT_XTTS
+    if backend == "moss-tts":
+        return model or DEFAULT_MOSS
+    return None
+
+
 def speech_catalog_entries(
     settings: "AppSettings | None" = None,
 ) -> dict[str, tuple[str, str | None]]:
@@ -354,8 +363,14 @@ def speech_catalog_entries(
     if settings is not None:
         if settings.offline_speech_backend in models and settings.offline_tts_model:
             models[settings.offline_speech_backend] = settings.offline_tts_model
-        if settings.speech_backend in models and settings.tts_model:
-            models[settings.speech_backend] = settings.tts_model
+        # A default live model is a distinct choice from a custom Story model.
+        if settings.speech_backend in models:
+            live = (
+                configurable_model(settings.speech_backend, settings.tts_model)
+                or settings.tts_model
+            )
+            if live:
+                models[settings.speech_backend] = live
     entries = {}
     for backend, label in SPEECH_BACKEND_LABELS.items():
         if packaged_speech_backend_available(backend):

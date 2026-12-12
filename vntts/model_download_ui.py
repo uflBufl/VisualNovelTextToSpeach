@@ -16,9 +16,10 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QFont, QPalette, QResizeEvent
+from PySide6.QtGui import QAction, QFont, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -27,9 +28,11 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -1472,8 +1475,16 @@ class ModelDownloadPanel(QWidget):
         self.transfer_fields.setVisible(any(value for _, value in fields))
 
 
+type CatalogKey = str | tuple[str, str]
+
+
 class ModelCatalogPanel(QWidget):
     """Installed speech models and explicit actions on each concrete model."""
+
+    LIVE = "Live reading"
+    STORY = "Story preparation"
+    model_selected = Signal(str, str, object)
+    model_installed = Signal(QWidget)
 
     def __init__(
         self, setup: ModelSetup, parent: QWidget, *, settings: AppSettings | None = None
@@ -1481,33 +1492,33 @@ class ModelCatalogPanel(QWidget):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         from vntts.speech_catalog import (
+            configurable_model,
             speech_catalog_entries,
             speech_model_details,
             speech_model_throughput,
         )
 
         self.setup = setup
-        self.rows: dict[
-            str | tuple[str, str], tuple[QLabel, QPushButton, QPushButton]
-        ] = {}
+        self.rows: dict[CatalogKey, tuple[QLabel, QPushButton, QAction]] = {}
+        self._management: dict[CatalogKey, QPushButton] = {}
         entries = speech_catalog_entries(settings)
-        self._row_models: dict[str | tuple[str, str], tuple[str, str, str | None]] = {
+        self._row_models: dict[CatalogKey, tuple[str, str, str | None]] = {
             backend: (speech_model_selection(backend)[0], label, model)
             for backend, (label, model) in entries.items()
         }
         if settings is not None:
             backend = settings.offline_speech_backend
-            if (
-                backend in entries
-                and entries[backend][1]
-                and settings.offline_tts_model
-            ):
+            custom = configurable_model(backend, settings.offline_tts_model)
+            story_model = custom or settings.offline_tts_model
+            if backend in entries and entries[backend][1] and story_model:
                 label, active_model = entries[backend]
-                if settings.offline_tts_model != active_model:
-                    self._row_models[(backend, settings.offline_tts_model)] = (
+                if story_model != active_model:
+                    if not custom:
+                        label = f"{label} (Stories)"
+                    self._row_models[(backend, story_model)] = (
                         backend,
-                        f"{label} (Stories)",
-                        settings.offline_tts_model,
+                        label,
+                        story_model,
                     )
 
         layout = QVBoxLayout(self)
@@ -1556,7 +1567,7 @@ class ModelCatalogPanel(QWidget):
         layout.addLayout(self.grid)
         self._headers: list[QWidget] = []
         self.sort_buttons: dict[str, FlatButton] = {}
-        heading: FlatButton | QLabel
+        heading: QWidget
         for column, name in enumerate(
             ("Model", "Time for 1 min", "Loaded memory", "Model files")
         ):
@@ -1584,27 +1595,49 @@ class ModelCatalogPanel(QWidget):
             )
             self._headers.append(heading)
         self._group_headings = {}
+        self.without_recording = QCheckBox("No recording needed")
+        self.without_recording.setAccessibleName(
+            "Only show downloads that work without a voice recording"
+        )
+        self.without_recording.setToolTip(
+            "Show models with built-in voices or automatic voice generation."
+        )
+        self.without_recording.toggled.connect(
+            lambda: self._arrange_columns(self.width())
+        )
+        self._without_recording: set[CatalogKey] = set()
         for name in ("Installed", "Available to download"):
-            heading = QLabel(name)
-            heading.setContentsMargins(8, 5, 8, 5)
+            heading = QWidget()
+            band = QHBoxLayout(heading)
+            band.setContentsMargins(8, 5, 8, 5)
             heading.setBackgroundRole(QPalette.ColorRole.Base)
             heading.setForegroundRole(QPalette.ColorRole.Text)
             heading.setAutoFillBackground(True)
+            title = QLabel(name)
+            title.setForegroundRole(QPalette.ColorRole.Text)
             font = heading.font()
             font.setWeight(QFont.Weight.DemiBold)
-            heading.setFont(font)
+            title.setFont(font)
+            band.addWidget(title, 1)
+            if name == "Available to download":
+                band.addWidget(self.without_recording)
             self._group_headings[name] = heading
         self._group_gap = QWidget()
         self._group_gap.setFixedHeight(12)
         self._cells = {}
         self._dividers = {}
         self._sort_values = {}
-        self._installed: set[str | tuple[str, str]] = set()
-        self._ordered_keys: list[str | tuple[str, str]] = []
-        self._pocket_options: dict[str, tuple[QCheckBox, QPushButton]] = {}
+        self._installed: set[CatalogKey] = set()
+        self._ordered_keys: list[CatalogKey] = []
+        self._roles: dict[str, QButtonGroup] = {}
+        self._role_controls: dict[CatalogKey, QWidget] = {}
+        self._choices: dict[tuple[str, str, str | None], QRadioButton] = {}
+        if settings is not None:
+            self._roles = {name: QButtonGroup(self) for name in (self.LIVE, self.STORY)}
+        self._pocket_options: dict[str, tuple[QCheckBox, QAction]] = {}
         self._compact: bool | None = None
         self._layout_state: (
-            tuple[bool, str, bool, frozenset[str | tuple[str, str]]] | None
+            tuple[bool, str, bool, frozenset[CatalogKey], bool] | None
         ) = None
         self._local_headers: list[QLabel] = []
         self.xtts_terms = QCheckBox("Accept non-commercial CPML terms", self)
@@ -1656,12 +1689,17 @@ class ModelCatalogPanel(QWidget):
             metadata_layout.setContentsMargins(0, 0, 0, 0)
             metadata_layout.setSpacing(10)
             voices = details.built_in_voices
-            if voices == "None":
-                voices = "No built-in voices"
-            elif voices.endswith(" voices"):
+            if voices.endswith(" voices"):
                 voices = voices.removesuffix(" voices") + " built-in voices"
+                self._without_recording.add(row_key)
             elif voices == "1 narrator":
                 voices = "1 built-in narrator"
+                self._without_recording.add(row_key)
+            elif backend == "zonos3-mini":
+                voices = "Auto-generated voice"
+                self._without_recording.add(row_key)
+            elif voices == "None":
+                voices = "Recording required"
             else:
                 voices = "Built-in voices unknown"
             fields = (
@@ -1677,16 +1715,14 @@ class ModelCatalogPanel(QWidget):
                 metadata_layout.addWidget(
                     value, max(1, width), Qt.AlignmentFlag.AlignTop
                 )
-                if (
-                    field == "Built-in voices"
-                    and details.built_in_voices == "None"
-                    and details.voice_cloning == "Included"
-                    and backend != "zonos3-mini"
-                ):
-                    value.setToolTip("A voice recording is required.")
             info.addWidget(metadata)
             if details.custom_model:
                 info.addWidget(self._caption(details.custom_model))
+            if self._roles and (
+                isinstance(row_key, str) or configurable_model(backend, model_name)
+            ):
+                self._role_controls[row_key] = self._assignment_controls(row_key)
+                info.addWidget(self._role_controls[row_key])
             status = self._caption("")
             info.addWidget(status)
 
@@ -1729,6 +1765,13 @@ class ModelCatalogPanel(QWidget):
             download = QPushButton("Download")
             set_action_icon(download, "download")
             download.setAccessibleName(f"Download {label}")
+            manage = QPushButton("Manage")
+            manage.setAutoDefault(False)
+            manage.setAccessibleName(f"Manage {label}")
+            menu = QMenu(manage)
+            menu.setToolTipsVisible(True)
+            manage.setMenu(menu)
+            self._management[row_key] = manage
             if backend == POCKET_BACKEND:
                 choice = speech_model_choice(backend, model_name)
                 include = QCheckBox("Include cloning (Hugging Face sign-in)")
@@ -1736,17 +1779,15 @@ class ModelCatalogPanel(QWidget):
                 download.clicked.connect(
                     lambda _checked=False, key=choice: self._download_pocket(key)
                 )
-                clone = QPushButton("Add voice cloning…")
+                clone = menu.addAction("Add voice cloning…")
                 clone.setToolTip(
                     "Use your own voice recording. Requires Hugging Face sign-in."
                 )
-                clone.setAccessibleName(f"Add voice cloning to {label}")
-                clone.clicked.connect(
+                clone.triggered.connect(
                     lambda _checked=False, model=model_name: setup.open_pocket_cloning(
                         self, self.refresh, model
                     )
                 )
-                info.addWidget(clone, 0, Qt.AlignmentFlag.AlignLeft)
                 self._pocket_options[choice] = include, clone
             else:
                 download.clicked.connect(
@@ -1754,20 +1795,17 @@ class ModelCatalogPanel(QWidget):
                         setup.download_backend(key, model)
                     )
                 )
-            remove = QPushButton("Remove")
+            remove = menu.addAction("Remove…")
             set_action_icon(remove, "trash-2")
-            remove.setAccessibleName(f"Remove {label}")
-            remove.clicked.connect(
-                lambda _checked=False, key=backend, model=model_name: (
-                    self._remove_model(key, model)
-                )
+            remove.triggered.connect(
+                lambda _checked=False, key=row_key: self._remove_model(key)
             )
             files = QWidget()
             actions = QVBoxLayout(files)
             actions.setContentsMargins(0, 7, 0, 7)
             actions.setSpacing(2)
             actions.addWidget(download)
-            actions.addWidget(remove)
+            actions.addWidget(manage)
             size = self._caption(
                 details.size if details.size != "Unknown" else "Size unknown"
             )
@@ -1786,6 +1824,44 @@ class ModelCatalogPanel(QWidget):
         setup.models_changed.connect(self.refresh)
         setup.pocket_cloning_installed.connect(self.refresh)
         self.refresh()
+
+    def _assignment_controls(self, row_key: CatalogKey) -> QWidget:
+        from vntts.speech_catalog import configurable_model
+
+        backend, label, model = self._row_models[row_key]
+        choice = speech_model_choice(backend, model)
+        custom = configurable_model(backend, model)
+        controls = QWidget()
+        buttons = QHBoxLayout(controls)
+        buttons.setContentsMargins(0, 3, 0, 0)
+        buttons.setSpacing(14)
+        for role, group in self._roles.items():
+            button = QRadioButton(role)
+            button.setAccessibleName(f"{role}: {label}")
+            self._choices[role, choice, custom] = button
+            group.addButton(button)
+            button.clicked.connect(
+                lambda _checked=False, name=role: self.model_selected.emit(
+                    name, choice, custom
+                )
+            )
+            buttons.addWidget(button)
+        buttons.addStretch()
+        return controls
+
+    def set_selection(self, role: str, choice: str | None, model: str) -> None:
+        from vntts.speech_catalog import configurable_model
+
+        custom = configurable_model(choice, model) if choice else None
+        button = self._choices.get((role, choice, custom)) if choice else None
+        if button is not None:
+            button.setChecked(True)
+        else:
+            group = self._roles[role]
+            if previous := group.checkedButton():
+                group.setExclusive(False)
+                previous.setChecked(False)
+                group.setExclusive(True)
 
     @staticmethod
     def _caption(text: str) -> QLabel:
@@ -1843,6 +1919,7 @@ class ModelCatalogPanel(QWidget):
             self._sort_key,
             self._sort_descending,
             frozenset(self._installed),
+            self.without_recording.isChecked(),
         )
         if state == self._layout_state:
             return
@@ -1892,13 +1969,22 @@ class ModelCatalogPanel(QWidget):
         self._group_gap.hide()
         row = 1
         for name, installed in (("Installed", True), ("Available to download", False)):
-            keys = [key for key in self.rows if (key in self._installed) == installed]
+            keys = [
+                key
+                for key in self.rows
+                if (key in self._installed) == installed
+                and (
+                    installed
+                    or not self.without_recording.isChecked()
+                    or key in self._without_recording
+                )
+            ]
             heading = self._group_headings[name]
             heading.setVisible(bool(keys))
             if not keys:
                 continue
 
-            def sort_value(key: str | tuple[str, str]) -> tuple[bool, float, str]:
+            def sort_value(key: CatalogKey) -> tuple[bool, float, str]:
                 value = self._sort_values[key][self._sort_key]
                 return (
                     value is None,
@@ -1915,6 +2001,13 @@ class ModelCatalogPanel(QWidget):
                 row += 1
             self._ordered_keys.extend(keys)
             self.grid.addWidget(heading, row, 0, 1, 4)
+            band = heading.layout()
+            assert isinstance(band, QBoxLayout)
+            band.setDirection(
+                QBoxLayout.Direction.TopToBottom
+                if compact
+                else QBoxLayout.Direction.LeftToRight
+            )
             row += 1
             for index, key in enumerate(keys):
                 divider = self._dividers[key]
@@ -1933,6 +2026,7 @@ class ModelCatalogPanel(QWidget):
                 files_layout = files.layout()
                 assert isinstance(files_layout, QBoxLayout)
                 files_layout.setContentsMargins(0, 2 if compact else 7, 0, 7)
+                files_layout.setSpacing(10 if compact else 2)
                 files_layout.setDirection(
                     QBoxLayout.Direction.LeftToRight
                     if compact
@@ -1951,6 +2045,12 @@ class ModelCatalogPanel(QWidget):
                             cell, row + 1, column, Qt.AlignmentFlag.AlignTop
                         )
                 row += 4
+        for key in self.rows:
+            visible = key in self._ordered_keys
+            for cell in self._cells[key]:
+                cell.setVisible(visible)
+            if not visible:
+                self._dividers[key].hide()
         self.updateGeometry()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -1965,21 +2065,31 @@ class ModelCatalogPanel(QWidget):
         else:
             self.setup.download_backend(POCKET_BACKEND, model)
 
-    def _remove_model(self, backend: str, model: str | None) -> None:
-        if backend == POCKET_BACKEND and self.setup.is_ready_for_use(
+    def _remove_model(self, key: CatalogKey) -> None:
+        backend, label, model = self._row_models[key]
+        cloning = backend == POCKET_BACKEND and self.setup.is_ready_for_use(
             POCKET_CLONING_CHOICES[speech_model_choice(backend, model)]
-        ):
-            label = self._row_models[speech_model_choice(backend, model)][1]
-            answer = QMessageBox.question(
-                self,
-                f"Remove {label}?",
-                f"Remove {label} and its voice-cloning files from this app? Your own recordings will be kept.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self.setup.remove_backend(backend, model)
+        )
+        files = f"{label} and its voice-cloning files" if cloning else label
+        message = f"Remove {files} from this app now? Your own recordings will be kept."
+        if key in self._role_controls:
+            roles = [
+                role
+                for role, group in self._roles.items()
+                if (checked := group.checkedButton())
+                and checked.parentWidget() is self._role_controls[key]
+            ]
+            if roles:
+                message += "\n\nSelected for " + " and ".join(roles) + "."
+        answer = QMessageBox.question(
+            self,
+            f"Remove {label}?",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.setup.remove_backend(backend, model)
 
     def _activity_changed(self) -> None:
         busy = (
@@ -1999,12 +2109,16 @@ class ModelCatalogPanel(QWidget):
             or bool(model_activities())
         )
         self._busy = busy
-        self._installed.clear()
+        previous = self._installed
+        self._installed = set()
         for row_key, (status, download, remove) in self.rows.items():
             backend, _label, model_name = self._row_models[row_key]
             ready = self.setup.is_ready_for_use(backend, model_name=model_name)
             if ready:
                 self._installed.add(row_key)
+            if controls := self._role_controls.get(row_key):
+                controls.setVisible(ready)
+                controls.setEnabled(not busy)
             removable = (
                 managed_model_removable(
                     backend, self.setup.cache_dir, model_name=model_name
@@ -2013,6 +2127,7 @@ class ModelCatalogPanel(QWidget):
                 else configured_speech_removable(backend, model_name)
             )
             cloning_enabled = False
+            can_add_cloning = False
             if backend == POCKET_BACKEND:
                 choice = speech_model_choice(backend, model_name)
                 include, clone = self._pocket_options[choice]
@@ -2022,7 +2137,8 @@ class ModelCatalogPanel(QWidget):
                 cloning_enabled = ready and cloning_ready
                 include.setVisible(not ready and not cloning_ready)
                 include.setEnabled(not busy)
-                clone.setVisible(ready and not cloning_ready)
+                can_add_cloning = ready and not cloning_ready
+                clone.setVisible(can_add_cloning)
                 clone.setEnabled(not busy)
             status.setText("Voice cloning enabled" if cloning_enabled else "")
             status.setVisible(cloning_enabled)
@@ -2032,8 +2148,23 @@ class ModelCatalogPanel(QWidget):
             download.setToolTip(
                 "" if accepted else "Accept the CPML terms before downloading XTTS."
             )
+            manage = self._management[row_key]
+            manage.setVisible(removable or can_add_cloning)
+            manage.setEnabled(not busy)
             remove.setVisible(removable)
             remove.setEnabled(not busy)
+        available = self.rows.keys() - self._installed
+        can_filter = bool(
+            available & self._without_recording and available - self._without_recording
+        )
+        self.without_recording.setVisible(can_filter)
+        if not can_filter:
+            self.without_recording.setChecked(False)
         self._arrange_columns(self.width())
         self.message.setText(self.setup._issue)
         self.message.setVisible(bool(self.setup._issue))
+        if self.isVisible() and self._roles:
+            for key in self._ordered_keys:
+                if key in self._installed - previous and key in self._role_controls:
+                    self.model_installed.emit(self._role_controls[key])
+                    break

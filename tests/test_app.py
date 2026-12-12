@@ -7382,6 +7382,133 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIs(state.controller.tts, state.cloning_backend)
         tray.shutdown()
 
+    def test_settings_model_catalog_and_speech_share_one_draft(self):
+        from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS
+
+        original = AppSettings(
+            offline_tts_model=POCKET_18M_MODEL, offline_speech_backend="pocket-tts"
+        )
+        with (
+            patch(
+                "vntts.model_download_ui.ModelSetup.ready_models",
+                return_value=SPEECH_MODEL_LABELS,
+            ),
+            patch(
+                "vntts.speech_catalog.packaged_speech_backend_available",
+                return_value=True,
+            ),
+            patch("vntts.model_download_ui.ModelSetup.download_backend") as download,
+        ):
+            dialog = SettingsDialog(original)
+            self.addCleanup(delete_dialog, dialog)
+            dialog.navigation.select("Models")
+            panel = dialog.model_catalog
+            live = panel._choices["Live reading", "pocket-tts", None]
+            small = panel._choices["Live reading", POCKET_18M_MODEL, None]
+            story = panel._choices["Story preparation", POCKET_18M_MODEL, None]
+            self.assertTrue(live.isChecked())
+            self.assertTrue(story.isChecked())
+            small.click()
+            self.assertFalse(live.isChecked())
+            self.assertTrue(story.isChecked())
+            self.assertEqual(dialog.settings().live_model_choice, POCKET_18M_MODEL)
+            self.assertEqual(dialog.settings().offline_model_choice, POCKET_18M_MODEL)
+            panel._choices["Story preparation", "pocket-tts", None].click()
+            dialog.navigation.select("Speech")
+            self.assertEqual(dialog.speech_backend.currentData(), POCKET_18M_MODEL)
+            self.assertEqual(dialog.offline_speech_backend.currentData(), "pocket-tts")
+            dialog.speech_backend.setCurrentIndex(
+                dialog.speech_backend.findData("pocket-tts")
+            )
+            dialog.navigation.select("Models")
+            self.assertTrue(live.isChecked())
+            self.assertFalse(small.isChecked())
+            self.assertFalse(story.isChecked())
+            dialog.reject()
+            self.assertEqual(dialog.original_settings, original)
+            download.assert_not_called()
+
+    def test_settings_catalog_reveals_new_model_without_switching_saved_choice(self):
+        from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS
+
+        with (
+            patch(
+                "vntts.model_download_ui.ModelSetup.ready_models",
+                return_value=SPEECH_MODEL_LABELS,
+            ),
+            patch(
+                "vntts.speech_catalog.packaged_speech_backend_available",
+                return_value=True,
+            ),
+            patch(
+                "vntts.model_download_ui.ModelSetup.is_ready_for_use",
+                side_effect=lambda backend, **kw: (
+                    backend == "pocket-tts" and kw.get("model_name") is None
+                ),
+            ) as ready,
+        ):
+            dialog = SettingsDialog(AppSettings())
+            self.addCleanup(delete_dialog, dialog)
+            dialog.navigation.select("Models")
+            dialog.resize(510, 430)
+            dialog.show()
+            self.application.processEvents()
+            scroll = dialog.settings_scroll
+            bar = scroll.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(bar.maximum())
+            ready.side_effect = lambda backend, **kw: backend == "pocket-tts"
+            dialog.model_setup.models_changed.emit()
+            for _ in range(3):
+                self.application.processEvents()
+            button = dialog.model_catalog._choices[
+                "Live reading", POCKET_18M_MODEL, None
+            ]
+            self.assertTrue(button.isVisible())
+            viewport = scroll.viewport()
+            self.assertTrue(
+                viewport.rect().contains(button.mapTo(viewport, button.rect().center()))
+            )
+            self.assertFalse(button.isChecked())
+            self.assertEqual(dialog.settings().live_model_choice, "pocket-tts")
+            self.assertEqual(dialog.settings().offline_model_choice, "pocket-tts")
+
+    def test_settings_catalog_distinguishes_two_installed_models_of_one_engine(self):
+        from vntts.speech_catalog import DEFAULT_XTTS
+
+        for live_model, story_model in (
+            ("live-xtts", "story-xtts"),
+            (None, "story-xtts"),
+            ("live-xtts", None),
+        ):
+            original = AppSettings(
+                speech_backend="coqui-xtts",
+                tts_model=live_model,
+                offline_speech_backend="coqui-xtts",
+                offline_tts_model=story_model,
+                xtts_terms_accepted=True,
+            )
+            with (
+                self.subTest(live=live_model, story=story_model),
+                patch(
+                    "vntts.speech_catalog.packaged_speech_backend_available",
+                    return_value=True,
+                ),
+            ):
+                dialog = SettingsDialog(original)
+                self.addCleanup(delete_dialog, dialog)
+                dialog.navigation.select("Models")
+                choices = dialog.model_catalog._choices
+                live, story = live_model or DEFAULT_XTTS, story_model or DEFAULT_XTTS
+                self.assertTrue(choices["Live reading", "coqui-xtts", live].isChecked())
+                self.assertTrue(
+                    choices["Story preparation", "coqui-xtts", story].isChecked()
+                )
+                choices["Story preparation", "coqui-xtts", live].click()
+                choices["Live reading", "coqui-xtts", story].click()
+                self.assertEqual(dialog.settings().tts_model, story)
+                self.assertEqual(dialog.settings().offline_tts_model, live)
+
     def test_settings_select_both_pocket_variants_independently_and_retain_missing_choice(
         self,
     ):

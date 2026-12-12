@@ -980,7 +980,7 @@ class ModelDownloadUITest(unittest.TestCase):
                         label.text(): label for label in panel.findChildren(QLabel)
                     }
                     self.assertIn("26 built-in voices", labels)
-                    self.assertIn("No built-in voices", labels)
+                    self.assertIn("Recording required", labels)
                     self.assertNotIn("Built-in voices", labels)
                     self.assertNotIn("Hardware", labels)
                     self.assertIn("8.5 s", labels)
@@ -1161,6 +1161,86 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertTrue(panel._group_headings["Available to download"].isHidden())
             self.assertTrue(panel._group_gap.isHidden())
 
+    def test_catalogue_filter_only_narrows_downloads_and_keeps_choices(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        installed = {QWEN_BACKEND}
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={
+                    POCKET_BACKEND: ("Pocket TTS", None),
+                    QWEN_BACKEND: ("Qwen", None),
+                    "zonos3-mini": ("Zonos", None),
+                    MOSS_BACKEND: ("MOSS", None),
+                },
+            ),
+            patch.object(
+                setup,
+                "is_ready_for_use",
+                side_effect=lambda backend, **_: backend in installed,
+            ),
+            patch(
+                "vntts.model_download_ui.managed_model_removable", return_value=False
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
+            include, _ = panel._pocket_options[POCKET_BACKEND]
+            include.setChecked(True)
+            panel.without_recording.click()
+            panel.sort_choice.setCurrentIndex(3)
+            self.assertEqual(panel._ordered_keys[0], QWEN_BACKEND)
+            self.assertCountEqual(
+                panel._ordered_keys[1:], [POCKET_BACKEND, "zonos3-mini"]
+            )
+            self.assertTrue(all(cell.isHidden() for cell in panel._cells[MOSS_BACKEND]))
+            self.assertTrue(include.isChecked())
+            installed.add(MOSS_BACKEND)
+            setup.models_changed.emit()
+            self.assertFalse(panel.without_recording.isChecked())
+            self.assertTrue(panel.without_recording.isHidden())
+            self.assertIn(MOSS_BACKEND, panel._ordered_keys[:2])
+            self.assertTrue(panel._role_controls[MOSS_BACKEND].isVisibleTo(panel))
+            setup._operation = "remove"
+            setup.changed.emit()
+            self.assertFalse(panel._role_controls[MOSS_BACKEND].isEnabled())
+
+    def test_catalogue_manage_confirms_removal_of_the_exact_selected_variant(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={
+                    POCKET_18M_MODEL: ("Pocket TTS 18M", POCKET_18M_MODEL),
+                },
+            ),
+            patch.object(setup, "is_ready_for_use", return_value=True),
+            patch("vntts.model_download_ui.managed_model_removable", return_value=True),
+            patch.object(setup, "remove_backend") as remove,
+            patch.object(
+                QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
+            ) as confirm,
+        ):
+            panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
+            panel.set_selection("Live reading", POCKET_18M_MODEL, "")
+            action = panel.rows[POCKET_18M_MODEL][2]
+            self.assertIn(action, panel._management[POCKET_18M_MODEL].menu().actions())
+            action.trigger()
+            remove.assert_not_called()
+            self.assertIn("Live reading", confirm.call_args.args[2])
+            self.assertIn("voice-cloning files", confirm.call_args.args[2])
+            confirm.return_value = QMessageBox.StandardButton.Yes
+            action.trigger()
+            remove.assert_called_once_with(POCKET_BACKEND, POCKET_18M_MODEL)
+
     def test_catalogue_keeps_incomplete_removable_models_available_for_repair(self):
         setup = self.make_setup()
         owner = QDialog()
@@ -1178,7 +1258,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertFalse(panel._group_headings["Available to download"].isHidden())
             _, download, remove = panel.rows[QWEN_BACKEND]
             self.assertFalse(download.isHidden())
-            self.assertFalse(remove.isHidden())
+            self.assertTrue(remove.isVisible())
             setup._operation = "download"
             setup.changed.emit()
             self.assertFalse(download.isEnabled())
@@ -1252,7 +1332,7 @@ class ModelDownloadUITest(unittest.TestCase):
             setup.models_changed.emit()
             self.assertTrue(status.isHidden())
             self.assertTrue(download.isHidden())
-            self.assertFalse(remove.isHidden())
+            self.assertTrue(remove.isVisible())
 
     def test_pocket_cloning_options_share_one_catalogue_row_and_download(self):
         setup = self.make_setup()
@@ -1296,17 +1376,17 @@ class ModelDownloadUITest(unittest.TestCase):
             setup.models_changed.emit()
             self.assertTrue(include.isHidden())
             self.assertTrue(action.isHidden())
-            self.assertFalse(cloning_button.isHidden())
+            self.assertTrue(cloning_button.isVisible())
             clone.reset_mock()
-            cloning_button.click()
+            cloning_button.trigger()
             clone.assert_called_once_with(panel, panel.refresh, None)
             # Cancelling sign-in leaves the installed presets usable.
             panel.refresh()
             self.assertTrue(status.isHidden())
-            self.assertTrue(remove.isHidden())
+            self.assertFalse(remove.isVisible())
             installed.add(POCKET_CLONING)
             setup.pocket_cloning_installed.emit("pocket-tts")
-            self.assertTrue(cloning_button.isHidden())
+            self.assertFalse(cloning_button.isVisible())
             self.assertFalse(status.isHidden())
             self.assertEqual(status.text(), "Voice cloning enabled")
 
@@ -1348,9 +1428,9 @@ class ModelDownloadUITest(unittest.TestCase):
             setup._dialog.close()
             include, add_cloning = panel._pocket_options[POCKET_18M_MODEL]
             self.assertTrue(include.isHidden())
-            self.assertFalse(add_cloning.isHidden())
+            self.assertTrue(add_cloning.isVisible())
             with patch("vntts.pocket_setup_ui.PocketCloningPanel.start") as start:
-                add_cloning.click()
+                add_cloning.trigger()
                 start.assert_called_once()
                 self.assertEqual(
                     setup.backend, POCKET_CLONING_CHOICES[POCKET_18M_MODEL]
