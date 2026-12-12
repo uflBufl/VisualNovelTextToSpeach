@@ -37,14 +37,11 @@ def auto_advance_control_state(
             "Sequence-first canonical routing never sends advance keys in the "
             "manual recovery mode."
         )
-    elif sequence_mode == "audio-auto":
-        tooltip = (
-            "Guarded sequence control sends at most one key for the current "
-            "automatic event, only while the selected game window is focused and "
-            "its dialogue frame remains visible and stable."
-        )
     else:
-        tooltip = ""
+        tooltip = (
+            "Auto advance can retry once if the same full line stays visible "
+            "and the game keeps focus."
+        )
     if not allowed:
         tooltip = (
             f"Auto advance is unavailable. {tooltip} "

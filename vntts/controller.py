@@ -5374,24 +5374,32 @@ class AppController:
             return self._sequence_auto_advance_dialog
         return self._auto_advance_dialog
 
-    def _sequence_auto_advance_dialog(self) -> AutoAdvanceAttempt:
+    def _sequence_auto_advance_dialog(
+        self, *, retry_lease: SequenceEventLease | None = None
+    ) -> AutoAdvanceAttempt:
         with self.story_cursor_lock:
             cursor = self.story_cursor
             if (
                 cursor is None
                 or self.settings.live_sequence_mode != "audio-auto"
-                or not cursor.can_auto_advance
+                or (retry_lease is None and not cursor.can_auto_advance)
             ):
                 return AutoAdvanceAttempt(False, "cursor-not-auto-advance-eligible")
             event = cursor.current_event
-            lease = (
-                None
-                if event is None
-                else SequenceEventLease(event.event_id, cursor.occurrence_id)
-            )
+            if event is None:
+                return AutoAdvanceAttempt(False, "cursor-not-auto-advance-eligible")
+            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
             if lease not in self.sequence_event_terminal_routes:
                 return AutoAdvanceAttempt(False, "event-route-not-terminal")
-            if lease in self.sequence_advance_leases:
+            if retry_lease is not None:
+                if (
+                    lease != retry_lease
+                    or lease != self.sequence_prefix_dispatch_lease
+                    or lease not in self.sequence_advance_leases
+                    or cursor.state != StoryCursorState.WAITING_TRANSITION
+                ):
+                    return AutoAdvanceAttempt(False, "dispatch-lease-not-current")
+            elif lease in self.sequence_advance_leases:
                 return AutoAdvanceAttempt(False, "event-advance-already-dispatched")
             if self.sequence_prefix_confirmation_event_id == cursor.current_event_id:
                 return AutoAdvanceAttempt(False, "visual-wait")
@@ -5412,6 +5420,14 @@ class AppController:
                         if isinstance(advanced, AutoAdvanceAttempt)
                         else AutoAdvanceAttempt(False, "dispatch-disabled")
                     )
+            attempt = (
+                advanced
+                if isinstance(advanced, AutoAdvanceAttempt)
+                else AutoAdvanceAttempt(True, "dispatched")
+            )
+            if retry_lease is not None:
+                # This press belongs to the transition already in flight.
+                return attempt
             self.sequence_advance_leases.add(lease)
             try:
                 snapshot = cursor.dispatch_advance()
@@ -5438,11 +5454,20 @@ class AppController:
                 else None,
             )
             self._publish_live_sequence_status()
-            return (
-                advanced
-                if isinstance(advanced, AutoAdvanceAttempt)
-                else AutoAdvanceAttempt(True, "dispatched")
-            )
+            successor = cursor.deterministic_visual_successor()
+            if (
+                event.is_speech
+                and successor is not None
+                and successor.is_speech
+                and successor.control != "manual"
+            ):
+                return replace(
+                    attempt,
+                    retry=partial(
+                        self._sequence_auto_advance_dialog, retry_lease=lease
+                    ),
+                )
+            return attempt
 
     def _reader_visual_dispatch_guard(
         self, reader: LiveDialogReader | None
@@ -5515,7 +5540,10 @@ class AppController:
                 return refusal
             if not visual_guard():
                 return AutoAdvanceAttempt(False, "visual-wait")
-            return self._send_advance_input()
+            attempt = self._send_advance_input()
+            if focus_verified:
+                return attempt
+            return replace(attempt, retry=self._auto_advance_dialog)
 
     def _input_focus_diagnostics(self, prefix: str) -> dict[str, object]:
         try:
@@ -5650,8 +5678,7 @@ class AppController:
                 "A choice/manual boundary is waiting for your in-game decision; no "
                 "second key will be sent."
                 if awaiting_manual_boundary
-                else "The game is still changing; auto advance is continuing to "
-                "wait. No second key will be sent."
+                else "Auto advance is continuing to wait for the next line."
             )
         elif state == "failed":
             self.status_handler(
@@ -5659,8 +5686,11 @@ class AppController:
                 "key was sent. Make the decision; reading is still watching for the "
                 "next dialogue."
                 if awaiting_manual_boundary
-                else "Dialogue change was not confirmed and no second key was sent. "
-                "Advance manually only if the same line is still visible."
+                else "No change confirmed after two attempts. Advance manually "
+                "only if the same line is still visible."
+                if _attempt == 2
+                else "The next line was not confirmed. Advance manually only if "
+                "the same line is still visible."
             )
 
     def _report_preparation_failure(self, generation: int) -> None:

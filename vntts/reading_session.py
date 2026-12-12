@@ -11,12 +11,12 @@ from vntts.live_tracking import IncrementalDialogTracker
 
 @dataclass
 class _AdvanceLease:
-    attempted: bool = False
+    attempts: int = 0
     blocked: bool = False
     origin_generation: int | None = None
 
     def release(self) -> None:
-        self.attempted = False
+        self.attempts -= 1
 
 
 @dataclass
@@ -136,16 +136,28 @@ class ReadingSession:
     ) -> bool:
         lease = self._advance_state(tracker).lease
         return (
-            not lease.attempted
+            not lease.attempts
             and not lease.blocked
             and (tracker.generation != self.restored_generation or fresh)
         )
 
     def claim_advance(
-        self, tracker: IncrementalDialogTracker, *, fresh: bool = False
+        self,
+        tracker: IncrementalDialogTracker,
+        *,
+        fresh: bool = False,
+        retry: bool = False,
     ) -> Callable[[], None] | None:
-        if not self.can_advance(tracker, fresh=fresh):
+        state = self._advance_state(tracker)
+        lease = state.lease
+        if retry:
+            if (
+                lease.attempts != 1
+                or lease.blocked
+                or state.live_generation != lease.origin_generation
+            ):
+                return None
+        elif not self.can_advance(tracker, fresh=fresh):
             return None
-        lease = self._advance_state(tracker).lease
-        lease.attempted = True
+        lease.attempts += 1
         return lease.release

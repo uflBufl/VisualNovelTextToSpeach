@@ -190,9 +190,63 @@ class AutoAdvanceAttempt:
     dispatched: bool
     reason: str
     dispatch_id: str | None = None
+    retry: Callable[[], object] | None = field(default=None, compare=False, repr=False)
 
     def __bool__(self) -> bool:
         return self.dispatched
+
+
+@dataclass
+class _AdvanceRetry:
+    """One opportunity to repeat an input for the original visible line."""
+
+    callback: Callable[[], object]
+    dialog: RecognizedDialog
+    owner: str | None
+    capture_context: tuple[object, ...]
+    after: float | None = None
+    first_frame: Frame | None = None
+    first_source: float | None = None
+
+    @staticmethod
+    def context(frame: Frame) -> tuple[object, ...]:
+        provenance = getattr(frame, "provenance", None)
+        return tuple(
+            getattr(provenance, name, None)
+            for name in (
+                "run_id",
+                "session_id",
+                "window_id",
+                "owner_pid",
+                "layout_epoch",
+            )
+        )
+
+    def observe(self, frame: Frame, captured_at: float | None) -> bool:
+        # A capture request can return a cached frame, even with a new capture ID.
+        if self.after is None or captured_at is None or captured_at <= self.after:
+            return False
+        provenance = getattr(frame, "provenance", None)
+        source = getattr(provenance, "source_monotonic", None)
+        if source is None:
+            source = getattr(provenance, "acquired_monotonic", None)
+        if source is None:
+            source = captured_at
+        uncertainty = getattr(provenance, "clock_uncertainty_ms", None) or 0
+        if source - uncertainty / 1000 <= self.after:
+            return False
+        if self.first_source is None:
+            self.first_frame = frame
+            self.first_source = source
+            return False
+        previous = getattr(self.first_frame, "provenance", None)
+        previous_sequence = getattr(previous, "frame_sequence", None)
+        sequence = getattr(provenance, "frame_sequence", None)
+        if source <= self.first_source or frame is self.first_frame:
+            return False
+        if previous_sequence is None or sequence is None:
+            return sequence is previous_sequence
+        return bool(sequence > previous_sequence)
 
 
 @dataclass(frozen=True)
@@ -555,6 +609,7 @@ class LiveDialogReader:
         self._advance_requested_generation: int | None = None
         self._advance_requested_at: float | None = None
         self._advance_requested_frame: Frame | None = None
+        self._advance_retry: _AdvanceRetry | None = None
         self._advance_input_origin = "automatic"
         self._last_input_dispatch: tuple[int, str] | None = None
         self._auto_advance_gate_reports: dict[str, tuple[object, int, float]] = {}
@@ -946,6 +1001,8 @@ class LiveDialogReader:
 
     def set_auto_advance(self, callback: Callable[[], object] | None) -> bool:
         with self.state_lock:
+            if callback != self.auto_advance:
+                self._advance_retry = None
             self.auto_advance = callback
             if callback is None:
                 self._cancel_auto_advance_locked()
@@ -1271,6 +1328,7 @@ class LiveDialogReader:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
         with self.state_lock:
             self.observation_uncertain = True
+            self._advance_retry = None
             self.frame_route_epoch += 1
             self.last_observation = None
             self.last_accepted_observation = None
@@ -1653,6 +1711,8 @@ class LiveDialogReader:
             except Exception as error:
                 if stop_event.is_set() or self.is_shutting_down:
                     break
+                with self.state_lock:
+                    self._advance_retry = None
                 if not isinstance(error, OCRPreviewCancelled):
                     self.report_error(error)
                 interval = self.interval_seconds
@@ -1669,6 +1729,7 @@ class LiveDialogReader:
     def _notify_capture_state(self, focused: bool, interval: float) -> None:
         if not focused:
             with self.state_lock:
+                self._advance_retry = None
                 self.frame_route_epoch += 1
         try:
             self.capture_state_changed(focused, interval)
@@ -1884,6 +1945,8 @@ class LiveDialogReader:
                 recognition_version = self.frame_version
                 recognition_capture_at = self.latest_frame_captured_at
                 self._observe_frame_layout_locked(frame)
+                retry = self._advance_retry
+                retry_observed = False
                 previous_tracker = tracker
                 if getattr(frame, "layout_kind", None) in ("dialogue", "caption"):
                     if session is None:
@@ -2136,15 +2199,69 @@ class LiveDialogReader:
                     and recognition_capture_at is not None
                     and recognition_capture_at >= request_at
                 ):
-                    self._dispatch_auto_advance(request_generation, request_serial)
+                    self._dispatch_auto_advance(
+                        request_generation,
+                        request_serial,
+                        dialog=self._retry_dialog(tracker, observation),
+                    )
+                elif (
+                    retry is not None
+                    and visible
+                    and retry.context(frame) == retry.capture_context
+                    and self._retry_dialog(tracker, observation) == retry.dialog
+                ):
+                    with self.state_lock:
+                        retry_observed = self._advance_retry is retry
+                        ready = retry_observed and retry.observe(
+                            frame, recognition_capture_at
+                        )
+                    if ready:
+                        retry_observed = False
+                        self._dispatch_auto_advance(
+                            self.active_generation, request_serial, retry=retry
+                        )
             except Exception as error:
                 self._ocr_callback("reporting-error", self.report_error, error)
                 with self.state_lock:
                     self.next_capture_interval = self.interval_seconds
             finally:
                 with self.pause_condition:
+                    # Including early exits for hidden, uncertain, incomplete or
+                    # stale frames. A later return to the same words cannot rearm it.
+                    if not retry_observed and self._advance_retry is retry:
+                        self._advance_retry = None
                     self.processed_frame_version = recognition_version
                     self.pause_condition.notify_all()
+
+    @staticmethod
+    def _retry_dialog(
+        tracker: IncrementalDialogTracker,
+        observation: Observation | _CanonicalRecognition,
+    ) -> RecognizedDialog | None:
+        if not tracker.is_idle_complete():
+            return None
+        character: str | None
+        if isinstance(observation, _CanonicalRecognition):
+            dialog = observation.dialog
+            if (
+                not dialog.exact_match
+                or dialog.line_id != tracker.canonical_line_id
+                or (
+                    dialog.observed_text is not None
+                    and " ".join(dialog.observed_text.split()) != dialog.text
+                )
+            ):
+                return None
+            character, text = dialog.character, dialog.text
+        else:
+            character, text = observation
+        if (
+            not character
+            or not text
+            or (character, text) != (tracker.character, tracker.committed_text)
+        ):
+            return None
+        return RecognizedDialog(character, text, tracker.canonical_line_id)
 
     def _bind_observed_route(
         self,
@@ -2178,6 +2295,8 @@ class LiveDialogReader:
                 # noisy frame. A posted key still needs its confirmation timer.
                 if self.pending_auto_advance_generation is None:
                     self._cancel_auto_advance_locked()
+                else:
+                    self._advance_retry = None
             previous_epoch = self.frame_route_epoch
             if (
                 canonical is not None
@@ -2290,6 +2409,11 @@ class LiveDialogReader:
     ) -> Observation | _CanonicalRecognition | None:
         recognition_owner = self._ocr_callback("reading-owner", self.stable_frame_owner)
         with self.state_lock:
+            if (
+                self._advance_retry is not None
+                and self._advance_retry.owner != recognition_owner
+            ):
+                self._advance_retry = None
             recognition_epoch = self.frame_route_epoch
             recognition_run_id = self.run_id
             recognition_queue_epoch = self.queue_epoch
@@ -3169,8 +3293,48 @@ class LiveDialogReader:
             self._advance_requested_frame = self.routed_frame
             self.pause_condition.notify_all()
 
+    def _can_dispatch_locked(
+        self, generation: int, retry: _AdvanceRetry | None
+    ) -> bool:
+        if (
+            self.auto_advance is None
+            or generation != self.active_generation
+            or not self._layout_navigation_allowed_locked()
+            or self.failed_auto_advance_generation == generation
+            or self.auto_advance_blocked_generation == generation
+            or self.suppressed_generation == generation
+            or self.paused
+            or self.emergency_stopped
+            or self.is_shutting_down
+            or self.stop_event.is_set()
+            or self.observation_uncertain
+            or self.current_chunk is not None
+            or self.speech_futures
+            or self.deferred_chunks
+        ):
+            return False
+        if retry is None:
+            return (
+                self.dialog_ready_generation == generation
+                and self.last_auto_advance_dispatched_generation != generation
+            )
+        return (
+            self._advance_retry is retry
+            and self.pending_auto_advance_generation == generation
+            and self.auto_advance_attempts == 1
+            and self.latest_frame_visible
+            and self.routed_frame is self.latest_frame
+            and not self.pending_transition_seen
+            and not self.pending_transition_hidden
+        )
+
     def _dispatch_auto_advance(
-        self, generation: int, timer_serial: int | None = None
+        self,
+        generation: int,
+        timer_serial: int | None = None,
+        *,
+        dialog: RecognizedDialog | None = None,
+        retry: _AdvanceRetry | None = None,
     ) -> None:
         reason = None
         with self.state_lock:
@@ -3180,22 +3344,9 @@ class LiveDialogReader:
             ):
                 reason = "stale-auto-advance-timer"
             else:
-                self.auto_advance_timer = None
-                if (
-                    self.auto_advance is None
-                    or not self._layout_navigation_allowed_locked()
-                    or generation != self.active_generation
-                    or self.dialog_ready_generation != generation
-                    or self.failed_auto_advance_generation == generation
-                    or self.last_auto_advance_dispatched_generation == generation
-                    or self.current_chunk is not None
-                    or self.speech_futures
-                    or bool(self.deferred_chunks)
-                    or self.paused
-                    or self.suppressed_generation == generation
-                    or self.observation_uncertain
-                    or self.stop_event.is_set()
-                ):
+                if retry is None:
+                    self.auto_advance_timer = None
+                if not self._can_dispatch_locked(generation, retry):
                     reason = "dispatch-precondition"
             details = (
                 self._auto_advance_gate_details_locked(timer_serial)
@@ -3225,6 +3376,8 @@ class LiveDialogReader:
             )
             return
         if not focused:
+            if retry is not None:
+                return
             # A nonmodal voice prompt can own focus exactly when speech ends.
             # Keep a delayed attempt alive so returning to the game cannot
             # strand a ready dialogue forever.
@@ -3243,7 +3396,11 @@ class LiveDialogReader:
             return
         owner = self.stable_frame_owner()
         with self.state_lock:
-            routed_frame = self._advance_requested_frame or self.routed_frame
+            routed_frame = (
+                retry.first_frame
+                if retry is not None
+                else self._advance_requested_frame or self.routed_frame
+            )
             latest_frame = self.latest_frame
             frame_version = self.frame_version
             route_epoch = self.frame_route_epoch
@@ -3270,22 +3427,10 @@ class LiveDialogReader:
                     timer_serial is not None
                     and timer_serial != self._auto_advance_timer_serial
                 )
-                or generation != self.active_generation
                 or run_id != self.run_id
                 or owner != current_owner
-                or self.dialog_ready_generation != generation
-                or not self._layout_navigation_allowed_locked()
-                or self.failed_auto_advance_generation == generation
-                or self.last_auto_advance_dispatched_generation == generation
-                or self.current_chunk is not None
-                or self.speech_futures
-                or bool(self.deferred_chunks)
-                or self.suppressed_generation == generation
-                or self.observation_uncertain
-                or self.paused
-                or self.emergency_stopped
-                or self.is_shutting_down
-                or self.stop_event.is_set()
+                or (retry is not None and owner != retry.owner)
+                or not self._can_dispatch_locked(generation, retry)
             ):
                 invalidated = self._auto_advance_gate_details_locked(timer_serial)
             else:
@@ -3319,6 +3464,8 @@ class LiveDialogReader:
                 generation, "ownership-changed-after-render", invalidated
             )
             return
+        if retry is not None and not visual_ready:
+            return
         if not focused:
             self._handle_auto_advance_refusal(generation, "focus-wait")
             return
@@ -3347,35 +3494,27 @@ class LiveDialogReader:
             self._maybe_auto_advance()
             return
         self._send_auto_advance(
-            generation, same_routed, same_fingerprint, frame_equivalence_ms
+            generation,
+            same_routed,
+            same_fingerprint,
+            frame_equivalence_ms,
+            dialog=dialog,
+            owner=owner,
+            retry=retry,
         )
 
-    def _claim_layout_advance(self, generation: int) -> Callable[[], None] | None:
+    def _claim_layout_advance(
+        self, generation: int, retry: _AdvanceRetry | None = None
+    ) -> Callable[[], None] | None:
         with self.state_lock:
-            if (
-                generation != self.active_generation
-                or not self._layout_navigation_allowed_locked()
-                or self.dialog_ready_generation != generation
-                or self.auto_advance is None
-                or self.failed_auto_advance_generation == generation
-                or self.auto_advance_blocked_generation == generation
-                or self.suppressed_generation == generation
-                or self.last_auto_advance_dispatched_generation == generation
-                or self.paused
-                or self.emergency_stopped
-                or self.is_shutting_down
-                or self.stop_event.is_set()
-                or self.observation_uncertain
-                or self.current_chunk is not None
-                or self.speech_futures
-                or self.deferred_chunks
-            ):
+            if not self._can_dispatch_locked(generation, retry):
                 return None
             if self.reading_session is None:
                 return lambda: None
             return self.reading_session.claim_advance(
                 self.reading_session.tracker,
                 fresh=self._fresh_layout_confirmation_locked(),
+                retry=retry is not None,
             )
 
     def _send_auto_advance(
@@ -3384,26 +3523,42 @@ class LiveDialogReader:
         same_routed: bool,
         same_fingerprint: bool,
         frame_equivalence_ms: float,
+        *,
+        dialog: RecognizedDialog | None = None,
+        owner: str | None = None,
+        retry: _AdvanceRetry | None = None,
     ) -> None:
-        release_advance = self._claim_layout_advance(generation)
+        release_advance = self._claim_layout_advance(generation, retry)
         if release_advance is None:
             return
+        callback = (
+            retry.callback if retry else cast(Callable[[], object], self.auto_advance)
+        )
         try:
-            attempt = cast(Callable[[], object], self.auto_advance)()
+            response = callback()
         except Exception as error:
             # A failed OS call may already have sent input; never repeat it.
-            self._handle_auto_advance_refusal(generation, "callback-blocked")
+            if retry is None:
+                self._handle_auto_advance_refusal(generation, "callback-blocked")
             self.report_error(error)
             return
-        if isinstance(attempt, AutoAdvanceAttempt):
-            advanced: object = attempt.dispatched
-            refusal_reason = attempt.reason
-            dispatch_id = attempt.dispatch_id
+        if isinstance(response, AutoAdvanceAttempt):
+            advanced: object = response.dispatched
+            refusal_reason = response.reason
+            dispatch_id = response.dispatch_id
+            retry_callback = response.retry
         else:
-            advanced = attempt
+            advanced = response
             refusal_reason = None
             dispatch_id = None
+            retry_callback = callback
         if advanced is False:
+            if retry is not None:
+                # The original press still awaits confirmation and owns its lease.
+                self._report_auto_advance_gate(
+                    generation, refusal_reason or "callback-blocked"
+                )
+                return
             self._handle_auto_advance_refusal(
                 generation, refusal_reason, release_advance=release_advance
             )
@@ -3413,8 +3568,10 @@ class LiveDialogReader:
             if generation == self.active_generation:
                 self.auto_advance_focus_wait_generation = None
                 self.auto_advance_visual_wait_generation = None
-                self.auto_advance_attempts = 1
-                attempt = 1
+                attempt = 2 if retry is not None else 1
+                if self.auto_advance_timer is not None:
+                    self.auto_advance_timer.cancel()
+                self.auto_advance_attempts = attempt
                 self.last_auto_advance_dispatched_generation = generation
                 self._last_input_dispatch = (
                     (generation, dispatch_id) if dispatch_id is not None else None
@@ -3423,6 +3580,19 @@ class LiveDialogReader:
                 self._advance_requested_at = None
                 self._advance_requested_frame = None
                 self._reset_pending_transition(self.last_observation)
+                self._advance_retry = None
+                if (
+                    attempt == 1
+                    and dialog is not None
+                    and self._advance_input_origin == "automatic"
+                    and retry_callback is not None
+                ):
+                    self._advance_retry = _AdvanceRetry(
+                        retry_callback,
+                        dialog,
+                        owner,
+                        _AdvanceRetry.context(self.latest_frame),
+                    )
                 self.pending_auto_advance_generation = generation
                 self.pipeline_metrics = replace(
                     self.pipeline_metrics,
@@ -3543,6 +3713,8 @@ class LiveDialogReader:
                 return
             paused = self.paused
         if paused or not focused:
+            with self.state_lock:
+                self._advance_retry = None
             self._schedule_auto_advance_confirmation(
                 generation,
                 attempt,
@@ -3569,6 +3741,12 @@ class LiveDialogReader:
             )
             report_hidden = dialogue_hidden and not self.pending_transition_hidden
             self.pending_transition_hidden = dialogue_hidden
+            if dialogue_hidden or returning or visual_transition or terminal:
+                self._advance_retry = None
+            elif self._advance_retry is not None:
+                # The timer only opens the observation window. The OCR worker
+                # must still admit two distinct captures made after this point.
+                self._advance_retry.after = monotonic()
         if dialogue_hidden or returning:
             if report_hidden:
                 self._report_auto_advance_state("dialogue-hidden", generation, attempt)
@@ -3755,6 +3933,7 @@ class LiveDialogReader:
                 pass
 
     def _cancel_auto_advance_locked(self) -> None:
+        self._advance_retry = None
         timer = self.auto_advance_timer
         self.auto_advance_timer = None
         self._advance_requested_generation = None

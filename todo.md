@@ -3,7 +3,6 @@
 ## Live Reading check
 
 - [ ] Investigate English OCR reading an initial `I` as `|` in “I remember this station from the summer we met.” Reproduce with white 30 px Helvetica or Arial on a dark background at 2x scale. Check recognition and speech against a literal leading pipe before changing normalization.
-- [ ] Trace the intermittent macOS Space miss in Insatiable Curiosity. Both `reverse1999:315702:72` and `:75` advanced normally in one run and stayed visible in another with similar key hold times and uninterrupted focus. Correlate game-side input delivery and readiness under load with the visible response. Keep one automatic dispatch per line and the warning for unchanged dialogue.
 
 ## Reader-first desktop experience
 

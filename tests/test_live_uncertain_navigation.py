@@ -61,6 +61,34 @@ class UncertainNavigationTest(unittest.TestCase):
                     harness.push("Rhiannon", "I, erhm ...", background="held")
                     self.assertEqual(harness.advance_calls, [1])
 
+    def test_retry_requires_uninterrupted_full_exact_ocr(self):
+        for interruption in ("uncertain", "partial", "fuzzy"):
+            with (
+                self.subTest(interruption=interruption),
+                self.ready_dialogue() as harness,
+            ):
+                harness.fire_advance()
+                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                text = "I, erhm ..."
+                harness.push("Rhiannon", text, background="before")
+                if interruption == "uncertain":
+                    self.uncertain_frame(harness)
+                else:
+                    result = RecognizedDialog(
+                        "Rhiannon",
+                        text,
+                        text,
+                        exact_match=interruption != "fuzzy",
+                        observed_text="I, er" if interruption == "partial" else text,
+                    )
+                    with patch.object(
+                        harness.reader, "recognize_frame", return_value=result
+                    ):
+                        harness.push("Rhiannon", text, background="ambiguous")
+                for background in ("returned", "held"):
+                    harness.push("Rhiannon", text, background=background)
+                self.assertEqual(harness.advance_calls, [1])
+
     def test_recovery_still_requires_a_capture_after_the_request(self):
         with self.ready_dialogue() as harness:
             harness.timer_scheduler.fire_next("_run_auto_advance")

@@ -7347,7 +7347,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(dialog.auto_advance.isEnabled())
         self.assertFalse(dialog.auto_advance.isChecked())
         self.assertFalse(dialog.auto_advance_key.isEnabled())
-        self.assertIn("at most one key", dialog.auto_advance.toolTip())
+        self.assertIn("retry once", dialog.auto_advance.toolTip())
         dialog.auto_advance.setChecked(True)
         self.assertTrue(dialog.auto_advance_key.isEnabled())
         self.assertTrue(dialog.auto_advance_delay.isEnabled())

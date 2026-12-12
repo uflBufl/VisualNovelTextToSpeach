@@ -6,6 +6,8 @@ from contextlib import ExitStack
 from dataclasses import replace
 from queue import Queue
 from threading import Event, Lock, Thread
+from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from vntts.chapter_voice_preload import ChapterDialogue
@@ -177,6 +179,10 @@ def process_advance_ocr(reader, *, text="Hello."):
     admission.finish()
 
 
+class FakeDialogueFrame(dict):
+    provenance = None
+
+
 class AutoAdvanceFakeFrameHarness:
     def __init__(
         self,
@@ -267,14 +273,17 @@ class AutoAdvanceFakeFrameHarness:
         complete=False,
         expected=None,
         captured_at=None,
+        provenance=None,
     ):
-        frame = {
-            "character": character,
-            "text": text,
-            "background": background,
-            "visible": visible,
-        }
-        from time import monotonic
+        frame = FakeDialogueFrame(
+            {
+                "character": character,
+                "text": text,
+                "background": background,
+                "visible": visible,
+            }
+        )
+        frame.provenance = provenance
 
         with self.reader.pause_condition:
             self.reader.latest_frame = frame
@@ -941,6 +950,116 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     finally:
                         harness.stop()
 
+    def _waiting_for_advance(self, *, diagnostic=False):
+        harness = AutoAdvanceFakeFrameHarness()
+        self.enterContext(
+            patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create)
+        )
+        harness.start()
+        self.addCleanup(harness.stop)
+        harness.prepare_ready_dialogue()
+        harness.finish_playback()
+        if diagnostic:
+            harness.reader._run_auto_advance(1, input_origin="user-diagnostic")
+            harness.push("Rhiannon", "I, erhm ...", background="diagnostic")
+        else:
+            harness.fire_advance()
+        return harness
+
+    def test_user_diagnostic_press_is_never_repeated(self):
+        harness = self._waiting_for_advance(diagnostic=True)
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        for background in ("a", "b"):
+            harness.push("Rhiannon", "I, erhm ...", background=background)
+        self.assertEqual(harness.advance_calls, [1])
+        self.assertEqual(harness.errors, [])
+
+    def test_retry_needs_distinct_post_timeout_sources_and_stops_after_two_presses(
+        self,
+    ):
+        harness = self._waiting_for_advance()
+        cached = monotonic()
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        fresh = monotonic()
+        for sequence, source in ((1, cached), (2, fresh), (2, fresh), (2, monotonic())):
+            harness.push(
+                "Rhiannon",
+                "I, erhm ...",
+                background="cached",
+                provenance=SimpleNamespace(
+                    frame_sequence=sequence, source_monotonic=source
+                ),
+            )
+        self.assertEqual(harness.advance_calls, [1])
+        harness.push(
+            "Rhiannon",
+            "I, erhm ...",
+            background="fresh",
+            provenance=SimpleNamespace(frame_sequence=3, source_monotonic=monotonic()),
+        )
+        self.assertEqual(harness.advance_calls, [1, 1])
+        self.assertEqual(harness.states[-1], ("dispatched", 1, 2))
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        for background in ("a", "b", "c"):
+            harness.push("Rhiannon", "I, erhm ...", background=background)
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        self.assertEqual(harness.states[-1], ("failed", 1, 2))
+        self.assertEqual(harness.advance_calls, [1, 1])
+        self.assertEqual(len(harness.played), 1)
+        self.assertEqual(harness.errors, [])
+
+    def test_single_successor_confirms_retry_without_replaying_original(self):
+        harness = self._waiting_for_advance()
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        for background in ("a", "b"):
+            harness.push("Rhiannon", "I, erhm ...", background=background)
+        for background in ("next-a", "next-b"):
+            harness.push("Hotelier", "The next line.", background=background)
+        self.assertEqual(harness.states[-1], ("confirmed", 1, 2))
+        self.assertEqual(harness.reader.active_generation, 2)
+        self.assertEqual(len(harness.played), 1)
+        self.assertEqual(harness.errors, [])
+
+    def test_transient_partial_line_disarms_retry_even_if_original_returns(self):
+        harness = self._waiting_for_advance()
+        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        for text in ("I, erhm ...", "I, er", "I, erhm ...", "I, erhm ..."):
+            harness.push("Rhiannon", text, background="changing")
+        self.assertEqual(harness.advance_calls, [1])
+        self.assertEqual(harness.errors, [])
+
+    def test_retry_cannot_cross_a_capture_or_control_change(self):
+        for change in ("capture", "focus", "owner", "pause", "disabled"):
+            with self.subTest(change=change):
+                harness = self._waiting_for_advance()
+                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                harness.push("Rhiannon", "I, erhm ...", background="before")
+                reader = harness.reader
+                if change == "capture":
+                    harness.push(
+                        "Rhiannon",
+                        "I, erhm ...",
+                        background="changed",
+                        provenance=SimpleNamespace(session_id="replacement"),
+                    )
+                elif change == "focus":
+                    reader._notify_capture_state(False, 0.1)
+                elif change == "owner":
+                    harness.frame_owner = "other"
+                    harness.push("Rhiannon", "I, erhm ...", background="other")
+                    harness.frame_owner = "event-1"
+                elif change == "pause":
+                    reader.toggle_pause()
+                    reader.toggle_pause()
+                else:
+                    reader.set_auto_advance(None)
+                    reader.set_auto_advance(harness._advance)
+                for background in ("returned", "held"):
+                    harness.push("Rhiannon", "I, erhm ...", background=background)
+                self.assertEqual(harness.advance_calls, [1])
+                self.assertEqual(harness.errors, [])
+            self.doCleanups()
+
     def test_puzzle_after_advance_waits_for_dialogue_without_manual_warning(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
@@ -1002,6 +1121,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.push(None, "", background="temporary-hide", visible=False)
             harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
             harness.push("Rhiannon", "I, erhm ...", background="original-returns")
+            harness.push("Rhiannon", "I, erhm ...", background="still-visible")
             harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
 
             self.assertEqual(harness.states[-1], ("failed", 1, 1))
@@ -1068,6 +1188,9 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(harness.states[-1], ("waiting", 1, 1))
+            harness.push("Rhiannon", "I, erhm ...", background="focus-returned")
+            harness.push("Rhiannon", "I, erhm ...", background="same-line")
+            self.assertEqual(harness.advance_calls, [1])
             self.assertIsNone(harness.reader.failed_auto_advance_generation)
             harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
             self.assertEqual(harness.states[-1], ("failed", 1, 1))
@@ -3156,7 +3279,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertIsNotNone(reader.get_pipeline_metrics().last_auto_advance_at)
         state_changed.assert_called_with("confirmed", 3, 1)
 
-    def test_unconfirmed_auto_advance_never_sends_a_second_key(self):
+    def test_timeout_without_fresh_ocr_never_sends_a_second_key(self):
         auto_advance = Mock(return_value=True)
         report_error = Mock()
         state_changed = Mock()

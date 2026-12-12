@@ -3565,6 +3565,53 @@ class MainTest(unittest.TestCase):
                 self.assertNotIn(lease, controller.sequence_advance_leases)
                 self.assertEqual(cursor.state, StoryCursorState.LOCKED)
 
+    def _ready_for_sequence_advance(self):
+        controller, _lines, _pipeline = self._sequence_controller()
+        reader = self._sequence_reader(controller)
+        reader.active_generation = 1
+        reader.latest_frame = reader.routed_frame = object()
+        reader.latest_frame_visible = True
+        reader.frame_equivalent = Mock(return_value=True)
+        cursor = controller.story_cursor
+        cursor.anchor_event("event-1")
+        cursor.begin_playback()
+        cursor.finish_playback()
+        lease = SequenceEventLease("event-1", cursor.occurrence_id)
+        controller.sequence_event_terminal_routes[lease] = "generated"
+        controller._auto_advance_dialog = Mock(return_value=True)
+        controller._is_game_focused = lambda: True
+        return controller, cursor, lease
+
+    def test_manual_boundary_does_not_offer_a_second_key(self):
+        for kind in ("choice", "wait", "speech"):
+            with self.subTest(kind=kind):
+                controller, cursor, _lease = self._ready_for_sequence_advance()
+                events = cursor.plan.events
+                events["event-2"] = replace(
+                    events["event-2"], kind=kind, control="manual"
+                )
+                attempt = controller._sequence_auto_advance_dialog()
+                self.assertTrue(attempt.dispatched)
+                self.assertIsNone(attempt.retry)
+                controller._auto_advance_dialog.assert_called_once()
+
+    def test_retry_reuses_one_sequence_transition_and_rejects_a_new_occurrence(self):
+        controller, cursor, lease = self._ready_for_sequence_advance()
+        attempt = controller._sequence_auto_advance_dialog()
+        self.assertIsNotNone(attempt.retry)
+        self.assertTrue(attempt.retry().dispatched)
+        self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
+        self.assertEqual(cursor.occurrence_id, lease.occurrence_id)
+        self.assertEqual(controller.sequence_advance_leases, {lease})
+        cursor.anchor_event("event-1")
+        cursor.begin_playback()
+        cursor.finish_playback()
+        new_lease = SequenceEventLease("event-1", cursor.occurrence_id)
+        controller.sequence_event_terminal_routes[new_lease] = "generated"
+        self.assertTrue(controller._sequence_auto_advance_dialog().dispatched)
+        self.assertFalse(attempt.retry().dispatched)
+        self.assertEqual(controller._auto_advance_dialog.call_count, 3)
+
     def test_sequence_final_dispatch_accepts_equivalent_frame_offset_after_focus(self):
         controller, _lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
@@ -8262,8 +8309,10 @@ class MainTest(unittest.TestCase):
 
         self.assertIn("waiting for dialogue change", statuses[0])
         self.assertIn("continuing to wait", statuses[1])
-        self.assertIn("no second key was sent", statuses[2])
+        self.assertIn("Advance manually", statuses[2])
         self.assertEqual(statuses[3], "Auto advance confirmed by new dialogue")
+        controller._auto_advance_state_changed("failed", 4, 2)
+        self.assertIn("after two attempts", statuses[-1])
 
     def test_screen_capture_never_authorizes_auto_advance(self):
         controller = AppController(AppSettings(auto_advance_enabled=True))
