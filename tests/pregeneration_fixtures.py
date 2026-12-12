@@ -8,6 +8,7 @@ import wave
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -71,6 +72,15 @@ from vntts.synthesis import (
 )
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry
+
+if TYPE_CHECKING:
+    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
+
+
+def toggle_shown_stories(dialog: OfflineAudioPreparationDialog) -> None:
+    if not dialog.multiple_stories.isChecked():
+        dialog.multiple_stories.click()
+    dialog.story_selection_header.checkbox.click()
 
 
 def item(name: str, sequence: int) -> dict[str, object]:

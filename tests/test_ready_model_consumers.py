@@ -254,6 +254,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.assertEqual(dialog.engine_choice.currentIndex(), -1)
             self.assertFalse(dialog._generation_engine_available())
             self.assertEqual(dialog.settings, settings)
+            dialog.multiple_stories.click()
             dialog.story_selection_header.checkbox.click()
             self.assertIn("A speech model is required", dialog.selection_status.text())
             self.assertEqual(dialog.models_button.text(), "Manage models…")

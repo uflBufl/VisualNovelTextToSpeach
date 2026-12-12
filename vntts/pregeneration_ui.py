@@ -9,9 +9,11 @@ from time import monotonic, process_time
 from typing import TypeAlias, TypeGuard, cast
 
 from PySide6.QtCore import (
+    QAbstractItemModel,
     QEvent,
     QModelIndex,
     QObject,
+    QPersistentModelIndex,
     QPoint,
     QSignalBlocker,
     QSize,
@@ -52,6 +54,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -281,6 +285,40 @@ class _StorySelectionHeader(QHeaderView):
 class _StorySelectionPanel(QWidget):
     """Reserve space for wrapped controls when embedded in the dashboard stack."""
 
+    def __init__(self, source: QWidget, models: QWidget) -> None:
+        super().__init__()
+        self.source_slot = QHBoxLayout()
+        self.source_slot.addWidget(source)
+        self._models = models
+        self.toolbar = QFormLayout()
+        self.toolbar.setContentsMargins(0, 0, 0, 0)
+        self.toolbar.setFormAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        self.toolbar.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint
+        )
+        self.toolbar.setHorizontalSpacing(24)
+        self.toolbar.setLayout(0, QFormLayout.ItemRole.LabelRole, self.source_slot)
+        self.toolbar.setWidget(0, QFormLayout.ItemRole.FieldRole, models)
+        self.toolbar.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+
+    def _fit_toolbar(self) -> None:
+        required = (
+            self.source_slot.sizeHint().width()
+            + self.toolbar.horizontalSpacing()
+            + self._models.sizeHint().width()
+        )
+        policy = QFormLayout.RowWrapPolicy
+        wrap = policy.WrapAllRows if self.width() < required else policy.WrapLongRows
+        if self.toolbar.rowWrapPolicy() != wrap:
+            self.toolbar.setRowWrapPolicy(wrap)
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_toolbar()
+        return super().event(event)
+
     def minimumSizeHint(self) -> QSize:
         size = super().minimumSizeHint()
         size.setHeight(max(size.height(), self.heightForWidth(self.width())))
@@ -289,6 +327,7 @@ class _StorySelectionPanel(QWidget):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
+            self._fit_toolbar()
             self.updateGeometry()
 
 
@@ -304,7 +343,6 @@ class _ViewedStoryTitle(QLabel):
 
     def set_title(self, title: str) -> None:
         self._title = title
-        self.setAccessibleName(f"Viewing {title}")
         self.setToolTip(title)
         self._fit_title()
 
@@ -325,15 +363,82 @@ class _ViewedStoryTitle(QLabel):
             self._fit_title()
 
 
+class _StorySearch(QLineEdit):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        super().keyPressEvent(event)
+        # Keep Return in the search field from also pressing the dialog's default button.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+
+
+class _StoryDelegate(QStyledItemDelegate):
+    """Show the chosen episode without exposing batch checkboxes."""
+
+    def __init__(self, tree: QTreeWidget) -> None:
+        super().__init__(tree)
+        self.multiple = False
+        self.check_icon = action_icon("check", tree.palette())
+
+    def initStyleOption(
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> None:
+        super().initStyleOption(option, index)
+        if self.multiple:
+            return
+        feature = QStyleOptionViewItem.ViewItemFeature
+        option.features &= ~feature.HasCheckIndicator
+        if index.data(Qt.ItemDataRole.UserRole):
+            option.features |= feature.HasDecoration
+            if option.checkState == Qt.CheckState.Checked:
+                option.icon = self.check_icon
+                option.font.setBold(True)
+
+    def editorEvent(
+        self,
+        event: QEvent,
+        model: QAbstractItemModel,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        # In single mode the tree handles the entire row, including the checkbox area.
+        return self.multiple and super().editorEvent(event, model, option, index)
+
+
 class _StoryTree(QTreeWidget):
     """Address selectable rows separately from category and story headings."""
+
+    storyChosen = Signal(QTreeWidgetItem)
 
     def __init__(self) -> None:
         super().__init__()
         self._stories: list[QTreeWidgetItem] = []
+        self.chosen_story: QTreeWidgetItem | None = None
+        self._center_on_show = False
         self._status_icons: dict[str, QIcon] = {}
+        self._story_delegate = _StoryDelegate(self)
+        self.setItemDelegateForColumn(0, self._story_delegate)
+        self.itemClicked.connect(self._row_clicked)
         self.setProperty("stories", True)
         self.setIconSize(QSize(16, 16))
+
+    def set_multiple(self, multiple: bool) -> None:
+        self._story_delegate.multiple = multiple
+        self.setExpandsOnDoubleClick(multiple)
+        self.headerItem().setText(0, "" if multiple else "Story")
+        self.setAccessibleDescription(
+            "Check stories or groups for preparation. Space toggles a checkbox."
+            if multiple
+            else "Click a story or press Space or Enter to choose it. Press Enter again to continue."
+        )
+        self.viewport().update()
+
+    def _row_clicked(self, item: QTreeWidgetItem) -> None:
+        if self._story_delegate.multiple:
+            return
+        if item.data(0, Qt.ItemDataRole.UserRole):
+            self.storyChosen.emit(item)
+        else:
+            item.setExpanded(not item.isExpanded())
 
     def set_status_icon(self, item: QTreeWidgetItem, status: str) -> None:
         if status not in self._status_icons:
@@ -365,6 +470,7 @@ class _StoryTree(QTreeWidget):
         if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self.update_minimum_height()
         if event.type() == QEvent.Type.PaletteChange:
+            self._story_delegate.check_icon = action_icon("check", self.palette())
             self._status_icons.clear()
             with QSignalBlocker(self):
                 for item in self._stories:
@@ -373,6 +479,8 @@ class _StoryTree(QTreeWidget):
                     )
 
     def clear(self) -> None:
+        self.chosen_story = None
+        self._center_on_show = False
         super().clear()
         self._stories.clear()
 
@@ -390,6 +498,25 @@ class _StoryTree(QTreeWidget):
         self.setCurrentItem(self.item(row))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._story_delegate.multiple and event.key() in (
+            Qt.Key.Key_Space,
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+        ):
+            item = self.currentItem()
+            if (
+                event.key() != Qt.Key.Key_Space
+                and item is not None
+                and item is self.chosen_story
+                and not event.isAutoRepeat()
+            ):
+                # A second Enter on the chosen episode invokes the dialog's main action.
+                event.ignore()
+                return
+            if item is not None:
+                self._row_clicked(item)
+            event.accept()
+            return
         # A click on the audio status focuses column 1. Only column 0 is checkable.
         if event.key() == Qt.Key.Key_Space and self.currentColumn() > 0:
             self.setCurrentIndex(self.currentIndex().siblingAtColumn(0))
@@ -404,8 +531,18 @@ class _StoryTree(QTreeWidget):
                 parent.setExpanded(True)
                 parent = parent.parent()
             self.setCurrentItem(item)
-            self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+            self._center_on_show = not self.isVisible()
+            if not self._center_on_show:
+                self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
             return
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        # Synchronous discovery can restore the chapter before the tree has a viewport.
+        if self._center_on_show:
+            self._center_on_show = False
+            if (item := self.current_story_item()) is not None:
+                self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def current_story_item(self) -> QTreeWidgetItem | None:
         item = self.currentItem()
@@ -779,9 +916,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.setWindowTitle("Generate story audio")
         self.setMinimumSize(620, 440)
         self.resize(860, 720)
-        self.step = QLabel("Step 1 of 4 - Choose stories")
+        self.step = QLabel("Story library")
         self.step.setProperty("step", True)
-        self.step.setAccessibleName("Story generation step")
+        self.step.setAccessibleName("Stories")
         self.story_context = QLabel("Select the stories you want to read.")
         self.story_context.setWordWrap(True)
         self.story_context.setAccessibleName("Selected stories")
@@ -888,6 +1025,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._build_story_list_controls()
         story_filters = self._build_story_filters()
         selection_actions = self._build_story_selection_actions()
+        self.selection_actions = selection_actions
+        self._set_story_mode(False)
         self._build_story_selection_status()
         return story_filters, selection_actions
 
@@ -900,6 +1039,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.stories.setHeader(self.story_selection_header)
         self.stories.setHeaderLabels(("", "Audio status"))
         self.stories.headerItem().setTextAlignment(
+            0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.stories.headerItem().setTextAlignment(
             1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         self.story_selection_header.checkbox.clicked.connect(self._set_all_checked)
@@ -911,12 +1053,10 @@ class OfflineAudioPreparationDialog(QDialog):
         self.stories.setIndentation(18)
         self.stories.setAlternatingRowColors(True)
         self.stories.setAccessibleName("Stories, stages, and chapters")
-        self.stories.setAccessibleDescription(
-            "Highlight a row to inspect audio. Press Space to change the selection. "
-            "Expand a type and story with Left and Right. Check a type or story to "
-            "select all its stages, or check an individual stage. Audio status is in "
-            "the second column."
-        )
+        self.stories.storyChosen.connect(self._choose_one_story)
+        self.multiple_stories = QCheckBox("Select multiple")
+        self.multiple_stories.setToolTip("Choose several stories or stages together")
+        self.multiple_stories.clicked.connect(self._change_story_mode)
         self.stories.update_minimum_height()
         self.stories.itemChanged.connect(self._story_item_changed)
         self.stories.currentItemChanged.connect(self._story_audio_changed)
@@ -931,13 +1071,14 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_audio_status = QLabel()
         self.story_audio_status.setTextFormat(Qt.TextFormat.PlainText)
         self.story_audio_status.setWordWrap(True)
-        self.story_audio_status.setAccessibleName("Highlighted story audio coverage")
+        self.story_audio_status.setAccessibleName("Story audio coverage")
         self.use_prepared_narrator = QPushButton("Use prepared narration")
         self.use_prepared_narrator.clicked.connect(self.preparedNarratorRequested)
         self.use_prepared_narrator.hide()
         heading = QHBoxLayout()
         heading.setSpacing(8)
-        heading.addWidget(QLabel("Viewing"))
+        self.story_caption = QLabel()
+        heading.addWidget(self.story_caption)
         heading.addWidget(self.viewed_story, 1)
         heading.addWidget(self.viewed_selection)
         audio = QHBoxLayout()
@@ -947,16 +1088,18 @@ class OfflineAudioPreparationDialog(QDialog):
         details.setContentsMargins(10, 5, 10, 5)
         details.setSpacing(2)
         details.addLayout(heading)
+        self.story_heading = heading
         details.addLayout(audio)
 
     def _build_story_filters(self) -> QHBoxLayout:
-        self.story_search = QLineEdit()
+        self.story_search = _StorySearch()
         self.story_search.setPlaceholderText("Search stories...")
         self.story_search.setAccessibleName(
             "Search stories by title, character, or episode"
         )
         self.story_search.setClearButtonEnabled(True)
         self.story_search.textChanged.connect(self._filter_stories)
+        self.story_search.returnPressed.connect(self._open_story_match)
         self.story_filter = QComboBox()
         self.story_filter.setAccessibleName("Filter stories by audio status")
         for label, status in (
@@ -978,6 +1121,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self.expand_stories_button.setToolTip("Show every story and stage")
         self.expand_stories_button.clicked.connect(self._toggle_story_expansion)
         story_filters.addWidget(self.expand_stories_button)
+        story_filters.addSpacing(6)
+        story_filters.addWidget(self.multiple_stories)
         self.story_filter_status = QLabel()
         self.story_filter_status.setProperty("storyTotals", True)
         self.story_filter_status.setWordWrap(True)
@@ -1012,9 +1157,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.selection_line_count.setProperty("storyLines", True)
         self.selection_line_count.setAccessibleName("Lines in the selected stories")
         selection_actions.setSpacing(10)
-        selection_actions.addWidget(self.selection_line_count)
         selection_actions.addWidget(self.story_filter_status, 1)
-        selection_actions.addWidget(self.clear_story_selection_button)
         return selection_actions
 
     def _build_story_selection_status(self) -> None:
@@ -1518,13 +1661,14 @@ class OfflineAudioPreparationDialog(QDialog):
         story_filters: QHBoxLayout,
         selection_actions: QHBoxLayout,
     ) -> None:
-        self.selection_panel = _StorySelectionPanel()
+        self.selection_panel = _StorySelectionPanel(
+            self.source_controls, model_controls
+        )
         selection_layout = QVBoxLayout(self.selection_panel)
         selection_layout.setContentsMargins(0, 0, 0, 0)
         selection_layout.setSpacing(4)
-        selection_layout.addWidget(self.source_controls)
+        selection_layout.addLayout(self.selection_panel.toolbar)
         selection_layout.addWidget(self.source_status)
-        selection_layout.addWidget(model_controls)
         selection_layout.addWidget(self.selection_notice_scroll)
         self.story_browser = QWidget()
         story_browser = self.story_browser
@@ -1588,9 +1732,8 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.setTabOrder(self.story_search, self.story_filter)
         self.setTabOrder(self.story_filter, self.expand_stories_button)
-        self.setTabOrder(
-            self.expand_stories_button, self.story_selection_header.checkbox
-        )
+        self.setTabOrder(self.expand_stories_button, self.multiple_stories)
+        self.setTabOrder(self.multiple_stories, self.story_selection_header.checkbox)
         self.setTabOrder(self.story_selection_header.checkbox, self.stories)
         self.setTabOrder(self.stories, self.use_prepared_narrator)
         self.setTabOrder(self.use_prepared_narrator, self.clear_story_selection_button)
@@ -2104,7 +2247,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_progress_visible(False)
         self.content_scroll.hide()
         self.selection_panel.show()
-        self.step.setText("Step 1 of 4 - Choose stories")
+        self.step.setText("Story library")
         self.continue_button.show()
         self.continue_button.setText("Continue")
         set_action_icon(self.continue_button, "chevron-right")
@@ -2169,7 +2312,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_progress_visible(False)
         self.selection_panel.show()
         self._set_import_controls(True)
-        self.step.setText("Step 1 of 4 - Choose stories")
+        self.step.setText("Story library")
         self.continue_button.show()
         self.continue_button.setText("Continue")
         set_action_icon(self.continue_button, "chevron-right")
@@ -2409,7 +2552,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._reuse_voice_confirmation = False
         self.continue_button.setDefault(True)
         self.cancel_button.setAutoDefault(True)
-        self.step.setText("Step 2 of 4 - Choose voices")
+        self.step.setText("Choose voices")
         self._update_pocket_setup_visibility()
         self.content_scroll.verticalScrollBar().setValue(0)
         try:
@@ -3275,7 +3418,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._generation_configuration = None
         self._prepared_voice_manifest = None
         self._prepared_voice_job = None
-        self.step.setText("Step 2 of 4 - Choose voices")
+        self.step.setText("Choose voices")
         self._show_waiting_phase(
             "Matching updated game stories",
             "The game content changed while choosing voices. Reusing your saved "
@@ -3285,13 +3428,16 @@ class OfflineAudioPreparationDialog(QDialog):
         self._queue_voice_plan(job, self._pending_voice_rematch)
 
     def _set_discovery_loading(self, loading: bool) -> None:
+        slot = self.selection_panel.source_slot
         if loading and (not self._content or self.importing):
-            self.discovery_layout.addWidget(self.source_controls)
+            if self.discovery_layout.indexOf(self.source_controls) < 0:
+                slot.removeWidget(self.source_controls)
+                self.discovery_layout.addWidget(self.source_controls)
             self.source_controls.setVisible(not self.importing)
         else:
-            layout = self.selection_panel.layout()
-            assert isinstance(layout, QVBoxLayout)
-            layout.insertWidget(0, self.source_controls)
+            if slot.indexOf(self.source_controls) < 0:
+                self.discovery_layout.removeWidget(self.source_controls)
+                slot.addWidget(self.source_controls)
             self.source_controls.show()
         self.refresh_sources.setEnabled(not loading)
         self.game_source_button.setEnabled(
@@ -3840,6 +3986,8 @@ class OfflineAudioPreparationDialog(QDialog):
             self.continue_button.setText("Resume generation")
             set_action_icon(self.continue_button, "wand-sparkles")
             self.progress_change_selection.show()
+        elif not self.multiple_stories.isChecked():
+            self.stories.reveal_checked_story()
         QTimer.singleShot(0, self, self._emit_task_progress)
 
     def _set_resume_error(self, prefix: str, error: Exception | str) -> None:
@@ -4174,7 +4322,7 @@ class OfflineAudioPreparationDialog(QDialog):
         omissions: int,
     ) -> None:
         self.progress_timer.stop()
-        self.step.setText("Step 4 of 4 - Generation results")
+        self.step.setText("Generation results")
         self.selection_panel.hide()
         if self._generation_result is not None:
             self._render_generation_result(self._generation_result)
@@ -4224,7 +4372,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if not refresh and content is self._displayed_content:
             return
         self._cancel_story_audio_check()
-        self.step.setText("Step 1 of 4 - Choose stories")
+        self.step.setText("Story library")
         restoring_selection = (
             content is not None
             and content.story_index_sha256 not in self._story_selection_drafts
@@ -4267,11 +4415,18 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_audio_status.clear()
         self.story_audio_status.hide()
         self.story_audio_status.setToolTip("")
-        item = self.stories.current_story_item()
+        item = (
+            self.stories.current_story_item()
+            if self.multiple_stories.isChecked()
+            else self.stories.chosen_story
+        )
         self.story_details.setVisible(item is not None)
         if item is None:
             return
         self.viewed_story.set_title(item.toolTip(0))
+        self.viewed_story.setAccessibleName(
+            f"{self.story_caption.text()} {item.toolTip(0)}"
+        )
         self._update_viewed_selection(item)
         if self._preparation_catalog_error is not None:
             return
@@ -4390,6 +4545,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._story_audio_cancel_event = Event()
         self._checking_story = keys[0]
         self._checking_story_ids = tuple(key[1] for key in keys)
+        self._story_audio_changed()
         self.coverage_runner.start(
             self._inspect_story_audio
             if len(keys) == 1
@@ -4561,8 +4717,6 @@ class OfflineAudioPreparationDialog(QDialog):
                 item.setData(0, Qt.ItemDataRole.UserRole + 4, detail)
                 item.setData(0, Qt.ItemDataRole.UserRole + 5, selection.line_count)
         self._filter_stories()
-        if self.stories.current_story_item() is not None:
-            self._story_audio_changed()
         self._render_progress_story_readiness()
 
     def _render_progress_story_readiness(self) -> None:
@@ -4731,7 +4885,7 @@ class OfflineAudioPreparationDialog(QDialog):
             coverage = active
         assert coverage is not None
         status = "in_progress" if coverage.missing else "ready"
-        if coverage.missing and not (coverage.generated or coverage.original):
+        if coverage.missing and not coverage.generated:
             status = "not_started"
         detail = ", ".join(
             f"{count} {label}"
@@ -4867,7 +5021,7 @@ class OfflineAudioPreparationDialog(QDialog):
             group.setFont(0, group_font)
             group.setToolTip(
                 0,
-                "Expand or collapse this type. Its checkbox selects every story "
+                "Expand or collapse this type. In multiple selection, check it to select every story "
                 "in the type, including stories hidden by a filter.",
             )
             group.setExpanded(
@@ -4879,6 +5033,11 @@ class OfflineAudioPreparationDialog(QDialog):
         return group
 
     def _populate_stories(self, content: GameContent | None) -> None:
+        same_source = (
+            self._displayed_content is not None
+            and content is not None
+            and self._displayed_content.story_index_sha256 == content.story_index_sha256
+        )
         self._displayed_content = content
         self._story_audio_changed()
         self.stories.blockSignals(True)
@@ -4960,7 +5119,7 @@ class OfflineAudioPreparationDialog(QDialog):
                         )
                         story_parent.setToolTip(
                             0,
-                            "Expand or collapse this story. Its checkbox selects all "
+                            "Expand or collapse this story. In multiple selection, check it to select all "
                             "stages, including stages hidden by a filter.",
                         )
                         story_parents[parent_key] = story_parent
@@ -4992,10 +5151,92 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_selection_status("")
         self._set_phase_detail("")
         self.stories.blockSignals(False)
+        self._set_story_mode(
+            len(self.selected_story_ids()) > 1
+            or (self.multiple_stories.isChecked() and same_source)
+        )
         self._refresh_story_statuses()
         self.stories.update_minimum_height()
         self._story_audio_changed()
         self._selection_changed()
+
+    def _set_story_mode(self, multiple: bool) -> None:
+        self.multiple_stories.setChecked(multiple)
+        self.story_selection_header.checkbox.setVisible(multiple)
+        self.stories.set_multiple(multiple)
+        self.story_caption.setText("Viewing" if multiple else "Selected")
+        self.viewed_selection.setVisible(multiple)
+        self.clear_story_selection_button.setText(
+            "Clear selection" if multiple else "Clear"
+        )
+        origin = self.story_heading if multiple else self.selection_actions
+        target = self.selection_actions if multiple else self.story_heading
+        if target.indexOf(self.selection_line_count) >= 0:
+            return
+        origin.removeWidget(self.selection_line_count)
+        origin.removeWidget(self.clear_story_selection_button)
+        if multiple:
+            self.selection_actions.insertWidget(0, self.selection_line_count)
+            self.selection_actions.addWidget(self.clear_story_selection_button)
+        else:
+            self.story_heading.addWidget(self.selection_line_count)
+            self.story_heading.addWidget(self.clear_story_selection_button)
+
+    def _change_story_mode(self, multiple: bool) -> None:
+        if not multiple and len(self.selected_story_ids()) > 1:
+            current = self.stories.current_story_item()
+            keep = (
+                current
+                if current and current.checkState(0) == Qt.CheckState.Checked
+                else None
+            )
+            question = (
+                f"Keep only “{keep.toolTip(0)}” selected?"
+                if keep
+                else "Clear the selected stories and switch to one story?"
+            )
+            if (
+                QMessageBox.question(
+                    self,
+                    "Switch to one story",
+                    question,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                != QMessageBox.StandardButton.Yes
+            ):
+                self.multiple_stories.setChecked(True)
+                return
+            self._choose_one_story(keep)
+        self._set_story_mode(multiple)
+        self._filter_stories()
+        if not multiple:
+            self.stories.reveal_checked_story()
+
+    def _choose_one_story(self, chosen: QTreeWidgetItem | None) -> None:
+        with QSignalBlocker(self.stories):
+            for row in range(self.stories.count()):
+                item = self.stories.item(row)
+                if item is chosen:
+                    item.setCheckState(0, Qt.CheckState.Checked)
+                elif item.checkState(0) == Qt.CheckState.Checked:
+                    item.setCheckState(0, Qt.CheckState.Unchecked)
+        self._selection_changed()
+
+    def _open_story_match(self) -> None:
+        shown = [
+            self.stories.item(i)
+            for i in range(self.stories.count())
+            if not self.stories.item(i).isHidden()
+        ]
+        if not shown:
+            return
+        item = shown[0]
+        self.stories.setCurrentItem(item)
+        self.stories.scrollToItem(item)
+        self.stories.setFocus()
+        if len(shown) == 1 and not self.multiple_stories.isChecked():
+            self._choose_one_story(item)
 
     def _story_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if column != 0:
@@ -5096,7 +5337,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self._filtered_story_group_expansion.clear()
             self._story_filter_key = filter_key
         shown = selected = hidden_selected = 0
-        current_was_hidden = False
+        self.stories.chosen_story = None
 
         def update_group(
             item: QTreeWidgetItem,
@@ -5149,6 +5390,8 @@ class OfflineAudioPreparationDialog(QDialog):
                 item.setHidden(not visible)
                 checked = item.checkState(0) == Qt.CheckState.Checked
                 shown += visible
+                if checked:
+                    self.stories.chosen_story = item
                 selected += checked
                 hidden_selected += checked and not visible
             for kind, group in self._story_groups.items():
@@ -5176,21 +5419,27 @@ class OfflineAudioPreparationDialog(QDialog):
                 ancestor = ancestor.parent()
             if current is not None and ancestor is not None:
                 self.stories.setCurrentIndex(QModelIndex())
-                current_was_hidden = True
-        if current_was_hidden:
-            self._story_audio_changed()
-        elif current is not None:
-            self._update_viewed_selection(current)
+        if selected > 1 and not self.multiple_stories.isChecked():
+            self._set_story_mode(True)
+        self._story_audio_changed()
         no_matches = not shown and bool(self.stories.count())
         self.no_matching_stories.setVisible(no_matches)
         self.clear_story_filters.setVisible(no_matches)
-        self.story_filter_status.setText(
-            (f"{shown}/{self.stories.count()} shown; " if filtered else "")
-            + f"{selected} selected"
+        multiple = self.multiple_stories.isChecked()
+        summary = (
+            f"{selected} selected"
+            if selected
+            else "Check the stories you want to prepare."
+            if multiple
+            else "Click a story or episode to select it."
         )
+        self.story_filter_status.setText(
+            (f"{shown}/{self.stories.count()} shown · " if filtered else "") + summary
+        )
+        self.story_filter_status.setVisible(multiple or not selected)
         self.hidden_story_notice.setText(
-            f"Generation includes {hidden_selected} selected "
-            f"{'story' if hidden_selected == 1 else 'stories'} hidden by filters."
+            f"{hidden_selected} selected "
+            f"{'story is' if hidden_selected == 1 else 'stories are'} hidden by filters."
         )
         self.hidden_story_notice.setVisible(bool(hidden_selected))
         shown_selected = selected - hidden_selected
@@ -5207,10 +5456,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self.clear_story_selection_button.setEnabled(
             bool(selected) and self.stories.isEnabled()
         )
+        self.clear_story_selection_button.setVisible(bool(selected))
         self._update_story_expansion_toggle()
 
     def _selection_changed(self, _item: object | None = None) -> None:
         self.continue_button.setVisible(self._pack_result is None)
+        self._filter_stories()
         if self._preparation_catalog_error is not None:
             message = f"Unable to restore generation progress: {self._preparation_catalog_error}"
             self._set_selection_status(message)
@@ -5230,7 +5481,6 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         if content is not None:
             self._remember_story_selection(content, selected)
-        self._filter_stories()
         if self._checking_story is not None and any(
             value in previously_selected and value not in selected
             for value in self._checking_story_ids
@@ -5240,10 +5490,12 @@ class OfflineAudioPreparationDialog(QDialog):
         can_read = self._can_start_reading()
         saved_manifest = self._saved_manifest_for_selection()
         has_story_progress = any(
-            self.stories.item(row).checkState(0) == Qt.CheckState.Checked
-            and self.stories.item(row).data(0, Qt.ItemDataRole.UserRole + 2)
-            != "not_started"
-            for row in range(self.stories.count())
+            selection_id in self._story_job_statuses
+            or bool(checked and checked[0] and checked[0].generated)
+            for selection_id in selected
+            for checked in (
+                self._story_audio_checks.get(self._story_audio_key(selection_id)),
+            )
         )
         self.edit_story_voices.setVisible(
             content is not None
@@ -5471,7 +5723,7 @@ class OfflineAudioPreparationDialog(QDialog):
             content.provider_id == self.importer.provider_id
             and content.game == self.importer.display_name
         )
-        self.step.setText("Step 2 of 4 - Choose voices")
+        self.step.setText("Choose voices")
         self.replanning_voice_decisions = False
         self._close_after_voice_cancel = False
         self.voice_cancel_event.clear()
@@ -5806,7 +6058,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.content_scroll.hide()
         self.voice_confirmation.hide()
         self.selection_panel.setVisible(True)
-        self.step.setText("Step 1 of 4 - Choose stories")
+        self.step.setText("Story library")
         self._set_import_controls(True)
         self._preparation_paused("Voice matching paused", error)
         self.progress_cancel_consequence.setText(
@@ -6000,7 +6252,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 f"Unable to save voice confirmation: {error}"
             )
             return
-        self.step.setText("Step 3 of 4 - Generate audio")
+        self.step.setText("Generate audio")
         self.summary_voice_preview.close()
         self._stop_narrator_reference()
         self.generating = True
@@ -6268,6 +6520,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.detect_game_action.setEnabled(available)
         self.import_game_folder_action.setEnabled(available)
         self.stories.setEnabled(enabled)
+        self.multiple_stories.setEnabled(enabled)
         self.story_search.setEnabled(enabled)
         self.story_filter.setEnabled(enabled)
         self._update_story_expansion_toggle()
@@ -6410,7 +6663,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 self,
                 "Story selection was not saved",
                 self.selection_status.text()
-                + "\nDiscard these checkbox changes and close? Existing recordings and preparation progress are unchanged.",
+                + "\nDiscard the selection changes and close? Existing recordings and preparation progress are unchanged.",
                 QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )

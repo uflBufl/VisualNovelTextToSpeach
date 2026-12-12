@@ -3185,9 +3185,10 @@ def _render_stories(
         if state == "loading":
             return dialog
 
-        dialog.story_selection_header.checkbox.click()
-        dialog._unsaved_story_selections.clear()
         if state == "selection":
+            dialog.stories.setCurrentRow(1)
+            dialog._choose_one_story(dialog.stories.item(1))
+            dialog._unsaved_story_selections.clear()
             dialog._story_check_timer.stop()
             saved, active = dialog._inspect_story_audio(content, "chapter-8", None)
             dialog._story_audio_checks[dialog._story_audio_key("chapter-8")] = (
@@ -3196,7 +3197,7 @@ def _render_stories(
                 None,
             )
             dialog._refresh_story_statuses()
-            dialog.stories.setCurrentRow(1)
+            dialog._selection_changed()
             dialog.continue_button.setFocus()
             return dialog
 
@@ -3209,7 +3210,7 @@ def _render_stories(
         }
         dialog._populate_stories(content)
         if state.startswith("confirmation"):
-            dialog.step.setText("Step 2 of 4 - Choose voices")
+            dialog.step.setText("Choose voices")
             centurion = VoiceCandidate(
                 "character:centurion",
                 "Centurion",
@@ -3363,7 +3364,7 @@ def _render_stories(
 
         dialog._generation_input = _catalog_generation_input(dialog._job)
         dialog.generating = True
-        dialog.step.setText("Step 3 of 4 - Generate audio")
+        dialog.step.setText("Generate audio")
         dialog.cancel_button.setText("Cancel generation")
         dialog._start_generation_progress()
         if state == "partial-ready":

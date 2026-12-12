@@ -233,7 +233,9 @@ def _stylesheet(c: _Colors) -> str:
     }}
     QTreeWidget[stories="true"]:focus {{ border-color: {c.accent}; }}
     QTreeWidget[stories="true"] QHeaderView {{ background: transparent; }}
-    QTreeWidget[stories="true"] QHeaderView::section:first {{ border-top-left-radius: 7px; }}
+    QTreeWidget[stories="true"] QHeaderView::section:first {{
+        border-top-left-radius: 7px; padding-left: 8px;
+    }}
     QTreeWidget[stories="true"] QHeaderView::section:last {{
         border-top-right-radius: 7px; padding-left: 8px;
     }}

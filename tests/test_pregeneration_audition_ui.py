@@ -3173,7 +3173,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertFalse(dialog.selection_panel.isHidden())
             self.assertTrue(dialog.voice_confirmation.isHidden())
             self.assertTrue(dialog.content_scroll.isHidden())
-            self.assertEqual(dialog.step.text(), "Step 1 of 4 - Choose stories")
+            self.assertEqual(dialog.step.text(), "Story library")
             self.assertEqual(dialog.cancel_button.text(), "Cancel")
             self.assertEqual(
                 dialog.stories.item(0).checkState(0), Qt.CheckState.Checked
