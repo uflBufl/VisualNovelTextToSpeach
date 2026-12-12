@@ -170,14 +170,14 @@ def _stylesheet(c: _Colors) -> str:
         background: transparent; border: none; padding: 0px; min-height: 0px;
     }}
     QCheckBox {{ spacing: 8px; }}
-    QCheckBox::indicator {{
+    QCheckBox::indicator, QTreeWidget[stories="true"]::indicator {{
         width: 15px; height: 15px; border: 1px solid {c.muted};
         border-radius: 4px; background: {c.field};
     }}
-    QCheckBox::indicator:checked {{
+    QCheckBox::indicator:checked, QTreeWidget[stories="true"]::indicator:checked {{
         background: {_DARK.accent}; border-color: {c.accent}; image: url(north:check.svg);
     }}
-    QCheckBox::indicator:indeterminate {{
+    QCheckBox::indicator:indeterminate, QTreeWidget[stories="true"]::indicator:indeterminate {{
         border-color: {c.accent};
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0.39 {c.field},
             stop:0.40 {c.accent}, stop:0.60 {c.accent}, stop:0.61 {c.field});
@@ -202,6 +202,32 @@ def _stylesheet(c: _Colors) -> str:
         background: {c.panel}; color: {c.label}; font-weight: 600;
         padding: 5px 2px; border: none; border-bottom: 1px solid {c.divider};
     }}
+    QTreeWidget[stories="true"] {{
+        border: 1px solid {c.divider}; border-radius: 8px; background: {c.field};
+    }}
+    QTreeWidget[stories="true"]:focus {{ border-color: {c.accent}; }}
+    QTreeWidget[stories="true"] QHeaderView {{ background: transparent; }}
+    QTreeWidget[stories="true"] QHeaderView::section:first {{ border-top-left-radius: 7px; }}
+    QTreeWidget[stories="true"] QHeaderView::section:last {{
+        border-top-right-radius: 7px; padding-left: 8px;
+    }}
+    QTreeWidget[stories="true"]::item {{ padding: 5px 6px; border: none; }}
+    QTreeWidget[stories="true"]::item:selected {{
+        background: {c.selection}; color: {c.on_selection};
+    }}
+    QWidget[storyDetails="true"] {{ background: {c.panel}; border-radius: 8px; }}
+    QLabel[storyMembership="true"] {{
+        color: {c.label}; background: {c.field}; border: 1px solid {c.border};
+        padding: 2px 8px; border-radius: 8px;
+    }}
+    QLabel[storyMembership="true"][included="true"] {{
+        color: {c.on_selection}; background: {c.selection}; border-color: {c.selection};
+    }}
+    QLabel[storyLines="true"] {{
+        background: {c.panel}; color: {c.accent}; font-weight: 600;
+        padding: 3px 8px; border-radius: 6px;
+    }}
+    QLabel[storyTotals="true"] {{ color: {c.text}; font-weight: 600; }}
     QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"] {{
         border: 1px solid {c.divider}; border-radius: 8px; background: {c.field};
     }}

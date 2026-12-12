@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -2989,14 +2989,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     else:
                         dialog._clear_resume_error()
                     dashboard.resize(480, 340)
-                    QTest.qWait(20)
-                    QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-                    self.application.processEvents()
+                    # A wrapped row can post another resize to the dashboard stack.
+                    self.application.processEvents(
+                        QEventLoop.ProcessEventsFlag.AllEvents, 1000
+                    )
                     row_height = dialog.stories.visualItemRect(
                         dialog.stories.topLevelItem(0)
                     ).height()
                     self.assertGreaterEqual(
                         dialog.stories.viewport().height(), 5 * row_height
+                    )
+                    self.assertLess(
+                        dialog.stories.geometry().bottom(),
+                        dialog.story_details.geometry().top(),
                     )
                     self.assertGreaterEqual(
                         dialog.story_filter_status.width(),
@@ -3004,6 +3009,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     )
                     for widget in (
                         dialog.engine_choice,
+                        dialog.viewed_story,
+                        dialog.viewed_selection,
                         dialog.story_audio_status,
                         dialog.selection_line_count,
                         dialog.stories,
@@ -3148,10 +3155,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.show()
 
             def assert_fixed_controls_visible():
-                # Showing the notice and changing fonts both post layout updates.
-                QTest.qWait(20)
-                QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-                self.application.processEvents()
+                self.application.processEvents(
+                    QEventLoop.ProcessEventsFlag.AllEvents, 1000
+                )
                 for widget in (
                     dialog.engine_choice,
                     dialog.story_audio_status,
@@ -3403,6 +3409,61 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.close()
             with self.assertRaises(PregenerationSetupError):
                 store.selection_for_content(content)
+
+    def test_viewed_story_audio_is_separate_from_the_checked_selection(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            main_story, character = content.selections
+            title = "Rhiannon " + "A long story title " * 20
+            content = replace(
+                content, selections=(main_story, replace(character, title=title))
+            )
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+                thread_pool=ManualThreadPool(),
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.show()
+            main, other = dialog.stories.item(0), dialog.stories.item(1)
+            main.setCheckState(0, Qt.CheckState.Checked)
+            dialog._story_audio_checks[dialog._story_audio_key("rhiannon")] = (
+                StoryAudioCoverage("Rhiannon", None, generated=1),
+                None,
+                None,
+            )
+            dialog._refresh_story_statuses()
+            action = dialog.continue_button.text()
+            lines = dialog.selection_line_count.text()
+            dialog.stories.setCurrentItem(other, 1)
+            self.application.processEvents()
+            self.assertTrue(dialog.story_details.isVisible())
+            self.assertIn(other.text(0), dialog.viewed_story.accessibleName())
+            self.assertIn(title, dialog.viewed_story.toolTip())
+            self.assertNotIn(title, dialog.viewed_story.text())
+            self.assertEqual(dialog.viewed_selection.text(), "Not selected")
+            self.assertIn("1 saved recording", dialog.story_audio_status.text())
+            self.assertEqual(dialog.selected_story_ids(), ("main-1",))
+            self.assertEqual(dialog.selection_line_count.text(), lines)
+            self.assertEqual(dialog.continue_button.text(), action)
+
+            QTest.keyClick(dialog.stories, Qt.Key.Key_Space)
+            self.assertEqual(dialog.viewed_selection.text(), "Selected")
+            self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
+            dialog.story_search.setText("MAIN STORY")
+            self.assertTrue(dialog.story_details.isHidden())
+            self.assertIn("1 hidden by filters", dialog.story_filter_status.text())
+            dialog.stories.setCurrentItem(main)
+            dialog.story_selection_header.checkbox.click()
+            self.assertEqual(dialog.viewed_selection.text(), "Not selected")
+            self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
+            dialog.clear_story_selection_button.click()
+            self.assertEqual(dialog.selected_story_ids(), ())
+            self.assertFalse(dialog.continue_button.isEnabled())
+            dialog.stories.setCurrentItem(main.parent())
+            self.assertTrue(dialog.story_details.isHidden())
 
     def test_highlighting_unchecked_stories_does_not_queue_audio_checks(self):
         with TemporaryDirectory() as directory:
