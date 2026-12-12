@@ -1,8 +1,10 @@
+import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from vntts import fish_cuda
 
@@ -48,9 +50,38 @@ class FishCudaTests(unittest.TestCase):
             driver.assert_not_called()
             register.assert_not_called()
             library.touch()
-            self.assertFalse(fish_cuda.prepare_fish_cuda())
+            toolkit = site / "CUDA/v13.1"
+            (toolkit / "include").mkdir(parents=True)
+            for name in ("cuda_fp8.h", "cuda_fp8.hpp"):
+                (toolkit / "include" / name).touch()
+            include = site / "nvidia/cuda_runtime/include"
+            include.mkdir(parents=True)
+            with patch.dict(os.environ, CUDA_PATH=str(toolkit), CUDA_HOME=str(toolkit)):
+                for name in ("cuda_fp8.h", "cuda_fp8.hpp"):
+                    with self.assertRaisesRegex(FileNotFoundError, name):
+                        fish_cuda.prepare_fish_cuda()
+                    driver.assert_not_called()
+                    register.assert_not_called()
+                    (include / name).touch()
+                self.assertFalse(fish_cuda.prepare_fish_cuda())
+                self.assertEqual(os.environ["CUDA_PATH"], str(toolkit))
+                self.assertEqual(os.environ["CUDA_HOME"], str(toolkit))
             kernel.return_value.SetDefaultDllDirectories.assert_called_once_with(0x1000)
             paths = [Path(call.args[0]) for call in register.call_args_list]
             self.assertIn(library.parent, paths)
             self.assertIn(site / "nvidia/cudnn/bin", paths)
+            self.assertNotIn(include, paths)
             self.assertTrue(all(path.is_relative_to(site) for path in paths))
+
+    def test_kernel_probe_evaluates_int32_gather_with_uint32_indices_on_gpu(self):
+        mx = Mock()
+        values, indices = object(), object()
+        mx.array.side_effect = [values, indices]
+        with patch.dict(sys.modules, {"mlx": SimpleNamespace(core=mx), "mlx.core": mx}):
+            fish_cuda.probe_fish_cuda_kernel()
+        self.assertEqual(
+            mx.array.call_args_list,
+            [call([1, 2], dtype=mx.int32), call([1, 0], dtype=mx.uint32)],
+        )
+        mx.take.assert_called_once_with(values, indices, axis=0, stream=mx.gpu)
+        mx.eval.assert_called_once_with(mx.take.return_value)

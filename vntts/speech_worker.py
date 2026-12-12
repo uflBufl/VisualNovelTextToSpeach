@@ -999,6 +999,10 @@ def worker_main(
                 and "mlx.core" in names
             ):
                 load_fish_cuda()
+                if document["type"] == "runtime_probe":
+                    from vntts.fish_cuda import probe_fish_cuda_kernel
+
+                    probe_fish_cuda_kernel()
             modules = _module_health(runtime_site, names)
         checking_runtime = False
         if document["type"] == "runtime_probe":

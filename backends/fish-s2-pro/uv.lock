@@ -491,6 +491,14 @@ wheels = [
 ]
 
 [[package]]
+name = "nvidia-cuda-runtime-cu12"
+version = "12.9.79"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl", hash = "sha256:8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891", size = 3591604, upload-time = "2025-06-05T20:11:17.036Z" },
+]
+
+[[package]]
 name = "nvidia-cudnn-cu12"
 version = "9.29.0.40"
 source = { registry = "https://pypi.org/simple" }
@@ -890,6 +898,7 @@ dependencies = [
     { name = "mlx", marker = "sys_platform == 'win32'" },
     { name = "mlx-audio" },
     { name = "mlx-cuda-12", marker = "sys_platform == 'win32'" },
+    { name = "nvidia-cuda-runtime-cu12", marker = "sys_platform == 'win32'" },
     { name = "platformdirs" },
     { name = "scipy" },
     { name = "vntts-artifacts", extra = ["audio"] },
@@ -900,6 +909,7 @@ requires-dist = [
     { name = "mlx", marker = "sys_platform == 'win32'", specifier = "==0.32.5" },
     { name = "mlx-audio", specifier = "==0.6.10" },
     { name = "mlx-cuda-12", marker = "sys_platform == 'win32'", specifier = "==0.32.5" },
+    { name = "nvidia-cuda-runtime-cu12", marker = "sys_platform == 'win32'", specifier = "==12.9.79" },
     { name = "platformdirs", specifier = ">=4.3,<5" },
     { name = "scipy", specifier = ">=1.11,<2" },
     { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=dd0459df41d596d649a5a3e33fb03f93024d5af9" },

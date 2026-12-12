@@ -7,6 +7,8 @@ dependencies = [
     # MLX 0.32.5 only pulls in the CUDA extra on Linux.
     "mlx==0.32.5 ; sys_platform == 'win32'",
     "mlx-cuda-12==0.32.5 ; sys_platform == 'win32'",
+    # MLX searches this wheel for JIT headers before falling back to the system toolkit.
+    "nvidia-cuda-runtime-cu12==12.9.79 ; sys_platform == 'win32'",
     "platformdirs>=4.3,<5",
     "scipy>=1.11,<2",
     "vntts-artifacts[audio]",

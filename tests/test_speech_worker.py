@@ -2870,6 +2870,33 @@ print("worker-import-ready")
         self.assertEqual(error["type"], "fatal")
         self.assertIn("NVIDIA driver", error["error"])
 
+    def test_windows_fish_probe_reports_kernel_failure_before_loading_model(self):
+        incoming, outgoing = BytesIO(), BytesIO()
+        _write_frame(
+            incoming,
+            {"type": "runtime_probe", "backend": "fish-s2-pro", "runtime_site": "."},
+        )
+        incoming.seek(0)
+        with (
+            patch("vntts.speech_worker.is_windows_x64", return_value=True),
+            patch("vntts.speech_worker.load_fish_cuda") as load,
+            patch(
+                "vntts.fish_cuda.probe_fish_cuda_kernel",
+                side_effect=RuntimeError("Failed to compile kernel: cuda_fp8.hpp"),
+            ),
+            patch("vntts.speech_worker._module_health") as modules,
+            patch("sys.stderr", new_callable=StringIO),
+        ):
+            self.assertEqual(
+                worker_main(input_stream=incoming, output_stream=outgoing), 1
+            )
+        load.assert_called_once_with()
+        modules.assert_not_called()
+        outgoing.seek(0)
+        error, _ = _read_frame(outgoing)
+        self.assertEqual(error["type"], "fatal")
+        self.assertIn("Failed to compile kernel: cuda_fp8.hpp", error["error"])
+
     def test_runtime_probe_preserves_packaged_dll_error_before_system_fallback(self):
         def load_failed(_site, _names):
             try:

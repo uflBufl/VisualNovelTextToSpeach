@@ -133,9 +133,18 @@ class FishModelTest(unittest.TestCase):
             ),
             patch("vntts.speech_worker.resolve_speech_runtime_paths") as runtime,
             patch("vntts.speech_catalog.fish_model_directory") as model,
+            patch("vntts.speech_catalog.is_windows_x64", return_value=False) as windows,
         ):
             self.assertTrue(configured_speech_ready("fish-s2-pro"))
             model.assert_called_once_with(None, verify=False)
+            windows.return_value = True
+            runtime.return_value = self.root, self.root / "python.exe", self.root
+            self.assertFalse(configured_speech_ready("fish-s2-pro"))
+            include = self.root / "nvidia/cuda_runtime/include"
+            include.mkdir(parents=True)
+            for name in ("cuda_fp8.h", "cuda_fp8.hpp"):
+                (include / name).touch()
+            self.assertTrue(configured_speech_ready("fish-s2-pro"))
             runtime.side_effect = TTSConfigurationError("runtime missing")
             self.assertFalse(configured_speech_ready("fish-s2-pro"))
 

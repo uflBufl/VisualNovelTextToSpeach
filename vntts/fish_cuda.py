@@ -1,4 +1,4 @@
-"""Windows DLL setup for the isolated Fish MLX runtime and its build probes."""
+"""Windows CUDA setup for the isolated Fish MLX runtime and its build probes."""
 
 import ctypes
 import os
@@ -31,6 +31,18 @@ def has_nvidia_driver() -> bool:
     return True
 
 
+def require_fish_cuda_headers(site: Path) -> None:
+    # Without this wheel MLX falls back to the system toolkit, which may
+    # supply CUDA 13 headers to the worker's CUDA 12.9 runtime compiler.
+    include = site / "nvidia" / "cuda_runtime" / "include"
+    for header in ("cuda_fp8.h", "cuda_fp8.hpp"):
+        if not (include / header).is_file():
+            raise FileNotFoundError(
+                f"Fish S2 Pro is missing {header} from nvidia-cuda-runtime-cu12. "
+                "Update the Fish S2 Pro runtime to install its CUDA 12.9 headers."
+            )
+
+
 @cache
 def _cuda_dll_directories() -> tuple[object, ...]:
     # Keep the directory handles alive for the lifetime of this worker.
@@ -49,6 +61,7 @@ def _cuda_dll_directories() -> tuple[object, ...]:
             path = directory / library
             if not path.is_file():
                 raise FileNotFoundError(f"Fish S2 Pro runtime is missing {path}")
+    require_fish_cuda_headers(site)
     # Native delay loads (cuDNN, NVRTC) also need these directories after
     # Python finishes importing the extension. This affects only the worker.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -61,6 +74,15 @@ def prepare_fish_cuda() -> bool:
     """Prepare imports even on build hosts where only the driver may be absent."""
     _cuda_dll_directories()
     return has_nvidia_driver()
+
+
+def probe_fish_cuda_kernel() -> None:
+    """Exercise the MLX gather JIT used by Fish before loading model weights."""
+    import mlx.core as mx
+
+    values = mx.array([1, 2], dtype=mx.int32)
+    indices = mx.array([1, 0], dtype=mx.uint32)
+    mx.eval(mx.take(values, indices, axis=0, stream=mx.gpu))
 
 
 def fish_module_origins() -> dict[str, str]:

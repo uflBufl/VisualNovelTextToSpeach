@@ -578,7 +578,11 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
         if backend == "fish-s2-pro":
             from vntts.speech_worker import resolve_speech_runtime_paths
 
-            resolve_speech_runtime_paths(backend)
+            paths = resolve_speech_runtime_paths(backend)
+            if is_windows_x64():
+                from vntts.fish_cuda import require_fish_cuda_headers
+
+                require_fish_cuda_headers(paths[2])
             fish_model_directory(model_name, verify=False)
             return True
         if backend == "zonos3-mini":

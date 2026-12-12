@@ -91,6 +91,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
         with (
             patch("sys.platform", "win32"),
             patch("vntts.fish_cuda.prepare_fish_cuda", return_value=True) as prepare,
+            patch("vntts.fish_cuda.probe_fish_cuda_kernel") as probe,
             patch(
                 "importlib.import_module",
                 return_value=SimpleNamespace(__file__="runtime/mlx/core.pyd"),
@@ -101,6 +102,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["status"], "passed")
         load.assert_called_once_with("mlx.core")
         prepare.assert_called_once_with()
+        probe.assert_called_once_with()
 
     def _promotion_fixture(self, root):
         managed = root / "_python"

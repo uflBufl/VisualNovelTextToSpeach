@@ -258,7 +258,10 @@ def _probe_script(
                   'base_prefix': sys.base_prefix, 'modules': origins, 'status': 'passed'}}
         if {backend!r} == 'fish-s2-pro' and sys.platform == 'win32':
             from vntts.fish_cuda import fish_module_origins, prepare_fish_cuda
-            if not prepare_fish_cuda():
+            if prepare_fish_cuda():
+                from vntts.fish_cuda import probe_fish_cuda_kernel
+                probe_fish_cuda_kernel()
+            else:
                 origins.update(fish_module_origins())
                 report['status'] = 'hardware-unavailable'
                 report['unavailable_cuda'] = 'The NVIDIA CUDA driver is unavailable'
