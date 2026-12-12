@@ -4159,11 +4159,61 @@ class TrayApplicationTest(unittest.TestCase):
                         tray._toggle_presented_reading()
                     else:
                         tray.toggle_live()
+                    self.wait_until(lambda: not tray.focus_handoff_runner.active)
                 if checked and explicit:
-                    reveal.assert_called_once_with()
+                    reveal.assert_called_once_with(cancel=ANY)
                 else:
                     reveal.assert_not_called()
                 controller.toggle_live.assert_called_once_with()
+
+    def test_show_game_runs_in_background_and_stop_cancels_the_pending_switch(self):
+        settings = AppSettings(
+            onboarding_completed=True, capture_mode="window", game_window_title="Game"
+        )
+        target = WindowCaptureTarget("Game", Mock())
+        controller = Mock(
+            is_live_running=True,
+            game_focused=False,
+            settings=settings,
+            capture_target=target,
+        )
+        controller.runtime_control_snapshot.return_value = {}
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        self.addCleanup(tray.shutdown)
+        tray.set_ready(True)
+        started, release, finished = Event(), Event(), Event()
+        observed = []
+        main_thread = get_ident()
+
+        def reveal(*, cancel):
+            started.set()
+            release.wait(2)
+            observed.append((get_ident() != main_thread, cancel()))
+            finished.set()
+            return False
+
+        with (
+            patch("vntts.app.sys.platform", "darwin"),
+            patch.object(target, "reveal_for_reading", side_effect=reveal),
+            patch.object(tray.live_stop_runner, "start"),
+        ):
+            tray.dashboard.focus_game_on_start.setVisible(True)
+            tray._refresh_speech_runtime()
+            button = tray.dashboard.show_game_button
+            self.assertFalse(button.isHidden())
+            try:
+                button.click()
+                self.assertTrue(started.wait(1))
+                self.assertFalse(button.isEnabled())
+                tray._toggle_presented_reading()
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(1))
+        self.assertEqual(observed, [(True, True)])
+        self.assertFalse(tray.focus_handoff_runner.active)
+        controller.toggle_live.assert_not_called()
 
     def test_explicit_start_handoff_failure_keeps_normal_focus_wait(self):
         settings = AppSettings(
@@ -4192,7 +4242,8 @@ class TrayApplicationTest(unittest.TestCase):
             tray._toggle_presented_reading()
             tray._live_scope_finished(False, None)
             tray._retry_live_scope_when_focused()
-        reveal.assert_called_once_with()
+            self.wait_until(lambda: not tray.focus_handoff_runner.active)
+        reveal.assert_called_once_with(cancel=ANY)
         self.assertTrue(tray.live_scope_focus_timer.isActive())
         controller.toggle_live.assert_not_called()
 
@@ -6838,6 +6889,50 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(panel.undo_button.isHidden())
                 self.assertEqual(panel.path.text(), original_path)
                 delete_dialog(dialog)
+
+    def test_dashboard_speech_settings_focuses_live_engine_or_add_model(self):
+        controller = Mock()
+        original = AppSettings()
+        tray = TrayApplication(
+            self.application, original, controller_factory=Mock(return_value=controller)
+        )
+        create_dialog = tray._create_settings_dialog
+        for installed in (True, False):
+            with self.subTest(installed=installed):
+                dialog = create_dialog()
+                if not installed:
+                    dialog.speech_backend.set_models({}, None)
+                observed = {}
+
+                def inspect_dialog():
+                    observed["section"] = dialog.section_navigation.currentText()
+                    observed["focus"] = dialog.focusWidget()
+                    observed["choice"] = dialog.speech_backend.currentData()
+                    if not installed:
+                        dialog.live_speech_model_row.button.click()
+                        observed["models_section"] = (
+                            dialog.section_navigation.currentText()
+                        )
+                    dialog.reject()
+
+                expected_focus = (
+                    dialog.speech_backend
+                    if installed
+                    else dialog.live_speech_model_row.button
+                )
+                choice = dialog.speech_backend.currentData()
+                with patch.object(tray, "_create_settings_dialog", return_value=dialog):
+                    QTimer.singleShot(0, inspect_dialog)
+                    tray.dashboard.speech_settings_requested.emit()
+                self.assertEqual(observed["section"], "Speech")
+                self.assertIs(observed["focus"], expected_focus)
+                self.assertEqual(observed["choice"], choice)
+                if not installed:
+                    self.assertEqual(observed["models_section"], "Models")
+                self.assertEqual(tray.settings, original)
+                delete_dialog(dialog)
+        controller.apply_settings.assert_not_called()
+        tray.shutdown()
 
     def test_settings_distinguish_live_and_offline_engines(self):
         dialog = SettingsDialog(

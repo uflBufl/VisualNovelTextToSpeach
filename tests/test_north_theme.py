@@ -133,6 +133,23 @@ class NorthThemeTest(unittest.TestCase):
             )
             self.reader.recent_toggle.click()
 
+    def test_navigation_recomputes_tab_widths_across_compact_and_full_layouts(self):
+        self.reader.show()
+        bar = self.reader.sections.tabBar()
+        for width, scheme in (
+            (420, Qt.ColorScheme.Dark),
+            (860, Qt.ColorScheme.Light),
+            (420, Qt.ColorScheme.Light),
+            (860, Qt.ColorScheme.Dark),
+        ):
+            apply_north_theme(self.app, scheme)
+            self.reader.resize(width, 560)
+            self.app.processEvents()
+            for index in range(bar.count()):
+                self.assertGreaterEqual(
+                    bar.tabRect(index).width(), bar.tabSizeHint(index).width()
+                )
+
     def test_narrow_controls_keep_their_positions_and_have_packaged_indicators(self):
         for icon in ("chevron-down", "chevron-up", "check"):
             self.assertTrue(QFile.exists(f"north:{icon}.svg"))

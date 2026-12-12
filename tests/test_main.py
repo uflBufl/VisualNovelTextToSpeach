@@ -8255,32 +8255,70 @@ class MainTest(unittest.TestCase):
         self.assertTrue(reader.observation_uncertain)
 
     def test_focus_loss_pauses_capture_without_suppressing_live_speech(self):
-        statuses = []
-        controller = AppController(
-            AppSettings(),
-            tts_factory=Mock(),
-            status_handler=statuses.append,
-        )
-        reader = self._sequence_reader(controller)
-        reader.clear_queue = Mock()
-        controller._capture_state_changed(False, 1.0)
-        controller._capture_state_changed(False, 1.0)
-        controller._capture_state_changed(True, 0.2)
-
-        controller.live_reader.clear_queue.assert_not_called()
-        self.assertEqual(
-            statuses,
-            [
+        for auto_advance_enabled, focus_status in (
+            (False, "Game focus lost; live capture paused"),
+            (
+                True,
                 "Game focus lost; live capture and auto advance paused",
-                "Game focus restored; live reading resumed",
-            ],
-        )
+            ),
+        ):
+            with self.subTest(auto_advance_enabled=auto_advance_enabled):
+                statuses = []
+                controller = AppController(
+                    AppSettings(auto_advance_enabled=auto_advance_enabled),
+                    tts_factory=Mock(),
+                    status_handler=statuses.append,
+                )
+                reader = self._sequence_reader(controller)
+                reader.clear_queue = Mock()
+                controller._capture_state_changed(False, 1.0)
+                controller._capture_state_changed(False, 1.0)
+                controller._capture_state_changed(True, 0.2)
 
-        reader.toggle_pause()
-        controller._capture_state_changed(False, 1.0)
-        controller._capture_state_changed(True, 0.2)
-        self.assertEqual(statuses[-1], "Game focus restored; speech remains paused")
-        self.assertTrue(reader.playback_pause.is_paused())
+                reader.clear_queue.assert_not_called()
+                self.assertEqual(
+                    statuses,
+                    [focus_status, "Game focus restored; live reading resumed"],
+                )
+
+                reader.toggle_pause()
+                controller._capture_state_changed(False, 1.0)
+                controller._capture_state_changed(True, 0.2)
+                self.assertEqual(statuses[-2], focus_status)
+                self.assertEqual(
+                    statuses[-1], "Game focus restored; speech remains paused"
+                )
+                self.assertTrue(reader.playback_pause.is_paused())
+
+    def test_focus_changes_preserve_current_auto_advance_block_reason(self):
+        for auto_advance_enabled in (False, True):
+            with self.subTest(auto_advance_enabled=auto_advance_enabled):
+                statuses = []
+                controller = AppController(
+                    AppSettings(auto_advance_enabled=auto_advance_enabled),
+                    status_handler=statuses.append,
+                )
+                reader = self._sequence_reader(controller)
+                reader.active_generation = 3
+                reader.auto_advance_blocked_generation = 3
+                reason = reader.auto_advance_block_reason = "Audio preparation failed"
+                reader.toggle_pause()
+
+                controller._capture_state_changed(False, 1.0)
+                controller._capture_state_changed(True, 0.2)
+
+                self.assertTrue(statuses[-2].endswith(f". {reason}"))
+                self.assertEqual(statuses[-1], reason)
+                self.assertTrue(reader.playback_pause.is_paused())
+
+                reader.active_generation = 4
+                controller._capture_state_changed(False, 1.0)
+                controller._capture_state_changed(True, 0.2)
+
+                self.assertNotIn(reason, statuses[-2])
+                self.assertEqual(
+                    statuses[-1], "Game focus restored; speech remains paused"
+                )
 
     def test_auto_advance_status_distinguishes_dispatch_failure_and_confirmation(self):
         statuses = []

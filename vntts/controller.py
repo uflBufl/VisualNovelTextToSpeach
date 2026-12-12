@@ -156,6 +156,13 @@ from vntts.prepared_sequence_status import (
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading_catalog import ReadingCatalog
 from vntts.reading_diagnostics import record_diagnostic_event, retain_ocr_resolution
+from vntts.reading_status import (
+    FOCUS_LOST,
+    FOCUS_LOST_WITH_ADVANCE,
+    FOCUS_RESTORED,
+    FOCUS_RESTORED_PAUSED,
+    OUTPUT_CHANGED,
+)
 from vntts.runtime_config import (
     LiveConfiguration,
     LiveTrackerOptions,
@@ -5736,15 +5743,19 @@ class AppController:
         if lost_focus:
             with self.story_cursor_lock:
                 self.sequence_prefix_dispatch_lease = None
+            focus_status = (
+                FOCUS_LOST_WITH_ADVANCE
+                if self.settings.auto_advance_enabled
+                else FOCUS_LOST
+            )
             self.status_handler(
-                "Game focus lost; live capture and auto advance paused"
-                + (f". {blocked_reason}" if blocked_reason else "")
+                focus_status + (f". {blocked_reason}" if blocked_reason else "")
             )
         elif regained_focus:
             focus_status = (
-                "Game focus restored; speech remains paused"
+                FOCUS_RESTORED_PAUSED
                 if reader is not None and reader.playback_pause.is_paused()
-                else "Game focus restored; live reading resumed"
+                else FOCUS_RESTORED
             )
             self.status_handler(blocked_reason or focus_status)
 
@@ -6016,9 +6027,7 @@ class AppController:
                 outcome.error_type is AudioDeviceChangedError
                 and reader.mark_output_interrupted(chunk)
             ):
-                self.status_handler(
-                    "Audio output changed. Reading paused; resume to restart this line."
-                )
+                self.status_handler(OUTPUT_CHANGED)
             audible = isinstance(
                 outcome.first_audio_ms, (int, float)
             ) and not isinstance(outcome.first_audio_ms, bool)

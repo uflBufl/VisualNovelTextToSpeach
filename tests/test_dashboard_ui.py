@@ -32,6 +32,12 @@ from vntts.dashboard_ui import (  # noqa: E402
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
+from vntts.reading_status import (  # noqa: E402
+    FOCUS_LOST,
+    FOCUS_RESTORED,
+    OUTPUT_CHANGED,
+)
+from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
@@ -41,21 +47,24 @@ class ControlDashboardTest(unittest.TestCase):
         with patch("vntts.dashboard_ui.sys.platform", "darwin"):
             dashboard = ControlDashboard(AppSettings(capture_mode="window"))
             self.assertFalse(dashboard.focus_game_on_start.isChecked())
-            self.assertFalse(dashboard.focus_game_on_start.isHidden())
+            self.assertTrue(dashboard.focus_game_on_start.isVisible())
+            self.assertIn(
+                dashboard.focus_game_on_start, dashboard.options_menu.actions()
+            )
             dashboard.focus_game_on_start.setChecked(True)
             dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
             self.assertFalse(dashboard.focus_game_on_start.isEnabled())
             dashboard.set_runtime_controls(RuntimeControlState(ready=True))
             self.assertTrue(dashboard.focus_game_on_start.isEnabled())
             dashboard.set_configuration(AppSettings(capture_mode="screen"))
-            self.assertTrue(dashboard.focus_game_on_start.isHidden())
+            self.assertFalse(dashboard.focus_game_on_start.isVisible())
             dashboard.close()
             fresh = ControlDashboard(AppSettings(capture_mode="window"))
             self.assertFalse(fresh.focus_game_on_start.isChecked())
             fresh.close()
         with patch("vntts.dashboard_ui.sys.platform", "linux"):
             dashboard = ControlDashboard(AppSettings(capture_mode="window"))
-            self.assertTrue(dashboard.focus_game_on_start.isHidden())
+            self.assertFalse(dashboard.focus_game_on_start.isVisible())
             dashboard.close()
 
     def test_reading_notice_survives_status_updates_and_clears_with_runtime_state(self):
@@ -1249,6 +1258,9 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard = ControlDashboard(AppSettings())
         dashboard.show_reading()
         for message in (
+            FOCUS_LOST,
+            FOCUS_RESTORED,
+            OUTPUT_CHANGED,
             "OCR uncertain: Waiting for readable text. Check the dialogue area.",
             "Audio source for Speaker: Generated audio (line private-id)\nRecorded with: moss-tts; model: model",
         ):
@@ -1259,6 +1271,8 @@ class ControlDashboardTest(unittest.TestCase):
             dashboard.show_stories()
             self.assertFalse(dashboard.status.isHidden())
             dashboard.show_reading()
+        dashboard.set_status(f"{FOCUS_LOST}. Confirm the next line before resuming.")
+        self.assertFalse(dashboard.status.isHidden())
         dashboard.set_status("Audio output disconnected. Choose an output in Settings.")
         self.assertFalse(dashboard.status.isHidden())
         self.assertFalse(dashboard.copy_status_button.isHidden())
@@ -1684,6 +1698,77 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.dialogue_card.title(), "Current line")
         dashboard.deleteLater()
 
+    def test_model_button_follows_live_model_instead_of_backend_or_offline_choice(self):
+        settings = AppSettings(speech_backend="pocket-tts", tts_model=POCKET_18M_MODEL)
+        dashboard = ControlDashboard(settings)
+        self.addCleanup(dashboard.deleteLater)
+        dashboard.show_reading()
+        button = dashboard.speech_settings_button
+        requested = QSignalSpy(dashboard.speech_settings_requested)
+        self.assertEqual(button.text(), "Pocket TTS 18M")
+        dashboard.set_configuration(settings.with_live_model("pocket-tts"))
+        self.assertEqual(button.text(), "Pocket TTS")
+        dashboard.set_configuration(settings.updated(live_model_selected=False))
+        self.assertEqual(button.text(), "Choose model")
+        button.click()
+        self.assertEqual(requested.count(), 1)
+        dashboard.set_loading(True)
+        self.assertFalse(button.isEnabled())
+        dashboard.set_loading(False)
+        self.assertTrue(button.isEnabled())
+
+    def test_focus_changes_keep_one_status_and_stationary_reading_controls(self):
+        dashboard = ControlDashboard(AppSettings(capture_mode="window"))
+        self.addCleanup(dashboard.close)
+        dashboard.show_reading()
+        dashboard.focus_game_on_start.setVisible(True)
+        dashboard.set_live(True)
+        dashboard.show()
+        live = RuntimeControlState(ready=True, live=True)
+        waiting = replace(live, waiting_for_game=True)
+        for width in (860, 480):
+            dashboard.resize(width, 550)
+            position = None
+            for state, message, title in (
+                (waiting, FOCUS_LOST, "Waiting for game"),
+                (replace(waiting, speaking=True), FOCUS_LOST, "Speaking"),
+                (live, FOCUS_RESTORED, "Waiting for text"),
+                (replace(live, speaking=True), "", "Reading current line"),
+                (replace(waiting, paused=True), "Speech paused", "Speech paused"),
+            ):
+                dashboard.set_status(message)
+                dashboard.set_runtime_controls(state)
+                self.application.processEvents()
+                self.assertTrue(dashboard.status.isHidden())
+                self.assertEqual(dashboard.reading_state.text(), title)
+                self.assertGreater(dashboard.reading_state.width(), 0)
+                self.assertEqual(
+                    dashboard.show_game_button.isVisible(),
+                    state.waiting_for_game and not state.paused,
+                )
+                self.assertEqual(dashboard.speaking_icon.isVisible(), state.speaking)
+                current = (
+                    dashboard.content_scroll.geometry(),
+                    dashboard.live_button.pos(),
+                    dashboard.pause_button.pos(),
+                )
+                if position is None:
+                    position = current
+                self.assertEqual(current, position)
+        dashboard.set_runtime_controls(waiting)
+        dashboard.show_manual_focus_hint()
+        self.assertTrue(dashboard.show_game_button.isHidden())
+        self.assertIn("Return to the game", dashboard.reading_state.text())
+        dashboard.set_runtime_controls(live)
+        dashboard.set_runtime_controls(waiting)
+        self.assertTrue(dashboard.show_game_button.isVisible())
+        dashboard.set_runtime_controls(replace(waiting, output_available=False))
+        self.assertIn("audio output", dashboard.reading_state.text())
+        self.assertTrue(dashboard.show_game_button.isHidden())
+        self.assertFalse(dashboard.speech_settings_button.isEnabled())
+        dashboard.set_runtime_controls(RuntimeControlState(ready=True))
+        self.assertTrue(dashboard.speech_settings_button.isEnabled())
+
     def test_current_line_info_does_not_mislabel_recordings(self):
         dashboard = ControlDashboard(AppSettings(speech_backend="pocket-tts"))
         dashboard.set_dialogue("Speaker", "A line")
@@ -1730,8 +1815,8 @@ class ControlDashboardTest(unittest.TestCase):
                 for button in (
                     dashboard.settings_button,
                     dashboard.help_button,
-                    dashboard.game_setup_button,
-                    dashboard.ocr_button,
+                    dashboard.options_button,
+                    dashboard.speech_settings_button,
                 )
             )
         )
@@ -1804,7 +1889,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.reading_state.text(), "Not ready")
         self.assertTrue(dashboard.action_reason.isVisibleTo(dashboard))
         self.assertTrue(dashboard.prepare_audio_button.isEnabled())
-        self.assertTrue(dashboard.game_setup_button.isEnabled())
+        self.assertTrue(dashboard.options_button.isEnabled())
         self.assertTrue(dashboard.narrator_voice_button.isEnabled())
         dashboard.close()
         dashboard.deleteLater()
@@ -1902,8 +1987,8 @@ class ControlDashboardTest(unittest.TestCase):
             self.assertLessEqual(
                 settings_top, tabs.mapTo(dashboard, tabs.rect().bottomRight()).y()
             )
-        self.assertFalse(dashboard.game_setup_button.isVisibleTo(dashboard))
-        self.assertFalse(dashboard.ocr_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.options_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.speech_settings_button.isVisibleTo(dashboard))
         self.assertFalse(dashboard.voice_libraries_button.isVisibleTo(dashboard))
         dashboard.settings_button.setFocus()
         QTest.keyClick(dashboard.settings_button, Qt.Key.Key_Space)
@@ -1916,13 +2001,14 @@ class ControlDashboardTest(unittest.TestCase):
 
         dashboard.show_reading()
         self.application.processEvents()
-        self.assertIs(dashboard.game_setup_button.menu(), dashboard.game_setup_menu)
-        self.assertIs(dashboard.ocr_button.menu(), dashboard.ocr_menu)
+        self.assertIs(dashboard.options_button.menu(), dashboard.options_menu)
+        for menu in (dashboard.game_setup_menu, dashboard.ocr_menu):
+            self.assertIn(menu.menuAction(), dashboard.options_menu.actions())
         self.assertIsInstance(dashboard.history_button, type(dashboard.read_button))
         for widget in (
             dashboard.game_window,
-            dashboard.game_setup_button,
-            dashboard.ocr_button,
+            dashboard.speech_settings_button,
+            dashboard.options_button,
             dashboard.history_button,
             dashboard.settings_button,
             dashboard.help_button,
@@ -1942,13 +2028,13 @@ class ControlDashboardTest(unittest.TestCase):
         self.application.processEvents()
         self.assertTrue(dashboard.voice_libraries_button.isVisibleTo(dashboard))
         self.assertFalse(dashboard.voice_libraries_button.isEnabled())
-        self.assertFalse(dashboard.game_setup_button.isVisibleTo(dashboard))
-        self.assertFalse(dashboard.ocr_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.options_button.isVisibleTo(dashboard))
+        self.assertFalse(dashboard.speech_settings_button.isVisibleTo(dashboard))
         dashboard.set_loading(True)
         self.assertFalse(dashboard.settings_button.isEnabled())
         self.assertTrue(dashboard.help_button.isEnabled())
-        self.assertTrue(dashboard.game_setup_button.isEnabled())
-        self.assertTrue(dashboard.ocr_button.isEnabled())
+        self.assertTrue(dashboard.options_button.isEnabled())
+        self.assertFalse(dashboard.speech_settings_button.isEnabled())
         dashboard.set_loading(False)
         self.assertTrue(dashboard.settings_button.isEnabled())
 
@@ -2306,6 +2392,13 @@ class ControlDashboardTest(unittest.TestCase):
             (RuntimeControlState(ready=True), "Ready", ""),
             (RuntimeControlState(can_initialize=True), "Ready", ""),
             (RuntimeControlState(ready=True, live=True), "Waiting for next line", ""),
+            (
+                RuntimeControlState(
+                    ready=True, live=True, speaking=True, waiting_for_game=True
+                ),
+                "Speaking",
+                "",
+            ),
             (RuntimeControlState(loading_voice=True), "Loading voice", ""),
             (
                 RuntimeControlState(finding_current_line=True),

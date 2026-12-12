@@ -6,7 +6,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from vntts.pocket_model import pocket_model_ready
-from vntts.release_backends import POCKET_18M_MODEL, SPEECH_BACKEND_LABELS
+from vntts.release_backends import (
+    SPEECH_BACKEND_LABELS,
+    SPEECH_MODEL_LABELS,
+    speech_model_choice,
+)
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
@@ -50,7 +54,7 @@ def _engine_model_identity(
 ) -> tuple[str, str]:
     engine = SPEECH_BACKEND_LABELS.get(backend, backend)
     if backend == "pocket-tts":
-        name = "Pocket TTS 18M" if model == POCKET_18M_MODEL else "Pocket TTS"
+        name = SPEECH_MODEL_LABELS[speech_model_choice(backend, model)]
         model = (
             f"{name} with voice cloning" if pocket_cloning else f"{name} preset-only"
         )

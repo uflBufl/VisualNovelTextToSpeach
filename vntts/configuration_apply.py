@@ -375,6 +375,8 @@ class ConfigurationApplyMixin:
         if current is not None:
             if section:
                 current.section_navigation.setCurrentText(section)
+                if section == "Speech":
+                    current.live_speech_model_row.setFocus()
             current.raise_()
             return
         if self._settings_area_dialog is not None:
@@ -395,6 +397,8 @@ class ConfigurationApplyMixin:
         dialog = self._create_settings_dialog()
         if section:
             dialog.section_navigation.setCurrentText(section)
+            if section == "Speech":
+                dialog.live_speech_model_row.setFocus()
         self._edit_settings(dialog)
 
     def _edit_settings(

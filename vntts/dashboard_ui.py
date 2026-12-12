@@ -57,6 +57,8 @@ from vntts.auto_advance_policy import (
 from vntts.game_window_picker import GameWindowPicker
 from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
+from vntts.reading_status import READING_STATE_MESSAGES, reading_status
+from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
@@ -314,6 +316,8 @@ class ControlDashboard(QMainWindow):
     audio_setup_requested = Signal()
     voices_requested = Signal()
     settings_requested = Signal()
+    speech_settings_requested = Signal()
+    show_game_requested = Signal()
     compact_requested = Signal()
     check_dialogue_area_requested = Signal()
     quit_requested = Signal()
@@ -347,6 +351,9 @@ class ControlDashboard(QMainWindow):
         self.keep_running_on_close = settings.keep_running_on_close
         self._quitting = False
         self._live = False
+        self._runtime = RuntimeControlState()
+        self._manual_focus = False
+        self._model_description = ""
         self._ready = False
         self._can_initialize = False
         self._dialogue_current = False
@@ -384,8 +391,9 @@ class ControlDashboard(QMainWindow):
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.status.setStyleSheet("font-weight: 600;")
         self.loading_panel = QFrame()
-        self.loading_panel.setFrameShape(QFrame.Shape.StyledPanel)
+        self._loading_max_width = self.loading_panel.maximumWidth()
         loading_layout = QVBoxLayout(self.loading_panel)
+        loading_layout.setContentsMargins(0, 0, 0, 0)
         self.loading_message = QLabel(
             "Loading the speech model and voices. Please wait; controls will "
             "unlock automatically."
@@ -503,7 +511,8 @@ class ControlDashboard(QMainWindow):
         set_action_icon(self.sequence_resync_button, "locate-fixed")
         self.sequence_expected_button = QPushButton("Use expected next line")
         set_action_icon(self.sequence_expected_button, "skip-forward")
-        self.focus_game_on_start = QCheckBox("Focus game when I press Start reading")
+        self.focus_game_on_start = QAction("Switch to game on Start reading", self)
+        self.focus_game_on_start.setCheckable(True)
         self.focus_game_on_start.setToolTip(
             "Switch to the selected game only for Start reading from VNTTS. "
             "Does not affect shortcuts or resume."
@@ -599,7 +608,10 @@ class ControlDashboard(QMainWindow):
             for i in range(bar.count())
         )
         compact = self.sections.width() < labels + 44 * bar.count() + 180
-        set_style_flag(bar, "compactNav", compact)
+        if compact != bool(bar.property("compactNav")):
+            set_style_flag(bar, "compactNav", compact)
+            # Re-polishing alone leaves QTabBar's cached tab widths unchanged.
+            QApplication.sendEvent(bar, QEvent(QEvent.Type.StyleChange))
         for button in (self.settings_button, self.help_button):
             button.setText("" if compact else button.accessibleName())
 
@@ -708,12 +720,12 @@ class ControlDashboard(QMainWindow):
         layout.setContentsMargins(4, 17, 4, 6)
         layout.setSpacing(12)
         layout.addWidget(self._build_capture_row())
-        self._reading_status = QHBoxLayout()
-        layout.addLayout(self._reading_status)
 
         reading_content = QWidget()
         content = QVBoxLayout(reading_content)
         content.setContentsMargins(0, 0, 0, 0)
+        self._reading_status = QHBoxLayout()
+        content.addLayout(self._reading_status)
         self.reading_notice = QLabel()
         self.reading_notice.setTextFormat(Qt.TextFormat.PlainText)
         self.reading_notice.setWordWrap(True)
@@ -726,17 +738,20 @@ class ControlDashboard(QMainWindow):
         content.addWidget(self.story_actions)
         content.addWidget(self._build_recognition_area())
 
-        self.empty_line = QWidget()
+        self.empty_line = QFrame()
+        self.empty_line.setProperty("readingPlaceholder", True)
         empty = QVBoxLayout(self.empty_line)
-        empty.setContentsMargins(12, 12, 12, 12)
+        empty.setContentsMargins(18, 12, 18, 12)
         empty.addStretch()
         self.reading_hint = QLabel()
         self.reading_hint.setFont(self.dialogue.font())
         self.reading_hint.setWordWrap(True)
         self.reading_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.reading_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.reading_voice = QLabel()
         self.reading_voice.setTextFormat(Qt.TextFormat.PlainText)
         self.reading_voice.setWordWrap(True)
+        self.reading_voice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty.addWidget(self.reading_hint)
         empty.addWidget(self.reading_voice)
         empty.addStretch()
@@ -776,8 +791,24 @@ class ControlDashboard(QMainWindow):
 
         status = QHBoxLayout()
         status.setSpacing(7)
+        self.show_game_button = QPushButton("Show game")
+        set_action_icon(self.show_game_button, "locate-fixed")
+        self.show_game_button.setAccessibleName("Bring the selected game to the front")
+        self.show_game_button.setToolTip("Bring the selected game window to the front")
+        self.show_game_button.clicked.connect(self.show_game_requested.emit)
+        self.show_game_button.hide()
+        # Keep the action beside the status, even on a full-width display.
+        status.addStrut(self.show_game_button.sizeHint().height())
         status.addWidget(self.speaking_icon)
         status.addWidget(self.reading_state, 1)
+        status.addWidget(self.show_game_button)
+        self._reading_progress = QHBoxLayout()
+        status.addLayout(self._reading_progress)
+        status.addStretch()
+        # The toolbar keeps its height before the first live update.
+        policy = self.recent_toggle.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.recent_toggle.setSizePolicy(policy)
         status.addWidget(self.recent_toggle)
         status.addWidget(self.recent_latest)
         layout.addLayout(status)
@@ -807,7 +838,6 @@ class ControlDashboard(QMainWindow):
         transport.addStretch()
         transport.addWidget(self.history_button)
         layout.addLayout(transport)
-        layout.addWidget(self.focus_game_on_start)
         layout.addWidget(self.auto_advance_check)
         layout.addWidget(self.auto_advance_reason)
         self.content_scroll.viewport().installEventFilter(self)
@@ -832,17 +862,26 @@ class ControlDashboard(QMainWindow):
         self.game_window.activated.connect(self._request_game_window)
         self.capture_source_label = QLabel("Capture source")
         self.capture_source_label.setBuddy(self.game_window)
-        self.game_setup_button, self.game_setup_menu = self._command_menu("Game setup")
-        self.ocr_button, self.ocr_menu = self._command_menu("OCR")
+        self.options_button, self.options_menu = self._command_menu("Options")
+        self.options_button.setAccessibleName("Reading options")
+        self.options_button.setToolTip("Game setup, text recognition and window focus")
+        self.game_setup_menu = self.options_menu.addMenu("Game setup")
+        self.ocr_menu = self.options_menu.addMenu("OCR corrections")
+        self.options_menu.addSeparator()
+        self.options_menu.addAction(self.focus_game_on_start)
         self.compact_button = QPushButton("Compact")
+        self.speech_settings_button = QPushButton("Speech model")
+        self.speech_settings_button.setAccessibleName("Change live speech model")
+        set_action_icon(self.speech_settings_button, "volume-2")
+        self.speech_settings_button.clicked.connect(self.speech_settings_requested.emit)
         set_action_icon(self.compact_button, "shrink")
         self.compact_button.clicked.connect(self.compact_requested.emit)
         source = QHBoxLayout()
         source.addWidget(self.capture_source_label)
         source.addWidget(self.game_window, 1)
         commands = QHBoxLayout()
-        commands.addWidget(self.game_setup_button)
-        commands.addWidget(self.ocr_button)
+        commands.addWidget(self.speech_settings_button)
+        commands.addWidget(self.options_button)
         commands.addStretch()
         commands.addWidget(self.compact_button)
         # A horizontal layout's minimum would prevent the window from shrinking
@@ -997,6 +1036,8 @@ class ControlDashboard(QMainWindow):
         shell_layout.setSpacing(6)
         self._shell_status = QHBoxLayout()
         shell_layout.addLayout(self._shell_status)
+        self._shell_progress = QHBoxLayout()
+        shell_layout.addLayout(self._shell_progress)
         self.audio_setup_button = QPushButton("Audio setup")
         self.audio_setup_button.setAccessibleName("Open audio setup instructions")
         self.audio_setup_button.setToolTip(
@@ -1012,7 +1053,6 @@ class ControlDashboard(QMainWindow):
         self.copy_status_button.setText("")
         self._place_status(self.sections.currentIndex())
         self.sections.currentChanged.connect(self._place_status)
-        shell_layout.addWidget(self.loading_panel)
         self.voice_edit_status = QPushButton("Voices: unsaved selection - Show")
         set_action_icon(self.voice_edit_status, "audio-lines")
         self.voice_edit_status.setAccessibleName("Pending voice selection")
@@ -1034,9 +1074,10 @@ class ControlDashboard(QMainWindow):
         make_text_copyable(self)
         reading_order = (
             self.game_window,
-            self.game_setup_button,
-            self.ocr_button,
+            self.speech_settings_button,
+            self.options_button,
             self.compact_button,
+            self.show_game_button,
             self.recent_toggle,
             self.recent_latest,
             self.dialogue,
@@ -1339,11 +1380,39 @@ class ControlDashboard(QMainWindow):
             )
         )
         self.speech_configuration.setToolTip(reading_policy_label(settings))
-        self.reading_voice.setText(
-            f"Live narrator · {rows[0][1]}  ·  {rows[1][1]}"
+        model = (
+            SPEECH_MODEL_LABELS.get(settings.live_model_choice, rows[1][1])
             if settings.live_model_selected
-            else ""
+            else "Choose model"
         )
+        self.speech_settings_button.setText(
+            self.speech_settings_button.fontMetrics().elidedText(
+                model, Qt.TextElideMode.ElideRight, 130
+            )
+        )
+        self._model_description = (
+            f"{model} · {rows[2][1]}" if settings.live_model_selected else model
+        )
+        self._update_model_action()
+        self.reading_voice.setText(
+            f"Narrator · {rows[0][1]}" if settings.live_model_selected else ""
+        )
+        self._update_line_visibility()
+
+    def _update_model_action(self) -> None:
+        busy = self._runtime.active or self._runtime.transition
+        loading = not self.loading_panel.isHidden() or self._runtime.loading_voice
+        self.speech_settings_button.setEnabled(not busy and not loading)
+        action = (
+            "Wait for the speech engine to finish loading."
+            if loading
+            else "Stop reading to change the speech model."
+            if busy
+            else "Change the live reading model in Speech settings."
+        )
+        description = f"{self._model_description}\n{action}"
+        self.speech_settings_button.setToolTip(description)
+        self.speech_settings_button.setAccessibleDescription(description)
 
     def _set_capture_configuration(self, settings: AppSettings) -> None:
         capture = (
@@ -1490,12 +1559,16 @@ class ControlDashboard(QMainWindow):
         self.sequence_resync_button.setToolTip(guidance)
 
     def _place_status(self, index: int) -> None:
-        # Keep the capture row stationary when a notification appears in Reading.
-        layout = self._reading_status if index == 2 else self._shell_status
+        reading = index == 2
+        layout = self._reading_status if reading else self._shell_status
         if layout.indexOf(self.status) < 0:
             layout.addWidget(self.status, 1)
             layout.addWidget(self.audio_setup_button)
             layout.addWidget(self.copy_status_button)
+        progress = self._reading_progress if reading else self._shell_progress
+        self.loading_message.setVisible(not reading)
+        self.loading_panel.setMaximumWidth(96 if reading else self._loading_max_width)
+        progress.addWidget(self.loading_panel)
 
     def _update_status_visibility(self, _index: int = -1) -> None:
         visible = bool(self.status.text()) and not (
@@ -1507,8 +1580,10 @@ class ControlDashboard(QMainWindow):
     def set_status(self, message: str, *, details: str | None = None) -> None:
         self.status.setToolTip(message if details is None else details)
         presentation = playback_status_label(message)
-        self._status_reading_detail = message.startswith("OCR uncertain:") or (
-            message.startswith("Audio source for ") and presentation != message
+        self._status_reading_detail = (
+            message in READING_STATE_MESSAGES
+            or message.startswith("OCR uncertain:")
+            or (message.startswith("Audio source for ") and presentation != message)
         )
         summary = " ".join(presentation.split())
         self.status.setText(
@@ -1593,7 +1668,12 @@ class ControlDashboard(QMainWindow):
 
     def _update_line_visibility(self) -> None:
         show_line = not self._separate_history or self.recent_dialogue.isHidden()
-        self.empty_line.setVisible(show_line and not self._dialogue_text)
+        placeholder = self.reading_hint.text() or (
+            not self.reading_voice.isHidden() and self.reading_voice.text()
+        )
+        self.empty_line.setVisible(
+            show_line and not self._dialogue_text and bool(placeholder)
+        )
         self.dialogue_card.setVisible(show_line and bool(self._dialogue_text))
 
     def _clear_line_audio(self) -> None:
@@ -1712,7 +1792,7 @@ class ControlDashboard(QMainWindow):
         )
 
     def set_loading(self, loading: bool) -> None:
-        loading = bool(loading)
+        changed = loading == self.loading_panel.isHidden()
         self.loading_panel.setVisible(loading)
         if loading:
             self._reset_recognition_warning()
@@ -1720,19 +1800,8 @@ class ControlDashboard(QMainWindow):
         self.prepare_reading_button.setEnabled(not loading)
         for button in self.loading_blocked_buttons:
             button.setEnabled(not loading)
-        if loading:
-            self.reading_state.setText("Loading speech engine")
-            self._set_speaking(False)
-            self._set_action_reason(
-                "Reading controls unlock automatically when the speech engine "
-                "finishes loading."
-            )
-        elif not self._ready:
-            self.reading_state.setText(
-                self._window_hint
-                or ("Ready to start" if self._can_initialize else "Not ready")
-            )
-            self._set_action_reason(self._reading_setup_reason())
+        if changed:
+            self.set_runtime_controls(self._runtime)
 
     def set_ready(self, ready: bool, *, reason: str | None = None) -> None:
         self.set_runtime_controls(
@@ -1742,7 +1811,14 @@ class ControlDashboard(QMainWindow):
             )
         )
 
+    def show_manual_focus_hint(self) -> None:
+        if self._runtime.waiting_for_game:
+            self._manual_focus = True
+            self.set_runtime_controls(self._runtime)
+
     def set_runtime_controls(self, state: RuntimeControlState) -> None:
+        self._runtime = state
+        self._update_model_action()
         self._set_line_audio(state)
         self.reading_notice.setText(state.reading_notice)
         self.reading_notice.setVisible(bool(state.reading_notice))
@@ -1771,49 +1847,25 @@ class ControlDashboard(QMainWindow):
         announcing = state.speaking and state.audio_source == "Speaker announcement"
         self._dialogue_current = (state.speaking or state.paused) and not announcing
         self._update_dialogue_title()
-        loading = not self.loading_panel.isHidden()
-        self._set_speaking(
-            state.speaking and not (loading or state.paused or state.transition)
+        loading = not self.loading_panel.isHidden() or state.loading_voice
+        if not state.waiting_for_game:
+            self._manual_focus = False
+        status = reading_status(
+            state,
+            loading=loading,
+            can_show_game=self.focus_game_on_start.isVisible()
+            and not self._manual_focus,
+            speaker=self._dialogue_speaker,
         )
-        self.reading_state.setText(
-            "Loading speech engine"
-            if loading
-            else "Stopping reading"
-            if state.transition == "stopping"
-            else "Output available. Resume to hear this line from the start."
-            if state.output_interrupted and state.output_available
-            else "Audio output disconnected. Reading paused."
-            if not state.output_available and (state.output_interrupted or state.paused)
-            else "Waiting for audio output."
-            if not state.output_available and not state.active
-            else state.window_hint
-            if state.window_hint
-            else "Speech paused"
-            if state.paused
-            else "Return to the game to continue reading"
-            if state.waiting_for_game
-            else "Ready to start"
-            if state.can_initialize
-            else "Not ready"
-            if not state.ready
-            else "Finding current line"
-            if state.starting
-            else "Announcing speaker"
-            if announcing
-            else "Speaking"
-            if state.speaking
-            and state.speaking_character
-            and state.speaking_character == self._dialogue_speaker
-            else f"Speaking: {state.speaking_character}"
-            if state.speaking and state.speaking_character
-            else "Reading current line"
-            if state.speaking
-            else "Speech queued"
-            if state.queued
-            else "Waiting for text"
-            if state.live
-            else "Reading stopped"
+        self.show_game_button.setVisible(status.show_game)
+        self._set_speaking(status.speaking)
+        inline = status.show_game or loading
+        self.reading_state.setWordWrap(not inline)
+        self.reading_state.setSizePolicy(
+            QSizePolicy.Policy.Maximum if inline else QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
         )
+        self.reading_state.setText(status.title)
         needs_setup = not loading and not (
             state.ready or state.can_initialize or state.active or state.transition
         )
@@ -1827,21 +1879,11 @@ class ControlDashboard(QMainWindow):
             (state.active or state.output_interrupted) and not state.transition
         )
         self.read_button.setVisible(state.can_read)
-        self.reading_hint.setText(
-            ""
-            if loading
-            or state.window_hint
-            or state.unavailable_reason
-            or state.transition
-            else "Connect an audio output device."
-            if not state.output_available
-            else "Open a dialogue scene to set the reading areas."
-            if needs_setup
-            else "Keep the dialogue visible in the game."
-            if state.active
-            else "Open a dialogue scene, then start reading."
-        )
+        hint = "" if state.reading_notice else status.hint
+        self.reading_hint.setText(hint)
+        self.reading_hint.setVisible(bool(hint))
         self.reading_voice.setVisible(not needs_setup and not loading)
+        self._update_line_visibility()
         self.story_actions.setVisible(state.ready and self._sequence_controls_available)
         self.sequence_resync_button.setEnabled(
             state.ready and self._sequence_controls_available
@@ -1849,7 +1891,7 @@ class ControlDashboard(QMainWindow):
         self.sequence_expected_button.setEnabled(
             state.ready and self._sequence_expected_candidate_count > 0
         )
-        if not self.loading_panel.isHidden():
+        if loading:
             self._set_action_reason(
                 "Reading controls unlock automatically when the speech engine "
                 "finishes loading."
@@ -2216,41 +2258,11 @@ class CompactController(QWidget):
             RuntimeControlState(ready=bool(ready), unavailable_reason=reason)
         )
 
-    def _reading_status(self) -> tuple[str, str]:
-        state = self._state
-        if state.transition == "stopping":
-            return "Stopping", ""
-        if state.loading_voice:
-            return "Loading voice", ""
-        if not state.output_available:
-            return "No audio output", "Connect an audio output device to continue."
-        if state.output_interrupted:
-            return "Paused", "Audio output is ready. Resume restarts this line."
-        if state.window_hint:
-            return "Game window unavailable", state.window_hint
-        if state.paused:
-            return "Paused", ""
-        if state.waiting_for_game:
-            return "Return to the game", ""
-        if state.finding_current_line:
-            return "Finding current line", "Keep the line visible in the game."
-        if state.starting or state.transition == "starting":
-            return "Starting", ""
-        if state.speaking:
-            return "Speaking", ""
-        if state.queued:
-            return "Preparing line", ""
-        if state.live:
-            return "Waiting for next line", ""
-        if state.ready or state.can_initialize:
-            return "Ready", ""
-        return "Not ready", state.unavailable_reason or "Open Reading to finish setup."
-
     def _update_notice(self) -> None:
-        mode, reason = self._reading_status()
-        self.mode.setText(mode)
+        status = reading_status(self._state)
+        self.mode.setText(status.compact_title)
         text = (
-            reason
+            status.compact_hint
             or self._warning
             or self._state.reading_notice
             or self._sequence_notice

@@ -2641,14 +2641,13 @@ def _render_stories(
         dashboard = ControlDashboard(settings)
         dashboard.resize(1040, 760)
         dashboard.show_reading()
-        dashboard.set_status("Loading the reading engine and voices.")
         dashboard.set_loading(True)
         dashboard.set_auto_advance_configuration(settings, busy=True)
         return dashboard
 
     def dashboard_waiting() -> ControlDashboard:
         dashboard = dashboard_reading()
-        dashboard.set_status("Waiting for dialogue in the selected game window.")
+        dashboard.set_live(True)
         dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
         return dashboard
 

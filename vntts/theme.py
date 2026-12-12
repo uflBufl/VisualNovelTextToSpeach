@@ -96,6 +96,9 @@ def _stylesheet(c: _Colors) -> str:
     QLabel[heading="true"] {{ color: {c.text}; }}
     QLabel[step="true"] {{ color: {c.accent}; font-weight: 500; }}
     QFrame[divider="true"] {{ background: {c.divider}; }}
+    QFrame[readingPlaceholder="true"] {{
+        background: {c.panel}; border: 1px solid {c.divider}; border-radius: 12px;
+    }}
     QLabel[speaker="true"] {{ color: {c.accent}; }}
     QLabel[speaking="true"] {{ color: {c.speaking}; }}
     QPlainTextEdit[previousLine="true"] {{ color: {c.muted}; }}

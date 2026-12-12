@@ -46,6 +46,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
     POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
+    SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
 )
 from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
@@ -360,7 +361,10 @@ def speech_catalog_entries(
         if packaged_speech_backend_available(backend):
             entries[backend] = (label, models.get(backend))
             if backend == "pocket-tts":
-                entries[POCKET_18M_MODEL] = ("Pocket TTS 18M", POCKET_18M_MODEL)
+                entries[POCKET_18M_MODEL] = (
+                    SPEECH_MODEL_LABELS[POCKET_18M_MODEL],
+                    POCKET_18M_MODEL,
+                )
     return entries
 
 

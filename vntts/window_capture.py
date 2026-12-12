@@ -1004,7 +1004,7 @@ class WindowCaptureTarget(DisplayCaptureTarget):
             raise CaptureError("Capture cancelled", code="cancelled")
         self._check_process_identity(self._resolve_window())
 
-    def reveal_for_reading(self) -> bool:
+    def reveal_for_reading(self, *, cancel: Callable[[], bool] | None = None) -> bool:
         reveal = getattr(type(self.backend), "reveal_for_reading", None)
         window = self._selected_window or self.last_window
         if (
@@ -1019,6 +1019,7 @@ class WindowCaptureTarget(DisplayCaptureTarget):
         def interrupted() -> bool:
             if (
                 cancelled.is_set()
+                or (cancel is not None and cancel())
                 or (self._selected_window or self.last_window) != window
             ):
                 return True

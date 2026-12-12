@@ -201,6 +201,7 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
+from vntts.reading_status import FINDING_CHAPTER, WAITING_FOR_WINDOW
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
@@ -937,14 +938,18 @@ class SettingsDialog(QDialog):
         speech_form = QFormLayout()
         self.speech_form = speech_form
 
-        def add_model_row(label: str, picker: InstalledModelPicker) -> None:
+        def add_model_row(label: str, picker: InstalledModelPicker) -> ModelPickerRow:
             button = QPushButton()
             button.clicked.connect(self.show_models)
             picker.setAccessibleName(label)
-            speech_form.addRow(label, ModelPickerRow(picker, button))
+            row = ModelPickerRow(picker, button)
+            speech_form.addRow(label, row)
+            return row
 
         add_section_heading(speech_form, "Speech engines")
-        add_model_row("Live reading engine", self.speech_backend)
+        self.live_speech_model_row = add_model_row(
+            "Live reading engine", self.speech_backend
+        )
         if self.moss_runtime_action is not None:
             self.moss_runtime_button = QPushButton()
             self.moss_runtime_button.setSizePolicy(
@@ -2157,6 +2162,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._onboarding_preview_settings: AppSettings | None = None
         self.live_scope_runner = LatestTaskRunner(self)
         self.live_scope_runner.finished.connect(self._live_scope_finished)
+        self._focus_handoff_cancel = Event()
+        self.focus_handoff_runner = LatestTaskRunner(self)
+        self.focus_handoff_runner.finished.connect(self._finish_focus_handoff)
         self._live_scope_generation: int | None = None
         self._live_scope_cancellation: Event | None = None
         self._live_scope_target: object | None = None
@@ -2543,6 +2551,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.sections.currentChanged.connect(self._dashboard_section_changed)
         self.dashboard.installEventFilter(self)
         self.dashboard.settings_requested.connect(self.open_settings)
+        self.dashboard.speech_settings_requested.connect(
+            lambda: self.open_settings(section="Speech")
+        )
+        self.dashboard.show_game_requested.connect(
+            lambda: self._reveal_reading_window(self.controller.settings)
+        )
+        self.focus_handoff_runner.activeChanged.connect(
+            self.dashboard.show_game_button.setDisabled
+        )
         self.dashboard.compact_requested.connect(self.show_compact_controls)
         self.dashboard.check_dialogue_area_requested.connect(self.calibrate)
         self.dashboard.quit_requested.connect(self.request_quit)
@@ -3572,11 +3589,21 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             target = self.controller.window_capture_target(settings.game_window_title)
         if not isinstance(target, WindowCaptureTarget):
+            self.dashboard.show_manual_focus_hint()
             return
-        try:
-            revealed = target.reveal_for_reading()
-        except WindowCaptureError, OSError, RuntimeError:
-            revealed = False
+        self._cancel_focus_handoff()
+        self._focus_handoff_cancel = Event()
+        self.focus_handoff_runner.start(
+            target.reveal_for_reading, cancel=self._focus_handoff_cancel.is_set
+        )
+
+    def _cancel_focus_handoff(self) -> None:
+        self._focus_handoff_cancel.set()
+        self.focus_handoff_runner.cancel()
+
+    def _finish_focus_handoff(self, revealed: object, error: Exception | None) -> None:
+        if error or not revealed:
+            self.dashboard.show_manual_focus_hint()
         record_diagnostic_event(
             "runtime",
             "reading-focus-handoff",
@@ -3713,7 +3740,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _identify_live_scope_then_start(self) -> bool:
         if self.live_scope_runner.active or self._live_scope_generation is not None:
-            self.set_status("Identifying the current story chapter...")
+            self.set_status(FINDING_CHAPTER)
             return False
         identify = getattr(self.controller, "identify_live_scope", None)
         if not callable(identify):
@@ -3734,7 +3761,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if self.controller.settings.capture_mode != "screen"
             else None
         )
-        self.set_status("Identifying the current story chapter...")
+        self.set_status(FINDING_CHAPTER)
         self.live_scope_runner.start(
             identify, cancellation=self._live_scope_cancellation
         )
@@ -3756,9 +3783,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.live_scope_runner.cancel()
 
     def _wait_for_live_scope_focus(self) -> None:
-        self.set_status(
-            "Waiting for the selected game window: switch to the game to start reading."
-        )
+        self.set_status(WAITING_FOR_WINDOW)
         self.live_scope_focus_timer.start()
         self._apply_controller_action_state()
 
@@ -3811,7 +3836,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not focused:
             self.live_scope_focus_timer.start()
             return
-        self.set_status("Identifying the current story chapter...")
+        self.set_status(FINDING_CHAPTER)
         self.live_scope_runner.start(
             self.controller.identify_live_scope,
             cancellation=self._live_scope_cancellation,
@@ -3974,6 +3999,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return False
 
     def emergency_stop(self) -> None:
+        self._cancel_focus_handoff()
         self._cancel_live_stop_continuation()
         self._start_live_after_initial_start = False
         self._onboarding_start_live = False
@@ -3990,6 +4016,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.speech_paused_changed.emit(False)
 
     def _request_stop_reading(self) -> None:
+        self._cancel_focus_handoff()
         self._cancel_live_stop_continuation()
         self._start_live_after_initial_start = False
         self._onboarding_start_live = False
@@ -5550,6 +5577,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if on_failure is not None:
                 on_failure()
             return False
+        self._cancel_focus_handoff()
         self._cancel_live_stop_continuation()
         reader = self.controller.live_reader
         self._lifecycle_generation = self.session_owner.begin()
@@ -7247,6 +7275,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.set_speech_paused(False)
 
     def set_speech_paused(self, paused: bool) -> None:
+        if paused:
+            self._cancel_focus_handoff()
         self._reported_speech_paused = bool(paused)
         self._apply_runtime_control_state(self._runtime_control_state())
 
@@ -7419,6 +7449,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _cancel_shutdown_tasks(self) -> None:
         self._controller_busy = True
+        self._cancel_focus_handoff()
         self.model_setup.shutdown()
         self._cancel_live_stop_continuation()
         self._live_stop_generation = None

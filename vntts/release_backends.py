@@ -23,6 +23,7 @@ SPEECH_BACKEND_LABELS = {
 
 POCKET_DEFAULT_MODEL = "english_2026-10"
 POCKET_18M_MODEL = "english_18m_2026-10"
+SPEECH_MODEL_LABELS = {**SPEECH_BACKEND_LABELS, POCKET_18M_MODEL: "Pocket TTS 18M"}
 
 
 def speech_model_choice(backend: str, model_name: str | None) -> str:

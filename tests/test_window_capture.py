@@ -753,6 +753,32 @@ class MacOSWindowBackendTest(unittest.TestCase):
         )
         activate.assert_not_called()
 
+    def test_stop_during_window_lookup_cancels_handoff_before_switching(self):
+        selected = self.window(10, "Game")
+        backend = MacOSWindowBackend(FakeQuartz([selected]))
+        target = WindowCaptureTarget("Game", backend)
+        target.bind_window(backend.get_window(10))
+        stopped = Event()
+
+        def lookup(*_args):
+            stopped.set()
+            return "game"
+
+        with (
+            patch.object(target, "_check_process_identity"),
+            patch.object(
+                backend, "get_foreground_process_id", return_value=os.getpid()
+            ),
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(backend, "_aerospace_workspace", side_effect=lookup),
+            patch.object(backend, "_run_aerospace") as run,
+            patch.object(backend, "_activate_application") as activate,
+        ):
+            self.assertFalse(target.reveal_for_reading(cancel=stopped.is_set))
+        self.assertTrue(stopped.is_set())
+        run.assert_not_called()
+        activate.assert_not_called()
+
     def test_reading_handoff_never_steals_from_another_application(self):
         for foreground in ([0], [777], [999, 777], [999, 999, 777]):
             with self.subTest(foreground=foreground):
