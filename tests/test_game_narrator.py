@@ -723,6 +723,70 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.assertIn("Includes roles using the narrator", dialog.save_scope.text())
 
+    def test_alias_opens_own_recordings_without_changing_automatic_voice(self):
+        self.bind_narrator()
+        document = json.loads(self.manifest.read_text())
+        document["voices"].insert(
+            0,
+            {
+                "character": "Player candidate Rhiannon aaaaaaaaaaaa",
+                "speaker": "rhiannon-alternate",
+                "aliases": [],
+                "references": ["references/rhiannon-alternate.wav"],
+            },
+        )
+        alternate = clean_wav_bytes(seconds=6.5, amplitude=0.2)
+        (self.manifest.parent / "references" / "rhiannon-alternate.wav").write_bytes(
+            alternate
+        )
+        self.manifest.write_text(json.dumps(document))
+        dialog = self.editor()
+        dialog.role_search.setText("adeRYN")
+        self.assertEqual(dialog.selected_role, "Narrator")
+        self.assertEqual(dialog.role_count.text(), "1")
+        QTest.keyClick(dialog.role_search, Qt.Key.Key_Return)
+        self.drain()
+        self.assertEqual(dialog.selected_role, "Rhiannon")
+        self.assertEqual(dialog.source.currentData(), "own")
+        self.assertEqual(dialog.catalog_choice.currentData(), "character:rhiannon")
+        self.assertTrue(dialog.own_recordings.isHidden())
+        self.assertEqual(dialog.voice_panel.current_selection[2], "character:rhiannon")
+        self.assertTrue(dialog.can_change_context)
+        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.player.play_bytes.assert_not_called()
+        self.assertIsNone(self.library.binding("Rhiannon"))
+        panel = dialog.voice_panel
+        panel.reference_table.setCurrentIndex(
+            panel.reference_proxy.index(1, ReferenceColumn.NUMBER)
+        )
+        self.listen(dialog, original=True)
+        self.assertEqual(self.player.play_bytes.call_args.args[0], alternate)
+        self.assertIsNone(self.library.binding("Rhiannon"))
+        self.save(dialog)
+        self.assertEqual(
+            self.library.binding("Rhiannon").source_sha256,
+            sha256_file(self.manifest.parent / "references" / "rhiannon-alternate.wav"),
+        )
+
+    def test_own_recordings_shortcut_preserves_saved_voice_until_save(self):
+        self.bind_narrator()
+        self.library.select("Rhiannon", route="narrator", method="manual")
+        before = self.library.bindings()
+        dialog = self.editor()
+        dialog.set_voice_context(character="Rhiannon")
+        self.drain()
+        self.assertEqual(dialog.source.currentData(), "narrator")
+        self.assertFalse(dialog.own_recordings.isHidden())
+        dialog.own_recordings.click()
+        self.drain()
+        self.assertTrue(dialog.own_recordings.isHidden())
+        self.assertEqual(dialog.catalog_choice.currentData(), "character:rhiannon")
+        self.assertFalse(dialog.source_toggle.isChecked())
+        self.listen(dialog, original=True)
+        dialog.reject()
+        self.drain()
+        self.assertEqual(self.library.bindings(), before)
+
     def test_character_search_preserves_saved_role_and_discloses_sources(self):
         dialog = self.editor()
         dialog.set_voice_context(roles=("Sonetto", "Regulus"), character="Sonetto")
@@ -995,6 +1059,7 @@ class GameNarratorTest(unittest.TestCase):
             aliases=[],
             references=["references/rhiannon-alternate.wav"],
         )
+        alternate["vntts.reference_transcript"] = "The last train leaves at dawn."
         document["voices"].append(alternate)
         self.manifest.write_text(json.dumps(document))
         (self.manifest.parent / "references" / "rhiannon-alternate.wav").write_bytes(
@@ -1016,6 +1081,42 @@ class GameNarratorTest(unittest.TestCase):
         panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
         return dialog
+
+    def test_listen_from_filtered_recordings_respects_playback_gate_and_sort(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        before = self.library.bindings()
+        pending = []
+        panel.before_playback = pending.append
+        table = panel.reference_table
+        table.doubleClicked.emit(panel.reference_proxy.index(1, ReferenceColumn.NUMBER))
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 1"))
+        self.player.play_bytes.assert_not_called()
+        pending.pop()()
+        self.drain()
+        references = self.manifest.parent / "references"
+        self.assertEqual(
+            self.player.play_bytes.call_args.args[0],
+            (references / "rhiannon.wav").read_bytes(),
+        )
+
+        panel.reference_search.setText("unlisted")
+        QTest.keyClick(panel.reference_search, Qt.Key.Key_Return)
+        QTest.keyClick(table, Qt.Key.Key_Return)
+        self.assertFalse(pending)
+        panel.reference_search.setText("last train")
+        self.assertEqual(panel.reference_proxy.rowCount(), 1)
+        QTest.keyClick(panel.reference_search, Qt.Key.Key_Return)
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
+        self.assertFalse(pending)
+        QTest.keyClick(table, Qt.Key.Key_Return)
+        pending.pop()()
+        self.drain()
+        self.assertEqual(
+            self.player.play_bytes.call_args.args[0],
+            (references / "rhiannon-alternate.wav").read_bytes(),
+        )
+        self.assertEqual(self.library.bindings(), before)
 
     def test_role_roundtrip_keeps_recording_draft_and_phrase_until_save(self):
         dialog = self.recording_draft_editor()

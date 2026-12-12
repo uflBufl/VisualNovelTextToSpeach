@@ -2543,6 +2543,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.readiness_requested.connect(self.open_readiness)
         self.dashboard.audio_setup_requested.connect(self._open_audio_setup)
         self.dashboard.voices_requested.connect(self.open_voice_previews)
+        self.dashboard.character_browser.requested.connect(
+            lambda name: self.open_voice_previews(character=name)
+        )
         self._previous_dashboard_section = self.dashboard.sections.currentIndex()
         self.dashboard.sections.currentChanged.connect(self._dashboard_section_changed)
         self.dashboard.installEventFilter(self)
@@ -7139,6 +7142,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 ):
                     continue
                 button.setEnabled(False)
+        self.dashboard.character_browser.setEnabled(
+            self.dashboard.narrator_voice_button.isEnabled()
+        )
 
     def _update_reading_setup_enabled(self) -> None:
         self.dashboard.prepare_reading_button.setEnabled(

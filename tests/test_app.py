@@ -5119,7 +5119,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.dashboard.live_button.accessibleName(), "Start reading")
         tray.shutdown()
 
-    def open_voice_editor_for_playback(self, *, live=True):
+    def open_voice_editor_for_playback(self, *, live=True, character=None):
         controller = Mock(is_ready=True, is_live_running=live)
         controller.live_reader.runtime_control_snapshot.return_value = {}
         controller.stop_live.side_effect = lambda: setattr(
@@ -5148,12 +5148,18 @@ class TrayApplicationTest(unittest.TestCase):
         self.enterContext(patch("vntts.app.GameNarratorDialog", return_value=dialog))
         self.enterContext(patch.object(tray.dashboard, "embed_narrator"))
         self.enterContext(patch.object(tray.dashboard, "remove_narrator"))
-        tray.open_voice_previews()
+        if character is None:
+            tray.open_voice_previews()
+        else:
+            tray.dashboard.character_browser.requested.emit(character)
         return tray, controller, dialog, pool
 
     def test_voice_browsing_does_not_interrupt_reading(self):
-        tray, controller, dialog, pool = self.open_voice_editor_for_playback()
+        tray, controller, dialog, pool = self.open_voice_editor_for_playback(
+            character="Regulus"
+        )
         self.assertIs(tray.narrator_dialog, dialog)
+        dialog.set_voice_context.assert_called_once_with(character="Regulus")
         tray.open_voice_previews(character="Selone")
         dialog.select_role.assert_called_once_with("Selone")
         controller.stop_live.assert_not_called()

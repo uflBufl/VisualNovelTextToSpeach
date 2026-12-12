@@ -2,6 +2,8 @@ import os
 import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -23,6 +25,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QSizePolicy,
 )
 
+from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
 from vntts.controller import LiveSequenceStatus  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
@@ -39,6 +43,7 @@ from vntts.reading_status import (  # noqa: E402
 )
 from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.voice_library import VoiceLibrary  # noqa: E402
 from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
@@ -873,9 +878,83 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.close()
         dashboard.deleteLater()
 
+    def voices_browser(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        library = VoiceLibrary(root / "library")
+        self.enterContext(
+            patch("vntts.voice_roles.application_voice_library", return_value=library)
+        )
+        self.enterContext(
+            patch("vntts.voice_roles.find_default_voice_manifest", return_value=None)
+        )
+        dashboard = ControlDashboard(
+            AppSettings(voice_manifest=str(write_manifest(root / "voices")))
+        )
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.hide)
+        browser = dashboard.character_browser
+        pool = ManualThreadPool()
+        browser.runner.thread_pool = pool
+        dashboard.show_reading()
+        dashboard.show()
+        self.assertFalse(pool.tasks)
+        dashboard.show_voices()
+        return dashboard, browser, library, pool
+
+    def test_voices_browser_filters_aliases_and_opens_only_on_request(self):
+        dashboard, browser, library, pool = self.voices_browser()
+        library.select("Selone", route="narrator", method="manual")
+        before = library.bindings()
+        opened = []
+        browser.requested.connect(opened.append)
+        pool.run_next()
+        self.application.processEvents()
+        self.assertGreater(dashboard.speech_model.width(), 0)
+        self.assertGreater(dashboard.speech_engine.width(), 0)
+        browser.search.setText("unlisted")
+        QTest.keyClick(browser.search, Qt.Key.Key_Return)
+        self.assertTrue(browser.empty.isVisible())
+        self.assertTrue(browser.search.isVisible())
+        browser.search.setText("adERYN")
+        self.assertEqual(browser.count.text(), "1")
+        self.assertEqual(opened, [])
+        QTest.keyClick(browser.search, Qt.Key.Key_Return)
+        self.assertEqual(opened, ["Rhiannon"])
+        browser.search.setText("selone")
+        item = browser.characters.currentItem()
+        self.assertIn("Uses narrator", item.text())
+        QTest.mouseClick(
+            browser.characters.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=browser.characters.visualItemRect(item).center(),
+        )
+        self.assertEqual(opened, ["Rhiannon", "Selone"])
+        self.assertEqual(library.bindings(), before)
+
+    def test_voices_browser_ignores_old_catalog_and_retains_saved_roles_on_error(self):
+        dashboard, browser, library, pool = self.voices_browser()
+        dashboard.set_configuration(AppSettings(voice_manifest=None))
+        pool.run_next()
+        self.application.processEvents()
+        self.assertTrue(browser.runner.active)
+        self.assertEqual(browser.characters.count(), 0)
+        pool.run_next()
+        self.application.processEvents()
+        self.assertIn("No characters", browser.empty.text())
+        self.assertFalse(browser.search.isVisible())
+        self.assertTrue(dashboard.voice_libraries_button.isVisible())
+        library.select("Selone", route="narrator", method="manual")
+        dashboard.set_configuration(
+            AppSettings(voice_manifest=str(library.root / "missing.json"))
+        )
+        with self.assertLogs("vntts.voice_roles", level="ERROR"):
+            pool.run_next()
+        self.application.processEvents()
+        self.assertTrue(browser.warning.isVisible())
+        self.assertEqual(browser.characters.count(), 1)
+        self.assertIn("Selone", browser.characters.currentItem().text())
+
     def test_story_discovery_never_opens_an_orphan_coverage_window(self):
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
 
         from vntts.pregeneration_setup import ContentDiscovery, PregenerationJobStore
         from vntts.pregeneration_ui import OfflineAudioPreparationDialog

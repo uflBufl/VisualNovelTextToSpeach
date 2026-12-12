@@ -59,6 +59,7 @@ from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
 from vntts.reading_status import READING_STATE_MESSAGES, reading_status
 from vntts.release_backends import SPEECH_MODEL_LABELS
+from vntts.role_portrait import role_portrait
 from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
@@ -74,6 +75,7 @@ from vntts.ui_text import (
     copy_text_button,
     make_text_copyable,
 )
+from vntts.voice_roles import CharacterBrowser
 from vntts.window_capture import WindowCaptureError, WindowInfo, list_windows
 
 if TYPE_CHECKING:
@@ -956,35 +958,46 @@ class ControlDashboard(QMainWindow):
     def _build_voices_page(self) -> QWidget:
         voices_page = QWidget()
         voices_layout = QVBoxLayout(voices_page)
-        voices_title = QLabel("Narrator and character voices")
-        voices_title.setStyleSheet("font-weight: 600;")
-        voices_layout.addWidget(voices_title)
+        voices_layout.setSpacing(12)
+        narrator = QHBoxLayout()
+        narrator.setSpacing(12)
+        portrait = QLabel()
+        portrait.setPixmap(role_portrait("Narrator", size=48, narrator=True))
+        narrator.addWidget(portrait)
         self.speech_configuration = QWidget()
-        speech_configuration = QFormLayout(self.speech_configuration)
-        speech_configuration.setContentsMargins(0, 0, 0, 0)
-        speech_configuration.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        speech_configuration.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        identity = QVBoxLayout(self.speech_configuration)
+        identity.setContentsMargins(0, 0, 0, 0)
+        identity.setSpacing(2)
+        identity.addWidget(QLabel("Narrator"))
         self.speech_narrator = QLabel()
+        font = self.speech_narrator.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.25)
+        self.speech_narrator.setFont(font)
+        identity.addWidget(self.speech_narrator)
         self.speech_engine = QLabel()
         self.speech_model = QLabel()
+        model = QHBoxLayout()
+        model.setSpacing(5)
+        model.addWidget(self.speech_engine)
+        model.addWidget(QLabel("·"))
+        model.addWidget(self.speech_model, 1)
+        identity.addLayout(model)
         for title, value in (
             ("Narrator", self.speech_narrator),
             ("Engine", self.speech_engine),
             ("Model", self.speech_model),
         ):
-            value.setWordWrap(True)
+            value.setWordWrap(value is not self.speech_engine)
             value.setTextFormat(Qt.TextFormat.PlainText)
             value.setAccessibleName(title)
-            speech_configuration.addRow(title, value)
-        voices_layout.addWidget(self.speech_configuration)
-        self.narrator_voice_button = QPushButton("Edit voices...")
+        narrator.addWidget(self.speech_configuration, 1)
+        self.narrator_voice_button = QPushButton("Change narrator…")
         self.narrator_voice_button.setProperty("mainAction", True)
         set_action_icon(self.narrator_voice_button, "audio-lines")
         self.narrator_voice_button.clicked.connect(self.voices_requested.emit)
-        self.narrator_voice_button.setDefault(True)
+        self.narrator_voice_button.setAutoDefault(False)
         self.loading_blocked_buttons.append(self.narrator_voice_button)
-        voice_actions = QHBoxLayout()
-        voice_actions.addWidget(self.narrator_voice_button)
         self.copy_speech_configuration_button = copy_text_button(
             "",
             lambda: (
@@ -996,20 +1009,20 @@ class ControlDashboard(QMainWindow):
         self.copy_speech_configuration_button.setToolTip("Copy speech settings")
         self.copy_speech_configuration_button.setAccessibleName("Copy speech settings")
         self.copy_speech_configuration_button.setAutoDefault(False)
-        voice_actions.addWidget(self.copy_speech_configuration_button)
+        narrator.addWidget(self.copy_speech_configuration_button)
+        narrator.addWidget(self.narrator_voice_button)
+        voices_layout.addLayout(narrator)
         self.voice_libraries_button = QPushButton("Voice libraries...")
         set_action_icon(self.voice_libraries_button, "download")
         self.voice_libraries_button.setEnabled(False)
-        voice_actions.addWidget(self.voice_libraries_button)
-        voice_actions.addStretch()
-        voices_layout.addLayout(voice_actions)
         self.voice_save_error = QLabel()
         self.voice_save_error.setTextFormat(Qt.TextFormat.PlainText)
         self.voice_save_error.setWordWrap(True)
         self.voice_save_error.setAccessibleName("Voice save error")
         self.voice_save_error.hide()
         voices_layout.addWidget(self.voice_save_error)
-        voices_layout.addStretch()
+        self.character_browser = CharacterBrowser(self.voice_libraries_button)
+        voices_layout.addWidget(self.character_browser, 1)
         return voices_page
 
     def _build_shell(
@@ -1196,6 +1209,7 @@ class ControlDashboard(QMainWindow):
         self.stories_stack.setCurrentIndex(0)
 
     def set_configuration(self, settings: AppSettings) -> None:
+        self.character_browser.set_manifest(settings.voice_manifest)
         self.prepare_reading_button.setText(self._reading_setup_action())
         if not self._ready:
             self._set_action_reason(self._reading_setup_reason())
@@ -1800,6 +1814,7 @@ class ControlDashboard(QMainWindow):
         self.prepare_reading_button.setEnabled(not loading)
         for button in self.loading_blocked_buttons:
             button.setEnabled(not loading)
+        self.character_browser.setEnabled(not loading)
         if changed:
             self.set_runtime_controls(self._runtime)
 

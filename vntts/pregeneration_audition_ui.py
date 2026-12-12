@@ -33,6 +33,7 @@ from PySide6.QtGui import (
     QHelpEvent,
     QHideEvent,
     QIcon,
+    QKeyEvent,
     QStandardItem,
     QStandardItemModel,
     QTextOption,
@@ -778,7 +779,9 @@ class VoiceAuditionPanel(QGroupBox):
         layout = QVBoxLayout(self.reference_browser)
         layout.setContentsMargins(0, 0, 0, 0)
         self.reference_search = QLineEdit()
-        self.reference_search.setPlaceholderText("Search references")
+        self.reference_search.setPlaceholderText(
+            "Search recordings · Double-click a row to listen"
+        )
         self.reference_search.setAccessibleName("Search voice references")
         self.reference_search.setClearButtonEnabled(True)
         search = QHBoxLayout()
@@ -858,6 +861,11 @@ class VoiceAuditionPanel(QGroupBox):
             self._reference_row_selected
         )
         self.reference_search.textChanged.connect(self._filter_references)
+        self.reference_search.returnPressed.connect(self._focus_first_match)
+        self.reference_table.doubleClicked.connect(self._listen_to_reference)
+        self.reference_table.setAccessibleDescription(
+            "Double-click or press Enter to play the original recording."
+        )
         layout.addWidget(self.reference_table)
         self._refresh_reference_icons()
         self.reference_table.installEventFilter(self)
@@ -883,6 +891,15 @@ class VoiceAuditionPanel(QGroupBox):
             button.setMinimumWidth(button.sizeHint().width())
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self.reference_table
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            if not event.isAutoRepeat():
+                self._listen_to_reference(self.reference_table.currentIndex())
+            return True
         if event.type() == QEvent.Type.FontChange:
             self._size_transient_controls()
         elif (
@@ -1385,6 +1402,18 @@ class VoiceAuditionPanel(QGroupBox):
                 )
             )
             self.reference_table.setCurrentIndex(selected)
+
+    def _focus_first_match(self) -> None:
+        first = self.reference_proxy.index(0, ReferenceColumn.NUMBER)
+        if first.isValid() and self.reference_table.isEnabled():
+            self.reference_table.setCurrentIndex(first)
+            self.reference_table.setFocus()
+
+    def _listen_to_reference(self, index: QModelIndex) -> None:
+        if index.isValid() and self.reference_table.isEnabled():
+            self.reference_table.setCurrentIndex(index)
+            if self.reference_proxy.mapToSource(index).row() == self._candidate_offset:
+                self.a_original.click()
 
     def _reference_row_selected(
         self, index: QModelIndex, _previous: QModelIndex
