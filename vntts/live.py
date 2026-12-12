@@ -607,11 +607,13 @@ class LiveDialogReader:
         self.recognize_frame = recognize_frame
         self.ocr_uncertain = ocr_uncertain or (lambda _error, _is_current: None)
 
-    def _reset_pending_transition(self) -> None:
+    def _reset_pending_transition(self, origin: Observation | None = None) -> None:
+        self._transition_origin = origin
         self.pending_transition_progress_at: float | None = None
         self.pending_transition_seen = False
         self.pending_transition_typing = False
         self.pending_transition_text = ""
+        self.pending_transition_hidden = False
 
     def _reset_frame_observations(self) -> None:
         self._screen_observation_serial = 0
@@ -645,7 +647,8 @@ class LiveDialogReader:
         self.last_observation = None
         self.last_accepted_observation = None
         self.deferred_observation = None
-        self._cancel_auto_advance_locked()
+        if self.pending_auto_advance_generation is None:
+            self._cancel_auto_advance_locked()
 
     def _layout_navigation_allowed_locked(self) -> bool:
         latest, routed = self.latest_frame, self.routed_frame
@@ -1459,6 +1462,23 @@ class LiveDialogReader:
         with self.state_lock:
             return self._fully_observed_dialog
 
+    def can_recheck_dialogue(self, line_id: str, text: str) -> bool:
+        """Only spend a second OCR pass on a possible repeat before dispatch."""
+        with self.state_lock:
+            if (
+                self.auto_advance is None
+                or self.last_auto_advance_dispatched_generation
+                == self.active_generation
+                or not self._layout_navigation_allowed_locked()
+            ):
+                return False
+            chunk = self.current_canonical_chunk()
+        return (
+            chunk is not None
+            and chunk.line_id == line_id
+            and IncrementalDialogTracker._texts_are_related(chunk.text, text)
+        )
+
     def current_canonical_chunk(
         self, *, confirmed_advance_origin: bool = False
     ) -> SpeechChunk | None:
@@ -2154,7 +2174,10 @@ class LiveDialogReader:
             )
             if changed_identity:
                 self.dialog_ready_generation = None
-                self._cancel_auto_advance_locked()
+                # Until the tracker accepts a replacement this can be a single
+                # noisy frame. A posted key still needs its confirmation timer.
+                if self.pending_auto_advance_generation is None:
+                    self._cancel_auto_advance_locked()
             previous_epoch = self.frame_route_epoch
             if (
                 canonical is not None
@@ -3399,7 +3422,7 @@ class LiveDialogReader:
                 self._advance_requested_generation = None
                 self._advance_requested_at = None
                 self._advance_requested_frame = None
-                self._reset_pending_transition()
+                self._reset_pending_transition(self.last_observation)
                 self.pending_auto_advance_generation = generation
                 self.pipeline_metrics = replace(
                     self.pipeline_metrics,
@@ -3530,6 +3553,38 @@ class LiveDialogReader:
             visual_transition = self.pending_transition_seen
             typing = self.pending_transition_typing
             progress_at = self.pending_transition_progress_at
+            dispatched_at = self.pipeline_metrics.last_auto_advance_dispatched_at
+            dialogue_hidden = bool(
+                not self.latest_frame_visible
+                and self.latest_frame_captured_at is not None
+                and dispatched_at is not None
+                and self.latest_frame_captured_at > dispatched_at
+            )
+            # Capture publishes visibility before OCR can confirm the returning
+            # line. Give that frame one interval to finish before warning.
+            returning = (
+                self.pending_transition_hidden
+                and self.latest_frame_visible
+                and self.processed_frame_version < self.frame_version
+            )
+            report_hidden = dialogue_hidden and not self.pending_transition_hidden
+            self.pending_transition_hidden = dialogue_hidden
+        if dialogue_hidden or returning:
+            if report_hidden:
+                self._report_auto_advance_state("dialogue-hidden", generation, attempt)
+            # Disappearance can be a puzzle or a transient hide, not confirmation.
+            self._schedule_auto_advance_confirmation(
+                generation,
+                attempt,
+                delay_seconds=(
+                    None
+                    if terminal or returning
+                    else self.auto_advance_terminal_timeout_seconds
+                    - self.auto_advance_confirmation_timeout_seconds
+                ),
+                terminal=True,
+            )
+            return
         progress_recent = (
             progress_at is None
             or monotonic() - progress_at < self.auto_advance_terminal_timeout_seconds
@@ -3584,14 +3639,14 @@ class LiveDialogReader:
                 return
             if not text:
                 return
-            if self.last_observation is not None and (
-                ocr_texts_equivalent(character or "", self.last_observation[0] or "")
-                and ocr_texts_equivalent(
-                    text, self.last_observation[1], punctuation_fallback=True
-                )
+            # Compare to the line that received the key. last_observation
+            # also includes tentative OCR results the tracker may discard.
+            origin = self._transition_origin
+            if origin is not None and (
+                ocr_texts_equivalent(character or "", origin[0] or "")
+                and ocr_texts_equivalent(text, origin[1], punctuation_fallback=True)
             ):
-                if self.pending_transition_text == "":
-                    self.pending_transition_seen = False
+                self._reset_pending_transition(origin)
                 return
             previous = self.pending_transition_text
             self.pending_transition_typing = bool(

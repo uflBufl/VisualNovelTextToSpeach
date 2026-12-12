@@ -25,7 +25,7 @@ from vntts.authoring.audio_events import (
     spoken_text_for_tts,
 )
 from vntts.auto_advance import DialogueAdvancer
-from vntts.auto_advance_policy import auto_advance_allowed
+from vntts.auto_advance_policy import auto_advance_allowed, auto_advance_key_labels
 from vntts.caption_layout import select_caption
 from vntts.chapter_voice_preload import (
     EXACT_STORY_MATCHES,
@@ -127,7 +127,11 @@ from vntts.ocr import (
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
-from vntts.ocr_worker import probe_native_ocr
+from vntts.ocr_worker import (
+    probe_native_ocr,
+    recognize_dialogue_band,
+    recognize_native_dialogue,
+)
 from vntts.playback import (
     PreparedPlayback,
     ReplayAudio,
@@ -208,6 +212,7 @@ from vntts.window_capture import (
 
 AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
 AUTO_ADVANCE_CONFIRMED_STATUS = "Auto advance confirmed by new dialogue"
+AUTO_ADVANCE_HIDDEN_STATUS = "Waiting for dialogue to return"
 
 
 @dataclass(frozen=True)
@@ -620,6 +625,7 @@ class _StoryOCRResolution:
     match_result: str
     line: ChapterDialogue | None = None
     equivalent_speech: ChapterDialogue | None = None
+    rechecked_text: str | None = None
 
 
 @dataclass
@@ -2222,7 +2228,10 @@ class AppController:
             error_type: str | None = None
             try:
                 resolution = self._resolve_story_ocr_result(
-                    result, lease=lease, allow_prefix_speaker=True
+                    result,
+                    lease=lease,
+                    allow_prefix_speaker=True,
+                    frame=frame if isinstance(frame, CapturedDialogFrame) else None,
                 )
                 return resolution.ocr_result
             except BaseException as error:
@@ -2295,7 +2304,8 @@ class AppController:
                 canonical_line.line_id,
                 exact_match=resolution.match_result in EXACT_STORY_MATCHES,
                 allow_unheard_replacement=replacement,
-                observed_text=raw_result.text if raw_result is not None else text,
+                observed_text=resolution.rechecked_text
+                or (raw_result.text if raw_result is not None else text),
             )
         equivalent_speech = resolution.equivalent_speech
         if equivalent_speech is not None:
@@ -2359,13 +2369,14 @@ class AppController:
         *,
         lease: _StoryObservationLease | None = None,
         allow_prefix_speaker: bool = False,
+        frame: CapturedDialogFrame | None = None,
     ) -> _StoryOCRResolution:
         confidence = (
             result.confidence
             if result.dialogue_confidence is None
             else result.dialogue_confidence
         )
-        if not result.text.strip():
+        if not result.text.strip() and (frame is None or frame.ocr_regions is None):
             return _StoryOCRResolution(result, "empty")
         confident = confidence >= self.settings.ocr_minimum_confidence
         speaker_confidence = (
@@ -2523,6 +2534,7 @@ class AppController:
             lease.owner = owner
         equivalent_speech = None
         prepared_line_match = None
+        rechecked_text = None
         try:
             if confirmation_candidate_ids:
                 candidate, candidate_match = self._resolve_complete_exact_line(
@@ -2565,16 +2577,46 @@ class AppController:
                 and isinstance(backend, GeneratedAudioFallbackBackend)
                 and backend.library is not None
             ):
-                prepared_line_match = self._resolve_prepared_line_confirmation(
+                confirm = partial(
+                    self._resolve_prepared_line_confirmation,
                     preloader,
                     event_owner,
                     speaker,
-                    result.text,
-                    backend,
+                    backend=backend,
                     transition_dispatched=event_transition_dispatched,
                     fully_observed_line_id=fully_observed_line_id,
                     include_current=not using_advance_origin,
                 )
+                prepared_line_match = confirm(result.text)
+                if (
+                    prepared_line_match is None
+                    and not result.is_readable(settings.ocr_minimum_confidence)
+                    and (
+                        fully_observed_line_id == event_owner.line_id
+                        or event_transition_dispatched
+                    )
+                    and frame is not None
+                    and frame.ocr_regions is not None
+                    and settings.ocr_language.casefold() in {"en", "eng"}
+                    and not preloader.store.exact_rows(result.text)
+                ):
+                    # A moving overlay can break OCR even after the line finished typing.
+                    # The second reading can only confirm the same bounded candidates.
+                    band = recognize_dialogue_band(
+                        frame.ocr_regions.dialogue.crop(frame.image)
+                    )
+                    if band and band[1] >= settings.ocr_minimum_confidence:
+                        prepared_line_match = confirm(band[0])
+                        if prepared_line_match is not None:
+                            rechecked_text = band[0]
+                            result = replace(
+                                result,
+                                profile="ppocrv5-band",
+                                attempts=result.attempts + 1,
+                                dialogue_confidence=band[1],
+                            )
+            if not result.text.strip() and prepared_line_match is None:
+                return _StoryOCRResolution(result, "empty")
             if using_advance_origin and prepared_line_match is None and not confident:
                 return _StoryOCRResolution(result, "ocr-uncertain")
             if confirmation_line_id is not None:
@@ -2684,6 +2726,26 @@ class AppController:
                     ),
                     None,
                 )
+            if (
+                match == "expected-no-match"
+                and equivalent_speech is None
+                and fully_observed_line_id is not None
+                and line_ids is not None
+                and frame is not None
+            ):
+                retry = self._recheck_current_dialogue(
+                    frame,
+                    result,
+                    speaker,
+                    preloader,
+                    line_ids,
+                    fully_observed_line_id,
+                    settings,
+                )
+                if retry is not None:
+                    line, match, result = retry
+                    rechecked_text = result.text
+                    confidence = result.confidence
         except StoryMatchingCancelled:
             lease.stale = True
             return _StoryOCRResolution(result, "stale-observation")
@@ -2711,7 +2773,60 @@ class AppController:
                     f"Speaker from the prepared story; OCR name ignored: {result.character}"
                 ),
             )
-        return _StoryOCRResolution(result, match, line, equivalent_speech)
+        return _StoryOCRResolution(
+            result, match, line, equivalent_speech, rechecked_text
+        )
+
+    def _recheck_current_dialogue(
+        self,
+        frame: CapturedDialogFrame,
+        result: OCRResult,
+        speaker: str,
+        preloader: ChapterVoicePreloader,
+        line_ids: tuple[str, ...],
+        current_id: str,
+        settings: AppSettings,
+    ) -> tuple[ChapterDialogue, str, OCRResult] | None:
+        # Upscaling can turn moving highlights into confident extra words.
+        reader = self.live_reader
+        if (
+            frame.ocr_regions is None
+            or not isinstance(reader, LiveDialogReader)
+            or not reader.can_recheck_dialogue(current_id, result.text)
+        ):
+            return None
+        current = preloader.line_for_id(current_id)
+        if current is None or (
+            speaker
+            and _normalize_story_text(speaker) != _normalize_story_text(current.speaker)
+        ):
+            return None
+        text, score = recognize_native_dialogue(
+            frame.ocr_regions.dialogue.crop(frame.image), settings.ocr_language
+        )
+        if score < settings.ocr_minimum_confidence:
+            return None
+        corrected, changes = self.correction_dictionary.correct_text(text)
+        # Require a fresh complete match against all candidates. Prior completion
+        # must not turn a prefix into permission to advance.
+        candidate, method = preloader.resolve_complete_among(
+            speaker, corrected, line_ids, update_context=False
+        )
+        if candidate != current:
+            return None
+        return (
+            current,
+            method,
+            replace(
+                result,
+                text=text,
+                profile="native-grayscale",
+                attempts=result.attempts + 1,
+                confidence=score,
+                dialogue_confidence=score,
+                corrections=changes,
+            ),
+        )
 
     def _resolve_prepared_line_confirmation(
         self,
@@ -5497,11 +5612,12 @@ class AppController:
             )
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
+            key = auto_advance_key_labels[self.settings.auto_advance_key]
             notices = {
                 "failed": (
                     "Make the in-game choice. Reading resumes with the next dialogue."
                     if awaiting_manual_boundary
-                    else "The next line was not confirmed. Advance manually in the game."
+                    else f"Same line still visible? Advance manually with {key} in the game."
                 ),
                 "successor-unavailable": "The next line was not identified. Read once or advance manually in the game.",
                 "blocked": "Story position needs attention. Open Reading to resynchronize.",
@@ -5510,6 +5626,7 @@ class AppController:
                 reader.set_reading_notice(_generation, notices[state])
         messages = {
             "focus-wait": "Auto advance is waiting; focus the selected game window",
+            "dialogue-hidden": AUTO_ADVANCE_HIDDEN_STATUS,
             "typing": "The game advanced; waiting for the next line to finish typing",
             "recognition-wait": "The game image changed; waiting to identify the next dialogue",
             "successor-unavailable": "The game image changed but the next dialogue is unavailable; read the current line or continue manually",
@@ -5542,8 +5659,8 @@ class AppController:
                 "key was sent. Make the decision; reading is still watching for the "
                 "next dialogue."
                 if awaiting_manual_boundary
-                else "Dialogue change was not confirmed after the extended wait; no "
-                "second key was sent. Advance manually."
+                else "Dialogue change was not confirmed and no second key was sent. "
+                "Advance manually only if the same line is still visible."
             )
 
     def _report_preparation_failure(self, generation: int) -> None:

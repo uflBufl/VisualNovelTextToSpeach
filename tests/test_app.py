@@ -12991,6 +12991,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.show_error("Support bundle export failed")
         for state, message in (
             ("dispatched", "Auto advance key sent; waiting for dialogue change"),
+            ("dialogue-hidden", "Waiting for dialogue to return"),
             ("confirmed", "Auto advance confirmed by new dialogue"),
         ):
             with self.subTest(state=state):
@@ -13037,7 +13038,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_ready(True)
         reader.active_generation = 3
         for event, copy in (
-            ("failed", "Advance manually"),
+            ("failed", "Advance manually with Space"),
             ("successor-unavailable", "Read once or advance manually"),
             ("blocked", "Open Reading to resynchronize"),
         ):

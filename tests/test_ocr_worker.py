@@ -87,6 +87,66 @@ class PersistentOCRTest(unittest.TestCase):
     def sparse_image(self):
         ImageDraw.Draw(self.image).rectangle((20, 52, 23, 75), fill="black")
 
+    def recognize_native(self, image=None, language="eng"):
+        with patch.object(ocr_worker, "_shared_service", return_value=self.owner):
+            return ocr_worker.recognize_native_dialogue(
+                self.image if image is None else image, language
+            )
+
+    def test_native_dialogue_preserves_geometry_and_grayscale_levels(self):
+        for background, foreground, expected in (
+            ((24, 48, 72), (80, 100, 120), (211, 159)),
+            ((180, 180, 180), (80, 100, 120), (180, 96)),
+        ):
+            with self.subTest(background=background):
+                image = Image.new("RGB", (137, 23), background)
+                image.putpixel((8, 9), foreground)
+                original = image.tobytes()
+                with patch.object(
+                    self.owner,
+                    "_run_request",
+                    return_value={
+                        "text": "I\n...\n?",
+                        "data": {"text": [], "conf": []},
+                    },
+                ) as request:
+                    self.assertEqual(
+                        self.recognize_native(image, "rus"), ("I ... ?", 0)
+                    )
+                (processed, _check, options), _kwargs = request.call_args
+                self.assertEqual(processed.mode, "L")
+                self.assertEqual(processed.size, image.size)
+                self.assertEqual(processed.getpixel((0, 0)), expected[0])
+                self.assertEqual(processed.getpixel((8, 9)), expected[1])
+                self.assertEqual(image.tobytes(), original)
+                self.assertEqual(
+                    options, {"language": "rus", "psm": 6, "text": True, "data": True}
+                )
+                request.assert_called_once()
+
+    def test_native_dialogue_uses_shared_cleanup_and_measured_confidence(self):
+        with patch.object(
+            self.owner,
+            "_run_request",
+            return_value={
+                "text": " I\n agree. | ",
+                "data": {"text": ["I", "agree.", "|"], "conf": [90, 70, 0]},
+            },
+        ):
+            text, confidence = self.recognize_native()
+        self.assertEqual(text, "I agree.")
+        self.assertAlmostEqual(confidence, (90 + 70 * 5) / 6)
+
+    def test_native_dialogue_reuses_worker_with_regular_ocr(self):
+        with patch.object(ocr_worker, "_worker_main", successful_worker):
+            self.recognize()
+            pid = self.owner.pid
+            self.assertEqual(self.recognize_native(), ("Hello world", 95))
+            self.assertEqual(self.owner.pid, pid)
+
+    def test_native_dialogue_cancellation_reaps_worker(self):
+        self.assert_inference_cancelled(self.recognize_native, hanging_worker)
+
     def test_sparse_rgb_route_reuses_worker_and_retains_uncertain_result(self):
         self.sparse_image()
         self.owner.configure_sparse_model("prepared-model")
@@ -129,15 +189,18 @@ class PersistentOCRTest(unittest.TestCase):
     def test_cancellation_during_sparse_inference_reaps_worker(self):
         self.sparse_image()
         self.owner.configure_sparse_model("hang")
+        self.assert_inference_cancelled(self.recognize, sparse_worker, sparse=True)
+
+    def assert_inference_cancelled(self, recognize, worker, *, sparse=False):
         errors = []
 
         def read():
             try:
-                self.recognize()
+                recognize()
             except Exception as error:
                 errors.append(error)
 
-        with patch.object(ocr_worker, "_worker_main", sparse_worker):
+        with patch.object(ocr_worker, "_worker_main", worker):
             reader = Thread(target=read)
             reader.start()
             try:
@@ -149,13 +212,15 @@ class PersistentOCRTest(unittest.TestCase):
                     )
                     if request and request.exists():
                         try:
-                            if json.loads(request.read_text()).get("sparse"):
+                            if not sparse or json.loads(request.read_text()).get(
+                                "sparse"
+                            ):
                                 break
                         except json.JSONDecodeError:
                             pass
                     sleep(0.01)
                 else:
-                    self.fail("Sparse inference did not start")
+                    self.fail("OCR inference did not start")
                 self.owner.cancel_pending()
             finally:
                 self.owner.cancel_pending()

@@ -99,6 +99,7 @@ from vntts.configuration_apply import AreaSelection, ConfigurationApplyMixin
 from vntts.controller import (
     AUTO_ADVANCE_CONFIRMED_STATUS,
     AUTO_ADVANCE_DISPATCHED_STATUS,
+    AUTO_ADVANCE_HIDDEN_STATUS,
     AppController,
     LiveSequenceStatus,
 )
@@ -6706,6 +6707,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 READING_STOPPED_STATUS,
                 AUTO_ADVANCE_DISPATCHED_STATUS,
                 AUTO_ADVANCE_CONFIRMED_STATUS,
+                AUTO_ADVANCE_HIDDEN_STATUS,
             )
             or self._lifecycle_is_current(self._profile_restart_generation)
             or (

@@ -30,7 +30,10 @@ from vntts.ocr import (
     OcrTextRecognizer,
     VoiceRegistry,
     _ocr_budget,
+    calculate_ocr_confidence,
     default_minimum_ocr_confidence,
+    normalize_dialogue_ocr_text,
+    preprocess_dialog_image,
 )
 from vntts.ocr import (
     recognize_dialog_image_result as recognize_pipeline,
@@ -515,6 +518,29 @@ def recognize_dialog_image_result(
     image: Image.Image, voice_registry: VoiceRegistry | None = None, **options: Any
 ) -> OCRResult:
     return _shared_service().recognize(image, voice_registry, **options)
+
+
+def recognize_native_dialogue(image: Image.Image, language: str) -> tuple[str, float]:
+    """Recognize an extracted dialogue body at its original pixel resolution."""
+    service = _shared_service()
+    with service._request_scope(image, None, None) as (check, _):
+        grayscale = preprocess_dialog_image(image, enhance=False)
+        text, data = service._recognize_combined(grayscale, language, check)
+        return normalize_dialogue_ocr_text(text, data), calculate_ocr_confidence(data)
+
+
+def recognize_dialogue_band(image: Image.Image) -> tuple[str, float] | None:
+    """Recheck a noisy dialogue body with the already configured English worker."""
+    from vntts.sparse_ocr import isolate_dialogue_band
+
+    service = _shared_service()
+    if not service._sparse_model_path:
+        return None
+    crop = isolate_dialogue_band(image)
+    if crop is None:
+        return None
+    with service._request_scope(crop, None, None) as (check, _):
+        return service._run_sparse(crop, check)
 
 
 def cancel_pending_ocr() -> None:

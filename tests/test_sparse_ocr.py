@@ -14,12 +14,47 @@ from vntts.model_assets import ModelDownloadCancelled
 from vntts.sparse_ocr import (
     SparseLineRecognizer,
     cached_sparse_ocr_model,
+    isolate_dialogue_band,
     isolate_sparse_line,
     prepare_sparse_ocr_model,
 )
 
 
 class SparseLineIsolationTest(unittest.TestCase):
+    def test_band_keeps_separated_words_and_rejects_another_line_or_clipping(self):
+        image = Image.new("RGB", (400, 100), "black")
+        draw = ImageDraw.Draw(image)
+        for left in (20, 54, 91):
+            draw.rectangle((left, 24, left + 6, 44), fill="white")
+        draw.point((300, 30), fill="white")
+        draw.point((180, 90), fill="white")
+        crop = isolate_dialogue_band(image)
+        self.assertIsNotNone(crop)
+        self.assertEqual(np.count_nonzero(crop.convert("L")), 3 * 7 * 21)
+        self.assertIsNone(isolate_dialogue_band(image.crop((22, 0, 400, 100))))
+        draw.rectangle((20, 65, 50, 85), fill="white")
+        self.assertIsNone(isolate_dialogue_band(image))
+
+    def test_band_rejects_short_wrapped_tail_below_the_dominant_row_mean(self):
+        for main_top, tail_top in ((20, 65), (65, 20)):
+            image = Image.new("RGB", (400, 110), "black")
+            draw = ImageDraw.Draw(image)
+            for left in range(20, 290, 15):
+                draw.rectangle((left, main_top, left + 6, main_top + 20), fill="white")
+            self.assertIsNotNone(isolate_dialogue_band(image))
+            for tail_width in (1, 7):
+                wrapped = image.copy()
+                ImageDraw.Draw(wrapped).rectangle(
+                    (20, tail_top, 19 + tail_width, tail_top + 20), fill="white"
+                )
+                for source in (wrapped, ImageOps.invert(wrapped)):
+                    with self.subTest(
+                        main_top=main_top,
+                        tail_width=tail_width,
+                        polarity=source.getpixel((0, 0)),
+                    ):
+                        self.assertIsNone(isolate_dialogue_band(source))
+
     def line_image(self):
         image = Image.new("RGB", (400, 100), (12, 20, 30))
         draw = ImageDraw.Draw(image)
