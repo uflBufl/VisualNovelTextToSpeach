@@ -216,7 +216,8 @@ class PregenerationFailuresTest(unittest.TestCase):
                 item,
                 _failure(status="live_fallback", review_status="live_fallback"),
             )
-            self.assertEqual(len(inspect_preparation_failures(inputs)), 1)
+            (fallback,) = inspect_preparation_failures(inputs)
+            self.assertTrue(fallback.live_fallback)
             for status, review in (
                 ("generated", "pending_review"),
                 ("approved", "approved"),
@@ -238,7 +239,9 @@ class PregenerationFailuresTest(unittest.TestCase):
             self.assertEqual(inspect_preparation_failures(inputs), ())
             result["failure"]["previous_failure"] = _failure("interrupted")
             _save(inputs, item, result)
-            self.assertIn("interrupted", inspect_preparation_failures(inputs)[0].reason)
+            (prior,) = inspect_preparation_failures(inputs)
+            self.assertIn("interrupted", prior.reason)
+            self.assertFalse(prior.live_fallback)
 
     def test_queue_state_digest_and_presented_identities_must_match(self):
         with TemporaryDirectory() as directory:

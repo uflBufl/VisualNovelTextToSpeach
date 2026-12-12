@@ -69,6 +69,7 @@ class PreparationFailure:
     acceptance_reason: str = "This failure cannot be accepted as a recording."
     result_sha256: str = ""
     recognized_speech: str = ""
+    live_fallback: bool = False
 
 
 def inspect_preparation_failures(
@@ -104,6 +105,7 @@ def inspect_preparation_failures(
         ):
             continue
         result_sha256 = canonical_document_sha256(result)
+        live_fallback = result["status"] == "live_fallback"
         result, failure = _completed_failure(item, result)
         if not result:
             continue
@@ -134,6 +136,7 @@ def inspect_preparation_failures(
                 acceptance_reason,
                 result_sha256,
                 recognized_speech=observed if isinstance(observed, str) else "",
+                live_fallback=live_fallback,
             )
         )
     return tuple(failures)

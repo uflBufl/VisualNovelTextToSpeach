@@ -59,6 +59,7 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             {"created": True},
             acceptance_available=True,
             acceptance_reason="",
+            live_fallback=True,
         )
         self.inspector = patch(
             "vntts.pregeneration_failures_ui.inspect_preparation_failures",
@@ -88,10 +89,10 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             self.app.processEvents()
 
     def test_long_phrase_expands_and_missing_recording_disables_actions(self):
-        self.assertEqual(self.panel.phrase.text(), self.failure.text)
+        self.assertEqual(self.panel.phrase.toPlainText(), self.failure.text)
         self.assertTrue(self.panel.phrase.isVisible())
         self.assertTrue(self.panel.play.isEnabled())
-        self.panel.set_review_allowed(True)
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
         self.assertTrue(self.panel.use_recording.isEnabled())
         for state in ("not_created", "unavailable"):
             self.inspector.return_value = (
@@ -99,7 +100,9 @@ class PreparationFailuresPanelTest(unittest.TestCase):
             )
             self.panel.refresh()
             self.drain()
-            self.assertIn("No recording available", self.panel.notice.label.text())
+            self.assertIn("No recording is available", self.panel.impact.text())
+            self.assertTrue(self.panel.play.isHidden())
+            self.assertTrue(self.panel.use_recording.isHidden())
             self.assertFalse(self.panel.play.isEnabled())
             self.assertFalse(self.panel.use_recording.isEnabled())
 
@@ -114,13 +117,122 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.panel.refresh()
         self.drain()
         self.assertEqual(
-            self.panel.phrase.text(), "Recognized speech\nSome other phrase."
+            self.panel.phrase.toPlainText(),
+            "Dialogue\tBut not me.\nRecognized\tSome other phrase.",
         )
         self.assertTrue(self.panel.phrase.isVisible())
         self.assertTrue(self.panel.play.isEnabled())
 
+    def test_review_distinguishes_live_speech_pending_and_listen_only(self):
+        cutoff = replace(
+            self.failure,
+            queue_id="cut",
+            line_id="second",
+            acceptance_available=False,
+            acceptance_reason="The recording was cut short.",
+        )
+        pending = replace(
+            self.failure,
+            queue_id="waiting",
+            live_fallback=False,
+            audio_status="not_created",
+            acceptance_available=False,
+        )
+        self.inspector.return_value = (self.failure, cutoff, pending)
+        self.panel.refresh()
+        self.drain()
+        self.assertIn("2 lines need live speech", self.panel.summary.text())
+        self.assertIn("1 pending", self.panel.summary.text())
+        self.assertTrue(self.panel.use_recording.isHidden())
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
+        self.assertEqual(
+            [self.panel.table.item(i, 3).text() for i in range(3)],
+            ["Can use", "Listen only", "Unavailable"],
+        )
+        self.panel.table.selectRow(1)
+        self.assertIn(cutoff.acceptance_reason, self.panel.impact.text())
+        self.assertTrue(self.panel.play.isVisible())
+        self.assertTrue(self.panel.use_recording.isHidden())
+        self.inspector.return_value = (cutoff, pending)
+        self.panel.refresh()
+        self.drain()
+        self.assertEqual(self.panel.table.currentRow(), 0)
+        self.assertIn(cutoff.acceptance_reason, self.panel.impact.text())
+        self.panel.table.selectRow(1)
+        self.assertIn("may wait", self.panel.impact.text())
+        self.assertTrue(self.panel.play.isHidden())
+
+    def test_inspection_failure_returns_to_chapters_and_offers_reload(self):
+        self.inspector.side_effect = OSError("Temporary error")
+        self.panel.refresh()
+        self.drain()
+        self.assertTrue(self.panel.reload.isVisible())
+        self.assertFalse(self.panel.toggle.isChecked())
+        self.assertTrue(self.panel.body.isHidden())
+        self.assertFalse(self.panel.play.isEnabled())
+        self.inspector.side_effect = None
+        self.panel.reload.click()
+        self.drain()
+        self.assertTrue(self.panel.reload.isHidden())
+        self.assertTrue(self.panel.toggle.isVisible())
+        self.assertEqual(self.panel.failures, (self.failure,))
+
+    def test_use_is_limited_to_live_lines_in_the_saved_pack(self):
+        self.panel.set_saved_fallbacks(frozenset({"another"}))
+        self.assertTrue(self.panel.use_recording.isHidden())
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
+        self.assertTrue(self.panel.use_recording.isVisible())
+        self.assertIn(
+            "1 recording could replace live speech", self.panel.summary.text()
+        )
+        self.inspector.return_value = (replace(self.failure, live_fallback=False),)
+        self.panel.refresh()
+        self.drain()
+        self.assertTrue(self.panel.use_recording.isHidden())
+        self.assertEqual(self.panel.table.item(0, 3).text(), "Listen only")
+        self.assertIn("may wait", self.panel.impact.text())
+
+    def test_accepting_middle_recording_moves_to_next_issue(self):
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
+        first = replace(self.failure, queue_id="first", line_id="first")
+        last = replace(self.failure, queue_id="last", line_id="last", text="Last.")
+        self.inspector.return_value = (first, self.failure, last)
+        self.panel.refresh()
+        self.drain()
+        self.panel.table.selectRow(1)
+        with patch(
+            "vntts.pregeneration_failures_ui.accept_preparation_failure"
+        ) as accept:
+            self.panel.use_recording.click()
+            self.inspector.return_value = (first, last)
+            self.drain()
+        accept.assert_called_once_with(self.panel.generation_input, self.failure)
+        self.assertEqual(self.panel.table.currentRow(), 1)
+        self.assertEqual(self.panel.phrase.toPlainText(), "Last.")
+
+    def test_stale_recording_is_rechecked_without_accepting_anything(self):
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
+        accepted = Mock()
+        self.panel.recordingAccepted.connect(accepted)
+        with patch(
+            "vntts.pregeneration_failures_ui.accept_preparation_failure",
+            side_effect=ValueError("Failed audio checksum changed"),
+        ):
+            self.panel.use_recording.click()
+            self.assertFalse(self.panel.table.isEnabled())
+            self.inspector.return_value = (
+                replace(
+                    self.failure, audio_status="unavailable", acceptance_available=False
+                ),
+            )
+            self.drain()
+        accepted.assert_not_called()
+        self.assertTrue(self.panel.table.isEnabled())
+        self.assertIn("No recording is available", self.panel.impact.text())
+        self.assertTrue(self.panel.use_recording.isHidden())
+
     def test_accept_uses_selected_recording_and_refreshes(self):
-        self.panel.set_review_allowed(True)
+        self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
         accepted = Mock()
         self.panel.recordingAccepted.connect(accepted)
         with patch(
@@ -211,7 +323,7 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.player.played, [])
         self.assertIn("Unable to play this recording", self.panel.notice.label.text())
-        self.assertEqual(self.panel.phrase.text(), self.failure.text)
+        self.assertEqual(self.panel.phrase.toPlainText(), self.failure.text)
         self.player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.StoppedState)
         self.assertIn("Unable to play this recording", self.panel.notice.label.text())
 

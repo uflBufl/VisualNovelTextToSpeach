@@ -1285,14 +1285,20 @@ class OfflineAudioPreparationDialog(QDialog):
         self.failures_panel = PreparationFailuresPanel(
             self, thread_pool=self.progress_runner.thread_pool
         )
+        self.failures_panel.line_location = self._failure_location
         self.failures_panel.recordingAccepted.connect(self._use_reviewed_recording)
         self._failure_counts: tuple[int, int] | None = None
         progress_layout.addWidget(self.failures_panel)
+        self.readiness_panel = QWidget()
+        chapters = QVBoxLayout(self.readiness_panel)
+        chapters.setContentsMargins(0, 0, 0, 0)
         readiness = QHBoxLayout()
         readiness.addWidget(self.progress_story_readiness_label)
         readiness.addWidget(self.progress_read_hint, 1)
-        progress_layout.addLayout(readiness)
-        progress_layout.addWidget(self.progress_story_readiness, 1)
+        chapters.addLayout(readiness)
+        chapters.addWidget(self.progress_story_readiness, 1)
+        progress_layout.addWidget(self.readiness_panel, 1)
+        self.failures_panel.toggle.toggled.connect(self.readiness_panel.setHidden)
         self.progress_change_selection = QPushButton("Change stories or voices...")
         set_action_icon(self.progress_change_selection, "pencil")
         self.progress_change_selection.clicked.connect(self._return_to_story_selection)
@@ -3970,7 +3976,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.continue_button.setVisible(not self.has_pending_work())
         self.progress_phase.setText(phase)
         self.results_summary.hide()
-        self.failures_panel.set_review_allowed(False)
+        self.failures_panel.set_saved_fallbacks(None)
         self.progress_change_selection.hide()
         self.progress_bar.show()
         settings, narrator = (
@@ -4443,7 +4449,8 @@ class OfflineAudioPreparationDialog(QDialog):
             generated=approved + reviewed,
             fallback=live_fallbacks - reviewed,
         )
-        self.failures_panel.set_review_allowed(True)
+        if self._pack_result is not None:
+            self.failures_panel.set_saved_fallbacks(self._pack_result.fallback_line_ids)
         self.continue_button.hide()
         self.play_ready_button.setVisible(self._pack_result is not None)
         self.play_ready_button.setEnabled(True)
@@ -4456,6 +4463,13 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setDefault(True)
         self.cancel_button.setFocus()
         self._emit_task_progress()
+
+    def _failure_location(self, line_id: str) -> str:
+        for selection in self._progress_story_selections:
+            if line_id in selection.line_ids:
+                position = selection.line_ids.index(line_id) + 1
+                return f"{_story_title(selection)} · Line {position}"
+        return ""
 
     def _use_reviewed_recording(self, line_id: str) -> None:
         pack = self._pack_result

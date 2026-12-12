@@ -1925,6 +1925,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self._run_tasks(pool, len(pool.tasks))
             self.assertEqual(len(results.failures), 1)
             failure = results.failures[0]
+            self.assertTrue(failure.live_fallback)
+            self.assertTrue(dialog.readiness_panel.isHidden())
+            self.assertIn("Line ", results.location.text())
+            self.assertTrue(results.use_recording.isVisible())
             self.assertTrue(
                 results.use_recording.isEnabled(), failure.acceptance_reason
             )
@@ -1939,6 +1943,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(
                 dialog.results_summary.values["Fallback to live TTS"].text(), "0"
             )
+            self.assertTrue(results.isHidden())
+            self.assertFalse(dialog.readiness_panel.isHidden())
             self.assertEqual(packet.manifest.read_bytes(), original_pack)
             dialog.close()
 
