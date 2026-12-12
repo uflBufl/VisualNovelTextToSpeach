@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLayout,
     QLineEdit,
     QMenu,
     QMenuBar,
@@ -259,7 +260,12 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
-from vntts.theme import add_section_heading, install_north_theme, set_north_theme_mode
+from vntts.theme import (
+    add_section_heading,
+    heading_label,
+    install_north_theme,
+    set_north_theme_mode,
+)
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -921,9 +927,18 @@ class SettingsDialog(QDialog):
         show_options(False)
         return capture_form
 
-    def _build_speech_form(self) -> QFormLayout:
-        speech_form = self.speech_form = QFormLayout()
-        add_section_heading(speech_form, "Speech models")
+    def _build_model_selectors(self) -> QFormLayout:
+        # Keep the pickers independent of the height and label widths of model options.
+        form = QFormLayout()
+        self.model_options = SectionButton("Model options")
+        policy = self.model_options.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.model_options.setSizePolicy(policy)
+        heading = QHBoxLayout()
+        heading.addWidget(heading_label("Speech models"))
+        heading.addWidget(self.model_options)
+        heading.addStretch()
+        form.addRow(heading)
         self.add_model_button = QPushButton("Add model…")
         self.add_model_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
@@ -932,9 +947,9 @@ class SettingsDialog(QDialog):
         self.add_model_button.clicked.connect(lambda: self.navigation.select("Models"))
         self.missing_models = QLabel()
         self.missing_models.setBuddy(self.add_model_button)
-        speech_form.addRow(self.missing_models, self.add_model_button)
-        speech_form.addRow("Live reading", self.speech_backend)
-        speech_form.addRow("Story preparation", self.offline_speech_backend)
+        form.addRow(self.missing_models, self.add_model_button)
+        form.addRow("Live reading", self.speech_backend)
+        form.addRow("Story preparation", self.offline_speech_backend)
         self.speech_backend.models_refreshed.connect(self._update_model_visibility)
         self.offline_speech_backend.models_refreshed.connect(
             self._update_model_visibility
@@ -946,10 +961,13 @@ class SettingsDialog(QDialog):
             )
             self.moss_runtime_button.clicked.connect(self.moss_runtime_action.trigger)
             self.moss_runtime_button.setAccessibleName("Load or unload OpenMOSS model")
-            speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
+            form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
-        self.model_options = SectionButton("Model options")
-        speech_form.addRow(self.model_options)
+        return form
+
+    def _build_speech_form(self) -> QVBoxLayout:
+        self.model_form = self._build_model_selectors()
+        speech_form = self.speech_form = QFormLayout()
         speech_form.addRow("Live reading model", self.tts_model)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
         speech_form.addRow("TTS language", self.tts_language)
@@ -968,7 +986,13 @@ class SettingsDialog(QDialog):
         self.content_files = SectionButton("Game and voice files")
         speech_form.addRow(self.content_files)
         self._build_path_selectors()
-        return speech_form
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addLayout(self.model_form)
+        layout.addLayout(speech_form)
+        return layout
 
     def _update_audio_source_hint(self) -> None:
         self.audio_source_hint.setText(
@@ -982,9 +1006,9 @@ class SettingsDialog(QDialog):
     def _update_model_visibility(self) -> None:
         live = bool(self.speech_backend.count())
         offline = bool(self.offline_speech_backend.count())
-        self.speech_form.setRowVisible(self.speech_backend, live)
-        self.speech_form.setRowVisible(self.offline_speech_backend, offline)
-        self.speech_form.setRowVisible(self.add_model_button, not (live and offline))
+        self.model_form.setRowVisible(self.speech_backend, live)
+        self.model_form.setRowVisible(self.offline_speech_backend, offline)
+        self.model_form.setRowVisible(self.add_model_button, not (live and offline))
         if not (live and offline):
             self.missing_models.setText(
                 "No speech models installed"
@@ -1002,7 +1026,7 @@ class SettingsDialog(QDialog):
             button.setIcon(action.icon())
             button.setToolTip(action.toolTip())
             button.setEnabled(action.isEnabled())
-            self.speech_form.setRowVisible(button, action.isVisible())
+            self.model_form.setRowVisible(button, action.isVisible())
 
     def _build_playback_form(self) -> QFormLayout:
         playback_form = self.playback_form = QFormLayout()
@@ -1052,7 +1076,7 @@ class SettingsDialog(QDialog):
     def _build_settings_content(
         self,
         capture_form: QFormLayout,
-        speech_form: QFormLayout,
+        speech_form: QVBoxLayout,
         playback_form: QFormLayout,
         shortcuts_form: QFormLayout,
         application_form: QFormLayout,
@@ -1086,6 +1110,9 @@ class SettingsDialog(QDialog):
         for region in self.settings_regions.values():
             layout.addWidget(region)
         layout.addStretch()
+        self.settings_forms = self.settings_content.findChildren(QFormLayout)
+        for form in self.settings_forms:
+            self._configure_settings_form(form)
 
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
@@ -1251,7 +1278,12 @@ class SettingsDialog(QDialog):
         }:
             metrics = viewport.fontMetrics()
             # Leave room for the audio policy, including the combo arrow and padding.
-            stacked = viewport.width() < (
+            # Showing more options can add a scrollbar without resizing the window.
+            available = (
+                self.settings_scroll.maximumViewportSize().width()
+                - self.settings_scroll.verticalScrollBar().sizeHint().width()
+            )
+            stacked = available < (
                 metrics.horizontalAdvance(self.offline_speech_backend.accessibleName())
                 + self.speech_form.horizontalSpacing()
                 + max(
@@ -1260,9 +1292,7 @@ class SettingsDialog(QDialog):
                 )
                 + 3 * metrics.height()
             )
-            for region in self.settings_regions.values():
-                form = region.layout()
-                assert isinstance(form, QFormLayout)
+            for form in self.settings_forms:
                 form.setRowWrapPolicy(
                     QFormLayout.RowWrapPolicy.WrapAllRows
                     if stacked
@@ -1271,7 +1301,7 @@ class SettingsDialog(QDialog):
         return super().eventFilter(watched, event)
 
     @staticmethod
-    def _settings_region(title: str, form: QFormLayout) -> QWidget:
+    def _configure_settings_form(form: QFormLayout) -> None:
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(12)
@@ -1281,21 +1311,28 @@ class SettingsDialog(QDialog):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        region = QWidget()
-        region.setAccessibleName(title)
-        region.setLayout(form)
         for row in range(form.rowCount()):
             label = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
             if label is not None:
                 widget = label.widget()
                 if isinstance(widget, QLabel):
                     widget.setWordWrap(False)
+
+    def _settings_region(self, title: str, layout: QLayout) -> QWidget:
+        region = QWidget()
+        region.setAccessibleName(title)
+        region.setLayout(layout)
         for choice in region.findChildren(QComboBox):
-            if not isinstance(choice, InstalledModelPicker):
+            if isinstance(choice, InstalledModelPicker):
+                # Its size hint already fits the longest installed model name.
+                choice.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            else:
                 choice.setSizeAdjustPolicy(
                     QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
                 )
-                choice.setMinimumContentsLength(16)
+                # The speech rows must fit the viewport even with large fonts.
+                if choice not in (self.audio_source_policy, self.tts_profile):
+                    choice.setMinimumContentsLength(16)
             choice.setToolTip(choice.currentText())
             choice.currentTextChanged.connect(choice.setToolTip)
         return region

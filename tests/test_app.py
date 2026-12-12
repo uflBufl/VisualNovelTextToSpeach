@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QCheckBox,
     QDialog,
+    QFormLayout,
     QGroupBox,
     QLabel,
     QMessageBox,
@@ -1122,9 +1123,7 @@ class TrayApplicationTest(unittest.TestCase):
             runner.start.assert_called_once()
             tray.settings = settings.updated(speech_backend="pocket-tts")
             tray._refresh_speech_runtime()
-            self.assertFalse(
-                dialog.speech_form.isRowVisible(dialog.moss_runtime_button)
-            )
+            self.assertFalse(dialog.model_form.isRowVisible(dialog.moss_runtime_button))
 
     def test_support_copies_live_reading_context_without_reopening(self):
         tray = TrayApplication(
@@ -6270,9 +6269,9 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertLessEqual(dialog.height(), max(320, available.height() - 64))
         self.assertTrue(
             all(
-                region.layout().fieldGrowthPolicy()
-                == region.layout().FieldGrowthPolicy.AllNonFixedFieldsGrow
-                for region in dialog.settings_regions.values()
+                form.fieldGrowthPolicy()
+                == QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+                for form in dialog.settings_forms
             )
         )
         self.assertEqual(
@@ -6553,6 +6552,53 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(offline.isVisibleTo(dialog))
         self.assertFalse(dialog.add_model_button.isVisibleTo(dialog))
         self.assertFalse(dialog.model_options.isVisibleTo(dialog))
+
+    def test_settings_model_pickers_stay_in_place_when_choices_change(self):
+        dialog = SettingsDialog(
+            AppSettings(
+                capture_mode="screen",
+                speech_backend="fish-s2-pro",
+                live_model_selected=True,
+                offline_speech_backend="fish-s2-pro",
+            )
+        )
+        self.addCleanup(delete_dialog, dialog)
+        dialog.navigation.select("Speech")
+        dialog.show()
+        live = dialog.speech_backend
+        story = dialog.offline_speech_backend
+
+        def picker_rects():
+            self.application.processEvents()
+            return tuple(
+                QRect(picker.mapTo(dialog, picker.rect().topLeft()), picker.size())
+                for picker in (live, story)
+            )
+
+        def select(picker, choice):
+            picker.setCurrentIndex(picker.findData(choice))
+            self.assertEqual(picker.currentData(), choice)
+            self.assertEqual(picker_rects(), initial)
+
+        for width, height in ((760, 600), (520, 460)):
+            dialog.resize(width, height)
+            initial = picker_rects()
+            for picker in (story, live):
+                with self.subTest(width=width, role=picker.accessibleName()):
+                    select(picker, "moss-tts")
+                    self.assertTrue(dialog.model_options.isVisible())
+                    dialog.model_options.click()
+                    self.assertEqual(picker_rects(), initial)
+                    select(picker, "fish-s2-pro")
+                    self.assertFalse(dialog.model_options.isVisible())
+
+            select(story, "moss-tts")
+            dialog.model_options.setChecked(True)
+            select(live, "moss-tts")
+            self.assertTrue(dialog.tts_model.isVisible())
+            self.assertLess(story.geometry().bottom(), dialog.tts_model.y())
+            select(story, "fish-s2-pro")
+            select(live, "fish-s2-pro")
 
     def test_settings_section_headings_keep_visible_controls(self):
         dialog = SettingsDialog(AppSettings())
@@ -7291,7 +7337,7 @@ class TrayApplicationTest(unittest.TestCase):
                 dialog.resize(620, 500)
                 self.application.processEvents()
                 viewport = dialog.settings_scroll.viewport()
-                caption = dialog.speech_form.labelForField(dialog.speech_backend)
+                caption = dialog.model_form.labelForField(dialog.speech_backend)
                 self.assertGreater(caption.width(), 0)
                 self.assertGreater(caption.height(), 0)
                 self.assertTrue(
@@ -8236,21 +8282,25 @@ class TrayApplicationTest(unittest.TestCase):
             for section, region in dialog.settings_regions.items():
                 dialog.navigation.select(section)
                 self.application.processEvents()
-                form = region.layout()
-                labels = []
-                for row in range(form.rowCount()):
-                    item = form.itemAt(row, form.ItemRole.LabelRole)
-                    if item is None or not isinstance(item.widget(), QLabel):
-                        continue
-                    label = item.widget()
-                    if not label.isVisibleTo(dialog) or not label.text():
-                        continue
-                    with self.subTest(width=width, section=section, label=label.text()):
-                        self.assertFalse(label.wordWrap())
-                        self.assertGreaterEqual(label.width(), label.sizeHint().width())
-                        labels.append(label)
-                if labels:
-                    self.assertEqual(len({label.x() for label in labels}), 1)
+                for form in region.findChildren(QFormLayout):
+                    labels = []
+                    for row in range(form.rowCount()):
+                        item = form.itemAt(row, form.ItemRole.LabelRole)
+                        if item is None or not isinstance(item.widget(), QLabel):
+                            continue
+                        label = item.widget()
+                        if not label.isVisibleTo(dialog) or not label.text():
+                            continue
+                        with self.subTest(
+                            width=width, section=section, label=label.text()
+                        ):
+                            self.assertFalse(label.wordWrap())
+                            self.assertGreaterEqual(
+                                label.width(), label.sizeHint().width()
+                            )
+                            labels.append(label)
+                    if labels:
+                        self.assertEqual(len({label.x() for label in labels}), 1)
                 self.assertEqual(
                     dialog.settings_scroll.horizontalScrollBar().maximum(), 0
                 )
