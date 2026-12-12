@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 import os
 import socket
@@ -5160,10 +5161,20 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertEqual(len(renderer.requests), 1)
 
     def test_fish_batch_checks_unrelated_speech_before_automatic_approval(self):
-        wrong = "I'm Emmo Calla Ray the High."
-        correct = "But not me. I never saw it that way."
-        for retries in (0, 1):
-            with self.subTest(retries=retries), TemporaryDirectory() as directory:
+        cases = (
+            ("But not me. I never saw it that way.", "I'm Emmo Calla Ray the High."),
+            (
+                "Doris was the only one left. To the Nymphs born on Ephaistonos, "
+                "it's a history soaked in horror.",
+                "Doris was the only one left. Hang in the port in a yesterday, "
+                "why is this in Vittola?",
+            ),
+        )
+        for (correct, wrong), retries in itertools.product(cases, (0, 1)):
+            with (
+                self.subTest(text=correct, retries=retries),
+                TemporaryDirectory() as directory,
+            ):
                 root = Path(directory)
                 items = [
                     queue_item("one", text=correct),

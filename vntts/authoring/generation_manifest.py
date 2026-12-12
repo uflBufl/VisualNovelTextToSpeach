@@ -328,6 +328,7 @@ def _manifest_entries(
             "review_status": status[1],
         }
         for field in (
+            "updated_at",
             "generation_profile",
             "prompt_applied",
             "queue_annotations_sha256",

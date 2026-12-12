@@ -1,9 +1,50 @@
 import unittest
 
-from vntts.speech_content_advice import assess_speech_content, normalize_speech_text
+from vntts.speech_content_advice import (
+    assess_speech_content,
+    is_unrelated_speech_transcript,
+    normalize_speech_text,
+)
 
 
 class SpeechContentAdviceTest(unittest.TestCase):
+    def test_replaced_sentence_uses_script_boundaries_even_if_asr_merges_lines(self):
+        for before, after in (
+            ("", " We found the others."),
+            ("Doris was the only one left. ", " We found the others."),
+            ("Doris was the only one left. ", ""),
+        ):
+            with self.subTest(before=before, after=after):
+                self.assertTrue(
+                    is_unrelated_speech_transcript(
+                        before + "The tide brought her home." + after,
+                        (before + "The soldiers crossed the river." + after)
+                        .replace(".", "")
+                        .lower(),
+                    )
+                )
+
+    def test_sentence_check_preserves_names_ambiguous_asr_and_short_exclamations(self):
+        prefix = "Doris was the only one left. "
+        for expected, observed in (
+            (
+                "To the Nymphs born on Ephaistonos, it's a history soaked in horror.",
+                "I don't even spawn on airfy stunus. It's a history soaked in horror.",
+            ),
+            ("Lady Hedone came home.", "Lady Heaton came home."),
+            ("Where is Ephaistonos?", "Where is a fasten us?"),
+            ("Aderyn!", "Add her in!"),
+            ("The thunder rolls.", "A stranger walks away."),
+            ("The tide brought her home.", "No, no, no!"),
+            ("The tide brought her home.", ""),
+            ("Trains depart at 12:45.", "Tomorrow someone walks away."),
+            ("Sun light. Moon light.", "Sunlight moonlight."),
+        ):
+            with self.subTest(expected=expected, observed=observed):
+                self.assertFalse(
+                    is_unrelated_speech_transcript(prefix + expected, prefix + observed)
+                )
+
     def test_case_punctuation_and_curly_apostrophes_preserve_raw_text(self):
         expected = "Wait, DON’T go!"
         observed = "wait don't go."

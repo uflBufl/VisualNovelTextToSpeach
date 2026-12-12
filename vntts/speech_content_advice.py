@@ -84,17 +84,52 @@ def _protected_numbers(text: str) -> tuple[str, ...]:
     )
 
 
+# English articles and prepositions alone cannot confirm a spoken sentence.
+_CONNECTING_WORDS = frozenset("a an the at by for from in of on to with".split())
+
+
 def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bool:
-    """Flag distinct multiword phrases without treating ambiguous ASR as failure."""
+    """Flag a different English phrase or one replaced sentence in a Fish take."""
     expected = normalize_speech_text(expected_text)
     observed = normalize_speech_text(observed_text)
-    return (
-        len(expected) > 1
-        and len(observed) > 1
-        and not (_protected_numbers(expected_text) or _protected_numbers(observed_text))
-        and set(expected).isdisjoint(observed)
-        and "".join(expected) != "".join(observed)
+    if len(expected) < 2 or len(observed) < 2 or "".join(expected) == "".join(observed):
+        return False
+    if _protected_numbers(expected_text) or _protected_numbers(observed_text):
+        return False
+    if set(expected).isdisjoint(observed):
+        return True
+
+    # Split the script only. Whisper can merge or add sentence breaks, especially
+    # around unfamiliar names. Require exact agreement outside one whole sentence.
+    from vntts.authoring.failure_repair import (
+        DEFAULT_MIN_SEGMENT_WORDS,
+        safe_sentence_segments,
     )
+
+    sentences = safe_sentence_segments(expected_text)
+    if len(sentences) == 1:
+        return False
+    start = 0
+    for sentence in sentences:
+        words = normalize_speech_text(sentence)
+        end = start + len(words)
+        if observed[start:end] == words:
+            start = end
+            continue
+        suffix = expected[end:]
+        stop = len(observed) - len(suffix)
+        if stop <= start or observed[stop:] != suffix:
+            return False
+
+        # Neither an isolated name nor a repeated word is enough evidence.
+        written = set(words) - _CONNECTING_WORDS
+        heard = set(observed[start:stop]) - _CONNECTING_WORDS
+        return (
+            len(written) >= DEFAULT_MIN_SEGMENT_WORDS
+            and len(heard) >= DEFAULT_MIN_SEGMENT_WORDS
+            and written.isdisjoint(heard)
+        )
+    return False
 
 
 def assess_speech_content(

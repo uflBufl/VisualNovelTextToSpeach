@@ -10,6 +10,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cache, cached_property, partial
 from pathlib import Path
 
@@ -286,7 +287,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
 
     def _recording_priority(
         self, pair: tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]
-    ) -> tuple[bool, str, str]:
+    ) -> tuple[bool, float, str, str]:
         entry, library = pair
         preferred = False
         if (
@@ -302,8 +303,14 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                 speech_model_choice(entry.provider, model)
                 == self.entry_filter.settings.offline_model_choice
             )
-        # A different Stories model can still cover a gap before live speech.
-        return not preferred, entry.audio_sha256, str(library.manifest_path)
+        # A republished pack may carry older takes. Rank each line by its own
+        # update, keeping other models available before falling back to live TTS.
+        return (
+            not preferred,
+            -_recording_timestamp(entry),
+            entry.audio_sha256,
+            str(library.manifest_path),
+        )
 
     def _has_original_speech(self, game_id: str, line: ChapterDialogue) -> bool:
         current = next(
@@ -447,6 +454,20 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
 
     def progress_description(self, line_id: str, text_sha256: str) -> None:
         return None
+
+
+def _recording_timestamp(entry: GeneratedAudioEntryLike) -> float:
+    if isinstance(entry, GeneratedAudioRecord):
+        value = entry.producer_fields.get("updated_at")
+        if isinstance(value, str):
+            try:
+                updated = datetime.fromisoformat(value)
+                if updated.tzinfo is not None:
+                    return updated.timestamp()
+            except ValueError:
+                pass
+    # Older packs predate per-line timestamps. Keep their stable tie-breaks.
+    return float("-inf")
 
 
 def _document(path: Path) -> dict[str, object]:

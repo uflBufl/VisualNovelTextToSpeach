@@ -951,13 +951,15 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.assertTrue(library.has_entry(line_id, text_hash))
                 self.assertEqual(voices.matches.call_args.kwargs["role"], expected)
 
-    def _recorded_pack(self, root, voices, provider, model):
+    def _recorded_pack(self, root, voices, provider, model, *, updated_at=None):
         pack, line_id, text, text_hash, generated_wav = write_synthetic_game_pack(root)
         reference = voices.discover("Ada", root / "voices" / "ada.wav")
         voices.select("Ada", route="voice", source_sha256s=(reference.sha256,))
         manifest = root / "generated-audio.json"
         document = json.loads(manifest.read_text())
         entry = document["entries"][0]
+        if updated_at is not None:
+            entry["updated_at"] = updated_at
         entry.update(
             provider=provider,
             model=model,
@@ -988,6 +990,38 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         )
         pack.write_text(json.dumps(binding))
         return pack, line_id, text, text_hash, generated_wav
+
+    def test_newest_take_wins_within_selected_model_and_missing_take_falls_back(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            voices = VoiceLibrary(root / "library")
+            sources = []
+            for name, provider, updated in (
+                ("a", "fish-s2-pro", None),
+                ("b", "fish-s2-pro", "2026-01-02T11:00:00+03:00"),
+                ("c", "fish-s2-pro", "2026-01-02T09:00:00Z"),
+                ("d", "moss-tts", "2026-01-03T09:00:00Z"),
+            ):
+                pack, line_id, _, digest, _ = self._recorded_pack(
+                    root / name, voices, provider, provider, updated_at=updated
+                )
+                sources.append(discover_prepared_audio(game_pack=pack).sources[0])
+
+            current = CurrentVoiceSnapshot.capture(
+                voices, AppSettings(offline_speech_backend="fish-s2-pro")
+            )
+            latest = sources[2].library.index.entries[0]
+            for order in (sources, reversed(sources)):
+                library = PreparedAudioSnapshot(tuple(order)).library_for(current)
+                self.assertIs(library.reserve(line_id, digest).entry, latest)
+                self.assertEqual(library.find(line_id, digest).audio_path, latest.audio)
+
+            sources[2].library.cache.clear()
+            latest.audio.unlink()
+            self.assertEqual(
+                library.find(line_id, digest).audio_path,
+                sources[1].library.index.entries[0].audio,
+            )
 
     def test_selected_stories_model_wins_before_other_playable_recordings(self):
         with TemporaryDirectory() as temporary:
@@ -1175,6 +1209,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertTrue(prepared.audio_path.is_relative_to(output.resolve()))
             self.assertEqual(len(progress.sources), 2)
             updated = generation_database.read_state(generated.state)
+            self.assertEqual(
+                borrowed.entry.producer_fields["updated_at"],
+                updated["items"][item["queue_id"]]["updated_at"],
+            )
             updated["updated_at"] = "new committed progress"
             generation_database.write_state(generated.state, updated)
             self.assertTrue(refreshed.changed())

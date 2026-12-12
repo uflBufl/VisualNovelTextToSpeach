@@ -2,7 +2,6 @@
 
 ## Reading and voice review
 
-- [ ] Review the second sentence of the saved Fish recording for `315702:51` against the new take by ear before deciding whether a partial mismatch warrants a review flag. Whisper decoders disagree on the words in the old take.
 - [ ] Explore offering an editable local Whisper transcript for references without game text or a known transcript, only on models that use it for cloning.
 
 ## Reader-first desktop experience
