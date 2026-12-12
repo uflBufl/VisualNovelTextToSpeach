@@ -619,7 +619,7 @@ def _ordered_generation_queue_ids(
     return queue_ids, identities, lengths
 
 
-_FISH_SHORT_LINE_CHARS = 48
+_FISH_WIDE_MAX_CHARS = 80
 
 
 def _fish_generation_batch(
@@ -644,13 +644,13 @@ def _fish_generation_batch(
         candidates, key=lambda queue_id: abs(lengths[queue_id] - anchor_length)
     )
     selected = closest[: min(batch_size, FISH_BASE_BATCH_SIZE) - 1]
-    if batch_size > FISH_BASE_BATCH_SIZE and anchor_length <= _FISH_SHORT_LINE_CHARS:
+    if batch_size > FISH_BASE_BATCH_SIZE and anchor_length <= _FISH_WIDE_MAX_CHARS:
         # Every lane waits for the longest one. Widen only for a close match.
         tolerance = max(4, anchor_length // 4)
         similar = [
             key
             for key in closest
-            if lengths[key] <= _FISH_SHORT_LINE_CHARS
+            if lengths[key] <= _FISH_WIDE_MAX_CHARS
             and abs(lengths[key] - anchor_length) <= tolerance
         ]
         if len(similar) >= FISH_BASE_BATCH_SIZE:

@@ -473,7 +473,7 @@ class OfflineRecoveryPlanTest(unittest.TestCase):
 
 
 class OfflineRecoveryWorkerTest(unittest.TestCase):
-    def test_wide_fish_groups_require_similar_short_lines_within_36_items(self):
+    def test_wide_fish_groups_require_similar_lengths_within_36_items(self):
         pending = [str(n) for n in range(1, 37)]
         lengths = dict.fromkeys(pending, 100)
         lengths.update(
@@ -491,19 +491,41 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
         )
         self.assertEqual(
             _fish_generation_batch("first", pending, {}, set(), lengths, 6),
-            ("first", "1", "3", "20", "31", "35"),
+            ("first", "1", "7", "20", "31", "35"),
         )
         for statuses, projections in (({"31": "failed"}, set()), ({}, {"31"})):
             self.assertEqual(
                 _fish_generation_batch(
                     "first", pending, statuses, projections, lengths, 6
                 ),
-                ("first", "1", "3", "20"),
+                ("first", "1", "3", "7", "20"),
             )
         lengths["first"] = 100
         self.assertEqual(
             _fish_generation_batch("first", pending, {}, set(), lengths, 6),
             ("first", "2", "4"),
+        )
+
+    def test_medium_fish_groups_respect_both_length_limits_and_capacity(self):
+        # A nearby line above the wide limit must not displace a shorter match.
+        lengths = dict(a=80, b=81, c=60, d=59, e=76, f=78, g=79, h=80)
+        for pending, expected in (
+            ("bcdef", "acef"),
+            ("bcdefg", "acefg"),
+            ("bcdefgh", "acefgh"),
+        ):
+            with self.subTest(pending=pending):
+                self.assertEqual(
+                    _fish_generation_batch("a", pending, {}, set(), lengths, 6),
+                    tuple(expected),
+                )
+        self.assertEqual(
+            _fish_generation_batch("b", "acdefgh", {}, set(), lengths, 6),
+            ("b", "a", "h"),
+        )
+        self.assertEqual(
+            _fish_generation_batch("a", "bcdefgh", {}, set(), lengths, 3),
+            ("a", "b", "h"),
         )
 
     def test_first_pending_fish_group_stays_small_then_prefetch_matches_wide_group(
@@ -522,7 +544,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch(
                     "vntts.pregeneration_recovery._ordered_generation_queue_ids",
-                    return_value=(ids, {}, dict.fromkeys(ids, 24)),
+                    return_value=(ids, {}, dict.fromkeys(ids, 80)),
                 ),
                 patch(
                     "vntts.pregeneration_recovery._generation_queue_statuses",
