@@ -2571,6 +2571,20 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return content, dialog
 
+    def test_voice_confirmation_names_the_checked_story_and_its_episodes(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content, dialog = self._nested_stage_dialog(
+            root, thread_pool=ManualThreadPool()
+        )
+        parent = dialog.stories.topLevelItem(0).child(0)
+        parent.setCheckState(0, Qt.CheckState.Checked)
+        dialog._job = dialog.job_store.create_or_resume(
+            content, dialog.selected_story_ids()
+        )
+        dialog._show_voice_confirmation(empty_voice_plan())
+        self.assertEqual(dialog.voice_scope.accessibleName(), "A Story · 2 episodes")
+        self.assertEqual(dialog.voice_scope.toolTip(), "A Story · 2 episodes")
+
     def test_story_title_toggles_expansion_without_changing_checked_episodes(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         _, dialog = self._nested_stage_dialog(root)
@@ -5136,6 +5150,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         self.run_next_task(pool)
                         self.run_next_task(pool)
                         if rematch:
+                            dialog.more_voice_actions_toggle.click()
                             with patch(
                                 "vntts.pregeneration_ui.QMessageBox.question",
                                 return_value=QMessageBox.StandardButton.Yes,
@@ -6466,6 +6481,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.run_next_task(pool)
             self.run_next_task(pool)
             self.assertTrue(dialog._awaiting_voice_confirmation)
+            self.assertFalse(dialog.rematch_voices.isVisibleTo(dialog))
+            dialog.more_voice_actions_toggle.click()
             self.assertTrue(dialog.rematch_voices.isVisibleTo(dialog))
             plan = dialog.voice_plan()
 
@@ -6525,6 +6542,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     side_effect=ValueError("candidate import failed"),
                 ),
             ):
+                dialog.more_voice_actions_toggle.click()
                 dialog.rematch_voices.click()
                 self.run_next_task(pool)
             self.assertFalse(dialog._pending_voice_rematch)

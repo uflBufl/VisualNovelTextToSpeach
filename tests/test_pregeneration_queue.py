@@ -2701,6 +2701,28 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
             self.assertEqual(jobs.catalog.input_directories(), ())
 
+    def test_optional_review_can_use_the_automatic_zonos_narrator(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content = inspect_story_index(write_content(root / "content"))
+        jobs = PregenerationJobStore(root / "jobs")
+        job = jobs.create_or_resume(content, ("selected",))
+        plan = VoicePlanStore(jobs).create(
+            job, AppSettings(speech_backend="zonos3-mini")
+        )
+        groups = tuple(
+            replace(
+                group, route="needs-audition", resolution="ambiguous-voice-evidence"
+            )
+            if group.character == "Rhiannon"
+            else group
+            for group in plan.groups
+        )
+        plan = replace(plan, groups=groups)
+        self.assertEqual(plan.audition_count, 1)
+        result = PregenerationInputStore(jobs).materialize(job, plan)
+        self.assertEqual(result.narrator_fallback_roles, ("Hotelier", "Rhiannon"))
+        self.assertEqual(result.ready_items, plan.generation_line_count)
+
     def test_default_pocket_narrator_needs_no_manifest_or_human_decision(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

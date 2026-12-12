@@ -3376,11 +3376,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             )
             dialog._show_voice_confirmation(plan)
             self.assertEqual(dialog.voice_routes.count(), 2)
-            self.assertIn(
-                "Optional voice review: 1 assignment",
-                dialog.voice_route_summary.text(),
-            )
-            self.assertTrue(dialog.voice_route_summary.font().bold())
+            self.assertTrue(dialog.voice_route_summary.isHidden())
+            self.assertIn("Choose a narrator", dialog.voice_confirmation_status.text())
+            self.assertFalse(dialog.continue_button.isEnabled())
             for row in range(dialog.voice_routes.count()):
                 item = dialog.voice_routes.item(row)
                 accessible_text = item.data(Qt.ItemDataRole.AccessibleTextRole)
@@ -3389,7 +3387,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                     self.assertIn("Narrator required", accessible_text)
                     self.assertTrue(item.font().bold())
                     self.assertIn(
-                        "Listen or change voice",
+                        "Change voice",
                         item.data(Qt.ItemDataRole.AccessibleDescriptionRole),
                     )
                 if item.data(Qt.ItemDataRole.UserRole) == "Aderyn":

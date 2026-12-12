@@ -1336,6 +1336,10 @@ def _effective_voice_routes(
     selections: list[tuple[VoiceGroup, str, VoiceChoice]] = []
     narrator_roles: dict[str, str] = {}
     for group in plan.groups:
+        # An optional review without a concrete voice uses the backend's
+        # narrator, just like an explicit narrator assignment.
+        if group.route == "needs-audition" and not group.source_character:
+            group = replace(group, route="narrator")
         target = "Narrator" if group.route == "narrator" else group.character
         if group.route == "narrator" and group.character != "Narrator":
             key = normalize_character_name(group.character)

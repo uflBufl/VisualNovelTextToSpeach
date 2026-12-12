@@ -577,6 +577,107 @@ class VoicePlanOverviewTest(unittest.TestCase):
             routes.currentItem().data(int(Qt.ItemDataRole.UserRole) + 3),
         )
 
+    def _show_searchable_plan(self):
+        automatic = replace(
+            self.group,
+            group_id="traveler",
+            character="Traveler",
+            routing_role="Traveler",
+        )
+        fallback = replace(
+            automatic,
+            group_id="guide",
+            character="Guide",
+            routing_role="Guide",
+            route="narrator",
+        )
+        chosen = self.saved_group(
+            group_id="visitor", character="Visitor", routing_role="Visitor"
+        )
+        return self.show_plan((chosen, automatic, fallback))
+
+    def test_voice_filters_only_affect_the_list_and_keep_the_complete_generation_plan(
+        self,
+    ):
+        dialog = self.dialog
+        dialog._preparation_changes = OfflinePreparationChanges(3, 10, 0, 0, 0, 0, 0, 0)
+        plan = self._show_searchable_plan()
+        routes = dialog.voice_routes
+        self.assertIn("Optional review for 1 role", dialog.voice_route_summary.text())
+        self.assertFalse(dialog.voice_route_summary.isHidden())
+        self.assertTrue(dialog.continue_button.isEnabled())
+        self.assertEqual(dialog._generation_values["To generate"][1].text(), "10 lines")
+        for value, expected in (
+            ("narrator", {"Guide", "Traveler"}),
+            ("needs-audition", {"Traveler"}),
+            ("all", {"Traveler", "Guide", "Visitor"}),
+        ):
+            dialog.voice_filter.setCurrentIndex(dialog.voice_filter.findData(value))
+            shown = {
+                routes.item(row).data(Qt.ItemDataRole.UserRole)
+                for row in range(routes.count())
+                if not routes.item(row).isHidden()
+            }
+            self.assertEqual(shown, expected)
+        dialog.voice_search.setText("gUiDe")
+        self.assertEqual(dialog._selected_routing_role(), "Guide")
+        self.assertIn("Showing 1 of 3 roles", dialog.voice_route_summary.text())
+        self.assertIn("all selected stories", dialog.voice_route_summary.text())
+        self.assertEqual(dialog._generation_values["To generate"][1].text(), "10 lines")
+        with patch.object(dialog, "_start_generation_input") as prepare:
+            dialog.continue_button.click()
+            prepare.assert_called_once_with(plan)
+
+    def test_voice_search_targets_the_visible_role_and_never_activates_generate(self):
+        dialog = self.dialog
+        plan = self._show_searchable_plan()
+        dialog.show()
+        dialog.activateWindow()
+        self.application.processEvents()
+        dialog.continue_button.setDefault(True)
+        pressed = Mock()
+        dialog.continue_button.pressed.connect(pressed)
+        search = dialog.voice_search
+        search.setFocus()
+        search.setText(plan.groups[0].source_character.swapcase())
+        self.assertEqual(dialog._selected_routing_role(), "Visitor")
+        QTest.keyClick(search, Qt.Key.Key_Return)
+        self.assertTrue(dialog.voice_routes.hasFocus())
+        dialog.game_narrator_chooser = Mock(return_value=None)
+        dialog.inspect_character_voice.click()
+        dialog.game_narrator_chooser.assert_called_once_with(
+            dialog.settings, dialog, character="Visitor"
+        )
+        search.setFocus()
+        search.setText("No matches")
+        self.assertTrue(dialog.no_matching_voices.isVisible())
+        self.assertIsNone(dialog.voice_routes.currentItem())
+        self.assertFalse(dialog.inspect_character_voice.isEnabled())
+        self.assertFalse(dialog.more_voice_actions_toggle.isEnabled())
+        self.assertTrue(dialog.continue_button.isEnabled())
+        QTest.keyClick(search, Qt.Key.Key_Return)
+        self.assertTrue(search.hasFocus())
+        pressed.assert_not_called()
+        QTest.keyClick(search, Qt.Key.Key_Escape)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(search.text(), "")
+        self.assertFalse(dialog.no_matching_voices.isVisible())
+        self.assertTrue(dialog.inspect_character_voice.isEnabled())
+
+    def test_voice_filter_survives_refresh_but_resets_for_another_job(self):
+        dialog = self.dialog
+        plan = self._show_searchable_plan()
+        dialog.voice_filter.setCurrentIndex(dialog.voice_filter.findData("narrator"))
+        dialog.voice_search.setText("Guide")
+        dialog._render_voice_routes(plan)
+        self.assertEqual(dialog._selected_routing_role(), "Guide")
+        self.assertEqual(dialog.voice_filter.currentData(), "narrator")
+        dialog._render_voice_routes(replace(plan, job_id="new-job"))
+        self.assertEqual(dialog.voice_filter.currentData(), "all")
+        self.assertEqual(dialog.voice_search.text(), "")
+        self.assertEqual(dialog._selected_routing_role(), "Traveler")
+        self.assertFalse(dialog.voice_routes.item(1).isHidden())
+
     def test_keyboard_selection_updates_reference_details(self):
         first = self.saved_group()
         second = replace(
@@ -992,6 +1093,18 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertTrue(self.dialog.continue_button.isEnabled())
         self.assertEqual(self.row_values()[3], str(len(self.group.line_ids)))
 
+    def test_review_only_plan_requests_missing_narrator_before_preparing_audio(self):
+        self.library.clear("Narrator")
+        self.dialog.settings = AppSettings(speech_backend="moss-tts")
+        plan = replace(self.plan, synthesis_backend="moss-tts")
+        self.assertEqual(plan.groups[0].route, "needs-audition")
+        with patch.object(self.dialog, "_start_generation_input") as start:
+            self.dialog._voice_plan_finished(plan, None)
+        start.assert_not_called()
+        self.assertTrue(self.dialog._awaiting_voice_confirmation)
+        self.assertFalse(self.dialog.continue_button.isEnabled())
+        self.assertIn("Choose a narrator", self.dialog.voice_confirmation_status.text())
+
     def test_missing_narrator_blocks_both_fallback_routes(self):
         for route in ("narrator", "needs-audition"):
             with self.subTest(route=route):
@@ -1006,7 +1119,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         self.show_plan()
         self.assertEqual(self.dialog.confirmed_narrator.text(), "Alba")
-        self.assertEqual(self.dialog.narrator_panel.title(), "Narrator")
+        self.assertEqual(self.dialog.narrator_panel.accessibleName(), "Narrator")
         self.assertTrue(
             self.dialog.narrator_panel.isAncestorOf(self.dialog.edit_confirmed_narrator)
         )
