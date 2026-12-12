@@ -2,6 +2,7 @@
 
 ## Live Reading check
 
+- [ ] Investigate English OCR reading an initial `I` as `|` in “I remember this station from the summer we met.” Reproduce with white 30 px Helvetica or Arial on a dark background at 2x scale. Check recognition and speech against a literal leading pipe before changing normalization.
 - [ ] Investigate a missed macOS auto-advance in Insatiable Curiosity at `reverse1999:315702:72` (“It makes me feel like an outsider…”). Reading matched the line and sent Space with focus intact, but the game still showed it after timeout. A manual Space reached line 73. Check input timing and game readiness under load without blindly resending keys or skipping a line.
 - [ ] After the puzzle, Reading reanchors to `reverse1999:315703:5` and plays “Ah ... ugh ... ah!”, but animated water corrupts later OCR and blocks auto-advance. Evaluate isolating the full text band for PP-OCR against the confirmed line. Reject partial readings and real line changes. Verify one advance after playback, silent handling of `*cough*`, and the following narrator line without a manual key.
 - [ ] Distinguish a transition out of dialogue from an ignored key. Themis's ellipsis enters the puzzle successfully, but Reading reports “Advance manually” while no dialogue is visible. Preserve the warning when the original line stays on screen.

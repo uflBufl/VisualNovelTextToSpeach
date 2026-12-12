@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
+from enum import Enum
 from pathlib import Path
 from threading import Event
 from typing import Protocol
@@ -80,6 +81,7 @@ from vntts.ocr import DialogRegion
 from vntts.onboarding import (
     DiagnosticResult,
     OnboardingDiagnostics,
+    capture_timed_out,
     is_diagnostic_results,
 )
 from vntts.playback_button import set_playback_button_state
@@ -1750,11 +1752,7 @@ class CalibrationPage(QWizardPage):
     def _capture_failed(self, error: Exception | None) -> None:
         self.restore_wizard()
         code = error.code if isinstance(error, CaptureError) else None
-        if isinstance(error, TimeoutError) or code in {
-            "timeout",
-            "frame_timeout",
-            "capture_timeout",
-        }:
+        if capture_timed_out(error):
             message = "No frame arrived. Unlock the screen and retry capture."
         elif sys.platform == "darwin" and code == "permission_denied":
             message = "Allow Screen Recording for VNTTS in System Settings, then retry capture."
@@ -1848,6 +1846,13 @@ class CalibrationPage(QWizardPage):
 
     def validatePage(self) -> bool:
         return self.isComplete()
+
+
+class ReadingTestPhase(Enum):
+    PREPARING = "Preparing to read this line..."
+    VOICE = "Preparing the voice. The first load can take a moment."
+    RECOGNIZING = "Recognizing the dialogue..."
+    PLAYING = "Playing the captured line..."
 
 
 class EndToEndTestPage(QWizardPage):
@@ -1959,12 +1964,9 @@ class EndToEndTestPage(QWizardPage):
         self.button.setEnabled(True)
         self.error_notice.hide()
         self.status.show()
-        self.set_playing(False)
+        self.set_phase(ReadingTestPhase.PREPARING)
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.status.setText(
-            "Recognizing dialogue and testing the selected audio route..."
-        )
         self.completeChanged.emit()
         self.test_requested.emit(self.flow.draft_settings)
 
@@ -1981,11 +1983,11 @@ class EndToEndTestPage(QWizardPage):
         self.completeChanged.emit()
         self.cancel_requested.emit()
 
-    def set_playing(self, playing: bool) -> None:
+    def set_phase(self, phase: ReadingTestPhase) -> None:
         if not self.running or self.cancelling:
             return
-        if playing:
-            self.status.setText("Playing the captured line...")
+        self.status.setText(phase.value)
+        playing = phase is ReadingTestPhase.PLAYING
         caption = "Stop" if playing else "Cancel test"
         self.button.setProperty("playbackState", "playing" if playing else "preparing")
         set_action_icon(self.button, "square" if playing else "x")

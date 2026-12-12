@@ -125,7 +125,7 @@ from vntts.diagnostics import (
     macos_permission_warnings,
 )
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.dialog_capture import format_runtime_error
+from vntts.dialog_capture import ScreenCaptureError, format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
     DurableSettingsMixin,
@@ -170,8 +170,8 @@ from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionStore
 from vntts.ocr_corrections_ui import OCRCorrectionsDialog
 from vntts.ocr_review_ui import OCRReviewDialog
-from vntts.onboarding import OnboardingDiagnostics
-from vntts.onboarding_ui import OnboardingWizard
+from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
+from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.playback_observer import observe_playback_start
 from vntts.player_session import PlayerSessionOwner
@@ -348,7 +348,7 @@ class AppSignals(QObject):
     error_reported = Signal(object)
     onboarding_test_finished = Signal(bool, str)
     support_export_progress = Signal(str)
-    onboarding_playback_started = Signal(int)
+    onboarding_test_progress = Signal(int, object)
     onboarding_capture_requested = Signal(object)
     onboarding_capture_released = Signal(object)
     diagnostics_changed = Signal(object)
@@ -2442,9 +2442,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._update_auto_advance_action()
 
     def _connect_application_signals(self) -> None:
-        self.signals.onboarding_playback_started.connect(
-            self._onboarding_playback_started
-        )
+        self.signals.onboarding_test_progress.connect(self._onboarding_test_progress)
         self.signals.onboarding_capture_requested.connect(
             self._hide_onboarding_capture_windows
         )
@@ -4752,6 +4750,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
             def prepare_live() -> None:
                 nonlocal started
+                self.signals.onboarding_test_progress.emit(
+                    generation, ReadingTestPhase.VOICE
+                )
                 started = self._start_onboarding_live(
                     settings, model_name, cancel_event
                 )
@@ -4768,6 +4769,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 return self._onboarding_capture(generation, cancel_event)
 
             region, story_region = capture_regions or (None, None)
+            self.signals.onboarding_test_progress.emit(
+                generation, ReadingTestPhase.RECOGNIZING
+            )
             character, text = self.controller.test_current_dialog(
                 **({"window": window} if window is not None else {}),
                 capture_context=capture_context,
@@ -4808,6 +4812,20 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         except Exception as error:
             if cancel_event.is_set():
                 return False, "OCR-to-speech test cancelled."
+            if isinstance(error, ScreenCaptureError) and capture_timed_out(
+                error.__cause__
+            ):
+                logging.getLogger(__name__).exception("Reading test capture timed out")
+                source = (
+                    "the game window"
+                    if settings.capture_mode == "window"
+                    else "the selected screen area"
+                )
+                return False, (
+                    "No image arrived in time. Make sure the screen is unlocked "
+                    f"and the dialogue is visible in {source}, then choose "
+                    "“Read this line” again."
+                )
             return False, format_runtime_error(error)
         finally:
             self._finish_onboarding_preview(cancel_event, started, preview_succeeded)
@@ -4897,7 +4915,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 timing_provenance="observed",
                 measurement="playback-start-notification",
             )
-            self.signals.onboarding_playback_started.emit(generation)
+            self.signals.onboarding_test_progress.emit(
+                generation, ReadingTestPhase.PLAYING
+            )
 
         token = pcm_admission_context.set(
             PcmAdmission(lambda: not cancel_event.is_set())
@@ -4923,14 +4943,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         finally:
             pcm_admission_context.reset(token)
 
-    def _onboarding_playback_started(self, generation: int) -> None:
+    def _onboarding_test_progress(
+        self, generation: int, phase: ReadingTestPhase
+    ) -> None:
         if (
             generation == self._onboarding_test_generation
             and self._lifecycle_is_current(generation)
             and not self.onboarding_cancel_event.is_set()
             and self.onboarding_wizard is not None
         ):
-            self.onboarding_wizard.test_page.set_playing(True)
+            self.onboarding_wizard.test_page.set_phase(phase)
 
     @contextmanager
     def _onboarding_capture(self, generation: int, cancelled: Event) -> Iterator[None]:

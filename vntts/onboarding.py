@@ -36,6 +36,13 @@ from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
 from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget, WindowInfo
 
 
+def capture_timed_out(error: BaseException | None) -> bool:
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, CaptureError)
+        and error.code in {"timeout", "frame_timeout", "capture_timeout"}
+    )
+
+
 @dataclass(frozen=True)
 class DiagnosticResult:
     name: str
@@ -355,11 +362,7 @@ class OnboardingDiagnostics:
             logging.getLogger(__name__).exception(
                 "Readiness capture source probe failed"
             )
-            if settings.capture_mode == "window" and (
-                isinstance(error, TimeoutError)
-                or isinstance(error, CaptureError)
-                and error.code in {"timeout", "frame_timeout", "capture_timeout"}
-            ):
+            if settings.capture_mode == "window" and capture_timed_out(error):
                 return DiagnosticResult(
                     "Capture source",
                     "error",

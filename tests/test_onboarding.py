@@ -44,7 +44,7 @@ from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
-from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
+from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
 from vntts.services.tts_engine import TTSSynthesisError  # noqa: E402
 from vntts.settings import (  # noqa: E402
@@ -1383,7 +1383,7 @@ class OnboardingWizardTest(unittest.TestCase):
             page.button.click()
             self.assertTrue(page.running)
             self.assertTrue(page.error_notice.isHidden())
-            page.set_playing(True)
+            page.set_phase(ReadingTestPhase.PLAYING)
             page.set_result(successful, message)
             self.assertTrue(page.progress.isHidden())
             self.assertTrue(page.button.isEnabled())
@@ -1392,7 +1392,7 @@ class OnboardingWizardTest(unittest.TestCase):
             self.assertEqual(page.error_notice.isHidden(), successful)
             final_text = label.text()
             self.assertIn(message, final_text)
-            page.set_playing(True)
+            page.set_phase(ReadingTestPhase.PLAYING)
             self.assertEqual(label.text(), final_text)
         wizard.deleteLater()
 
@@ -1426,7 +1426,7 @@ class OnboardingWizardTest(unittest.TestCase):
         page = wizard.test_page
         page.run_test()
         page.request_cancel()
-        page.set_playing(True)
+        page.set_phase(ReadingTestPhase.PLAYING)
         page.request_cancel()
         self.assertEqual(requests, [True])
         self.assertIn("Cancelling", page.status.text())
@@ -1438,7 +1438,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(wizard.finish_button.isEnabled())
         self.assertTrue(page.progress.isHidden())
         page.button.click()
-        page.set_playing(True)
+        page.set_phase(ReadingTestPhase.PLAYING)
         self.assertIn("Playing", page.status.text())
         page.set_result(True, "Read on retry")
         self.assertTrue(wizard.finish_button.isEnabled())
@@ -1455,14 +1455,14 @@ class OnboardingWizardTest(unittest.TestCase):
         page.button.click()
         self.assertEqual(page.button.property("playbackState"), "preparing")
         self.assertEqual(page.button.text(), "Cancel test")
-        page.set_playing(True)
+        page.set_phase(ReadingTestPhase.PLAYING)
         self.assertEqual(page.button.property("playbackState"), "playing")
         self.assertEqual(page.button.text(), "Stop")
         self.assertEqual(page.button.accessibleName(), "Stop")
         page.button.click()
         self.assertEqual(cancellations, [True])
         self.assertEqual(page.button.property("playbackState"), "preparing")
-        page.set_playing(True)
+        page.set_phase(ReadingTestPhase.PLAYING)
         self.assertEqual(page.button.property("playbackState"), "preparing")
         self.assertEqual(page.button.text(), "Cancelling...")
         self.assertFalse(page.button.isEnabled())
@@ -1470,7 +1470,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(page.button.property("playbackState"), "idle")
         self.assertEqual(page.button.text(), caption)
         self.assertEqual(page.button.sizeHint(), size)
-        page.set_playing(True)
+        page.set_phase(ReadingTestPhase.PLAYING)
         self.assertEqual(page.button.property("playbackState"), "idle")
         wizard.deleteLater()
 

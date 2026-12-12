@@ -84,6 +84,7 @@ from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.live_tracking import SpeechChunk  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
+from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import (  # noqa: E402
     CaptureRegionNeedsCalibration,
     DialogRegion,
@@ -96,7 +97,7 @@ from vntts.ocr import (  # noqa: E402
 from vntts.ocr_corrections import OCRCorrectionStore  # noqa: E402
 from vntts.ocr_corrections_ui import OCRCorrectionsDialog  # noqa: E402
 from vntts.onboarding import DiagnosticResult  # noqa: E402
-from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
+from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.playback_observer import playback_started_context  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionCancelled  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
@@ -14432,6 +14433,43 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(wizard.test_page.successful)
         self.assertEqual(path.read_bytes(), saved_bytes)
 
+    def test_reading_preview_retries_a_capture_timeout_with_the_same_areas(self):
+        for mode, source in (("window", "game window"), ("screen", "screen area")):
+            with self.subTest(mode=mode):
+                _, controller, tray, pool, wizard = self._onboarding_preview_case(
+                    "success", start_live=True
+                )
+                wizard.draft_settings = wizard.draft_settings.updated(capture_mode=mode)
+                if mode == "window":
+                    wizard.draft_window = WindowInfo(20, "Preview", 101)
+                failure = ScreenCaptureError("Native capture response timed out")
+                failure.__cause__ = CaptureError(str(failure), code="timeout")
+                controller.test_current_dialog.side_effect = [
+                    failure,
+                    ("Ada", "Hello."),
+                ]
+                with self.assertLogs("vntts.app", level="ERROR") as logged:
+                    self._complete_onboarding_preview(wizard, pool)
+                self.assertIs(logged.records[-1].exc_info[1], failure)
+                page = wizard.test_page
+                message = page.error_notice.label.text()
+                self.assertIn(source, message)
+                self.assertIn("Read this line", message)
+                self.assertNotIn(str(failure), message)
+                self.assertFalse(wizard.finish_button.isEnabled())
+                self.assertTrue(page.button.isEnabled())
+                page.button.click()
+                pool.run_next()
+                self.application.processEvents()
+                self.assertTrue(page.error_notice.isHidden())
+                self.assertTrue(wizard.finish_button.isEnabled())
+                self.assertEqual(page.sample_text.text(), "Ada: Hello.")
+                first, retry = controller.test_current_dialog.call_args_list
+                for key in ("region", "story_region", "window"):
+                    self.assertEqual(first.kwargs.get(key), retry.kwargs.get(key))
+                controller.toggle_live.assert_not_called()
+                tray.shutdown()
+
     def test_explicit_start_intent_runs_once_only_after_setup_is_saved(self):
         for outcome in ("success", "cancel", "save-error"):
             with self.subTest(outcome=outcome):
@@ -14686,7 +14724,6 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_onboarding_actual_onset_is_scoped_to_current_running_test(self):
         controller = Mock()
-        controller.start.return_value = True
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -14700,28 +14737,47 @@ class TrayApplicationTest(unittest.TestCase):
         states = []
         generations = []
         admissions = []
+        messages = []
+
+        def start():
+            messages.append(page.status.text())
+            return True
 
         def test_current_dialog(**_kwargs):
             generations.append(tray._onboarding_test_generation)
             admissions.append(pcm_admission_context.get())
+            messages.append(page.status.text())
             states.append(page.button.property("playbackState"))
             playback_started_context.get()()
+            messages.append(page.status.text())
             states.append(page.button.property("playbackState"))
             return "Marcus", "Hello."
 
+        controller.start.side_effect = start
         controller.test_current_dialog.side_effect = test_current_dialog
         tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
         tray.run_onboarding_test(
             AppSettings(speech_backend="pocket-tts", live_model_selected=True)
         )
         self.assertEqual(states, ["preparing", "playing"])
+        self.assertEqual(
+            messages,
+            [
+                ReadingTestPhase.VOICE.value,
+                ReadingTestPhase.RECOGNIZING.value,
+                ReadingTestPhase.PLAYING.value,
+            ],
+        )
         tray.onboarding_cancel_event.set()
         with self.assertRaises(PcmAdmissionRejected):
             admissions[0].admit()
         page.set_result(False, "A later test")
         page.run_test()
-        tray.signals.onboarding_playback_started.emit(generations[0])
+        tray.signals.onboarding_test_progress.emit(
+            generations[0], ReadingTestPhase.PLAYING
+        )
         self.assertEqual(page.button.property("playbackState"), "preparing")
+        self.assertEqual(page.status.text(), ReadingTestPhase.PREPARING.value)
         page.request_cancel()
         page.set_result(False, "Cancelled")
         tray.shutdown()
@@ -14801,6 +14857,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.onboarding_test_runner.thread_pool = ImmediateTaskPool()
+        phases = []
+        tray.signals.onboarding_test_progress.connect(
+            lambda _generation, phase: phases.append(phase)
+        )
         results = []
         tray.signals.onboarding_test_finished.connect(
             lambda success, message: results.append((success, message))
@@ -14824,8 +14884,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertFalse(results[-1][0])
             self.assertFalse(tray._controller_busy)
             ready.return_value = True
+            phases.clear()
             tray.run_onboarding_test(settings)
 
+        self.assertEqual(phases, [ReadingTestPhase.RECOGNIZING, ReadingTestPhase.VOICE])
         controller.start.assert_called_once_with()
         self.assertTrue(results[-1][0])
         tray.shutdown()
