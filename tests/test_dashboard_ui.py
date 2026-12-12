@@ -326,6 +326,42 @@ class ControlDashboardTest(unittest.TestCase):
         history.add("Ada", "More.", utterance=("game", 2), ordinal=2)
         self.assertEqual(panel.textCursor().selectedText(), selection)
 
+    def test_recent_dialogue_retains_reading_position_until_latest(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        self.addCleanup(dashboard.close)
+        dashboard.show_reading()
+        dashboard.set_live(True)
+        dashboard.resize(920, 540)
+        dashboard.show()
+        history = DialogueHistory()
+        panel = dashboard.recent_dialogue
+        scroll = panel.verticalScrollBar()
+
+        def append():
+            history.add("Ada", "The last train. " * 100)
+            dashboard.set_recent_dialogue(history.previous_lines(3))
+            self.application.processEvents()
+
+        for _ in range(4):
+            append()
+        self.assertGreater(scroll.maximum(), 0)
+        self.assertEqual(scroll.value(), scroll.maximum())
+        second = QTextCursor(panel.document().findBlockByNumber(1))
+        scroll.setValue(scroll.value() + panel.cursorRect(second).top() + 42)
+        self.assertTrue(dashboard.recent_latest.isVisible())
+        append()
+        first = QTextCursor(panel.document().begin())
+        self.assertEqual(panel.cursorRect(first).top(), -42)
+        self.assertEqual(panel.document().blockCount(), 3)
+        append()
+        self.assertEqual(scroll.value(), 0)
+        dashboard.recent_latest.click()
+        self.assertTrue(dashboard.recent_latest.isHidden())
+        self.assertEqual(scroll.value(), scroll.maximum())
+        append()
+        self.assertEqual(scroll.value(), scroll.maximum())
+
     def test_narrow_history_stays_in_place_when_line_audio_appears(self):
         dashboard = ControlDashboard(AppSettings())
         self.addCleanup(dashboard.deleteLater)
@@ -339,9 +375,12 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_recent_dialogue(history.previous_lines(3))
         dashboard.show()
         self.application.processEvents()
+        dashboard.recent_toggle.click()
+        self.application.processEvents()
         panel = dashboard.recent_dialogue
         before = panel.geometry()
-        self.assertGreater(before.top(), dashboard.dialogue_card.geometry().bottom())
+        self.assertTrue(panel.isVisible())
+        self.assertTrue(dashboard.dialogue_card.isHidden())
         self.assertEqual(panel.verticalScrollBar().maximum(), 0)
         dashboard.set_runtime_controls(
             RuntimeControlState(
@@ -354,12 +393,16 @@ class ControlDashboardTest(unittest.TestCase):
             )
         )
         self.application.processEvents()
-        self.assertTrue(dashboard.line_audio_summary.isVisible())
+        self.assertFalse(dashboard.line_audio_summary.isHidden())
+        self.assertTrue(panel.isVisible())
         self.assertEqual(panel.geometry(), before)
         dashboard.set_dialogue("Ada", "Wait. Listen.")
         self.application.processEvents()
         self.assertTrue(dashboard.line_audio_summary.isHidden())
         self.assertEqual(panel.geometry(), before)
+        dashboard.recent_toggle.click()
+        self.assertTrue(dashboard.dialogue_card.isVisible())
+        self.assertEqual(dashboard.dialogue.toPlainText(), "Wait. Listen.")
 
     def test_recent_dialogue_reflows_and_hides_independently_of_full_history(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="window"))
@@ -381,20 +424,32 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.resize(480, 440)
         self.application.processEvents()
         self.assertLessEqual(dashboard.width(), 480)
-        self.assertGreater(
-            dashboard.recent_dialogue.geometry().top(),
-            dashboard.dialogue_card.geometry().bottom(),
-        )
+        self.assertTrue(dashboard.recent_dialogue.isHidden())
+        self.assertTrue(dashboard.dialogue_card.isVisible())
+        stop = dashboard.live_button.mapTo(dashboard, QPoint())
+        pause = dashboard.pause_button.mapTo(dashboard, QPoint())
         self.assertTrue(dashboard.live_button.isEnabled())
         self.assertTrue(dashboard.history_button.isVisibleTo(dashboard))
         dashboard.recent_toggle.click()
         history.add("Hoffman", "Next.")
         dashboard.set_recent_dialogue(history.recent())
-        self.assertTrue(dashboard.recent_dialogue.isHidden())
-        dashboard.recent_toggle.click()
+        self.application.processEvents()
+        self.assertEqual(stop, dashboard.live_button.mapTo(dashboard, QPoint()))
+        self.assertEqual(pause, dashboard.pause_button.mapTo(dashboard, QPoint()))
+        self.assertTrue(dashboard.dialogue_card.isHidden())
         self.assertTrue(dashboard.recent_dialogue.isVisibleTo(dashboard))
         self.assertIn("Next.", dashboard.recent_dialogue.toPlainText())
+        dashboard.recent_toggle.click()
+        self.assertTrue(dashboard.dialogue_card.isVisible())
         self.assertEqual(dashboard.dialogue.toPlainText(), "Current line.")
+        dashboard.resize(950, 620)
+        self.application.processEvents()
+        self.assertTrue(dashboard.recent_dialogue.isVisible())
+        dashboard.recent_toggle.click()
+        for width in (480, 950):
+            dashboard.resize(width, 620)
+            self.application.processEvents()
+            self.assertTrue(dashboard.recent_dialogue.isHidden())
 
     def test_reading_controls_fit_narrow_window(self):
         dashboard = ControlDashboard(AppSettings(capture_mode="window"))
@@ -2421,6 +2476,9 @@ class ControlDashboardTest(unittest.TestCase):
                 )
                 controller.set_warning(message)
                 self.application.processEvents()
+                self.assertEqual(controller.speaker.accessibleDescription(), speaker)
+                self.assertFalse(controller.speaker.verticalScrollBar().isVisible())
+                self.assertEqual(controller.speaker.property("visible_lines"), 2)
                 self.assertEqual(controller.width(), short_size.width())
                 self.assertLessEqual(
                     controller.height(),

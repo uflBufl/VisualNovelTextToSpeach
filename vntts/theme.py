@@ -114,6 +114,7 @@ def _stylesheet(c: _Colors) -> str:
         padding: 6px 14px;
     }}
     QTabBar[navigation="true"]::tab {{ padding: 6px 21px; min-height: 18px; }}
+    QTabBar[compactNav="true"]::tab {{ padding: 6px 9px; }}
     QTabBar::tab:first {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
     QTabBar::tab:last {{ border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
     QTabBar::tab:hover {{ border-color: {c.accent}; }}
@@ -194,6 +195,7 @@ def _stylesheet(c: _Colors) -> str:
         left: 12px; top: 8px; color: {c.text}; font-weight: 600;
     }}
     QGroupBox[currentLine="true"]::title {{ left: 18px; top: 14px; color: {c.label}; }}
+    QGroupBox[currentLine="true"][narrow="true"]::title {{ top: 8px; }}
     QGroupBox[candidate="true"] {{ border-color: {c.accent}; }}
     QGroupBox[candidate="true"]::title {{ color: {c.accent}; }}
     QTableView {{ gridline-color: {c.divider}; }}

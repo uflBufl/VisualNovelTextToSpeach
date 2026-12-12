@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QPalette,
     QStandardItem,
     QStandardItemModel,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -56,7 +57,7 @@ from vntts.auto_advance_policy import (
 from vntts.game_window_picker import GameWindowPicker
 from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
-from vntts.section_button import SectionButton
+from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
     engine_model_label,
@@ -352,6 +353,8 @@ class ControlDashboard(QMainWindow):
         self._dialogue_speaker: str | None = None
         self._dialogue_text = ""
         self._recent_entries: tuple[DialogueHistoryEntry, ...] = ()
+        self._separate_history = False
+        self._wide_history_visible = True
         self._unavailable_reason: str | None = None
         self._sequence_expected_candidate_count = 0
         self._sequence_controls_available = False
@@ -451,7 +454,9 @@ class ControlDashboard(QMainWindow):
         line_height = ceil(QFontMetricsF(field.font(), field).lineSpacing())
         margins = 2 * (ceil(field.document().documentMargin()) + field.frameWidth())
         # Qt treats a line exactly on the viewport boundary as partially visible.
-        field.setFixedHeight(line_height * lines + margins + 1)
+        minimum = 1 if field is self.dialogue and self._separate_history else lines
+        field.setMinimumHeight(line_height * minimum + margins + 1)
+        field.setMaximumHeight(line_height * lines + margins + 1)
 
     def _set_speaking(self, active: bool) -> None:
         if active == (not self.speaking_icon.isHidden()):
@@ -479,11 +484,11 @@ class ControlDashboard(QMainWindow):
                 self._fit_text_height(self.dialogue, 4)
             elif watched is self.recognition:
                 self._fit_text_height(self.recognition, 2)
-        if (
-            event.type() == QEvent.Type.Resize
-            and watched is self.content_scroll.viewport()
-        ):
-            self._arrange_reading()
+        if event.type() == QEvent.Type.Resize:
+            if watched is self.content_scroll.viewport():
+                self._arrange_reading()
+            elif watched is self.sections:
+                self._arrange_navigation()
         return super().eventFilter(watched, event)
 
     def _build_action_buttons(self) -> None:
@@ -582,7 +587,21 @@ class ControlDashboard(QMainWindow):
         set_action_icon(self.help_button, "circle-help")
         layout.addWidget(self.settings_button)
         layout.addWidget(self.help_button)
+        for button in (self.settings_button, self.help_button):
+            button.setAccessibleName(button.text())
+            button.setToolTip(button.text())
         return tools
+
+    def _arrange_navigation(self) -> None:
+        bar = self.sections.tabBar()
+        labels = sum(
+            bar.fontMetrics().horizontalAdvance(bar.tabText(i))
+            for i in range(bar.count())
+        )
+        compact = self.sections.width() < labels + 44 * bar.count() + 180
+        set_style_flag(bar, "compactNav", compact)
+        for button in (self.settings_button, self.help_button):
+            button.setText("" if compact else button.accessibleName())
 
     def _build_dialogue_card(self) -> QGroupBox:
         card = QGroupBox("Current line")
@@ -591,10 +610,10 @@ class ControlDashboard(QMainWindow):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(18, 20, 18, 14)
         self.speaker.setStyleSheet("font-weight: 600;")
-        card_layout.addStretch(1)
+        card_layout.addStretch()
         card_layout.addWidget(self.speaker)
-        card_layout.addWidget(self.dialogue)
-        card_layout.addStretch(1)
+        card_layout.addWidget(self.dialogue, 1)
+        card_layout.addStretch()
         self.line_audio_summary = QWidget()
         line_audio = QHBoxLayout(self.line_audio_summary)
         line_audio.setContentsMargins(0, 0, 0, 0)
@@ -685,6 +704,7 @@ class ControlDashboard(QMainWindow):
     def _build_reading_page(self, card: QGroupBox) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
+        self.reading_layout = layout
         layout.setContentsMargins(4, 17, 4, 6)
         layout.setSpacing(12)
         layout.addWidget(self._build_capture_row())
@@ -738,18 +758,28 @@ class ControlDashboard(QMainWindow):
         )
         self.recent_dialogue.setStyleSheet("min-height: 8em;")
         self.recent_dialogue.hide()
-        self.recent_toggle.toggled.connect(self.recent_dialogue.setVisible)
-        self.line_layout = QHBoxLayout()
-        self.line_layout.addWidget(self.empty_line, 2)
-        self.line_layout.addWidget(card, 2)
-        self.line_layout.addWidget(self.recent_dialogue, 1)
-        content.addLayout(self.line_layout, 1)
+        self.recent_toggle.toggled.connect(self._update_recent_visibility)
+        self.recent_latest = FlatButton("Latest")
+        self.recent_latest.setAccessibleName("Jump to latest previous line")
+        self.recent_latest.setToolTip("Jump to the end of recent dialogue")
+        self.recent_latest.hide()
+        self.recent_latest.clicked.connect(self._follow_recent)
+        scroll = self.recent_dialogue.verticalScrollBar()
+        scroll.valueChanged.connect(self._update_latest_button)
+        scroll.rangeChanged.connect(self._update_latest_button)
+        line_layout = QHBoxLayout()
+        line_layout.setSpacing(16)
+        line_layout.addWidget(self.empty_line, 2)
+        line_layout.addWidget(card, 2)
+        line_layout.addWidget(self.recent_dialogue, 1)
+        content.addLayout(line_layout, 1)
 
         status = QHBoxLayout()
         status.setSpacing(7)
         status.addWidget(self.speaking_icon)
         status.addWidget(self.reading_state, 1)
         status.addWidget(self.recent_toggle)
+        status.addWidget(self.recent_latest)
         layout.addLayout(status)
         self.content_scroll = QScrollArea()
         self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -820,6 +850,7 @@ class ControlDashboard(QMainWindow):
         bar = QWidget()
         bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.capture_row = QVBoxLayout(bar)
+        self.capture_row.setSpacing(6)
         self.capture_row.setContentsMargins(0, 0, 0, 0)
         self.capture_row.addLayout(source, 1)
         self.capture_row.addLayout(commands)
@@ -837,8 +868,25 @@ class ControlDashboard(QMainWindow):
             else QBoxLayout.Direction.TopToBottom
         )
         self.capture_row.setDirection(direction)
-        self.line_layout.setSpacing(16 if wide else 8)
-        self.line_layout.setDirection(direction)
+        separate = not wide
+        if self._separate_history != separate:
+            self._separate_history = separate
+            self.reading_layout.setSpacing(6 if separate else 12)
+            self.reading_layout.setContentsMargins(4, 8 if separate else 17, 4, 6)
+            self._fit_text_height(self.dialogue, 4)
+            self.dialogue.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Expanding if wide else QSizePolicy.Policy.Ignored,
+            )
+            layout = self.dialogue_card.layout()
+            assert layout is not None
+            layout.setContentsMargins(18, 20 if wide else 9, 18, 14 if wide else 5)
+            layout.setSpacing(-1 if wide else 3)
+            set_style_flag(self.dialogue_card, "narrow", separate)
+            if separate:
+                self._wide_history_visible = self.recent_toggle.isChecked()
+            self.recent_toggle.setChecked(wide and self._wide_history_visible)
+            self._update_recent_visibility()
 
     def _build_stories_page(self) -> QWidget:
         stories_page = QWidget()
@@ -934,6 +982,7 @@ class ControlDashboard(QMainWindow):
         self.sections = QTabWidget()
         self.sections.tabBar().setProperty("navigation", True)
         self.sections.setCornerWidget(self._navigation_actions())
+        self.sections.installEventFilter(self)
         self.sections.setAccessibleName("Main application sections")
         self.stories_stack = QStackedWidget()
         self.stories_stack.addWidget(stories_page)
@@ -989,6 +1038,7 @@ class ControlDashboard(QMainWindow):
             self.ocr_button,
             self.compact_button,
             self.recent_toggle,
+            self.recent_latest,
             self.dialogue,
             self.dialogue_info_button,
             self.recent_dialogue,
@@ -1476,13 +1526,25 @@ class ControlDashboard(QMainWindow):
         self._dialogue_speaker = speaker
         self._dialogue_text = text
         self.speaker.setText(speaker or "Narrator")
-        self.dialogue_card.setVisible(bool(text))
         self._update_dialogue_title()
 
     def set_recent_dialogue(self, entries: Sequence[DialogueHistoryEntry]) -> None:
         recent = tuple(entries[-3:])
         if recent == self._recent_entries:
             return
+        panel = self.recent_dialogue
+        scroll = panel.verticalScrollBar()
+        anchor = None
+        if panel.isVisible() and scroll.value() < scroll.maximum():
+            # Each paragraph represents one spoken utterance. Keep the first
+            # surviving one at its old viewport offset, even for repeated text.
+            first = panel.cursorForPosition(QPoint(0, 0)).blockNumber()
+            positions = {entry.id: i for i, entry in enumerate(recent)}
+            for index in range(first, len(self._recent_entries)):
+                entry_id = self._recent_entries[index].id
+                if entry_id in positions:
+                    anchor = positions[entry_id], self._recent_top(index)
+                    break
         self._recent_entries = recent
         self._update_recent_visibility()
         self.recent_dialogue.setHtml(
@@ -1492,14 +1554,47 @@ class ControlDashboard(QMainWindow):
                 for entry in recent
             )
         )
+        if anchor is None:
+            self._follow_recent()
+        else:
+            index, top = anchor
+            scroll.setValue(scroll.value() + self._recent_top(index) - top)
+
+    def _recent_top(self, index: int) -> int:
+        block = self.recent_dialogue.document().findBlockByNumber(index)
+        return self.recent_dialogue.cursorRect(QTextCursor(block)).top()
+
+    def _follow_recent(self) -> None:
         scroll = self.recent_dialogue.verticalScrollBar()
         scroll.setValue(scroll.maximum())
 
+    def _update_latest_button(self) -> None:
+        scroll = self.recent_dialogue.verticalScrollBar()
+        self.recent_latest.setVisible(
+            not self.recent_dialogue.isHidden() and scroll.value() < scroll.maximum()
+        )
+
     def _update_recent_visibility(self) -> None:
-        # Reserve the column (or row) before the first spoken line arrives.
+        # Reserve the column before the first spoken line arrives.
         available = self._live or bool(self._recent_entries)
         self.recent_toggle.setVisible(available)
-        self.recent_dialogue.setVisible(available and self.recent_toggle.isChecked())
+        if self._separate_history and not available:
+            self.recent_toggle.setChecked(False)
+        visible = available and self.recent_toggle.isChecked()
+        opening = visible and self.recent_dialogue.isHidden()
+        self.recent_dialogue.setVisible(visible)
+        if opening:
+            QTimer.singleShot(0, self, self._follow_recent)
+        self.recent_toggle.setText(
+            "Current line" if self._separate_history and visible else "Recent dialogue"
+        )
+        self._update_latest_button()
+        self._update_line_visibility()
+
+    def _update_line_visibility(self) -> None:
+        show_line = not self._separate_history or self.recent_dialogue.isHidden()
+        self.empty_line.setVisible(show_line and not self._dialogue_text)
+        self.dialogue_card.setVisible(show_line and bool(self._dialogue_text))
 
     def _clear_line_audio(self) -> None:
         self.dialogue_info_button.setChecked(False)
@@ -1609,7 +1704,7 @@ class ControlDashboard(QMainWindow):
     def _update_dialogue_title(self) -> None:
         if self.dialogue.toPlainText() != self._dialogue_text:
             self.dialogue.setPlainText(self._dialogue_text)
-        self.empty_line.setVisible(not self._dialogue_text)
+        self._update_line_visibility()
         self.dialogue_card.setTitle(
             "Current line"
             if self._dialogue_current or not self._dialogue_text
@@ -1916,7 +2011,8 @@ class CompactController(QWidget):
         )
         self.last_line = QLabel("Last line")
         self.last_line.hide()
-        self.speaker = self._message_field("Speaker", lines=1)
+        self.speaker = self._message_field("Speaker", lines=2)
+        self.speaker.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.dialogue = self._message_field("Spoken line", lines=3)
         self.speaker.hide()
         self.dialogue.hide()
@@ -2190,6 +2286,8 @@ class CompactController(QWidget):
         self.last_line.setVisible(has_line and not current)
         if self.speaker.toPlainText() != self._last_speaker:
             self.speaker.setPlainText(self._last_speaker)
+            self.speaker.setAccessibleDescription(self._last_speaker)
+            self.speaker.setToolTip(self._last_speaker)
         if self.dialogue.toPlainText() != self._last_text:
             self.dialogue.setPlainText(self._last_text)
         for field in (self.speaker, self.dialogue):

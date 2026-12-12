@@ -108,6 +108,31 @@ class NorthThemeTest(unittest.TestCase):
             "She checked the clock.", self.reader.recent_dialogue.toPlainText()
         )
 
+    def test_short_reading_window_has_one_scrollable_text_panel_at_a_time(self):
+        state = RuntimeControlState(
+            ready=True,
+            live=True,
+            speaking=True,
+            speaking_character="Ada",
+            speaking_text="The last train leaves at dawn. " * 50,
+            audio_source="New speech",
+        )
+        self.reader.set_dialogue(state.speaking_character, state.speaking_text)
+        self.reader.set_runtime_controls(state)
+        history = DialogueHistory()
+        history.add("Ada", "The platform is just across the bridge. " * 50)
+        self.reader.set_recent_dialogue(history.snapshot())
+        self.reader.resize(600, 450)
+        self.reader.show()
+        for field in (self.reader.dialogue, self.reader.recent_dialogue):
+            self.app.processEvents()
+            self.assertTrue(field.isVisible())
+            self.assertGreater(field.verticalScrollBar().maximum(), 0)
+            self.assertEqual(
+                self.reader.content_scroll.verticalScrollBar().maximum(), 0
+            )
+            self.reader.recent_toggle.click()
+
     def test_narrow_controls_keep_their_positions_and_have_packaged_indicators(self):
         for icon in ("chevron-down", "chevron-up", "check"):
             self.assertTrue(QFile.exists(f"north:{icon}.svg"))
