@@ -99,6 +99,7 @@ class _PreviewAudio(Protocol):
 
 
 CandidateEntry: TypeAlias = tuple[VoiceCandidate, str, bool]
+RecordingIdentity: TypeAlias = tuple[str, tuple[str, ...], bool]
 PreviewKey: TypeAlias = tuple[str, str | None]
 PendingDecision: TypeAlias = tuple[VoiceGroup, str]
 
@@ -961,6 +962,7 @@ class VoiceAuditionPanel(QGroupBox):
         group_id: str,
         policy_choice: tuple[str, str] | None = None,
         selected_reference_cache_only: bool = False,
+        selected_recording: RecordingIdentity | None = None,
     ) -> None:
         if not isinstance(plan, VoicePlan):
             raise VoiceAuditionUIError("Voice audition plan is invalid")
@@ -997,7 +999,15 @@ class VoiceAuditionPanel(QGroupBox):
         self.retry_save_button.setVisible(False)
         self._text_refresh_timer.stop()
         self.setVisible(True)
-        self._show_group()
+        self._show_group(selected_recording)
+
+    @property
+    def selected_recording(self) -> RecordingIdentity | None:
+        """Stable recording identity, independent of reference table ordering."""
+        if self._policy_choice is not None or not self._candidate_entries:
+            return None
+        candidate, _choice, narrator = self._current_entry()
+        return candidate.source_id, candidate.reference_sha256s, narrator
 
     def current_group(self) -> VoiceGroup:
         if self._group is None:
@@ -1175,7 +1185,7 @@ class VoiceAuditionPanel(QGroupBox):
         if not self.active:
             self.preview_service.close()
 
-    def _show_group(self) -> None:
+    def _show_group(self, selected_recording: RecordingIdentity | None) -> None:
         self._cancel_transcription()
         previous_source = (
             self._current_entry()[0].source_id if self._candidate_entries else None
@@ -1229,6 +1239,18 @@ class VoiceAuditionPanel(QGroupBox):
                 or not duration_rejection_reason(entry[0].reference_duration_seconds)
             )
         )
+        if selected_recording is not None:
+            self._candidate_offset = next(
+                (
+                    index
+                    for index, (candidate, _choice, narrator) in enumerate(
+                        self._candidate_entries
+                    )
+                    if (candidate.source_id, candidate.reference_sha256s, narrator)
+                    == selected_recording
+                ),
+                0,
+            )
         if (
             self._candidate_entries
             and previous_source != self._current_entry()[0].source_id
@@ -1257,6 +1279,14 @@ class VoiceAuditionPanel(QGroupBox):
         self._restore_cached_previews()
         self.reference_table.setEnabled(bool(self._candidate_entries))
         self._show_current_candidate()
+        if (
+            selected_recording is not None
+            and self.selected_recording != selected_recording
+        ):
+            self._set_status(
+                "The recording you compared is no longer available. "
+                "Another recording is selected for preview. Your saved voice is unchanged."
+            )
 
     @property
     def reference_source_names(self) -> tuple[str, ...]:

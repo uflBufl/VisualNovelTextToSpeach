@@ -74,7 +74,11 @@ from vntts.pregeneration_audition_queue import (
     VoiceAuditionCoordinator,
     VoiceAuditionSession,
 )
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel, VoiceAuditionUIError
+from vntts.pregeneration_audition_ui import (
+    RecordingIdentity,
+    VoiceAuditionPanel,
+    VoiceAuditionUIError,
+)
 from vntts.pregeneration_voices import (
     Cancellation,
     PregenerationVoiceError,
@@ -118,6 +122,8 @@ from vntts.voices import (
 
 Binder = Callable[..., AppSettings]
 CurrentVoice = tuple[VoicePlan, str, tuple[tuple[str, VoiceBinding | None], ...]]
+VoiceSourceChoice = tuple[str, str | None]
+VoiceDraftContext = tuple[str, VoiceSourceChoice]
 logger = logging.getLogger(__name__)
 
 
@@ -389,6 +395,10 @@ class GameNarratorDialog(QDialog):
         self._catalog_registry = CharacterVoiceRegistry()
         self._voice_context: VoicePlan | None = None
         self._role_groups: dict[str, VoiceGroup] = {}
+        self._displayed_role: str | None = None
+        self._role_source_drafts: dict[str, VoiceSourceChoice] = {}
+        self._recording_drafts: dict[VoiceDraftContext, RecordingIdentity] = {}
+        self._panel_draft_context: VoiceDraftContext | None = None
         self._story_titles: tuple[str, ...] = ()
         self._saving_role = "Narrator"
         self._narrator_binding: VoiceBinding | None = None
@@ -616,7 +626,7 @@ class GameNarratorDialog(QDialog):
                     else source
                 )
                 group = replace(group, source_id=selected)
-                self.voice_panel.start(
+                self._start_voice_panel(
                     replace(
                         plan,
                         pocket_voice_cloning=ready,
@@ -699,6 +709,10 @@ class GameNarratorDialog(QDialog):
         """Hydrate role metadata atomically before selecting its source."""
         if self.runner.active:
             return
+        self._displayed_role = None
+        self._role_source_drafts.clear()
+        self._recording_drafts.clear()
+        self._panel_draft_context = None
         self._voice_context = plan
         self._role_groups.clear()
         if plan is not None:
@@ -889,11 +903,15 @@ class GameNarratorDialog(QDialog):
     def _role_changed(self) -> None:
         if self._initializing or self._closing or self._closed:
             return
+        if self._displayed_role is not None:
+            self._role_source_drafts[self._displayed_role] = self._voice_source_choice()
+        self._remember_recording_draft()
         self._initial_role_timer.stop()
         role = self.selected_role.strip()
         if role == "???":
             self.select_role("Narrator")
             return
+        self._displayed_role = normalize_character_name(role)
         self.role_heading.setText(role)
         narrator = is_narrator(role)
         self.source_toggle.setChecked(False)
@@ -911,7 +929,75 @@ class GameNarratorDialog(QDialog):
                     self.characters.setCurrentIndex(0)
             with QSignalBlocker(self.source):
                 self.source.setCurrentIndex(self.source.findData("game"))
+        self._restore_role_source_draft()
         self._source_changed()
+
+    def _voice_source_choice(self) -> VoiceSourceChoice:
+        mode = self.source.currentData()
+        source = (
+            self.catalog_choice.currentData()
+            if mode == "catalog"
+            else self.presets.currentData()
+            if mode == "preset"
+            else self._selected_character
+            if mode == "game"
+            else None
+        )
+        return mode, source
+
+    def _restore_role_source_draft(self) -> None:
+        draft = self._role_source_drafts.get(
+            normalize_character_name(self.selected_role)
+        )
+        if draft is None:
+            return
+        mode, source = draft
+        index = self.source.findData(mode)
+        if not self.source.model().index(index, 0).flags() & Qt.ItemFlag.ItemIsEnabled:
+            return
+        if mode in {"catalog", "preset"}:
+            combo = self.catalog_choice if mode == "catalog" else self.presets
+            source_index = combo.findData(source)
+            if source_index < 0:
+                return
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(source_index)
+        elif mode == "game" and source:
+            names = tuple(
+                self.characters.itemText(i) for i in range(self.characters.count())
+            )
+            self._populate_game_donors((*names, source), source)
+        with QSignalBlocker(self.source):
+            self.source.setCurrentIndex(index)
+
+    def _remember_recording_draft(self) -> None:
+        recording = self.voice_panel.selected_recording
+        if (
+            self._panel_draft_context is not None
+            and not self.voice_panel.isHidden()
+            and recording is not None
+        ):
+            self._recording_drafts[self._panel_draft_context] = recording
+
+    def _start_voice_panel(
+        self,
+        plan: VoicePlan,
+        *,
+        group_id: str,
+        selected_reference_cache_only: bool = False,
+    ) -> None:
+        self._remember_recording_draft()
+        context = (
+            normalize_character_name(self.selected_role),
+            self._voice_source_choice(),
+        )
+        self._panel_draft_context = context
+        self.voice_panel.start(
+            plan,
+            group_id=group_id,
+            selected_reference_cache_only=selected_reference_cache_only,
+            selected_recording=self._recording_drafts.get(context),
+        )
 
     def _load_current_voice(self) -> None:
         role = self.selected_role
@@ -1213,6 +1299,7 @@ class GameNarratorDialog(QDialog):
         self._candidate_game_plan = None
         if self._initializing or self._closing or self._closed:
             return
+        self._remember_recording_draft()
         self._set_status("")
         mode = self.source.currentData()
         self.voice_panel.hide()
@@ -1349,6 +1436,7 @@ class GameNarratorDialog(QDialog):
             synthesis_controls_sha256="",
             groups=(group,),
         )
+        self._panel_draft_context = None
         self.voice_panel.start_policy(
             plan, group_id=group.group_id, label=label, choice_id=source_id
         )
@@ -1477,7 +1565,7 @@ class GameNarratorDialog(QDialog):
             narrator_candidate=candidate,
         )
         self._candidate_manifest = plan.voice_manifest
-        self.voice_panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
+        self._start_voice_panel(replace(plan, groups=(group,)), group_id=group.group_id)
 
     def _story_group(self) -> VoiceGroup | None:
         return self._role_groups.get(normalize_character_name(self.selected_role))
@@ -1489,7 +1577,7 @@ class GameNarratorDialog(QDialog):
         if self._voice_context is None:
             return
         try:
-            self.voice_panel.start(
+            self._start_voice_panel(
                 self._voice_context,
                 group_id=group.group_id,
                 selected_reference_cache_only=True,
@@ -1631,7 +1719,7 @@ class GameNarratorDialog(QDialog):
         plan = replace(plan, groups=(group,))
         self._candidate_game_plan = plan
         self._candidate_manifest = plan.voice_manifest
-        self.voice_panel.start(
+        self._start_voice_panel(
             plan,
             group_id=group.group_id,
             selected_reference_cache_only=True,
@@ -1699,7 +1787,7 @@ class GameNarratorDialog(QDialog):
                 candidate_inventory=result.groups[0].candidates,
             )
             self._candidate_manifest = result.voice_manifest
-            self.voice_panel.start(
+            self._start_voice_panel(
                 replace(result, groups=(group,)), group_id=group.group_id
             )
         self._update()

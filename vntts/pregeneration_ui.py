@@ -982,6 +982,20 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_filter_status.setProperty("storyTotals", True)
         self.story_filter_status.setWordWrap(True)
         self.story_filter_status.setAccessibleName("Shown and selected story counts")
+        self.no_matching_stories = QLabel("No matching stories")
+        self.clear_story_filters = QPushButton("Clear filters")
+        self.clear_story_filters.setAutoDefault(False)
+        self.clear_story_filters.clicked.connect(self._clear_story_filters)
+        empty = QVBoxLayout(self.stories.viewport())
+        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty.addWidget(self.no_matching_stories, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addWidget(self.clear_story_filters, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.no_matching_stories.hide()
+        self.clear_story_filters.hide()
+        self.hidden_story_notice = QLabel()
+        self.hidden_story_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.hidden_story_notice.setWordWrap(True)
+        self.hidden_story_notice.hide()
         return story_filters
 
     def _build_story_selection_actions(self) -> QHBoxLayout:
@@ -1524,6 +1538,7 @@ class OfflineAudioPreparationDialog(QDialog):
         story_layout.addWidget(self.stories, 1)
         story_layout.addWidget(self.story_details)
         story_layout.addLayout(selection_actions)
+        story_layout.addWidget(self.hidden_story_notice)
         selection_layout.addWidget(story_browser, 1)
 
         content = QWidget()
@@ -5055,6 +5070,13 @@ class OfflineAudioPreparationDialog(QDialog):
                     item.setCheckState(0, state)
         self._selection_changed()
 
+    def _clear_story_filters(self) -> None:
+        with QSignalBlocker(self.story_search), QSignalBlocker(self.story_filter):
+            self.story_search.clear()
+            self.story_filter.setCurrentIndex(0)
+        self._filter_stories()
+        self.story_search.setFocus()
+
     def _filter_stories(self, _value: object | None = None) -> None:
         query = self.story_search.text().strip().casefold()
         status = self.story_filter.currentData()
@@ -5150,16 +5172,18 @@ class OfflineAudioPreparationDialog(QDialog):
             self._story_audio_changed()
         elif current is not None:
             self._update_viewed_selection(current)
+        no_matches = not shown and bool(self.stories.count())
+        self.no_matching_stories.setVisible(no_matches)
+        self.clear_story_filters.setVisible(no_matches)
         self.story_filter_status.setText(
             (f"{shown}/{self.stories.count()} shown; " if filtered else "")
             + f"{selected} selected"
-            + (f"; {hidden_selected} hidden by filters." if hidden_selected else ".")
-            + (
-                " Clear filters to see other stories."
-                if not shown and self.stories.count()
-                else ""
-            )
         )
+        self.hidden_story_notice.setText(
+            f"Generation includes {hidden_selected} selected "
+            f"{'story' if hidden_selected == 1 else 'stories'} hidden by filters."
+        )
+        self.hidden_story_notice.setVisible(bool(hidden_selected))
         shown_selected = selected - hidden_selected
         self.story_selection_header.checkbox.setCheckState(
             Qt.CheckState.Checked

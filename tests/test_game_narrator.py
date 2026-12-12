@@ -984,6 +984,124 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(dialog.voice_panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
 
+    def recording_draft_editor(self):
+        document = json.loads(self.manifest.read_text())
+        original = document["voices"][0]
+        original["vntts.source_character"] = "Rhiannon"
+        alternate = dict(original)
+        alternate.update(
+            character="Rhiannon alternate",
+            speaker="rhiannon-alternate",
+            aliases=[],
+            references=["references/rhiannon-alternate.wav"],
+        )
+        document["voices"].append(alternate)
+        self.manifest.write_text(json.dumps(document))
+        (self.manifest.parent / "references" / "rhiannon-alternate.wav").write_bytes(
+            clean_wav_bytes(seconds=6.5, amplitude=0.2)
+        )
+        self.bind_narrator()
+        bind_voice_library_selection(
+            self.settings,
+            self.manifest,
+            "character:rhiannon",
+            "Rhiannon",
+            root=self.library.root,
+            target_character="Kakania",
+        )
+        dialog = self.editor()
+        self.select(dialog, "catalog", role="Kakania", source="character:rhiannon")
+        panel = dialog.voice_panel
+        panel.reference_proxy.sort(1, Qt.SortOrder.DescendingOrder)
+        panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
+        return dialog
+
+    def test_role_roundtrip_keeps_recording_draft_and_phrase_until_save(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        before = self.library.bindings()
+        recording = panel.selected_recording
+        panel.preview_text.setPlainText("Keep this comparison phrase.")
+        dialog.select_role("Narrator")
+        self.drain()
+        dialog.select_role("Kakania")
+        self.drain()
+        self.assertEqual(dialog.source.currentData(), "catalog")
+        self.assertEqual(dialog.catalog_choice.currentData(), "character:rhiannon")
+        self.assertEqual(panel.selected_recording, recording)
+        self.assertEqual(
+            panel.preview_text.toPlainText(), "Keep this comparison phrase."
+        )
+        self.assertTrue(panel.a_use.isEnabled())
+        self.assertEqual(self.library.bindings(), before)
+        self.listen(dialog, original=True)
+        self.listen(dialog)
+        self.assertEqual(panel.selected_recording, recording)
+        panel.a_use.click()
+        self.drain()
+        self.assertEqual(self.library.binding("Kakania").source_sha256s, recording[1])
+
+    def test_pending_role_and_source_changes_restore_only_the_latest_recording(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        recording = panel.selected_recording
+        before = self.library.bindings()
+        dialog.select_role("Narrator")
+        dialog.source.setCurrentIndex(dialog.source.findData("catalog"))
+        dialog.catalog_choice.setCurrentIndex(
+            dialog.catalog_choice.findData("character:centurion")
+        )
+        dialog.select_role("Kakania")
+        self.drain()
+        self.assertEqual(panel.selected_recording, recording)
+        self.select(dialog, "catalog", role="Kakania", source="character:centurion")
+        self.assertEqual(panel.current_selection[2], "character:centurion")
+        dialog.select_role("Narrator")
+        self.drain()
+        dialog.select_role("Kakania")
+        self.drain()
+        self.assertEqual(dialog.catalog_choice.currentData(), "character:centurion")
+        self.assertEqual(panel.current_selection[2], "character:centurion")
+        self.assertEqual(self.library.bindings(), before)
+
+    def test_new_story_context_discards_previous_recording_draft(self):
+        dialog = self.recording_draft_editor()
+        dialog.select_role("Narrator")
+        self.drain()
+        dialog.set_voice_context(character="Kakania", story_titles=("Another story",))
+        self.drain()
+        panel = dialog.voice_panel
+        self.assertEqual(panel.current_selection[2], "character:rhiannon")
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 1"))
+        self.assertFalse(panel.a_use.isEnabled())
+
+    def test_story_role_roundtrip_restores_game_recording_draft(self):
+        dialog = self.recording_draft_editor()
+        plan = imported_character_preview_plan(
+            self.settings, self.manifest, "character:rhiannon", "Comparison phrase."
+        )
+        group = replace(plan.groups[0], character="Kakania", routing_role="Kakania")
+        dialog.set_voice_context(
+            replace(plan, groups=(group,)),
+            character="Kakania",
+            roles=("Narrator", "Kakania"),
+        )
+        self.drain()
+        panel = dialog.voice_panel
+        panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
+        recording = panel.selected_recording
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
+        before = self.library.bindings()
+        dialog.select_role("Narrator")
+        self.drain()
+        dialog.select_role("Kakania")
+        self.drain()
+        self.assertEqual(dialog.source.currentData(), "game")
+        self.assertEqual(panel.selected_recording, recording)
+        self.assertTrue(panel.a_use.isEnabled())
+        self.assertEqual(self.library.bindings(), before)
+
     def test_same_character_replacement_shows_both_reference_texts_and_keeps_saved_audio(
         self,
     ):

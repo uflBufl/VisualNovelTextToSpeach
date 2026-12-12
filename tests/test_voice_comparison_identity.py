@@ -115,6 +115,65 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
                     saved, self.candidate, backend=backend, different=False
                 )
 
+    def test_recording_draft_restores_identity_after_sorting_and_inventory_changes(
+        self,
+    ):
+        alternate = replace(
+            self.candidate,
+            source_id="character:alternate",
+            reference_sha256s=("d" * 64,),
+            reference_duration_seconds=6.5,
+        )
+        group = replace(
+            self.group,
+            source_id=self.candidate.source_id,
+            candidates=(self.candidate, alternate),
+            candidate_inventory=(self.candidate, alternate),
+            narrator_candidate=None,
+        )
+        panel = self.panel
+        panel.start(replace(self.plan, groups=(group,)), group_id=group.group_id)
+        panel.reference_proxy.sort(1, Qt.SortOrder.DescendingOrder)
+        panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
+        draft = panel.selected_recording
+        self.assertEqual(
+            draft, (alternate.source_id, alternate.reference_sha256s, False)
+        )
+        panel.preview_text.setPlainText("My comparison phrase.")
+        changed = replace(group, source_id=alternate.source_id)
+        panel.start(
+            replace(self.plan, groups=(changed,)),
+            group_id=group.group_id,
+            selected_recording=draft,
+        )
+        self.assertEqual(panel.selected_recording, draft)
+        self.assertEqual(panel.candidate_recording.text(), "Ref 1 · 6.5 s")
+        self.assertEqual(panel.preview_text.toPlainText(), "My comparison phrase.")
+        self.assertEqual(
+            panel.reference_table.currentIndex().row(),
+            panel.reference_proxy.mapFromSource(
+                panel.reference_model.index(0, 1)
+            ).row(),
+        )
+
+        for unavailable in (
+            (),
+            (replace(alternate, reference_sha256s=("e" * 64,)),),
+            (replace(alternate, reference_duration_seconds=0.1),),
+        ):
+            with self.subTest(unavailable=unavailable):
+                inventory = (self.candidate, *unavailable)
+                changed = replace(
+                    group, candidates=inventory, candidate_inventory=inventory
+                )
+                panel.start(
+                    replace(self.plan, groups=(changed,)),
+                    group_id=group.group_id,
+                    selected_recording=draft,
+                )
+                self.assertEqual(panel.current_selection[2], self.candidate.source_id)
+                self.assertIn("no longer available", panel.status.toPlainText())
+
     def test_non_qwen_transcripts_do_not_change_same_recording(self):
         saved = replace(self.candidate, reference_transcript="Saved words.")
         selected = replace(self.candidate, reference_transcript="Other metadata.")
