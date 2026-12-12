@@ -195,11 +195,13 @@ def _stylesheet(c: _Colors) -> str:
             stop:0.59 {c.accent}, stop:0.67 {c.field});
     }}
     QRadioButton::indicator:hover, QRadioButton::indicator:focus {{ border-color: {c.text}; }}
-    QCheckBox::indicator, QTreeWidget[stories="true"]::indicator {{
+    QCheckBox::indicator, QTreeWidget[stories="true"]::indicator,
+    QTableWidget[stories="true"]::indicator {{
         width: 15px; height: 15px; border: 1px solid {c.muted};
         border-radius: 4px; background: {c.field};
     }}
-    QCheckBox::indicator:checked, QTreeWidget[stories="true"]::indicator:checked {{
+    QCheckBox::indicator:checked, QTreeWidget[stories="true"]::indicator:checked,
+    QTableWidget[stories="true"]::indicator:checked {{
         background: {_DARK.accent}; border-color: {c.accent}; image: url(north:check.svg);
     }}
     QCheckBox::indicator:indeterminate, QTreeWidget[stories="true"]::indicator:indeterminate {{

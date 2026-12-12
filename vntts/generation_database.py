@@ -679,30 +679,43 @@ def write_state(
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)
 
 
-def replace_item_if_current(
+def replace_items_if_current(
     path: Path,
     queue_sha256: str,
-    queue_id: str,
-    expected: dict[str, object],
-    replacement: dict[str, object],
+    changes: dict[str, tuple[dict[str, object], dict[str, object]]],
+    *,
+    new_controls: dict[str, object] | None = None,
 ) -> None:
-    """Commit one reviewed result only while its displayed authority is current."""
+    """Commit reviewed rows and their provenance only if every source is current."""
     with _connection(path, write=True) as connection:
         run = connection.execute(
             "SELECT queue_sha256,metadata FROM run WHERE id=1"
-        ).fetchone()
-        item = connection.execute(
-            "SELECT payload FROM items WHERE queue_id=?", (queue_id,)
         ).fetchone()
         if (
             run is None
             or run[0] != queue_sha256
             or _object(run[1]).get("active") is not None
-            or item is None
-            or _object(item[0]) != expected
         ):
             raise ValueError("Preparation result changed; refresh before deciding")
-        _write_items(connection, {queue_id: replacement}, (queue_id,))
+        replacements: dict[str, object] = {}
+        for queue_id, (expected, replacement) in changes.items():
+            item = connection.execute(
+                "SELECT payload FROM items WHERE queue_id=?", (queue_id,)
+            ).fetchone()
+            if item is None or _object(item[0]) != expected:
+                raise ValueError("Preparation result changed; refresh before deciding")
+            replacements[queue_id] = replacement
+        for key, controls in (new_controls or {}).items():
+            current = connection.execute(
+                "SELECT payload FROM controls WHERE identity=?", (key,)
+            ).fetchone()
+            if current is None:
+                connection.execute(
+                    "INSERT INTO controls VALUES(?, ?)", (key, _encode(controls))
+                )
+            elif json.loads(current[0]) != controls:
+                raise ValueError("Recording voice controls changed")
+        _write_items(connection, replacements, tuple(replacements))
         connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")
 
 

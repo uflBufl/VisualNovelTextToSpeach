@@ -39,9 +39,11 @@ from vntts.section_button import SectionButton
 
 class PreparationFailuresPanel(QWidget):
     recordingAccepted = Signal(str)
+    retakesRequested = Signal(object)
 
     def _create_failure_table(self, body: QVBoxLayout) -> None:
         self.table = QTableWidget(0, 4)
+        self.table.setProperty("stories", True)
         self.table.setHorizontalHeaderLabels(
             ("Character", "Line", "Issue", "Recording")
         )
@@ -56,7 +58,7 @@ class PreparationFailuresPanel(QWidget):
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(0, 110)
+        header.resizeSection(0, 128)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         header.resizeSection(2, 175)
@@ -74,6 +76,7 @@ class PreparationFailuresPanel(QWidget):
         )
         self.table.setAccessibleName("Generation issues")
         self.table.currentCellChanged.connect(self._selected)
+        self.table.itemChanged.connect(self._check_changed)
         body.addWidget(self.table, 1)
 
     def _create_playback_controls(self, body: QVBoxLayout) -> None:
@@ -114,6 +117,9 @@ class PreparationFailuresPanel(QWidget):
         self._refresh_on_show = False
         self._saved_fallbacks: frozenset[str] | None = None
         self._accepting: PreparationFailure | None = None
+        self._checked: set[str] = set()
+        self._retaking = False
+        self._review_summary = ""
         self.inspector = LatestTaskRunner(self, thread_pool=thread_pool)
         self.inspector.finished.connect(self._inspected)
         self.loader = LatestTaskRunner(self, thread_pool=thread_pool)
@@ -127,6 +133,15 @@ class PreparationFailuresPanel(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         self.summary.setAccessibleName("Generation issues summary")
+        self.retake = QPushButton("Regenerate line")
+        self.retake.setAutoDefault(False)
+        set_action_icon(self.retake, "refresh-cw")
+        self.retake.setToolTip(
+            "Generate fresh audio for checked lines with their saved voices. "
+            "Only takes that pass the checks will replace live speech."
+        )
+        self.retake.clicked.connect(self._request_retakes)
+        self.retake.hide()
         self.reload = QPushButton("Reload issues")
         set_action_icon(self.reload, "refresh-cw")
         self.reload.setAutoDefault(False)
@@ -165,6 +180,7 @@ class PreparationFailuresPanel(QWidget):
         header.addWidget(self.toggle)
         header.addWidget(self.reload)
         header.addWidget(self.summary, 1)
+        header.addWidget(self.retake)
         layout.addLayout(header)
         layout.addWidget(self.body, 1)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -178,16 +194,12 @@ class PreparationFailuresPanel(QWidget):
         if self._saved_fallbacks == line_ids:
             return
         self._saved_fallbacks = line_ids
+        self._checked.clear()
         if self.failures:
             self._update_review()
 
     def _can_use(self, item: PreparationFailure) -> bool:
-        return (
-            self._saved_fallbacks is not None
-            and item.line_id in self._saved_fallbacks
-            and item.live_fallback
-            and item.acceptance_available
-        )
+        return self._can_retake(item) and item.acceptance_available
 
     def set_input(self, generation_input: PregenerationInput | None) -> None:
         if self.generation_input == generation_input:
@@ -200,6 +212,7 @@ class PreparationFailuresPanel(QWidget):
         self._refresh_on_show = False
         self.generation_input = generation_input
         self._saved_fallbacks = None
+        self._checked.clear()
         self.failures = ()
         self.table.setRowCount(0)
         self.toggle.setChecked(False)
@@ -223,6 +236,7 @@ class PreparationFailuresPanel(QWidget):
         self.toggle.setVisible(error is None)
         if error is not None:
             self.stop()
+            self._checked.clear()
             self.failures = ()
             self.table.setRowCount(0)
             self.toggle.setChecked(False)
@@ -245,6 +259,10 @@ class PreparationFailuresPanel(QWidget):
     def _set_rows(self, failures: tuple[PreparationFailure, ...]) -> None:
         selected = self._current()
         previous_row = self.table.currentRow()
+        previous = {item.queue_id: item for item in self.failures}
+        self._checked.intersection_update(
+            item.queue_id for item in failures if previous.get(item.queue_id) == item
+        )
         self.failures = failures
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(failures))
@@ -295,8 +313,75 @@ class PreparationFailuresPanel(QWidget):
             )
         if count > live:
             summary.append(f"{count - live} pending")
-        self.summary.setText(" · ".join(summary))
+        with QSignalBlocker(self.table):
+            for row, item in enumerate(self.failures):
+                cell = self.table.item(row, 0)
+                assert cell is not None
+                if self._can_retake(item):
+                    cell.setCheckState(
+                        Qt.CheckState.Checked
+                        if item.queue_id in self._checked
+                        else Qt.CheckState.Unchecked
+                    )
+                    cell.setToolTip(f"New take for {item.speaker} · {item.text}")
+                else:
+                    cell.setData(Qt.ItemDataRole.CheckStateRole, None)
+                    cell.setToolTip(item.speaker)
+        self._review_summary = " · ".join(summary)
+        self._update_retake_action()
         self._update_selection()
+        self._update_buttons()
+
+    def _can_retake(self, item: PreparationFailure) -> bool:
+        return (
+            self._saved_fallbacks is not None
+            and item.line_id in self._saved_fallbacks
+            and item.live_fallback
+        )
+
+    def _check_changed(self, cell: QTableWidgetItem) -> None:
+        if cell.column() != 0:
+            return
+        item = self.failures[cell.row()]
+        if not self._can_retake(item):
+            return
+        if cell.checkState() == Qt.CheckState.Checked:
+            self._checked.add(item.queue_id)
+        else:
+            self._checked.discard(item.queue_id)
+        self._update_retake_action()
+
+    def _update_retake_action(self) -> None:
+        expanded = self.toggle.isChecked() and any(
+            self._can_retake(row) for row in self.failures
+        )
+        count = len(self._checked)
+        self.retake.setVisible(expanded and count > 0)
+        self.retake.setText(
+            "Regenerate line" if count == 1 else f"Regenerate {count} lines"
+        )
+        if expanded and not count:
+            self.summary.setText("Check lines to generate new takes.")
+        elif expanded:
+            self.summary.setText("Using saved voices")
+        elif self.failures:
+            self.summary.setText(self._review_summary)
+
+    def _request_retakes(self) -> None:
+        if self._retaking or self._accepting is not None:
+            return
+        selected = tuple(row for row in self.failures if row.queue_id in self._checked)
+        if selected:
+            self.retakesRequested.emit(selected)
+
+    def set_retaking(self, active: bool) -> None:
+        self._retaking = active
+        self.toggle.setEnabled(not active)
+        if active:
+            self.stop()
+            self.inspector.cancel()
+            self._refresh_pending = False
+            self.notice.show_message("")
         self._update_buttons()
 
     def _current(self) -> PreparationFailure | None:
@@ -344,6 +429,7 @@ class PreparationFailuresPanel(QWidget):
         item = self._current()
         if (
             self._accepting is not None
+            or self._retaking
             or self.generation_input is None
             or item is None
             or not self._can_use(item)
@@ -371,12 +457,15 @@ class PreparationFailuresPanel(QWidget):
             self.refresh()
             return
         self.recordingAccepted.emit(item.line_id)
+        self.remove_resolved(frozenset({item.line_id}))
+        self.refresh()
+
+    def remove_resolved(self, line_ids: frozenset[str]) -> None:
         self.inspector.cancel()
         self._refresh_pending = False
         self._inspected(
-            tuple(row for row in self.failures if row.queue_id != item.queue_id), None
+            tuple(row for row in self.failures if row.line_id not in line_ids), None
         )
-        self.refresh()
 
     def _expanded(self, expanded: bool) -> None:
         self.setSizePolicy(
@@ -384,6 +473,7 @@ class PreparationFailuresPanel(QWidget):
             QSizePolicy.Policy.Expanding if expanded else QSizePolicy.Policy.Maximum,
         )
         self.body.setVisible(expanded)
+        self._update_retake_action()
         if expanded:
             self.refresh()
         else:
@@ -471,11 +561,13 @@ class PreparationFailuresPanel(QWidget):
         )
         available = bool(item and item.audio_status == "available")
         self.play.setVisible(available)
-        self.play.setEnabled(self._accepting is None and available)
+        idle = self._accepting is None and not self._retaking
+        self.play.setEnabled(idle and available)
         can_use = item is not None and self._can_use(item)
         self.use_recording.setVisible(can_use)
-        self.use_recording.setEnabled(self._accepting is None and can_use)
-        self.table.setEnabled(self._accepting is None)
+        self.use_recording.setEnabled(idle and can_use)
+        self.table.setEnabled(idle)
+        self.retake.setEnabled(idle)
 
     def stop(self) -> None:
         self._play_request += 1

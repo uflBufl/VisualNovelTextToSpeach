@@ -403,6 +403,39 @@ class GenerationDatabaseTest(unittest.TestCase):
                 database.write_state(path, state())
                 self.assertEqual(database.read_state(path), state())
 
+    def test_retake_batch_preserves_other_controls_and_rejects_stale_publication(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            original = state()
+            database.write_state(path, original)
+            changes = {
+                key: (row, {**row, "path": f"accepted-audio/{key}.wav"})
+                for key, row in original["items"].items()
+            }
+            added = {"f" * 64: [{"role": "voice", "path": "other.wav"}]}
+            digest = original["queue_sha256"]
+            stale = dict(changes)
+            stale["two"] = (item("two", attempts=1), changes["two"][1])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                database.replace_items_if_current(
+                    path, digest, stale, new_controls=added
+                )
+            self.assertEqual(database.read_state(path), original)
+            with self.assertRaisesRegex(ValueError, "controls changed"):
+                database.replace_items_if_current(
+                    path, digest, changes, new_controls={**added, "d" * 64: []}
+                )
+            self.assertEqual(database.read_state(path), original)
+            database.replace_items_if_current(path, digest, changes, new_controls=added)
+            updated = database.read_state(path)
+            self.assertEqual(
+                updated["items"], {key: pair[1] for key, pair in changes.items()}
+            )
+            self.assertEqual(
+                updated["synthesis_controls"],
+                {**original["synthesis_controls"], **added},
+            )
+
     def test_failed_transaction_rolls_back_metadata_items_and_controls(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "generation-state.sqlite3"

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests.bulk_generation_fixtures import (  # noqa: E402
+    SynthesisCompletion,
     SyntheticRenderer,
     audio_samples,
 )
@@ -46,8 +47,13 @@ from tests.voice_manifest_fixtures import (  # noqa: E402
     write_conflicting_manifest,
     write_manifest,
 )
+from vntts import generation_database  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
 from vntts.async_ui import LatestTaskRunner  # noqa: E402
+from vntts.authoring.cli_generation import (  # noqa: E402
+    create_generation_parser,
+    run_generation,
+)
 from vntts.current_voice import CurrentVoiceSnapshot  # noqa: E402
 from vntts.game_content_importer import GameContentImportError  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
@@ -1890,6 +1896,231 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             prepared.deleteLater()
             reopened.deleteLater()
             active.deleteLater()
+
+    def _open_retake_review(self, dialog):
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        panel = dialog.failures_panel
+        pool = panel.inspector.thread_pool
+        while pool.tasks:
+            self._run_tasks(pool, 1)
+        panel.toggle.click()
+        while pool.tasks:
+            self._run_tasks(pool, 1)
+        for row in range(len(panel.failures)):
+            panel.table.item(row, 0).setCheckState(Qt.CheckState.Checked)
+        self.assertTrue(panel.retake.isVisible())
+        return panel, pool
+
+    def _run_retakes(self, dialog, renderer):
+        panel, pool = self._open_retake_review(dialog)
+        selected = panel.failures
+        renderer.name = renderer.model_name = "pocket-tts"
+
+        def run(arguments, cancel_event, *, generation_input):
+            parsed = create_generation_parser().parse_args(
+                arguments[arguments.index("generate") :]
+            )
+            self.assertEqual(set(parsed.queue_ids), {row.queue_id for row in selected})
+            self.assertNotEqual(parsed.output, panel.generation_input.output_directory)
+            run_generation(
+                parsed,
+                backend_factory=lambda *_args, **_kwargs: renderer,
+                cancellation=cancel_event,
+            )
+
+        with patch.object(
+            dialog.generator, "_run_subprocess", side_effect=run
+        ) as execute:
+            panel.retake.click()
+            self.assertTrue(dialog.has_pending_work())
+            self.assertFalse(panel.table.isEnabled())
+            self.assertFalse(dialog.play_ready_button.isEnabled())
+            while pool.tasks:
+                self._run_tasks(pool, 1)
+            execute.assert_called_once()
+        self.assertFalse(dialog.has_pending_work())
+        self.assertTrue(dialog.play_ready_button.isEnabled())
+        self.assertTrue(panel.table.isEnabled())
+        return selected
+
+    def test_selected_retake_survives_reopening_without_changing_pack_or_other_rows(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            content, jobs, prepared, _, _ = self._prepared_synthetic_live_fallback_pack(
+                Path(directory)
+            )
+            self.addCleanup(prepared.deleteLater)
+            pack = prepared.pack_result()
+            manifest = pack.manifest.read_bytes()
+            source = prepared.failures_panel.generation_input
+            path = generation_database.state_path(source.output_directory)
+            before = generation_database.read_state(path)["items"]
+            prepared.close()
+
+            def reopen():
+                pool = ManualThreadPool()
+                dialog = OfflineAudioPreparationDialog(
+                    AppSettings(),
+                    discovery=lambda: ContentDiscovery((content,)),
+                    job_store=jobs,
+                    thread_pool=pool,
+                )
+                self.addCleanup(dialog.deleteLater)
+                dialog.show()
+                QTest.qWait(1)
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                dialog.continue_button.click()
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                return dialog
+
+            dialog = reopen()
+            renderer = SyntheticRenderer()
+            (failure,) = self._run_retakes(dialog, renderer)
+            self.assertEqual(
+                [request.text for request in renderer.requests], [failure.text]
+            )
+            self.assertEqual(
+                dialog.progress_phase.text(),
+                "New take saved",
+                dialog.resume_status.text(),
+            )
+            self.assertTrue(dialog.failures_panel.isHidden())
+            self.assertFalse(dialog.readiness_panel.isHidden())
+            after = generation_database.read_state(path)["items"]
+            self.assertEqual(
+                {k for k in before if before[k] != after[k]}, {failure.queue_id}
+            )
+            take = after[failure.queue_id]
+            self.assertEqual(
+                take["story_retake"]["previous_result"], before[failure.queue_id]
+            )
+            self.assertNotIn("accepted_failure", take)
+            self.assertEqual(pack.manifest.read_bytes(), manifest)
+            self.assertEqual(
+                dialog.results_summary.values["Fallback to live TTS"].text(), "0"
+            )
+            dialog.close()
+            reopened = reopen()
+            self.assertEqual(
+                reopened.results_summary.values["Fallback to live TTS"].text(), "0"
+            )
+            settings = AppSettings(game_window_title="Reverse: 1999")
+            discovered = discover_prepared_audio(jobs).for_settings(settings)
+            line = discovered.preloader.line_for_id(failure.line_id)
+            voices = CurrentVoiceSnapshot.capture(reopened.voice_library, settings)
+            self.assertIsNotNone(
+                discovered.library_for(voices).find(line.line_id, line.text_sha256)
+            )
+
+    def test_multiple_retakes_keep_the_unsuccessful_line_checked_and_unchanged(self):
+        def limited(_outcomes):
+            return SyntheticRenderer([SynthesisCompletion.LIMITED])
+
+        with TemporaryDirectory() as directory:
+            with patch("tests.pregeneration_fixtures.SyntheticRenderer", limited):
+                _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
+                    Path(directory)
+                )
+            source = dialog.failures_panel.generation_input
+            path = generation_database.state_path(source.output_directory)
+            before = generation_database.read_state(path)["items"]
+            renderer = SyntheticRenderer(
+                [SynthesisCompletion.COMPLETE, SynthesisCompletion.LIMITED]
+            )
+            selected = self._run_retakes(dialog, renderer)
+            self.assertEqual(len(selected), 2)
+            self.assertCountEqual(
+                [request.text for request in renderer.requests],
+                [row.text for row in selected],
+            )
+            self.assertEqual(dialog.progress_phase.text(), "Saved 1 of 2 new takes")
+            panel = dialog.failures_panel
+            (remaining,) = panel.failures
+            self.assertEqual(remaining.text, renderer.requests[-1].text)
+            self.assertEqual(panel.table.item(0, 0).checkState(), Qt.CheckState.Checked)
+            self.assertEqual(
+                dialog.results_summary.values["Fallback to live TTS"].text(), "1"
+            )
+            after = generation_database.read_state(path)["items"]
+            self.assertEqual(after[remaining.queue_id], before[remaining.queue_id])
+            self.assertEqual(
+                {row["status"] for row in after.values()}, {"approved", "live_fallback"}
+            )
+
+    def test_closing_retakes_cancels_and_waits_for_the_owned_worker(self):
+        with TemporaryDirectory() as directory:
+            _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
+                Path(directory)
+            )
+            panel, pool = self._open_retake_review(dialog)
+            panel.retake.click()
+            dialog.close()
+            self.assertTrue(dialog.has_pending_work())
+            self.assertTrue(dialog.voice_cancel_event.is_set())
+            self.assertTrue(dialog.isVisible())
+            with patch.object(dialog.generator, "render_retakes") as render:
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                render.assert_not_called()
+            self.assertFalse(dialog.has_pending_work())
+            self.assertFalse(dialog.isVisible())
+
+    def test_stale_retake_cannot_overwrite_a_newer_result(self):
+        with TemporaryDirectory() as directory:
+            _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
+                Path(directory)
+            )
+            source = dialog.failures_panel.generation_input
+            path = generation_database.state_path(source.output_directory)
+            newer = generation_database.read_state(path)
+            failed = next(
+                row
+                for row in newer["items"].values()
+                if row["status"] == "live_fallback"
+            )
+            failed["last_error"] = "Another attempt finished"
+            renderer = SyntheticRenderer(
+                inspect_state=lambda _: generation_database.write_state(path, newer)
+            )
+            self._run_retakes(dialog, renderer)
+            self.assertEqual(
+                dialog.progress_phase.text(), "Could not generate new takes"
+            )
+            self.assertEqual(generation_database.read_state(path), newer)
+            self.assertEqual(
+                dialog.results_summary.values["Fallback to live TTS"].text(), "1"
+            )
+            self.assertFalse(dialog.failures_panel.retake.isVisible())
+
+    def test_failed_or_cancelled_retake_keeps_diagnostic_and_fallback(self):
+        with TemporaryDirectory() as directory:
+            _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
+                Path(directory)
+            )
+            source = dialog.failures_panel.generation_input
+            path = generation_database.state_path(source.output_directory)
+            before = generation_database.read_state(path)
+            renderer = SyntheticRenderer([SynthesisCompletion.LIMITED])
+            selected = self._run_retakes(dialog, renderer)
+            self.assertEqual(
+                dialog.progress_phase.text(), "No new takes passed the checks"
+            )
+            panel = dialog.failures_panel
+            self.assertEqual(panel.failures, selected)
+            self.assertEqual(generation_database.read_state(path), before)
+            panel.retake.click()
+            dialog.cancel_button.click()
+            pool = panel.inspector.thread_pool
+            while pool.tasks:
+                self._run_tasks(pool, 1)
+            self.assertEqual(dialog.progress_phase.text(), "New takes cancelled")
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(generation_database.read_state(path), before)
+            self.assertEqual(panel.failures, selected)
 
     def test_used_recording_survives_reopening_and_is_discovered_by_reading(self):
         class LongPauseRenderer(SyntheticRenderer):

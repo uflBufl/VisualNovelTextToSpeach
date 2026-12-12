@@ -84,7 +84,10 @@ from vntts.pregeneration_audition_ui import (
     _VoiceAuditionPreviewer,
     voice_preview_progress_label,
 )
-from vntts.pregeneration_failures import accepted_preparation_line_ids
+from vntts.pregeneration_failures import (
+    PreparationFailure,
+    accepted_preparation_line_ids,
+)
 from vntts.pregeneration_failures_ui import PreparationFailuresPanel
 from vntts.pregeneration_generation import (
     OfflineGenerationCancelled,
@@ -111,6 +114,7 @@ from vntts.pregeneration_queue import (
 )
 from vntts.pregeneration_recovery import OfflineRecoveryResult, OfflineRecoveryWorker
 from vntts.pregeneration_results_ui import StoryGenerationSummary
+from vntts.pregeneration_retakes import StoryRetakeError, generate_story_retakes
 from vntts.pregeneration_setup import (
     ContentDiscovery,
     GameContent,
@@ -769,6 +773,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.sequence_runner.finished.connect(self._prepared_sequence_finished)
         self.generation_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.generation_runner.finished.connect(self._generation_finished)
+        self.retake_runner = LatestTaskRunner(self, thread_pool=thread_pool)
+        self.retake_runner.progressChanged.connect(self._retake_progress)
+        self.retake_runner.finished.connect(self._retakes_finished)
         self.recovery_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.recovery_runner.finished.connect(self._recovery_finished)
         self.publication_runner = LatestTaskRunner(self, thread_pool=thread_pool)
@@ -787,6 +794,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self.input_runner,
             self.sequence_runner,
             self.generation_runner,
+            self.retake_runner,
             self.recovery_runner,
             self.publication_runner,
             self.saved_pack_runner,
@@ -839,6 +847,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._prepared_voice_job: str | None = None
         self._generation_input: PregenerationInput | None = None
         self._accepted_result_lines: frozenset[str] = frozenset()
+        self._retakes: tuple[PreparationFailure, ...] = ()
         self._prepared_sequence_result: PreparedSequenceResult | None = None
         self._generation_result: OfflineGenerationResult | None = None
         self._recovery_result: OfflineRecoveryResult | None = None
@@ -1286,7 +1295,10 @@ class OfflineAudioPreparationDialog(QDialog):
             self, thread_pool=self.progress_runner.thread_pool
         )
         self.failures_panel.line_location = self._failure_location
-        self.failures_panel.recordingAccepted.connect(self._use_reviewed_recording)
+        self.failures_panel.recordingAccepted.connect(
+            lambda line_id: self._add_result_recordings(frozenset({line_id}))
+        )
+        self.failures_panel.retakesRequested.connect(self._start_retakes)
         self._failure_counts: tuple[int, int] | None = None
         progress_layout.addWidget(self.failures_panel)
         self.readiness_panel = QWidget()
@@ -1651,7 +1663,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "Save this selection and continue with story audio"
         )
         self.continue_button.clicked.connect(self._continue_requested)
-        self.cancel_button.clicked.connect(self._cancel_or_reject)
+        self.cancel_button.clicked.connect(self._cancel_button_clicked)
 
     def _build_layout(
         self,
@@ -4471,11 +4483,69 @@ class OfflineAudioPreparationDialog(QDialog):
                 return f"{_story_title(selection)} · Line {position}"
         return ""
 
-    def _use_reviewed_recording(self, line_id: str) -> None:
-        pack = self._pack_result
-        if pack is None or line_id not in pack.fallback_line_ids:
+    def _start_retakes(self, selected: tuple[PreparationFailure, ...]) -> None:
+        source = self.failures_panel.generation_input
+        if self.has_pending_work() or source is None or self._pack_result is None:
             return
-        self._accepted_result_lines |= {line_id}
+        self._retakes = selected
+        self.voice_cancel_event.clear()
+        self.failures_panel.set_retaking(True)
+        self.play_ready_button.setEnabled(False)
+        self.cancel_button.setText("Cancel new takes")
+        self._set_phase_detail("")
+        self._retake_progress("Preparing new takes...")
+        self.retake_runner.start_with_progress(
+            generate_story_retakes,
+            self.generator,
+            self.voice_plan_store,
+            source,
+            selected,
+            self.voice_cancel_event,
+        )
+
+    def _retake_progress(self, message: str) -> None:
+        if message and not self.voice_cancel_event.is_set():
+            self.progress_phase.setText(message)
+            self._emit_task_progress()
+
+    def _retakes_finished(self, result: object, error: Exception | None) -> None:
+        total = len(self._retakes)
+        self._retakes = ()
+        self.failures_panel.set_retaking(False)
+        if self._close_after_voice_cancel:
+            self.reject()
+            return
+        self.cancel_button.setText("Close")
+        self.cancel_button.setEnabled(True)
+        self.play_ready_button.setEnabled(True)
+        if isinstance(error, OfflineGenerationCancelled):
+            message = "New takes cancelled"
+        elif error is not None or not isinstance(result, frozenset):
+            message = "Could not generate new takes"
+            self._set_phase_detail(
+                str(error)
+                if isinstance(error, StoryRetakeError)
+                else "Check the saved voices and model, then try again."
+            )
+        elif not result:
+            message = "No new takes passed the checks"
+        else:
+            self._add_result_recordings(result)
+            self.failures_panel.remove_resolved(result)
+            message = (
+                "New take saved"
+                if total == 1
+                else f"Saved {len(result)} of {total} new takes"
+            )
+        self.progress_phase.setText(message)
+        self.failures_panel.refresh()
+        self._emit_task_progress()
+
+    def _add_result_recordings(self, line_ids: frozenset[str]) -> None:
+        pack = self._pack_result
+        if pack is None:
+            return
+        self._accepted_result_lines |= line_ids & pack.fallback_line_ids
         reviewed = len(self._accepted_result_lines)
         self.results_summary.update_counts(
             total=pack.story_lines,
@@ -6612,6 +6682,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self, *, include_sequence: bool = False
     ) -> str | None:
         for active, label in (
+            (bool(self._retakes), "new takes"),
             (self.recovering, "automatic recovery"),
             (self.publishing_pack, "final save"),
             (self.generating, "generation"),
@@ -6634,6 +6705,15 @@ class OfflineAudioPreparationDialog(QDialog):
             self.reject()
             return True
         return False
+
+    def _cancel_button_clicked(self) -> None:
+        if not self._retakes:
+            self._cancel_or_reject()
+            return
+        self.voice_cancel_event.set()
+        self.cancel_button.setEnabled(False)
+        self.progress_phase.setText("Cancelling new takes...")
+        self._emit_task_progress()
 
     def _cancel_or_reject(self) -> None:
         self._stop_generation_progress()

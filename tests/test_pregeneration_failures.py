@@ -613,7 +613,7 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
                 with self.assertRaises(BulkGenerationError):
                     accept_preparation_failure(inputs, failure)
 
-            replace_current = generation_database.replace_item_if_current
+            replace_current = generation_database.replace_items_if_current
             newer = copy.deepcopy(initial)
             newer["items"][item["queue_id"]]["last_error"] = "new failure arrived"
 
@@ -622,7 +622,7 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
                 return replace_current(*args)
 
             with patch(
-                "vntts.pregeneration_failures.generation_database.replace_item_if_current",
+                "vntts.pregeneration_failures.generation_database.replace_items_if_current",
                 side_effect=race,
             ):
                 with self.assertRaisesRegex(ValueError, "changed"):

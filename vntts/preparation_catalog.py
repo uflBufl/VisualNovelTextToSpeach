@@ -524,6 +524,16 @@ class PreparationCatalog:
                 ),
             )
 
+    def plan_settings(self, job_id: str) -> sqlite3.Row | None:
+        """Read the saved synthesis settings without expanding the cast or other jobs."""
+        with self._connection() as connection:
+            if connection is None:
+                return None
+            row: sqlite3.Row | None = connection.execute(
+                "SELECT * FROM voice_plans WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            return row
+
     def plan_documents(self) -> tuple[dict[str, object], ...]:
         with self._connection() as connection:
             if connection is None:

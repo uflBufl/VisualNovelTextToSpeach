@@ -598,6 +598,43 @@ class OfflineGenerationSessionTest(unittest.TestCase):
 
 
 class OfflineGenerationWorkerTest(unittest.TestCase):
+    def test_retakes_issue_only_checked_ids_with_fresh_seed_and_separate_projections(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            inputs, plan = generation_inputs(
+                Path(directory), backend="moss-tts", model="model-id"
+            )
+            inputs = replace(
+                inputs, audio_event_projection_queue_ids=("mixed", "skipped")
+            )
+            worker = OfflineGenerationWorker(command=("worker",))
+            with (
+                patch.object(worker, "_execute") as execute,
+                patch(
+                    "vntts.pregeneration_generation.secrets.randbelow", return_value=43
+                ),
+            ):
+                worker.render_retakes(
+                    inputs, plan, ("line", "mixed"), Event(), progress=Mock()
+                )
+            self.assertEqual(execute.call_count, 2)
+            for call, key in zip(
+                execute.call_args_list, ("line", "mixed"), strict=True
+            ):
+                arguments = call.args[0]
+                self.assertEqual(arguments.count("--queue-id"), 1)
+                self.assertEqual(arguments[arguments.index("--queue-id") + 1], key)
+                self.assertEqual(arguments[arguments.index("--seed") + 1], "44")
+                self.assertEqual(arguments[arguments.index("--retries") + 1], "0")
+                self.assertEqual(
+                    "--audio-event-spoken-projection" in arguments, key == "mixed"
+                )
+                self.assertNotIn("skipped", arguments)
+                self.assertNotIn("--regenerate-existing", arguments)
+            with self.assertRaises(OfflineGenerationError):
+                worker.render_retakes(inputs, plan, (), Event(), progress=Mock())
+
     def test_exact_scope_keeps_projection_flags_on_the_selected_dialogue(self):
         with TemporaryDirectory() as directory:
             generation_input, plan = generation_inputs(

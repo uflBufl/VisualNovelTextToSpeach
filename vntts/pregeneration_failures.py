@@ -287,7 +287,7 @@ def accept_preparation_failure(
             analysis_version=SPEECH_QUALITY_ANALYSIS_VERSION,
         )
         checksum = hashlib.sha256(payload).hexdigest()
-        relative = _store_accepted_audio(generation_input.output_directory, payload)
+        relative = store_approved_audio(generation_input.output_directory, payload)
         accepted = copy.deepcopy(result)
         for field in ("failure", "failure_audio", "last_error", "live_fallback"):
             accepted.pop(field, None)
@@ -340,8 +340,8 @@ def accept_preparation_failure(
         ):
             raise ValueError("Failed audio changed before acceptance")
         lease.assert_owned()
-        generation_database.replace_item_if_current(
-            path, digest, failure.queue_id, original, accepted
+        generation_database.replace_items_if_current(
+            path, digest, {failure.queue_id: (original, accepted)}
         )
         lease.mark_committed()
 
@@ -349,7 +349,7 @@ def accept_preparation_failure(
 def accepted_preparation_line_ids(
     generation_input: PregenerationInput,
 ) -> frozenset[str]:
-    """Return retained, verified human approvals for this exact input queue."""
+    """Return verified manual approvals and new takes for this exact input queue."""
     path = generation_database.state_path(generation_input.output_directory)
     if not path.exists() and not path.is_symlink():
         return frozenset()
@@ -367,6 +367,8 @@ def accepted_preparation_line_ids(
         if not isinstance(result, dict) or result.get("status") != "approved":
             continue
         receipt = result.get("accepted_failure")
+        if receipt is None:
+            receipt = result.get("story_retake")
         if receipt is None:
             continue
         if (
@@ -387,8 +389,8 @@ def accepted_preparation_line_ids(
     return frozenset(accepted)
 
 
-def _store_accepted_audio(output: Path, payload: bytes) -> Path:
-    """Publish immutable reviewed bytes independently of disposable diagnostics."""
+def store_approved_audio(output: Path, payload: bytes) -> Path:
+    """Publish immutable audio independently of diagnostics and temporary renders."""
     relative = Path("accepted-audio") / f"{hashlib.sha256(payload).hexdigest()}.wav"
     directory = output / relative.parent
     if directory.is_symlink():

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Signal  # noqa: E402
+from PySide6.QtCore import QObject, Qt, Signal  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -182,15 +182,44 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         self.assertTrue(self.panel.use_recording.isHidden())
         self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))
         self.assertTrue(self.panel.use_recording.isVisible())
+        self.assertIn("Check lines", self.panel.summary.text())
+        self.panel.toggle.click()
         self.assertIn(
             "1 recording could replace live speech", self.panel.summary.text()
         )
+        self.panel.toggle.click()
+        self.drain()
         self.inspector.return_value = (replace(self.failure, live_fallback=False),)
         self.panel.refresh()
         self.drain()
         self.assertTrue(self.panel.use_recording.isHidden())
         self.assertEqual(self.panel.table.item(0, 3).text(), "Listen only")
         self.assertIn("may wait", self.panel.impact.text())
+
+    def test_retake_uses_only_checked_live_lines_not_the_focused_row(self):
+        other = replace(self.failure, queue_id="other", line_id="other")
+        pending = replace(
+            self.failure, queue_id="pending", line_id="pending", live_fallback=False
+        )
+        self.inspector.return_value = (self.failure, other, pending)
+        self.panel.refresh()
+        self.drain()
+        self.panel.set_saved_fallbacks(frozenset({"line", "other", "pending"}))
+        requested = Mock()
+        self.panel.retakesRequested.connect(requested)
+        self.assertTrue(self.panel.retake.isHidden())
+        self.panel.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        self.panel.table.selectRow(1)
+        self.panel.retake.click()
+        requested.assert_called_once_with((self.failure,))
+        self.assertIsNone(
+            self.panel.table.item(2, 0).data(Qt.ItemDataRole.CheckStateRole)
+        )
+        self.panel.table.item(1, 0).setCheckState(Qt.CheckState.Checked)
+        self.panel.retake.click()
+        requested.assert_called_with((self.failure, other))
+        self.panel.set_saved_fallbacks(None)
+        self.assertTrue(self.panel.retake.isHidden())
 
     def test_accepting_middle_recording_moves_to_next_issue(self):
         self.panel.set_saved_fallbacks(frozenset({self.failure.line_id}))

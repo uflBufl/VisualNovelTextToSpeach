@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -514,6 +515,54 @@ class OfflineGenerationWorker:
             return self.inspect(generation_input)
         return result
 
+    def render_retakes(
+        self,
+        staged: PregenerationInput,
+        voice_plan: VoicePlan,
+        queue_ids: tuple[str, ...],
+        cancel_event: _Cancellation,
+        *,
+        progress: Callable[[str], None],
+    ) -> None:
+        """Run only the requested rows against private output and audio caches."""
+        projections = set(staged.audio_event_projection_queue_ids)
+        selected = _queue_ids(queue_ids)
+        output = _generation_output(staged)
+        with self.generation_session(staged, voice_plan):
+            completed = 0
+            for projected in (False, True):
+                group = [key for key in selected if (key in projections) == projected]
+                # Bound command length and keep the text transform local to projections.
+                for start in range(0, len(group), 16):
+                    batch = group[start : start + 16]
+                    if len(batch) == len(selected):
+                        progress(
+                            "Generating new take..."
+                            if len(batch) == 1
+                            else f"Generating {len(batch)} new takes..."
+                        )
+                    else:
+                        progress(
+                            f"Generating takes {completed + 1}-{completed + len(batch)} of {len(selected)}"
+                        )
+                    arguments = self._base_arguments(
+                        staged, voice_plan, output, retries=0
+                    )
+                    if supports_generation_seed(voice_plan.synthesis_backend):
+                        arguments.extend(("--seed", str(secrets.randbelow(2**30) + 1)))
+                    for key in batch:
+                        arguments.extend(("--queue-id", key))
+                        if projected:
+                            arguments.extend(("--audio-event-spoken-projection", key))
+                    self._execute(
+                        arguments,
+                        staged,
+                        output,
+                        cancel_event=cancel_event,
+                        report_progress=False,
+                    )
+                    completed += len(batch)
+
     def repair(
         self,
         generation_input: PregenerationInput,
@@ -802,6 +851,7 @@ class OfflineGenerationWorker:
         output: Path,
         *,
         cancel_event: _Cancellation | None = None,
+        report_progress: bool = True,
     ) -> OfflineGenerationResult:
         if cancel_event is not None and cancel_event.is_set():
             raise OfflineGenerationCancelled("Offline speech generation was cancelled")
@@ -840,7 +890,8 @@ class OfflineGenerationWorker:
 
                 def record_progress(event: GenerationProgressEvent) -> None:
                     watchdog.progress({"active": event.active})
-                    self._record_progress(event, generation_input)
+                    if report_progress:
+                        self._record_progress(event, generation_input)
 
                 try:
                     run_generation(
