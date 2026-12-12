@@ -5,13 +5,13 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
 
-from tests.bulk_generation_fixtures import queue_item, write_queue
+from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.generation_state_fixtures import replace_generation_state
 from tests.pregeneration_fixtures import (
     InProcessPocketGenerator,
@@ -20,6 +20,7 @@ from tests.pregeneration_fixtures import (
 )
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from vntts.authoring import generation_manifest, generation_state
+from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.generation_failures import failure_record
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.speech_quality import SpeechQuality, SpeechSilenceValidationError
@@ -561,9 +562,111 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 call.kwargs["queue_ids"] for call in generator.generate.call_args_list
             ]
             self.assertEqual(groups, [tuple("bcd"), tuple("efghij")])
-            generator.plan_fish_prefetch.assert_called_once_with(
-                groups[1], worker._priority_pending
+            generator.plan_fish_prefetch.assert_called_once()
+            self.assertEqual(generator.plan_fish_prefetch.call_args.args[0], groups[1])
+
+    def test_fish_opening_prefetch_survives_reading_the_current_then_next_line(self):
+        with TemporaryDirectory() as directory:
+            generation_input, _, plan = inputs(Path(directory))
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            names = "abcdefghijklmnopqr"
+            # The last six lines match the length of d better than e and f do.
+            sizes = [10] * 3 + [40, 35, 44] + [75] * 6 + [40] * 6
+            items = [
+                queue_item(key, text="Line " + key * size)
+                for key, size in zip(names, sizes, strict=True)
+            ]
+            write_queue(generation_input.queue, items)
+            generation_input.voice_manifest.write_text(
+                '{"version": 2, "voices": []}', encoding="utf-8"
             )
+            generation_input = replace(
+                generation_input,
+                queue_sha256=sha256_file(generation_input.queue),
+                voice_manifest_sha256=sha256_file(generation_input.voice_manifest),
+                queue_items=len(items),
+                ready_items=len(items),
+                narrator_fallback_roles=("Hero",),
+            )
+            renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer.name = "fish-s2-pro"
+            rendered = []
+            render_threads = []
+            owner = get_ident()
+
+            def render_batch(requests):
+                rendered.append("".join(req.text[-1] for req in requests))
+                render_threads.append(get_ident())
+                # Reading waits for a, then requests d during the prefetch.
+                if len(rendered) <= 2:
+                    item = items[0 if len(rendered) == 1 else 3]
+                    worker.prioritize_line(item["line_id"], item["text_sha256"])
+                return [renderer.render(req).collect() for req in requests]
+
+            renderer.render_batch = render_batch
+
+            class BatchGenerator(OfflineGenerationWorker):
+                def _generate(self, source, _plan, _cancel, *, queue_ids):
+                    session = self._backend_session
+                    run_bulk_generation(
+                        source.queue,
+                        source.output_directory,
+                        renderer,
+                        provider=renderer.name,
+                        model=renderer.model_name,
+                        include_queue_ids=queue_ids,
+                        batch_render=True,
+                        fish_prefetch=session.fish_prefetch,
+                        transcribe_fish_batch=session.transcribe_fish_batch,
+                        approve_validated_audio=True,
+                    )
+                    return self.inspect(source)
+
+            generator = BatchGenerator(
+                backend_factory=Mock(), retain_isolated_backend=True
+            )
+            worker = OfflineRecoveryWorker(generator)
+            with (
+                patch(
+                    "vntts.pregeneration_generation.fish_batch_capacity", return_value=6
+                ),
+                patch(
+                    "vntts.authoring.bulk_generation.fish_batch_capacity",
+                    return_value=6,
+                ),
+                patch(
+                    "vntts.pregeneration_generation._load_whisper",
+                    return_value=lambda _: "Line",
+                ),
+            ):
+                result = worker.generate_and_recover(generation_input, plan)
+            self.assertEqual(result.generation.generated, len(items))
+            self.assertEqual(rendered, ["abc", "def", "ghijkl", "mnopqr"])
+            self.assertNotEqual(render_threads[1], owner)
+            self.assertEqual(len(renderer.requests), len(items))
+
+    def test_fish_opening_only_reaches_past_its_end_to_fill_a_base_batch(self):
+        lengths = dict.fromkeys("klmnopqrst", 40)
+        opening = frozenset("abcdefghijkl")
+        for capacity in (3, 6):
+            for statuses, projections, expected in (
+                ({}, set(), "klm"),
+                ({"m": "approved"}, set(), "kl"),
+                ({}, {"m"}, "kl"),
+            ):
+                with self.subTest(capacity=capacity, expected=expected):
+                    self.assertEqual(
+                        _fish_generation_batch(
+                            "k",
+                            "lmnopqrst",
+                            statuses,
+                            projections,
+                            lengths,
+                            capacity,
+                            opening=opening,
+                        ),
+                        tuple(expected),
+                    )
 
     def test_fish_batches_match_lengths_within_window_and_preserve_source_order(self):
         pending = {str(index): None for index in range(1, 14)}

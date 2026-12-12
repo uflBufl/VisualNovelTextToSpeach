@@ -428,10 +428,25 @@ class OfflineRecoveryWorker:
             else 1
         )
         projections = set(generation_input.audio_event_projection_queue_ids)
+        opening = frozenset(queue_ids[:_FISH_OPENING_SIZE])
+
+        def priority_pending() -> bool:
+            # Reading may be waiting for a line already in the current batch.
+            return self._pending_priority(line_queue_ids, pending) is not None
+
         # Preserve time to first audio, including when resuming a partial job.
         current_limit = min(batch_size, FISH_BASE_BATCH_SIZE)
         while pending:
-            priority = self._take_priority(line_queue_ids, pending)
+            priority = self._pending_priority(line_queue_ids, pending, consume=True)
+            if (
+                priority is not None
+                and priority == next(iter(pending))
+                and isinstance(self.generator, OfflineGenerationWorker)
+                and priority == self.generator.prefetched_fish_first_id
+            ):
+                # The requested line will be published first. Keep its full batch
+                # so the renderer can match the prefetch instead of resynthesizing it.
+                priority = None
             if priority is None:
                 queue_id, _ = pending.popitem(last=False)
             else:
@@ -449,7 +464,13 @@ class OfflineRecoveryWorker:
             if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
                 if priority is None and batch_size > 1:
                     batch = _fish_generation_batch(
-                        queue_id, pending, statuses, projections, lengths, current_limit
+                        queue_id,
+                        pending,
+                        statuses,
+                        projections,
+                        lengths,
+                        current_limit,
+                        opening=opening,
                     )
                     for following in batch[1:]:
                         del pending[following]
@@ -463,10 +484,11 @@ class OfflineRecoveryWorker:
                             projections,
                             lengths,
                             batch_size,
+                            opening=opening,
                         )
                         if len(next_batch) > 1:
                             self.generator.plan_fish_prefetch(
-                                next_batch, self._priority_pending
+                                next_batch, priority_pending
                             )
                 current = self.generator.generate(
                     generation_input,
@@ -506,17 +528,17 @@ class OfflineRecoveryWorker:
             live_fallbacks,
         )
 
-    def _priority_pending(self) -> bool:
-        with self._priority_lock:
-            return self._priority_line is not None
-
-    def _take_priority(
+    def _pending_priority(
         self,
         line_queue_ids: Mapping[tuple[str, str], str],
         pending: Mapping[str, None],
+        *,
+        consume: bool = False,
     ) -> str | None:
         with self._priority_lock:
-            identity, self._priority_line = self._priority_line, None
+            identity = self._priority_line
+            if consume:
+                self._priority_line = None
         if identity is None:
             return None
         queue_id = line_queue_ids.get(identity)
@@ -619,6 +641,7 @@ def _ordered_generation_queue_ids(
     return queue_ids, identities, lengths
 
 
+_FISH_OPENING_SIZE = 12
 _FISH_WIDE_MAX_CHARS = 80
 
 
@@ -629,14 +652,24 @@ def _fish_generation_batch(
     projections: set[str],
     lengths: Mapping[str, int],
     batch_size: int,
+    *,
+    opening: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     """Keep the first line ready soon and fill its batch with nearby lengths."""
     if batch_size == 1 or first in statuses or first in projections:
         return (first,)
     window = 36 if batch_size > FISH_BASE_BATCH_SIZE else 12
-    candidates = []
+    in_opening = first in opening
+    candidates: list[str] = []
     for queue_id in islice(following, window - 1):
         if queue_id in statuses or queue_id in projections:
+            break
+        # Keep the opening playable in order. Only reach past it to fill a trio.
+        if (
+            in_opening
+            and queue_id not in opening
+            and len(candidates) >= FISH_BASE_BATCH_SIZE - 1
+        ):
             break
         candidates.append(queue_id)
     anchor_length = lengths[first]
