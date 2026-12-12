@@ -260,6 +260,15 @@ class OfflineRecoveryWorker:
         self.terminalizer = terminalizer or _terminalize_exhausted_failures
         self._priority_lock = Lock()
         self._priority_line: tuple[str, str] | None = None
+        self._reading_line: tuple[str, str] | None = None
+
+    def observe_reading_line(self, line_id: str, text_sha256: str) -> None:
+        with self._priority_lock:
+            self._reading_line = line_id, text_sha256
+
+    def clear_reading_position(self) -> None:
+        with self._priority_lock:
+            self._reading_line = self._priority_line = None
 
     def prioritize_line(self, line_id: str, text_sha256: str) -> bool:
         if not all(
@@ -422,36 +431,74 @@ class OfflineRecoveryWorker:
         attempted = recovered = live_fallbacks = 0
         remaining: Counter[str] = Counter()
         pending = OrderedDict.fromkeys(queue_ids)
-        batch_size = (
-            self.generator.generation_batch_size
+        fish = (
+            self.generator
             if isinstance(self.generator, OfflineGenerationWorker)
-            else 1
+            else None
         )
+        batch_size = fish.generation_batch_size if fish is not None else 1
         projections = set(generation_input.audio_event_projection_queue_ids)
         opening = frozenset(queue_ids[:_FISH_OPENING_SIZE])
+        positions = (
+            {key: i for i, key in enumerate(queue_ids)} if batch_size > 1 else {}
+        )
 
         def priority_pending() -> bool:
             # Reading may be waiting for a line already in the current batch.
-            return self._pending_priority(line_queue_ids, pending) is not None
+            with self._priority_lock:
+                identity = self._priority_line
+            return identity is not None and line_queue_ids.get(identity) in pending
+
+        def plan_batch(limit: int, start: int | None) -> tuple[str, ...]:
+            following = iter(pending)
+            first = next(following)
+            if limit == 1:
+                return (first,)
+            if start is not None and positions[first] < start:
+                # Only jump over work behind the reader. While ahead, keep
+                # the same length-matched groups as background generation.
+                nearby = queue_ids[start : start + _FISH_WIDE_WINDOW]
+                local = (key for key in nearby if key in pending)
+                target = next(local, None)
+                if target is not None:
+                    first, following = target, local
+            return _fish_generation_batch(
+                first,
+                following,
+                statuses,
+                projections,
+                lengths,
+                limit,
+                opening=opening,
+            )
 
         # Preserve time to first audio, including when resuming a partial job.
         current_limit = min(batch_size, FISH_BASE_BATCH_SIZE)
         while pending:
-            priority = self._pending_priority(line_queue_ids, pending, consume=True)
-            if (
-                priority is not None
-                and priority == next(iter(pending))
-                and isinstance(self.generator, OfflineGenerationWorker)
-                and priority == self.generator.prefetched_fish_first_id
-            ):
-                # The requested line will be published first. Keep its full batch
-                # so the renderer can match the prefetch instead of resynthesizing it.
+            with self._priority_lock:
+                requested, self._priority_line = self._priority_line, None
+                observed = self._reading_line
+            priority = line_queue_ids.get(requested) if requested else None
+            cursor = line_queue_ids.get(observed) if observed else None
+            start = positions.get(cursor) if cursor is not None else None
+            prefetched = fish.prefetched_fish_queue_ids if fish is not None else ()
+            if priority not in pending:
                 priority = None
-            if priority is None:
-                queue_id, _ = pending.popitem(last=False)
+            if (
+                prefetched
+                and (priority is None or priority == prefetched[0])
+                and all(key in pending for key in prefetched)
+            ):
+                # The reader can move during synthesis. Preserve the exact lanes
+                # for the renderer's provenance and request checks.
+                batch = prefetched
+            elif priority is not None:
+                batch = (priority,)
             else:
-                queue_id = priority
-                del pending[queue_id]
+                batch = plan_batch(current_limit, start)
+            queue_id = batch[0]
+            for key in batch:
+                del pending[key]
             if statuses.get(queue_id) in {
                 "generated",
                 "approved",
@@ -460,36 +507,12 @@ class OfflineRecoveryWorker:
                 "not_reproducible",
             }:
                 continue
-            batch: tuple[str, ...] = (queue_id,)
             if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
-                if priority is None and batch_size > 1:
-                    batch = _fish_generation_batch(
-                        queue_id,
-                        pending,
-                        statuses,
-                        projections,
-                        lengths,
-                        current_limit,
-                        opening=opening,
-                    )
-                    for following in batch[1:]:
-                        del pending[following]
-                    if len(batch) > 1 and pending:
-                        assert isinstance(self.generator, OfflineGenerationWorker)
-                        following_ids = iter(pending)
-                        next_batch = _fish_generation_batch(
-                            next(following_ids),
-                            following_ids,
-                            statuses,
-                            projections,
-                            lengths,
-                            batch_size,
-                            opening=opening,
-                        )
-                        if len(next_batch) > 1:
-                            self.generator.plan_fish_prefetch(
-                                next_batch, priority_pending
-                            )
+                if len(batch) > 1 and pending:
+                    assert fish is not None
+                    next_batch = plan_batch(batch_size, start)
+                    if len(next_batch) > 1:
+                        fish.plan_fish_prefetch(next_batch, priority_pending)
                 current = self.generator.generate(
                     generation_input,
                     voice_plan,
@@ -527,22 +550,6 @@ class OfflineRecoveryWorker:
             tuple(sorted(remaining.items())),
             live_fallbacks,
         )
-
-    def _pending_priority(
-        self,
-        line_queue_ids: Mapping[tuple[str, str], str],
-        pending: Mapping[str, None],
-        *,
-        consume: bool = False,
-    ) -> str | None:
-        with self._priority_lock:
-            identity = self._priority_line
-            if consume:
-                self._priority_line = None
-        if identity is None:
-            return None
-        queue_id = line_queue_ids.get(identity)
-        return queue_id if queue_id in pending else None
 
 
 def _next_recovery_batch(
@@ -642,6 +649,7 @@ def _ordered_generation_queue_ids(
 
 
 _FISH_OPENING_SIZE = 12
+_FISH_WIDE_WINDOW = 36
 _FISH_WIDE_MAX_CHARS = 80
 
 
@@ -658,7 +666,7 @@ def _fish_generation_batch(
     """Keep the first line ready soon and fill its batch with nearby lengths."""
     if batch_size == 1 or first in statuses or first in projections:
         return (first,)
-    window = 36 if batch_size > FISH_BASE_BATCH_SIZE else 12
+    window = _FISH_WIDE_WINDOW if batch_size > FISH_BASE_BATCH_SIZE else 12
     in_opening = first in opening
     candidates: list[str] = []
     for queue_id in islice(following, window - 1):

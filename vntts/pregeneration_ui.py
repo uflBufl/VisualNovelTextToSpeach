@@ -2089,6 +2089,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _return_to_story_selection(self) -> None:
         if self.has_pending_work():
             return
+        self.clear_reading_position()
         self._stop_narrator_reference()
         self._awaiting_voice_confirmation = False
         self._voice_plan = None
@@ -2149,6 +2150,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if voice_changed:
             self._voice_plan_before_edit = self._voice_plan
         self.settings = settings
+        self.clear_reading_position()
         self._refresh_engine_choices()
         self._cancel_story_audio_check()
         self._voice_plan = None
@@ -3680,11 +3682,18 @@ class OfflineAudioPreparationDialog(QDialog):
     def prioritize_line(self, line_id: str, text_sha256: str) -> bool:
         return self.recovery.prioritize_line(line_id, text_sha256)
 
-    def _reading_line_observed(self, line_id: str, _text_sha256: str) -> None:
+    def _reading_line_observed(self, line_id: str, text_sha256: str) -> None:
+        self.recovery.observe_reading_line(line_id, text_sha256)
         if line_id == self._reading_line_id:
             return
         self._reading_line_id = line_id
         self._refresh_story_statuses()
+
+    def clear_reading_position(self) -> None:
+        self.recovery.clear_reading_position()
+        if self._reading_line_id is not None:
+            self._reading_line_id = None
+            self._refresh_story_statuses()
 
     def generation_result(self) -> OfflineGenerationResult | None:
         return self._generation_result
@@ -5868,6 +5877,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _start_generation_input(self, plan: VoicePlan) -> None:
         self.preparing_inputs = True
+        self.clear_reading_position()
         self._generation_input = None
         self._preparation_changes = None
         self.failures_panel.set_input(None)

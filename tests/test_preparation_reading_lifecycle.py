@@ -36,11 +36,17 @@ class PreparationPanel(QDialog):
         self.pending_work = True
         self.requests = []
         self.observations = []
+        self.reading_position = None
         self.publisher = SimpleNamespace(base_pack=None)
         self.reading_status = QLabel(self)
-        self.readingLineObserved.connect(
-            lambda line_id, text_hash: self.observations.append((line_id, text_hash))
-        )
+        self.readingLineObserved.connect(self._observe_reading_line)
+
+    def _observe_reading_line(self, line_id, text_hash):
+        self.reading_position = (line_id, text_hash)
+        self.observations.append(self.reading_position)
+
+    def clear_reading_position(self):
+        self.reading_position = None
 
     def runtime_playback_settings(self):
         self.isEnabled()
@@ -184,6 +190,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         tray.settings = controller.settings = saved
         tray._controller_ready = controller.is_ready = False
         controller.unresolved_live_speakers.return_value = ()
+        controller.toggle_live.return_value = True
         controller.start.side_effect = lambda: (
             setattr(controller, "is_ready", True) or True
         )
@@ -460,6 +467,80 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 self.assertEqual(tray._runtime_control_state(), before)
                 self.assertEqual(tray.settings, saved)
 
+    def test_stopped_reading_releases_position_and_keeps_preparation_running(self):
+        tray, controller, panel, _saved = self._tray()
+        self._read(tray, controller)
+        controller.speech_backend.progress_line_observed("line", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.reading_position, ("line", "hash"))
+
+        controller.speech_backend.progress_line_observed("queued", "hash")
+        tray.set_live(False)
+        controller.speech_backend.progress_line_observed("late", "hash")
+        self.application.processEvents()
+
+        self.assertIsNone(panel.reading_position)
+        self.assertEqual(panel.observations, [("line", "hash")])
+        self.assertTrue(panel.generating)
+        self.assertTrue(panel.has_pending_work())
+        controller.emergency_stop.assert_not_called()
+
+    def test_restart_discards_queued_observations_and_old_wait_requests(self):
+        tray, controller, panel, _saved = self._tray()
+        self._read(tray, controller)
+        backend = controller.speech_backend
+        old_wait = backend.progress_wait_request
+        backend.progress_line_observed("queued", "hash")
+        tray.set_live(False)
+        tray.set_live(True)
+        old_wait("late", "hash")
+        backend.progress_line_observed("current", "hash")
+        self.application.processEvents()
+
+        self.assertEqual(panel.requests, [])
+        self.assertEqual(panel.observations, [("current", "hash")])
+
+    def test_one_shot_after_stop_can_observe_the_selected_preparation(self):
+        tray, controller, panel, _saved = self._tray()
+        self._read(tray, controller)
+        tray.set_live(False)
+        controller.is_live_running = False
+        controller.read_indexed_current_dialogue.side_effect = lambda: (
+            controller.speech_backend.progress_line_observed("once", "hash")
+        )
+
+        with (
+            patch.object(
+                tray,
+                "_runtime_control_state",
+                return_value=SimpleNamespace(can_read=True, indexed_current=True),
+            ),
+            patch.object(tray, "_apply_controller_action_state"),
+        ):
+            tray.read_once()
+        self.application.processEvents()
+
+        self.assertEqual(panel.reading_position, ("once", "hash"))
+        self.assertTrue(panel.generating)
+
+    def test_source_change_releases_position_and_keeps_preparation_running(self):
+        for update in (
+            {"active_profile_id": "other-profile"},
+            {"story_index": "other-story.jsonl"},
+        ):
+            with self.subTest(update=update):
+                tray, controller, panel, saved = self._tray()
+                self._read(tray, controller)
+                controller.speech_backend.progress_line_observed("line", "hash")
+                self.application.processEvents()
+
+                tray.settings = saved.updated(**update)
+                tray._runtime_settings()
+
+                self.assertIsNone(panel.reading_position)
+                self.assertTrue(panel.generating)
+                self.assertTrue(panel.has_pending_work())
+
     def test_progress_callbacks_are_safe_after_real_qt_deletion(self):
         tray, controller, panel, _saved = self._tray()
         self._read(tray, controller)
@@ -475,6 +556,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         wait("closing", "hash")
         observed("closing", "hash")
         self._close(tray, panel)
+        self.assertIsNone(panel.reading_position)
         wait("late", "hash")
         observed("late", "hash")
         self.application.processEvents()

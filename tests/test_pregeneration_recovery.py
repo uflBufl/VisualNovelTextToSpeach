@@ -538,6 +538,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             current = replace(current, failed=0)
             generator = Mock(spec=OfflineGenerationWorker)
             generator.generation_batch_size = 6
+            generator.prefetched_fish_queue_ids = ()
             generator.inspect.return_value = current
             generator.generate.return_value = current
             worker = OfflineRecoveryWorker(generator)
@@ -667,6 +668,95 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                         ),
                         tuple(expected),
                     )
+
+    def _fish_reading_groups(self, lengths, finished, advance, *, projections=()):
+        with TemporaryDirectory() as directory:
+            source, current, plan = inputs(Path(directory))
+            source = replace(source, audio_event_projection_queue_ids=projections)
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            current = replace(current, failed=0)
+            ids = tuple(lengths)
+            identities = {(key, "hash"): key for key in ids}
+            generator = Mock(spec=OfflineGenerationWorker)
+            generator.generation_batch_size = 6
+            generator.prefetched_fish_queue_ids = ()
+            generator.inspect.return_value = current
+            worker = OfflineRecoveryWorker(generator)
+            groups = []
+
+            def generate(*_args, queue_ids):
+                groups.append(queue_ids)
+                advance(len(groups), worker, generator)
+                return current
+
+            advance(0, worker, generator)
+            generator.generate.side_effect = generate
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(ids, identities, lengths),
+                ),
+                patch(
+                    "vntts.pregeneration_recovery._generation_queue_statuses",
+                    return_value=dict.fromkeys(finished, "approved"),
+                ),
+                patch.object(
+                    worker,
+                    "recover",
+                    return_value=OfflineRecoveryResult(current, 0, 0, 0, ()),
+                ),
+            ):
+                worker.generate_and_recover(source, plan)
+            self.assertCountEqual(
+                [key for group in groups for key in group],
+                [key for key in ids if key not in finished],
+            )
+            return groups
+
+    def test_reading_window_slides_only_when_pending_work_is_behind(self):
+        ids = tuple(str(i) for i in range(90))
+        lengths = dict.fromkeys(ids, 40)
+        lengths["13"] = 48
+
+        def advance(step, worker, _generator):
+            if step < 3:
+                worker.observe_reading_line(("11", "20", "54")[step], "hash")
+
+        groups = self._fish_reading_groups(lengths, ids[:12] + ids[20:54], advance)
+        # Keep length matching while ahead. A seek exposes only the last
+        # two pending lines in the window until the reader advances again.
+        self.assertEqual(groups[:3], [("12", "14", "15"), ids[54:56], ids[56:62]])
+        self.assertEqual(groups[-1][0], "13")
+
+    def test_reader_seek_preserves_completed_prefetch_and_stop_resumes_backlog(self):
+        ids = tuple(str(i) for i in range(60))
+
+        def advance(step, worker, generator):
+            if step == 0:
+                worker.observe_reading_line("25", "old-hash")
+            elif step == 1:
+                # The reader seeks to an already published line.
+                worker.observe_reading_line("25", "hash")
+            elif step in (2, 3):
+                ready = generator.plan_fish_prefetch.call_args.args[0]
+                generator.prefetched_fish_queue_ids = ready
+                if step == 2:
+                    worker.observe_reading_line("44", "hash")
+                else:
+                    # An explicit request inside the next group takes precedence.
+                    worker.prioritize_line("45", "hash")
+            elif step == 4:
+                worker.prioritize_line("55", "hash")
+                worker.clear_reading_position()
+
+        groups = self._fish_reading_groups(
+            dict.fromkeys(ids, 40), (*ids[:12], "25"), advance, projections=("38",)
+        )
+        self.assertEqual(
+            groups[:5],
+            [ids[12:15], ids[26:32], ids[32:38], ("45",), ids[15:21]],
+        )
+        self.assertIn(("38",), groups)
 
     def test_fish_batches_match_lengths_within_window_and_preserve_source_order(self):
         pending = {str(index): None for index in range(1, 14)}

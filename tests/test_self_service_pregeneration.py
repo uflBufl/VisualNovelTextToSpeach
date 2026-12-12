@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 import soundfile as sf
@@ -178,6 +178,41 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         for _ in range(count):
             pool.tasks.pop(0).run()
             self.application.processEvents()
+
+    def test_reading_position_reaches_recovery_and_resets_story_readiness_origin(self):
+        with TemporaryDirectory() as directory:
+            pool = ManualThreadPool()
+            recovery = Mock()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery(()),
+                job_store=PregenerationJobStore(Path(directory) / "jobs"),
+                recovery=recovery,
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            self._run_tasks(pool, len(pool.tasks))
+            dialog.generating = True
+            dialog._accepted_result_lines = frozenset({"second"})
+
+            dialog.readingLineObserved.emit("second", "digest")
+            dialog.readingLineObserved.emit("second", "updated-digest")
+
+            recovery.observe_reading_line.assert_has_calls(
+                [call("second", "digest"), call("second", "updated-digest")]
+            )
+            self.assertEqual(
+                dialog._story_readiness_counts(("first", "second")), (1, 1, 1)
+            )
+
+            dialog.clear_reading_position()
+
+            recovery.clear_reading_position.assert_called_once_with()
+            self.assertEqual(
+                dialog._story_readiness_counts(("first", "second")), (1, 0, 0)
+            )
+            self.assertTrue(dialog.generating)
+            dialog.generating = False
 
     def test_source_audio_scan_counts_show_phase_and_publication_without_completing_job(
         self,

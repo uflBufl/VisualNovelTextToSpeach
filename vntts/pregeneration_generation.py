@@ -406,10 +406,10 @@ class OfflineGenerationWorker:
         return session.batch_size if session is not None else 1
 
     @property
-    def prefetched_fish_first_id(self) -> str | None:
+    def prefetched_fish_queue_ids(self) -> tuple[str, ...]:
         session = self._backend_session
         ready = session.fish_prefetch.ready if session is not None else None
-        return ready.queue_ids[0] if ready is not None else None
+        return ready.queue_ids if ready is not None else ()
 
     def plan_fish_prefetch(
         self, queue_ids: tuple[str, ...], priority_pending: Callable[[], bool]
