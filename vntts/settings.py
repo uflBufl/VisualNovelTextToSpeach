@@ -151,6 +151,7 @@ speech_backends = frozenset(
         "fish-s2-pro",
     }
 )
+theme_modes = ("system", "light", "dark")
 speaker_announcement_modes = {
     "off",
     "all-speakers",
@@ -224,6 +225,7 @@ class AppSettingsChanges(TypedDict, total=False):
     warm_up_voices: bool
     launch_at_login: bool
     keep_running_on_close: bool
+    theme_mode: str
     compact_controls: bool
     game_pack: str | None
     voice_manifest: str | None
@@ -328,6 +330,7 @@ class AppSettings:
     warm_up_voices: bool = False
     launch_at_login: bool = False
     keep_running_on_close: bool = False
+    theme_mode: str = "system"
     compact_controls: bool = False
     game_pack: str | None = field(
         default=None,
@@ -397,6 +400,7 @@ class AppSettings:
             "audio_source_policy",
             "speaker_announcement_mode",
             "live_sequence_mode",
+            "theme_mode",
         )
         optional_string_fields = (
             "tts_model",
@@ -529,6 +533,7 @@ class AppSettings:
         for name, choices in (
             ("auto_advance_key", {"space", "enter", "right", "down"}),
             ("audio_source_policy", audio_source_policies),
+            ("theme_mode", theme_modes),
             ("speaker_announcement_mode", speaker_announcement_modes),
         ):
             if parsed[name] not in choices:

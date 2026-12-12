@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtCore import QObject, SignalInstance
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QDialog, QMenu, QPushButton, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QTabWidget
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
@@ -20,6 +20,7 @@ from vntts.settings import (
     restart_required_setting_changes,
     user_preferences,
 )
+from vntts.theme import set_north_theme_mode
 from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
@@ -97,6 +98,7 @@ class ConfigurationApplyMixin:
     _configuration_after_apply: Callable[[], object] | None
 
     if TYPE_CHECKING:
+        application: QApplication
         settings: AppSettings
         controller: _Controller
         session_owner: PlayerSessionOwner
@@ -411,8 +413,16 @@ class ConfigurationApplyMixin:
         if result in (AreaSelection.DIALOGUE, AreaSelection.STORY):
             self._pick_settings_area(dialog, AreaSelection(result))
             return
-        if result != QDialog.DialogCode.Accepted:
-            return
+        try:
+            if result == QDialog.DialogCode.Accepted:
+                self._accept_settings(dialog, areas)
+        finally:
+            # Cancel and failed saves both discard the live preview.
+            set_north_theme_mode(self.application, self.settings.theme_mode)
+
+    def _accept_settings(
+        self, dialog: SettingsDialog, areas: "CaptureAreaEdits | None"
+    ) -> None:
         try:
             updated_settings = user_preferences(dialog.settings())
         except (OSError, ValueError) as error:

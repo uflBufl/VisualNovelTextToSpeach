@@ -226,6 +226,7 @@ from vntts.settings import (
     is_live_sequence_audio_mode,
     load_app_settings,
     restart_required_setting_changes,
+    theme_modes,
     user_preferences,
 )
 from vntts.settings_navigation import SettingsNavigation
@@ -258,7 +259,7 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
-from vntts.theme import add_section_heading, install_north_theme
+from vntts.theme import add_section_heading, install_north_theme, set_north_theme_mode
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -756,6 +757,11 @@ class SettingsDialog(QDialog):
         self.auto_advance_delay.setValue(settings.auto_advance_delay_ms)
 
     def _build_application_controls(self, settings: AppSettings) -> None:
+        self.theme_mode = QComboBox()
+        self.theme_mode.setAccessibleName("Theme")
+        for mode in theme_modes:
+            self.theme_mode.addItem(mode.title(), mode)
+        self.theme_mode.setCurrentIndex(self.theme_mode.findData(settings.theme_mode))
         self.warm_up_voices = QCheckBox("Warm up voices before reading")
         self.warm_up_voices.setChecked(settings.warm_up_voices)
         self.launch_at_login = QCheckBox("Launch at sign-in (macOS)")
@@ -933,7 +939,6 @@ class SettingsDialog(QDialog):
         self.offline_speech_backend.models_refreshed.connect(
             self._update_model_visibility
         )
-        self._update_model_visibility()
         if self.moss_runtime_action is not None:
             self.moss_runtime_button = QPushButton()
             self.moss_runtime_button.setSizePolicy(
@@ -943,7 +948,6 @@ class SettingsDialog(QDialog):
             self.moss_runtime_button.setAccessibleName("Load or unload OpenMOSS model")
             speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
-            self._update_moss_runtime_controls()
         self.model_options = SectionButton("Model options")
         speech_form.addRow(self.model_options)
         speech_form.addRow("Live reading model", self.tts_model)
@@ -1035,10 +1039,10 @@ class SettingsDialog(QDialog):
 
     def _build_application_form(self) -> QFormLayout:
         application_form = QFormLayout()
+        application_form.addRow("Theme", self.theme_mode)
         add_section_heading(application_form, "Startup and reading")
         application_form.addRow(self.warm_up_voices)
         application_form.addRow(self.launch_at_login)
-        self.launch_at_login.setVisible(sys.platform == "darwin")
         application_form.addRow(self.keep_running_on_close)
         add_section_heading(application_form, "Storage", divider=True)
         self.data_folder = DataFolderPanel(self)
@@ -1153,6 +1157,11 @@ class SettingsDialog(QDialog):
         self.live_sequence_mode.currentIndexChanged.connect(
             self.update_auto_advance_controls
         )
+        # A visible unparented form row opens its own native window. Wait
+        # until every form has been attached to the dialog.
+        self._update_model_visibility()
+        self._update_moss_runtime_controls()
+        self.launch_at_login.setVisible(sys.platform == "darwin")
         self.navigation.section_changed.connect(self.show_settings_section)
         self._connect_validation_updates()
         self.update_capture_controls()
@@ -1840,6 +1849,7 @@ class SettingsDialog(QDialog):
                 ),
                 "auto_advance_key": self.auto_advance_key.currentData(),
                 "auto_advance_delay_ms": self.auto_advance_delay.value(),
+                "theme_mode": self.theme_mode.currentData(),
                 "warm_up_voices": self.warm_up_voices.isChecked(),
                 "launch_at_login": self.launch_at_login.isChecked(),
                 "keep_running_on_close": self.keep_running_on_close.isChecked(),
@@ -2022,6 +2032,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._settings_revision = file_revision(self._settings_path)
             except OSError:
                 pass
+        set_north_theme_mode(application, self.settings.theme_mode)
         self._prepared_settings: AppSettings | None = None
         self._prepared_sequence_reason: SequenceUnavailableReason | None = None
         self._prepared_base_settings: AppSettings | None = None
@@ -5171,6 +5182,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._settings_path, self.settings
             ),
             story_region=story_region,
+        )
+        dialog.theme_mode.currentIndexChanged.connect(
+            lambda: set_north_theme_mode(
+                self.application, dialog.theme_mode.currentData()
+            )
         )
         if selected := self._configured_game_window():
             dialog.game_window.select_window(selected)

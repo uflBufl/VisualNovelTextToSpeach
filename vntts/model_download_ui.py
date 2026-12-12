@@ -1607,7 +1607,7 @@ class ModelCatalogPanel(QWidget):
         )
         self._without_recording: set[CatalogKey] = set()
         for name in ("Installed", "Available to download"):
-            heading = QWidget()
+            heading = QWidget(self)
             band = QHBoxLayout(heading)
             band.setContentsMargins(8, 5, 8, 5)
             heading.setBackgroundRole(QPalette.ColorRole.Base)
@@ -1622,7 +1622,7 @@ class ModelCatalogPanel(QWidget):
             if name == "Available to download":
                 band.addWidget(self.without_recording)
             self._group_headings[name] = heading
-        self._group_gap = QWidget()
+        self._group_gap = QWidget(self)
         self._group_gap.setFixedHeight(12)
         self._cells = {}
         self._dividers = {}
@@ -1645,7 +1645,7 @@ class ModelCatalogPanel(QWidget):
         self.xtts_terms.setHidden(COQUI_BACKEND not in entries)
         self.xtts_terms.toggled.connect(self.refresh)
         for row_key, (backend, label, model_name) in self._row_models.items():
-            divider = QWidget()
+            divider = QWidget(self)
             divider.setFixedHeight(1)
             divider.setAutoFillBackground(True)
             divider.setBackgroundRole(QPalette.ColorRole.Mid)

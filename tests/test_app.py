@@ -18,6 +18,7 @@ from durable_file import atomic_write_bytes  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import (  # noqa: E402
     QCoreApplication,
+    QDir,
     QEvent,
     QObject,
     QRect,
@@ -6386,6 +6387,122 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.auto_advance.setChecked(True)
         self.assertEqual(dialog.auto_advance_delay.value(), 450)
 
+    def test_settings_preview_tracks_saved_theme_on_cancel_failure_and_save(self):
+        from vntts.theme import set_north_theme_mode
+
+        app = self.application
+        propagation = Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
+        self.addCleanup(app.setAttribute, propagation, app.testAttribute(propagation))
+        self.addCleanup(QDir.setSearchPaths, "north", QDir.searchPaths("north"))
+        self.addCleanup(app.setStyleSheet, app.styleSheet())
+        self.addCleanup(app.setPalette, app.palette())
+        self.addCleanup(
+            set_north_theme_mode, app, app.property("northThemeMode") or "system"
+        )
+        original = AppSettings(theme_mode="dark")
+        original.save(Path(os.environ["VNTTS_SETTINGS_FILE"]))
+        tray = TrayApplication(
+            app, original, controller_factory=Mock(return_value=Mock(settings=original))
+        )
+        self.assertLess(app.palette().window().color().lightness(), 128)
+        for action in ("cancel", "failure", "save"):
+            with self.subTest(action=action), ExitStack() as stack:
+                dialog = tray._create_settings_dialog()
+                dialog.navigation.select("Application behavior")
+                self.assertEqual(dialog.theme_mode.currentData(), "dark")
+
+                def preview():
+                    dialog.theme_mode.setCurrentIndex(
+                        dialog.theme_mode.findData("light")
+                    )
+                    self.assertGreater(app.palette().window().color().lightness(), 128)
+                    self.assertEqual(tray.settings.theme_mode, "dark")
+                    return (
+                        QDialog.DialogCode.Rejected
+                        if action == "cancel"
+                        else QDialog.DialogCode.Accepted
+                    )
+
+                if action == "failure":
+                    stack.enter_context(
+                        patch.object(
+                            tray,
+                            "_save_settings_candidate",
+                            side_effect=OSError("disk full"),
+                        )
+                    )
+                with (
+                    patch.object(dialog, "exec", side_effect=preview),
+                    patch.object(tray, "_start_configuration_apply") as apply,
+                ):
+                    tray._edit_settings(dialog)
+                expected = "light" if action == "save" else "dark"
+                self.assertEqual(tray.settings.theme_mode, expected)
+                self.assertEqual(
+                    load_app_settings(
+                        Path(os.environ["VNTTS_SETTINGS_FILE"])
+                    ).theme_mode,
+                    expected,
+                )
+                self.assertEqual(
+                    app.palette().window().color().lightness() > 128, action == "save"
+                )
+                self.assertEqual(apply.called, action == "save")
+                delete_dialog(dialog)
+
+    def test_settings_never_shows_controls_as_separate_windows(self):
+        class WindowObserver(QObject):
+            def eventFilter(self, watched, event):
+                if (
+                    event.type() == QEvent.Type.Show
+                    and isinstance(watched, QWidget)
+                    and watched.isWindow()
+                ):
+                    shown.append((type(watched).__name__, watched.accessibleName()))
+                return False
+
+        observer = WindowObserver()
+        models = {"pocket-tts": "Pocket TTS"}
+        action = QAction("Load OpenMOSS")
+        for live, offline, runtime in (
+            ({}, {}, False),
+            (models, {}, True),
+            (models, models, True),
+        ):
+            with self.subTest(live=bool(live), offline=bool(offline), runtime=runtime):
+                action.setVisible(runtime)
+                shown = []
+                self.application.installEventFilter(observer)
+                try:
+                    with patch(
+                        "vntts.model_download_ui.ModelSetup.ready_models",
+                        side_effect=[live, offline],
+                    ):
+                        dialog = SettingsDialog(
+                            AppSettings(), moss_runtime_action=action
+                        )
+                    self.assertEqual(shown, [])
+                    dialog.show()
+                    self.assertEqual(
+                        shown, [("SettingsDialog", dialog.accessibleName())]
+                    )
+                    dialog.navigation.select("Speech")
+                    self.assertEqual(
+                        dialog.moss_runtime_button.isVisibleTo(dialog), runtime
+                    )
+                    self.assertEqual(
+                        dialog.speech_backend.isVisibleTo(dialog), bool(live)
+                    )
+                    self.assertEqual(
+                        dialog.offline_speech_backend.isVisibleTo(dialog), bool(offline)
+                    )
+                    self.assertEqual(
+                        shown, [("SettingsDialog", dialog.accessibleName())]
+                    )
+                finally:
+                    self.application.removeEventFilter(observer)
+                delete_dialog(dialog)
+
     def test_settings_model_rows_follow_available_choices(self):
         dialog = SettingsDialog(AppSettings())
         self.addCleanup(delete_dialog, dialog)
@@ -7883,6 +8000,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.application.processEvents()
         viewport = dialog.settings_scroll.viewport()
         for checkbox in (
+            dialog.theme_mode,
             dialog.warm_up_voices,
             dialog.launch_at_login,
             dialog.keep_running_on_close,

@@ -1,16 +1,17 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QDir, QFile, QPoint, Qt
+from PySide6.QtCore import QDir, QFile, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication
 
 from vntts.dashboard_ui import CompactController, ControlDashboard, RuntimeControlState
 from vntts.history import DialogueHistory
 from vntts.settings import AppSettings
-from vntts.theme import apply_north_theme
+from vntts.theme import apply_north_theme, install_north_theme, set_north_theme_mode
 
 
 class NorthThemeTest(unittest.TestCase):
@@ -31,6 +32,46 @@ class NorthThemeTest(unittest.TestCase):
         self.addCleanup(self.reader.deleteLater)
         self.addCleanup(self.reader.hide)
         self.reader.show_reading()
+
+    def test_queued_system_change_respects_manual_choice_and_return_to_system(self):
+        class PlatformHints(QObject):
+            colorSchemeChanged = Signal(Qt.ColorScheme)
+            scheme = Qt.ColorScheme.Dark
+
+            def colorScheme(self):
+                return self.scheme
+
+            def setColorScheme(self, value):
+                # Simulate platforms where native overrides are unsupported.
+                self.requested = value
+
+        hints = PlatformHints()
+        app = self.app
+        self.addCleanup(
+            app.setProperty, "northThemeMode", app.property("northThemeMode")
+        )
+        with (
+            patch.object(app, "styleHints", return_value=hints),
+            patch.object(app, "setStyle"),
+        ):
+            install_north_theme(app)
+            self.reader.show()
+            hints.scheme = Qt.ColorScheme.Light
+            hints.colorSchemeChanged.emit(hints.scheme)
+            set_north_theme_mode(app, "dark")
+            app.processEvents()
+            self.assertLess(self.reader.palette().window().color().lightness(), 128)
+            self.assertEqual(hints.requested, Qt.ColorScheme.Dark)
+            set_north_theme_mode(app, "system")
+            app.processEvents()
+            self.assertEqual(hints.requested, Qt.ColorScheme.Unknown)
+            self.assertGreater(self.reader.palette().window().color().lightness(), 128)
+            hints.scheme = Qt.ColorScheme.Dark
+            hints.colorSchemeChanged.emit(hints.scheme)
+            app.processEvents()  # Apply the queued scheme change.
+            self.assertLess(app.palette().window().color().lightness(), 128)
+            app.processEvents()  # Deliver the new palette to visible widgets.
+            self.assertLess(self.reader.palette().window().color().lightness(), 128)
 
     def test_child_controls_inherit_scaled_fonts_without_bold_body_text(self):
         self.reader.show()

@@ -337,16 +337,48 @@ def apply_north_theme(app: QApplication, scheme: Qt.ColorScheme) -> None:
     app.setAttribute(Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles)
     colors = _DARK if scheme == Qt.ColorScheme.Dark else _LIGHT
     QDir.setSearchPaths("north", [str(Path(__file__).parent / "icons" / "lucide")])
-    app.setPalette(_palette(colors))
-    app.setStyleSheet(_stylesheet(colors))
+    palette = _palette(colors)
+    if app.palette() != palette:
+        app.setPalette(palette)
+    # A native scheme change can also arrive as a queued notification. Avoid
+    # repolishing every open widget if the preview already applied this style.
+    stylesheet = _stylesheet(colors)
+    if app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)
+
+
+_THEME_SCHEMES = {
+    "system": Qt.ColorScheme.Unknown,
+    "light": Qt.ColorScheme.Light,
+    "dark": Qt.ColorScheme.Dark,
+}
+
+
+def _refresh_north_theme(app: QApplication) -> None:
+    # Resolve at delivery time. A queued system change can arrive after a
+    # manual selection or after the user cancels a preview.
+    scheme = _THEME_SCHEMES[app.property("northThemeMode") or "system"]
+    if scheme == Qt.ColorScheme.Unknown:
+        scheme = app.styleHints().colorScheme()
+    apply_north_theme(app, scheme)
+
+
+def set_north_theme_mode(app: QApplication, mode: str) -> None:
+    if (app.property("northThemeMode") or "system") == mode:
+        return
+    app.setProperty("northThemeMode", mode)
+    # Request matching native window chrome. Some platforms ignore this hint,
+    # so the application palette also follows the explicit preference.
+    app.styleHints().setColorScheme(_THEME_SCHEMES[mode])
+    _refresh_north_theme(app)
 
 
 def install_north_theme(app: QApplication) -> None:
     """Follow platform changes after Qt has installed its new system palette."""
     hints = app.styleHints()
     app.setStyle("Fusion")
-    apply_north_theme(app, hints.colorScheme())
+    _refresh_north_theme(app)
     hints.colorSchemeChanged.connect(
-        lambda scheme: apply_north_theme(app, scheme),
+        lambda _scheme: _refresh_north_theme(app),
         Qt.ConnectionType.QueuedConnection,
     )

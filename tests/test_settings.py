@@ -24,6 +24,24 @@ from vntts.settings import (
 
 
 class SettingsTest(unittest.TestCase):
+    def test_theme_follows_system_by_default_and_persists_without_runtime_restart(self):
+        default = AppSettings.from_mapping({})
+        self.assertEqual(default.theme_mode, "system")
+        for value in (None, "invalid", [], True):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    AppSettings.from_mapping({"theme_mode": value}).theme_mode, "system"
+                )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for mode in ("dark", "light", "system"):
+                changed = default.updated(theme_mode=mode)
+                changed.save(path)
+                self.assertEqual(
+                    load_app_settings(path, environment={}).theme_mode, mode
+                )
+                self.assertEqual(restart_required_setting_changes(default, changed), ())
+
     def test_legacy_pocket_ignores_model_retained_from_another_engine(self):
         for model in ("xtts_v2", "tts_models/en/vctk/vits", "custom-moss.gguf"):
             with self.subTest(model=model):

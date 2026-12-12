@@ -486,6 +486,8 @@ class TimelineAcquisitionEntrypointTest(unittest.TestCase):
         from vntts import app
 
         application = Mock(spec=app.QApplication)
+        # A fresh Qt application returns None for unset dynamic properties.
+        application.property.return_value = None
         application.exec.return_value = 17
         tray = Mock()
         if fail_start:
