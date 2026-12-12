@@ -127,7 +127,11 @@ from vntts.ocr import (
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
-from vntts.ocr_worker import probe_native_ocr, recognize_dialogue_band
+from vntts.ocr_worker import (
+    probe_native_ocr,
+    recognize_dialogue_band,
+    recognize_native_dialogue,
+)
 from vntts.playback import (
     PreparedPlayback,
     ReplayAudio,
@@ -620,7 +624,7 @@ class _StoryOCRResolution:
     match_result: str
     line: ChapterDialogue | None = None
     equivalent_speech: ChapterDialogue | None = None
-    band_text: str | None = None
+    rechecked_text: str | None = None
 
 
 @dataclass
@@ -2299,7 +2303,7 @@ class AppController:
                 canonical_line.line_id,
                 exact_match=resolution.match_result in EXACT_STORY_MATCHES,
                 allow_unheard_replacement=replacement,
-                observed_text=resolution.band_text
+                observed_text=resolution.rechecked_text
                 or (raw_result.text if raw_result is not None else text),
             )
         equivalent_speech = resolution.equivalent_speech
@@ -2529,7 +2533,7 @@ class AppController:
             lease.owner = owner
         equivalent_speech = None
         prepared_line_match = None
-        band_text = None
+        rechecked_text = None
         try:
             if confirmation_candidate_ids:
                 candidate, candidate_match = self._resolve_complete_exact_line(
@@ -2603,7 +2607,7 @@ class AppController:
                     if band and band[1] >= settings.ocr_minimum_confidence:
                         prepared_line_match = confirm(band[0])
                         if prepared_line_match is not None:
-                            band_text = band[0]
+                            rechecked_text = band[0]
                             result = replace(
                                 result,
                                 profile="ppocrv5-band",
@@ -2721,6 +2725,26 @@ class AppController:
                     ),
                     None,
                 )
+            if (
+                match == "expected-no-match"
+                and equivalent_speech is None
+                and fully_observed_line_id is not None
+                and line_ids is not None
+                and frame is not None
+            ):
+                retry = self._recheck_current_dialogue(
+                    frame,
+                    result,
+                    speaker,
+                    preloader,
+                    line_ids,
+                    fully_observed_line_id,
+                    settings,
+                )
+                if retry is not None:
+                    line, match, result = retry
+                    rechecked_text = result.text
+                    confidence = result.confidence
         except StoryMatchingCancelled:
             lease.stale = True
             return _StoryOCRResolution(result, "stale-observation")
@@ -2748,7 +2772,60 @@ class AppController:
                     f"Speaker from the prepared story; OCR name ignored: {result.character}"
                 ),
             )
-        return _StoryOCRResolution(result, match, line, equivalent_speech, band_text)
+        return _StoryOCRResolution(
+            result, match, line, equivalent_speech, rechecked_text
+        )
+
+    def _recheck_current_dialogue(
+        self,
+        frame: CapturedDialogFrame,
+        result: OCRResult,
+        speaker: str,
+        preloader: ChapterVoicePreloader,
+        line_ids: tuple[str, ...],
+        current_id: str,
+        settings: AppSettings,
+    ) -> tuple[ChapterDialogue, str, OCRResult] | None:
+        # Upscaling can turn moving highlights into confident extra words.
+        reader = self.live_reader
+        if (
+            frame.ocr_regions is None
+            or not isinstance(reader, LiveDialogReader)
+            or not reader.can_recheck_dialogue(current_id, result.text)
+        ):
+            return None
+        current = preloader.line_for_id(current_id)
+        if current is None or (
+            speaker
+            and _normalize_story_text(speaker) != _normalize_story_text(current.speaker)
+        ):
+            return None
+        text, score = recognize_native_dialogue(
+            frame.ocr_regions.dialogue.crop(frame.image), settings.ocr_language
+        )
+        if score < settings.ocr_minimum_confidence:
+            return None
+        corrected, changes = self.correction_dictionary.correct_text(text)
+        # Require a fresh complete match against all candidates. Prior completion
+        # must not turn a prefix into permission to advance.
+        candidate, method = preloader.resolve_complete_among(
+            speaker, corrected, line_ids, update_context=False
+        )
+        if candidate != current:
+            return None
+        return (
+            current,
+            method,
+            replace(
+                result,
+                text=text,
+                profile="native-grayscale",
+                attempts=result.attempts + 1,
+                confidence=score,
+                dialogue_confidence=score,
+                corrections=changes,
+            ),
+        )
 
     def _resolve_prepared_line_confirmation(
         self,

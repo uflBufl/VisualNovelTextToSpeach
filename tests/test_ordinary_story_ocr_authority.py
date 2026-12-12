@@ -936,7 +936,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             self.assertIsNone(resolve(other, frame=frame).line)
             result = resolve(raw, frame=frame)
             self.assertEqual(result.line, line)
-            self.assertEqual(result.band_text, band.return_value[0])
+            self.assertEqual(result.rechecked_text, band.return_value[0])
             self.assertEqual(result.ocr_result.confidence, raw.confidence)
             self.assertTrue(result.ocr_result.source_text_confirmed)
             harness.reader.last_auto_advance_dispatched_generation = (
@@ -944,6 +944,78 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             )
             band.return_value = (following.text, 95)
             self.assertEqual(resolve(raw, frame=frame).line, following)
+
+    def noisy_current_dialogue(self):
+        line = authority.story_line("The tide carried the boat safely back to shore.")
+        successor = replace(
+            authority.story_line("The next morning was quiet.", line_id="next"),
+            sequence=2,
+        )
+        controller, harness, _ = self.ordinary((line, successor), owner=line)
+        reader = harness.reader
+        controller.chapter_voice_preloader.select_line_id(line.line_id)
+        raw = replace(
+            authority.observed(line.text + " | Oo 3 eo y", "Narrator", 87),
+            confidence=87,
+            speaker_confidence=None,
+        )
+        frame = CapturedDialogFrame(
+            Image.new("RGB", (300, 100)),
+            0,
+            OCRRegions(DialogRegion(0, 0, 1, 0.4), DialogRegion(0, 0.4, 1, 0.6)),
+            recognized_result=raw,
+        )
+        return controller, reader, line, successor, raw, frame
+
+    def test_native_recheck_confirms_only_the_fully_seen_current_line(self):
+        controller, reader, line, successor, raw, frame = self.noisy_current_dialogue()
+        resolve = controller._resolve_story_ocr_result
+        with patch("vntts.controller.recognize_native_dialogue") as native:
+            self.assertIsNone(resolve(raw, frame=frame).line)
+            reader._fully_observed_dialog = RecognizedDialog(
+                line.speaker, line.text, line.line_id
+            )
+            for text in (line.text, line.text.rsplit(" ", 2)[0], "A different scene."):
+                resolve(replace(raw, text=text), frame=frame)
+            resolve(replace(raw, character="Other", speaker_confidence=95), frame=frame)
+            native.assert_not_called()
+            for candidate in (
+                (line.text, 12),
+                (line.text.rsplit(" ", 2)[0], 95),
+                (successor.text, 98),
+            ):
+                native.return_value = candidate
+                self.assertIsNone(resolve(raw, frame=frame).line)
+            native.reset_mock()
+            observed = line.text.replace("tide", "tlde")
+            native.return_value = observed, 92
+            actual = controller._recognize_live_frame(frame)
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0].size, (300, 60))
+            self.assertIsInstance(actual, RecognizedDialog)
+            self.assertEqual((actual.line_id, actual.text), (line.line_id, line.text))
+            self.assertEqual(actual.observed_text, observed)
+            self.assertFalse(actual.exact_match)
+            reader.last_auto_advance_dispatched_generation = reader.active_generation
+            self.assertIsNone(resolve(raw, frame=frame).line)
+            native.assert_called_once()
+
+    def test_native_recheck_cannot_restore_a_previous_story_position(self):
+        controller, reader, line, successor, raw, frame = self.noisy_current_dialogue()
+        reader._fully_observed_dialog = RecognizedDialog(
+            line.speaker, line.text, line.line_id
+        )
+        preloader = controller.chapter_voice_preloader
+
+        def move_during_ocr(image, language):
+            preloader.select_line_id(successor.line_id)
+            return line.text, 99
+
+        with patch("vntts.controller.recognize_native_dialogue", move_during_ocr):
+            result = controller._resolve_story_ocr_result(raw, frame=frame)
+        self.assertEqual(result.match_result, "stale-observation")
+        self.assertIsNone(result.line)
+        self.assertEqual(preloader.current_match.sequence, successor.sequence)
 
     def test_reliable_name_cannot_confirm_another_speakers_current_text(self):
         previous = authority.story_line("Yes.", "Hedone", "previous")

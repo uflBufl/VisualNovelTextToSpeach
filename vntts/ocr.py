@@ -855,17 +855,18 @@ def get_dialog_region(
     return default_dialog_region
 
 
-def preprocess_dialog_image(image: Image.Image) -> Image.Image:
+def preprocess_dialog_image(image: Image.Image, *, enhance: bool = True) -> Image.Image:
     image = ImageOps.grayscale(image)
-    # A short line can occupy less than 1% of the crop; clipping loses its glyphs.
-    image = ImageOps.autocontrast(image)
-    image = ImageEnhance.Contrast(image).enhance(1.8)
-    scale = max(1.0, min(2.0, 600 / max(1, image.height)))
-    if scale > 1:
-        image = image.resize(
-            (round(image.width * scale), round(image.height * scale)),
-            Image.Resampling.LANCZOS,
-        )
+    if enhance:
+        # A short line can occupy less than 1% of the crop; clipping loses its glyphs.
+        image = ImageOps.autocontrast(image)
+        image = ImageEnhance.Contrast(image).enhance(1.8)
+        scale = max(1.0, min(2.0, 600 / max(1, image.height)))
+        if scale > 1:
+            image = image.resize(
+                (round(image.width * scale), round(image.height * scale)),
+                Image.Resampling.LANCZOS,
+            )
     return ImageOps.invert(image) if np.median(np.asarray(image)) < 128 else image
 
 
@@ -1039,13 +1040,7 @@ def _recognize_isolated_region(
                 output_type=pytesseract.Output.DICT,
                 lang=language,
             )
-        # The explicit dialogue rectangle supplies layout authority. Keep
-        # one-letter words and punctuation instead of nameplate/UI heuristics.
-        text = " ".join(line.strip() for line in text.splitlines()).strip()
-        words = _recognized_words(data)
-        cleaned = _trim_trailing_ocr_noise(words)
-        if len(cleaned) < len(words):
-            text = " ".join(word for word, _confidence in cleaned)
+        text = normalize_dialogue_ocr_text(text, data)
     result = OCRResult(
         "Narrator",
         text,
@@ -1495,6 +1490,17 @@ def _has_ocr_geometry(data: OcrData) -> bool:
         "width",
         "height",
     }.issubset(data)
+
+
+def normalize_dialogue_ocr_text(text: str, data: OcrData) -> str:
+    # The explicit dialogue rectangle supplies layout authority. Keep
+    # one-letter words and punctuation instead of nameplate/UI heuristics.
+    text = " ".join(line.strip() for line in text.splitlines()).strip()
+    words = _recognized_words(data)
+    cleaned = _trim_trailing_ocr_noise(words)
+    if len(cleaned) < len(words):
+        return " ".join(word for word, _confidence in cleaned)
+    return text
 
 
 def calculate_ocr_confidence(data: OcrData) -> float:

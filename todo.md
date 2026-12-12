@@ -3,7 +3,6 @@
 ## Live Reading check
 
 - [ ] Isolate the intermittent macOS Space miss. The focused game stayed on `reverse1999:315702:75` after a 56 ms press while the previous failure at `:72` advanced normally. Correlate event delivery to the game with the visible response. Keep one automatic dispatch per line and the warning for unchanged dialogue.
-- [ ] Fix the delay after narration over animated backgrounds. On `reverse1999:315703:7` speech ended 27.8 s before the first Space. Trace repeated OCR invalidation and frame comparison against the completed line. Confirm prompt advance on fresh matching text and no input on a hidden, changed or incomplete line.
 
 ## Reader-first desktop experience
 

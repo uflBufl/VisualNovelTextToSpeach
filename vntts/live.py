@@ -1460,6 +1460,23 @@ class LiveDialogReader:
         with self.state_lock:
             return self._fully_observed_dialog
 
+    def can_recheck_dialogue(self, line_id: str, text: str) -> bool:
+        """Only spend a second OCR pass on a possible repeat before dispatch."""
+        with self.state_lock:
+            if (
+                self.auto_advance is None
+                or self.last_auto_advance_dispatched_generation
+                == self.active_generation
+                or not self._layout_navigation_allowed_locked()
+            ):
+                return False
+            chunk = self.current_canonical_chunk()
+        return (
+            chunk is not None
+            and chunk.line_id == line_id
+            and IncrementalDialogTracker._texts_are_related(chunk.text, text)
+        )
+
     def current_canonical_chunk(
         self, *, confirmed_advance_origin: bool = False
     ) -> SpeechChunk | None:
