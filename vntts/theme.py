@@ -158,6 +158,17 @@ def _stylesheet(c: _Colors) -> str:
     QComboBox {{ padding-right: 26px; }}
     QComboBox::drop-down {{ width: 26px; border: none; }}
     QComboBox::down-arrow {{ image: url(north:chevron-down.svg); width: 15px; height: 15px; }}
+    QSlider::groove:horizontal {{
+        height: 6px; border-radius: 3px; background: {c.border};
+    }}
+    QSlider::sub-page:horizontal {{ background: {c.accent}; border-radius: 3px; }}
+    QSlider::handle:horizontal {{
+        background: {c.accent}; border: 2px solid {c.window};
+        width: 16px; margin: -7px 0; border-radius: 10px;
+    }}
+    QSlider::handle:horizontal:focus, QSlider::handle:horizontal:hover {{
+        border-color: {c.text};
+    }}
     QSpinBox {{ background: {c.field}; padding-right: 26px; }}
     QSpinBox::up-button, QSpinBox::down-button {{
         subcontrol-origin: border; width: 24px; border: none;

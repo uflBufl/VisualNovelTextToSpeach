@@ -766,7 +766,9 @@ class UiCatalogTest(unittest.TestCase):
                         assert dialog.reset_speech_rate.isEnabled() == (not reset)
                         assert dialog.reset_speech_rate.text() == "Reset to 100%"
                     elif state in {"shortcuts", "shortcuts-windows", "application"}:
-                        assert dialog.advanced_settings.isHidden()
+                        assert not any(button.isVisible() for button in (
+                            dialog.ocr_options, dialog.automation_options, dialog.model_options, dialog.content_files
+                        ))
                         if state == "shortcuts-windows":
                             assert any("when saved" in label.text() and label.isVisibleTo(dialog) for label in dialog.findChildren(QLabel))
                     elif state == "advanced-speech":

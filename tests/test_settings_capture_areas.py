@@ -51,12 +51,12 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog.show()
         self.application.processEvents()
         form = dialog.capture_form
-        labels = [
-            item.widget().text()
-            for row in range(form.rowCount())
-            if (item := form.itemAt(row, form.ItemRole.LabelRole)) is not None
-        ]
-        self.assertEqual(labels[labels.index("Dialogue area") + 1], "Story area")
+        row, _role = form.getWidgetPosition(dialog.dialogue_area_button)
+        self.assertGreaterEqual(row, 0)
+        self.assertEqual(
+            form.getWidgetPosition(dialog.discover_text_layouts)[0], row + 1
+        )
+        self.assertEqual(form.getWidgetPosition(dialog.story_area_button)[0], row + 2)
         self.assertFalse(dialog.game_window.isVisibleTo(dialog))
         self.assertFalse(dialog.refresh_windows_button.isVisibleTo(dialog))
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
@@ -82,15 +82,17 @@ class SettingsCaptureAreasTest(unittest.TestCase):
             dialogue_region=DialogRegion(0, 0.7, 1, 0.3),
             story_region=DialogRegion(0, 0, 1, 1),
         )
-        self.assertIn("top 70%", dialog.dialogue_area_summary.text())
-        self.assertIn("height 100%", dialog.story_area_summary.text())
+        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
+        self.assertIn("height 100%", dialog.story_area_button.toolTip())
+        self.assertIn("top 70%", dialog.dialogue_area_button.accessibleDescription())
         self.assertEqual(dialog.dialogue_area_button.text(), "Adjust dialogue area...")
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
         self.assertEqual(dialog.dialogue_area_button.text(), "Set dialogue area...")
-        self.assertIn("Not set", dialog.dialogue_area_summary.text())
-        self.assertIn("Not set", dialog.story_area_summary.text())
+        self.assertIn("Not set", dialog.dialogue_area_button.toolTip())
+        self.assertIn("Not set", dialog.story_area_button.toolTip())
+        self.assertIn("Not set", dialog.dialogue_area_button.accessibleDescription())
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
-        self.assertIn("top 70%", dialog.dialogue_area_summary.text())
+        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
 
     def test_story_reading_toggle_gates_its_picker_and_keeps_saved_area(self):
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
@@ -98,24 +100,16 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog = self.dialog(dialogue_region=dialogue, story_region=story)
         dialog.show()
         toggle = dialog.discover_text_layouts
-        form = dialog.capture_form
-        layout = next(
-            form.itemAt(row, form.ItemRole.FieldRole).layout()
-            for row in range(form.rowCount())
-            if (label := form.itemAt(row, form.ItemRole.LabelRole))
-            and label.widget().text() == "Story area"
-        )
-        self.assertIs(layout.itemAt(0).widget(), toggle)
-        self.assertIs(layout.itemAt(1).widget(), dialog.story_area_button)
+        self.assertTrue(dialog.story_area_button.isVisibleTo(dialog))
         toggle.click()
         self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertFalse(dialog.story_area_summary.isVisibleTo(dialog))
+        self.assertFalse(dialog.story_area_button.isVisibleTo(dialog))
         self.assertTrue(dialog.dialogue_area_button.isEnabled())
         self.assertFalse(dialog.settings().discover_text_layouts)
         self.assertEqual(dialog.capture_areas(), (dialogue, story))
         toggle.click()
         self.assertTrue(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.story_area_summary.isVisibleTo(dialog))
+        self.assertTrue(dialog.story_area_button.isVisibleTo(dialog))
         self.assertEqual(dialog.story_area_button.text(), "Adjust story area...")
 
     def test_area_summaries_follow_remembered_draft_target(self):
@@ -133,14 +127,14 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
         dialog.game_window.setCurrentText("Other game")
         remembered.assert_called_with("window", "Other game")
-        self.assertIn("left 20%", dialog.dialogue_area_summary.text())
+        self.assertIn("left 20%", dialog.dialogue_area_button.toolTip())
         self.assertEqual(dialog.dialogue_area_button.text(), "Adjust dialogue area...")
-        self.assertIn("Not set", dialog.story_area_summary.text())
+        self.assertIn("Not set", dialog.story_area_button.toolTip())
         self.assertEqual(dialog.story_area_button.text(), "Set story area...")
         dialog.game_window.setCurrentText("Unknown game")
-        self.assertIn("Not set", dialog.dialogue_area_summary.text())
+        self.assertIn("Not set", dialog.dialogue_area_button.toolTip())
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
-        self.assertIn("top 70%", dialog.dialogue_area_summary.text())
+        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
 
     def test_area_selection_preserves_unsaved_settings_until_explicit_save(self):
         from vntts.configuration_apply import AreaSelection

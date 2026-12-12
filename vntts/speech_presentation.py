@@ -326,12 +326,12 @@ def speech_configuration_label(
 
 def reading_policy_label(settings: AppSettings) -> str:
     if settings.audio_source_policy == "live-tts-only":
-        policy = "Live TTS only; saved recordings are bypassed."
+        policy = "Live TTS only. Saved recordings are bypassed."
     else:
         policy = (
-            "Play prepared recordings for current voices when available. "
+            "Play prepared recordings when they match the current voices. "
             "TTS is used for missing audio."
         )
     if settings.force_live_narrator:
-        policy += " Narrator override: generate live instead of using its recordings."
+        policy += " Narrator override is on. The live model reads the narrator’s lines."
     return policy

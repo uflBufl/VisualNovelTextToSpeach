@@ -1072,7 +1072,7 @@ class TrayApplicationTest(unittest.TestCase):
             runtime.unload.side_effect = lambda: setattr(runtime, "loaded", False)
             dialog = tray._create_settings_dialog()
             self.addCleanup(delete_dialog, dialog)
-            dialog.section_navigation.setCurrentText("Speech")
+            dialog.navigation.select("Speech")
             states = []
 
             def exercise():
@@ -6085,7 +6085,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.settings().game_window_title, "Game")
             self.assertIn("window 2", dialog.game_window.currentText())
             dialog.show()
-            dialog.section_navigation.setCurrentIndex(1)
+            dialog.navigation.select("Capture and OCR")
             dialog.game_window.setFocus()
             self.application.processEvents()
             QTest.keyClicks(dialog.game_window.lineEdit(), "missing")
@@ -6115,7 +6115,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_settings_typing_filters_without_a_prior_refresh(self):
         dialog = SettingsDialog(AppSettings(capture_mode="window"))
         dialog.show()
-        dialog.section_navigation.setCurrentIndex(1)
+        dialog.navigation.select("Capture and OCR")
         picker = dialog.game_window
         picker.setFocus()
         self.application.processEvents()
@@ -6235,16 +6235,18 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = SettingsDialog(AppSettings())
 
         self.assertTrue(dialog.settings_scroll.widgetResizable())
-        section_names = [region.accessibleName() for region in dialog.settings_regions]
+        section_names = [
+            region.accessibleName() for region in dialog.settings_regions.values()
+        ]
         self.assertEqual(
             section_names,
             [
-                "Keyboard shortcuts",
                 "Capture and OCR",
                 "Speech",
                 "Playback and automation",
-                "Application behavior",
                 "Models",
+                "Keyboard shortcuts",
+                "Application behavior",
             ],
         )
         self.assertFalse(
@@ -6260,28 +6262,33 @@ class TrayApplicationTest(unittest.TestCase):
             all(
                 region.layout().fieldGrowthPolicy()
                 == region.layout().FieldGrowthPolicy.AllNonFixedFieldsGrow
-                for region in dialog.settings_regions
+                for region in dialog.settings_regions.values()
             )
         )
         self.assertEqual(
             [
-                dialog.section_navigation.itemText(index)
-                for index in range(dialog.section_navigation.count())
+                dialog.navigation.selector.itemText(index)
+                for index in range(dialog.navigation.selector.count())
             ],
             section_names,
         )
         dialog.show()
-        dialog.section_navigation.setFocus()
-        QTest.keyClick(dialog.section_navigation, Qt.Key.Key_End)
+        dialog.resize(dialog.navigation.tabs.sizeHint().width() + 100, 600)
         self.application.processEvents()
-        self.assertEqual(dialog.section_navigation.currentText(), "Models")
+        tabs = dialog.navigation.tabs
+        self.assertTrue(tabs.isVisible())
+        tabs.setFocus()
+        for _ in range(3):
+            QTest.keyClick(tabs, Qt.Key.Key_Right)
+        self.application.processEvents()
+        self.assertEqual(dialog.navigation.current_section, "Models")
         self.assertTrue(dialog.section_note.isVisibleTo(dialog))
         self.assertEqual(dialog.settings_scroll.verticalScrollBar().value(), 0)
         self.assertEqual(
-            [region.isVisibleTo(dialog) for region in dialog.settings_regions],
-            [False, False, False, False, False, True],
+            [region.isVisibleTo(dialog) for region in dialog.settings_regions.values()],
+            [False, False, False, True, False, False],
         )
-        dialog.section_navigation.setCurrentIndex(2)
+        dialog.navigation.select("Speech")
         self.assertTrue(dialog.speech_backend.isVisibleTo(dialog))
         self.assertEqual(
             dialog.speech_backend.toolTip(), dialog.speech_backend.currentText()
@@ -6291,9 +6298,11 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.audio_source_policy.toolTip(),
             dialog.audio_source_policy.currentText(),
         )
-        self.assertFalse(dialog.settings_regions[4].isVisibleTo(dialog))
+        self.assertFalse(
+            dialog.settings_regions["Application behavior"].isVisibleTo(dialog)
+        )
         self.assertTrue(dialog.section_note.isHidden())
-        dialog.section_navigation.setCurrentIndex(1)
+        dialog.navigation.select("Capture and OCR")
         self.assertFalse(dialog.refresh_windows_button.isEnabled())
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
         self.application.processEvents()
@@ -6301,7 +6310,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.refresh_windows_button.width(), dialog.game_window.width()
         )
         self.assertTrue(dialog.refresh_windows_button.isEnabled())
-        dialog.section_navigation.setCurrentIndex(2)
+        dialog.navigation.select("Speech")
         dialog.resize(620, 500)
         self.application.processEvents()
         viewport = dialog.settings_scroll.viewport()
@@ -6314,6 +6323,83 @@ class TrayApplicationTest(unittest.TestCase):
         )
         delete_dialog(dialog)
 
+    def test_settings_compact_navigation_preserves_selection_and_draft(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(delete_dialog, dialog)
+        nav = dialog.navigation
+        wide = nav.tabs.sizeHint().width() + 100
+        dialog.resize(wide, 600)
+        dialog.show()
+        self.application.processEvents()
+        self.assertTrue(nav.tabs.isVisible())
+        nav.tabs.setCurrentIndex(1)
+        dialog.audio_source_policy.setCurrentIndex(1)
+        dialog.audio_source_policy.setFocus()
+        dialog.resize(440, 420)
+        self.application.processEvents()
+        self.assertTrue(nav.selector.isVisible())
+        self.assertEqual(nav.selector.currentText(), "Speech")
+        self.assertIs(dialog.focusWidget(), dialog.audio_source_policy)
+        nav.selector.setFocus()
+        QTest.keyClick(nav.selector, Qt.Key.Key_Down)
+        self.assertTrue(dialog.volume_slider.isVisible())
+        dialog.resize(wide, 600)
+        self.application.processEvents()
+        self.assertTrue(nav.tabs.isVisible())
+        self.assertEqual(nav.tabs.tabText(nav.tabs.currentIndex()), "Playback")
+        nav.select("Speech")
+        self.assertEqual(dialog.audio_source_policy.currentIndex(), 1)
+        self.assertEqual(dialog.settings_scroll.horizontalScrollBar().maximum(), 0)
+
+    def test_settings_playback_keeps_volume_and_hidden_advance_delay(self):
+        dialog = SettingsDialog(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Story",
+                output_volume_percent=64,
+                auto_advance_enabled=False,
+            )
+        )
+        self.addCleanup(delete_dialog, dialog)
+        dialog.navigation.select("Playback and automation")
+        self.assertEqual(dialog.volume_slider.value(), 64)
+        dialog.volume_slider.setValue(73)
+        self.assertEqual(dialog.output_volume.value(), 73)
+        self.assertEqual(dialog.settings().output_volume_percent, 73)
+        dialog.output_volume.setValue(39)
+        self.assertEqual(dialog.volume_slider.value(), 39)
+        self.assertFalse(dialog.speech_rate.isVisibleTo(dialog))
+        self.assertFalse(dialog.auto_advance_key.isVisibleTo(dialog))
+        dialog.auto_advance.setChecked(True)
+        self.assertTrue(dialog.auto_advance_key.isVisibleTo(dialog))
+        self.assertTrue(dialog.auto_advance_delay.isVisibleTo(dialog))
+        dialog.auto_advance_delay.setValue(450)
+        dialog.auto_advance.setChecked(False)
+        self.assertFalse(dialog.auto_advance_delay.isVisibleTo(dialog))
+        self.assertEqual(dialog.settings().auto_advance_delay_ms, 450)
+        dialog.auto_advance.setChecked(True)
+        self.assertEqual(dialog.auto_advance_delay.value(), 450)
+
+    def test_settings_model_rows_follow_available_choices(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(delete_dialog, dialog)
+        dialog.navigation.select("Speech")
+        live = dialog.speech_backend
+        offline = dialog.offline_speech_backend
+        live.set_models({}, None)
+        offline.set_models({}, None)
+        self.assertTrue(dialog.add_model_button.isVisibleTo(dialog))
+        self.assertEqual(dialog.missing_models.text(), "No speech models installed")
+        self.assertFalse(live.isVisibleTo(dialog))
+        self.assertFalse(offline.isVisibleTo(dialog))
+        live.set_models({"pocket-tts": "Pocket TTS"}, "pocket-tts")
+        self.assertTrue(live.isVisibleTo(dialog))
+        self.assertEqual(dialog.missing_models.text(), "No preparation model")
+        offline.set_models({"pocket-tts": "Pocket TTS"}, "pocket-tts")
+        self.assertTrue(offline.isVisibleTo(dialog))
+        self.assertFalse(dialog.add_model_button.isVisibleTo(dialog))
+        self.assertFalse(dialog.model_options.isVisibleTo(dialog))
+
     def test_settings_section_headings_keep_visible_controls(self):
         dialog = SettingsDialog(AppSettings())
         self.addCleanup(delete_dialog, dialog)
@@ -6322,7 +6408,7 @@ class TrayApplicationTest(unittest.TestCase):
             "Game": dialog.capture_mode,
             "Text areas": dialog.dialogue_area_button,
             "Text recognition": dialog.ocr_language,
-            "Speech engines": dialog.speech_backend,
+            "Speech models": dialog.speech_backend,
             "Audio routing": dialog.audio_source_policy,
             "Audio output": dialog.output_volume,
             "Auto advance": dialog.auto_advance,
@@ -6336,11 +6422,17 @@ class TrayApplicationTest(unittest.TestCase):
         }
         self.assertEqual(headings.keys(), groups.keys())
         for expanded in (False, True):
-            dialog.advanced_settings.setChecked(expanded)
-            for index in range(dialog.section_navigation.count()):
-                dialog.section_navigation.setCurrentIndex(index)
+            for button in (
+                dialog.ocr_options,
+                dialog.automation_options,
+                dialog.model_options,
+                dialog.content_files,
+            ):
+                button.setChecked(expanded)
+            for section in dialog.settings_regions:
+                dialog.navigation.select(section)
                 for title, control in groups.items():
-                    with self.subTest(expanded=expanded, section=index, group=title):
+                    with self.subTest(expanded=expanded, section=section, group=title):
                         self.assertEqual(
                             headings[title].isVisibleTo(dialog),
                             control.isVisibleTo(dialog),
@@ -6353,22 +6445,26 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(delete_dialog, dialog)
         dialog.resize(620, 500)
         dialog.show()
-        dialog.section_navigation.setCurrentIndex(1)
-        dialog.advanced_settings.setChecked(True)
+        dialog.navigation.select("Capture and OCR")
+        dialog.ocr_options.setChecked(True)
         dialog.ocr_language.setText("jpn")
-        dialog.section_navigation.setCurrentIndex(2)
-        dialog.section_navigation.setCurrentIndex(1)
+        dialog.navigation.select("Speech")
+        dialog.navigation.select("Capture and OCR")
         self.assertEqual(dialog.ocr_language.text(), "jpn")
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
-        dialog.advanced_settings.setChecked(False)
+        self.assertTrue(dialog.ocr_options.isChecked())
+        dialog.ocr_options.setChecked(False)
         self.assertTrue(dialog.ocr_language.isVisibleTo(dialog))
         self.assertEqual(dialog.ocr_language.text(), "jpn")
-        dialog.advanced_settings.setChecked(True)
-        dialog.section_navigation.setCurrentIndex(2)
+        dialog.ocr_options.setChecked(True)
+        dialog.navigation.select("Speech")
+        self.assertFalse(dialog.content_files.isChecked())
+        self.assertFalse(dialog.model_options.isChecked())
+        dialog.content_files.setChecked(True)
         # A 500 px dialog may fit the form with the host's default font.
         dialog.resize(dialog.width(), dialog.minimumSizeHint().height())
         self.application.processEvents()
-        self.assertTrue(dialog.tts_profile.isVisibleTo(dialog))
+        self.assertTrue(dialog.generated_audio_manifest.isVisibleTo(dialog))
         scrollbar = dialog.settings_scroll.verticalScrollBar()
         self.assertGreater(scrollbar.maximum(), 0)
         scrollbar.setValue(scrollbar.maximum())
@@ -6376,7 +6472,9 @@ class TrayApplicationTest(unittest.TestCase):
         viewport = dialog.settings_scroll.viewport()
         self.assertTrue(
             viewport.rect().contains(
-                dialog.tts_profile.mapTo(viewport, dialog.tts_profile.rect().center())
+                dialog.generated_audio_manifest.mapTo(
+                    viewport, dialog.generated_audio_manifest.rect().center()
+                )
             )
         )
         self.assertTrue(dialog.save_button.isVisibleTo(dialog))
@@ -6433,8 +6531,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertNotEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
             self.assertIn("Voice manifest", dialog.validation_summary.toPlainText())
             self.assertIn("Capture source", dialog.validation_summary.toPlainText())
-            self.assertEqual(dialog.section_navigation.currentIndex(), 1)
+            self.assertEqual(dialog.navigation.current_section, "Capture and OCR")
             self.assertTrue(dialog.game_window.hasFocus())
+            self.assertFalse(dialog.ocr_options.isChecked())
+            self.assertFalse(dialog.content_files.isChecked())
 
             dialog.voice_manifest.clear()
             dialog.game_window.setCurrentText("Reverse: 1999")
@@ -6454,13 +6554,13 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.show()
         dialog.save_button.click()
         self.application.processEvents()
-        self.assertEqual(dialog.section_navigation.currentText(), "Models")
+        self.assertEqual(dialog.navigation.current_section, "Models")
         self.assertIs(dialog.focusWidget(), consent)
         viewport = dialog.settings_scroll.viewport()
         self.assertTrue(
             viewport.rect().contains(consent.mapTo(viewport, consent.rect().center()))
         )
-        self.assertFalse(dialog.advanced_settings.isChecked())
+        self.assertFalse(dialog.content_files.isChecked())
         consent.click()
         self.assertFalse(dialog.validation_errors())
         dialog.save_button.click()
@@ -6488,7 +6588,9 @@ class TrayApplicationTest(unittest.TestCase):
 
             self.assertNotEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
             self.assertIn("Game pack:", dialog.validation_summary.toPlainText())
-            self.assertEqual(dialog.section_navigation.currentIndex(), 2)
+            self.assertEqual(dialog.navigation.current_section, "Speech")
+            self.assertTrue(dialog.content_files.isChecked())
+            self.assertFalse(dialog.model_options.isChecked())
             self.assertTrue(dialog.game_pack.hasFocus())
             delete_dialog(dialog)
 
@@ -6520,7 +6622,7 @@ class TrayApplicationTest(unittest.TestCase):
                         any(
                             widget is getattr(dialog, name)
                             and "managed in Stories" in message
-                            for _, widget, message in errors
+                            for widget, message in errors
                         ),
                         name,
                     )
@@ -6905,20 +7007,16 @@ class TrayApplicationTest(unittest.TestCase):
                 observed = {}
 
                 def inspect_dialog():
-                    observed["section"] = dialog.section_navigation.currentText()
+                    observed["section"] = dialog.navigation.current_section
                     observed["focus"] = dialog.focusWidget()
                     observed["choice"] = dialog.speech_backend.currentData()
                     if not installed:
-                        dialog.live_speech_model_row.button.click()
-                        observed["models_section"] = (
-                            dialog.section_navigation.currentText()
-                        )
+                        dialog.add_model_button.click()
+                        observed["models_section"] = dialog.navigation.current_section
                     dialog.reject()
 
                 expected_focus = (
-                    dialog.speech_backend
-                    if installed
-                    else dialog.live_speech_model_row.button
+                    dialog.speech_backend if installed else dialog.add_model_button
                 )
                 choice = dialog.speech_backend.currentData()
                 with patch.object(tray, "_create_settings_dialog", return_value=dialog):
@@ -6993,18 +7091,16 @@ class TrayApplicationTest(unittest.TestCase):
                 dialog.show()
                 self.application.processEvents()
 
-                self.assertTrue(dialog.section_navigation.isVisibleTo(dialog))
+                self.assertTrue(dialog.navigation.isVisibleTo(dialog))
                 self.assertTrue(dialog.validation_summary.isHidden())
                 self.assertTrue(dialog.settings_scroll.isVisibleTo(dialog))
                 self.assertTrue(dialog.save_button.isVisibleTo(dialog))
 
-                dialog.section_navigation.setCurrentIndex(2)
+                dialog.navigation.select("Speech")
                 dialog.resize(620, 500)
                 self.application.processEvents()
                 viewport = dialog.settings_scroll.viewport()
-                caption = dialog.speech_form.labelForField(
-                    dialog.speech_backend.parentWidget()
-                )
+                caption = dialog.speech_form.labelForField(dialog.speech_backend)
                 self.assertGreater(caption.width(), 0)
                 self.assertGreater(caption.height(), 0)
                 self.assertTrue(
@@ -7343,7 +7439,7 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_settings_offer_default_streaming_backend(self):
         dialog = SettingsDialog(AppSettings(speech_backend="pocket-tts"))
-        dialog.section_navigation.setCurrentIndex(2)
+        dialog.navigation.select("Speech")
 
         self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
         self.assertEqual(dialog.speech_backend.currentText(), "Pocket TTS")
@@ -7384,9 +7480,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_settings_sequence_shadow_requires_plan_and_story_index(self):
         dialog = SettingsDialog(AppSettings(live_sequence_mode="shadow"))
 
-        errors = tuple(
-            message for _section, _widget, message in dialog.validation_errors()
-        )
+        errors = tuple(message for _widget, message in dialog.validation_errors())
 
         self.assertTrue(any("live sequence plan" in message for message in errors))
         self.assertTrue(any("Story index" in message for message in errors))
@@ -7582,14 +7676,14 @@ class TrayApplicationTest(unittest.TestCase):
                 speech_rate_percent=125,
             )
         )
-        dialog.section_navigation.setCurrentIndex(2)
+        dialog.navigation.select("Speech")
         self.assertTrue(dialog.offline_tts_model.isHidden())
-        dialog.advanced_settings.setChecked(True)
+        dialog.model_options.setChecked(True)
         self.assertFalse(dialog.offline_tts_model.isHidden())
         self.assertTrue(dialog.tts_language.isEnabled())
         dialog.tts_language.setText("ru")
         self.assertEqual(dialog.settings().tts_language, "ru")
-        dialog.section_navigation.setCurrentIndex(3)
+        dialog.navigation.select("Playback and automation")
         self.assertFalse(dialog.speech_rate.isEnabled())
         self.assertEqual(dialog.settings().speech_rate_percent, 125)
         self.assertTrue(dialog.reset_speech_rate.isEnabled())
@@ -7599,10 +7693,10 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.settings().speech_rate_percent, 100)
         self.assertFalse(dialog.reset_speech_rate.isEnabled())
         self.assertTrue(dialog.speech_rate_notice.isHidden())
-        dialog.section_navigation.setCurrentIndex(4)
-        self.assertTrue(dialog.advanced_settings.isHidden())
-        dialog.section_navigation.setCurrentIndex(2)
-        self.assertTrue(dialog.advanced_settings.isChecked())
+        dialog.navigation.select("Application behavior")
+        self.assertFalse(dialog.model_options.isVisibleTo(dialog))
+        dialog.navigation.select("Speech")
+        self.assertTrue(dialog.model_options.isChecked())
         self.assertFalse(dialog.offline_tts_model.isHidden())
         delete_dialog(dialog)
 
@@ -7614,7 +7708,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(self.application.setFont, original_font)
         dialog = SettingsDialog(AppSettings())
         dialog.resize(620, 500)
-        dialog.section_navigation.setCurrentIndex(4)
+        dialog.navigation.select("Application behavior")
         dialog.show()
         self.application.processEvents()
         viewport = dialog.settings_scroll.viewport()
@@ -7641,8 +7735,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(self.application.setFont, original_font)
         dialog = SettingsDialog(AppSettings())
         dialog.resize(620, 500)
-        dialog.section_navigation.setCurrentIndex(2)
-        dialog.advanced_settings.setChecked(True)
+        dialog.navigation.select("Speech")
+        dialog.content_files.setChecked(True)
         dialog.show()
         for _ in range(3):
             self.application.processEvents()
@@ -7671,8 +7765,8 @@ class TrayApplicationTest(unittest.TestCase):
             "Check these settings before saving:\n- Game pack: the selected file does not exist.",
         )
         self.assertEqual(dialog.game_pack.text(), missing)
-        self.assertTrue(dialog.advanced_settings.isChecked())
-        self.assertEqual(dialog.section_navigation.currentIndex(), 2)
+        self.assertTrue(dialog.content_files.isChecked())
+        self.assertEqual(dialog.navigation.current_section, "Speech")
         delete_dialog(dialog)
 
     def test_settings_malformed_pack_shows_parse_location_without_repeating_path(self):
@@ -7707,7 +7801,7 @@ class TrayApplicationTest(unittest.TestCase):
             + "END OF ERROR"
         )
         with patch.object(
-            dialog, "validation_errors", return_value=((2, dialog.game_pack, message),)
+            dialog, "validation_errors", return_value=((dialog.game_pack, message),)
         ):
             dialog.validate_and_accept()
             for _ in range(4):
@@ -7716,6 +7810,16 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(dialog.game_pack.hasFocus())
             self.assertTrue(dialog.save_button.isVisibleTo(dialog))
             self.assertGreater(dialog.settings_scroll.viewport().height(), 150)
+            viewport = dialog.settings_scroll.viewport()
+            field = dialog.game_pack
+            self.assertTrue(
+                viewport.rect().contains(field.mapTo(viewport, field.rect().topLeft()))
+            )
+            self.assertTrue(
+                viewport.rect().contains(
+                    field.mapTo(viewport, field.rect().bottomRight())
+                )
+            )
             summary = dialog.validation_summary
             self.assertGreater(summary.verticalScrollBar().maximum(), 0)
             summary.setFocus()
@@ -7783,7 +7887,7 @@ class TrayApplicationTest(unittest.TestCase):
         with patch("vntts.app.sys.platform", "darwin"):
             dialog = SettingsDialog(AppSettings())
 
-        form = dialog.settings_regions[0].layout()
+        form = dialog.settings_regions["Keyboard shortcuts"].layout()
         self.assertEqual(
             form.labelForField(dialog.read_hotkey).text(), "Read current line"
         )
@@ -7800,12 +7904,18 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_settings_field_labels_stay_on_one_line_and_align_left(self):
         dialog = SettingsDialog(AppSettings())
-        dialog.advanced_settings.setChecked(True)
+        for button in (
+            dialog.ocr_options,
+            dialog.automation_options,
+            dialog.model_options,
+            dialog.content_files,
+        ):
+            button.setChecked(True)
         dialog.show()
         for width, height in ((760, 600), (520, 420)):
             dialog.resize(width, height)
-            for index, region in enumerate(dialog.settings_regions):
-                dialog.section_navigation.setCurrentIndex(index)
+            for section, region in dialog.settings_regions.items():
+                dialog.navigation.select(section)
                 self.application.processEvents()
                 form = region.layout()
                 labels = []
@@ -7816,7 +7926,7 @@ class TrayApplicationTest(unittest.TestCase):
                     label = item.widget()
                     if not label.isVisibleTo(dialog) or not label.text():
                         continue
-                    with self.subTest(width=width, section=index, label=label.text()):
+                    with self.subTest(width=width, section=section, label=label.text()):
                         self.assertFalse(label.wordWrap())
                         self.assertGreaterEqual(label.width(), label.sizeHint().width())
                         labels.append(label)
@@ -7942,11 +8052,11 @@ class TrayApplicationTest(unittest.TestCase):
                     dialog = SettingsDialog(original)
 
                     def edit():
-                        dialog.section_navigation.setCurrentIndex(1)
+                        dialog.navigation.select("Capture and OCR")
                         dialog.game_window.setCurrentText("Second game")
-                        dialog.section_navigation.setCurrentIndex(4)
+                        dialog.navigation.select("Application behavior")
                         dialog.warm_up_voices.setChecked(False)
-                        dialog.section_navigation.setCurrentIndex(3)
+                        dialog.navigation.select("Playback and automation")
                         dialog.output_volume.setValue(45)
                         dialog.reset_speech_rate.click()
                         if save:
@@ -7987,9 +8097,9 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.voice_manifest.setText(str(root / "missing-voices.json"))
             dialog.show()
             for field, replacement, section in (
-                (dialog.game_window, "Actual game", 1),
-                (dialog.voice_manifest, "", 2),
-                (dialog.game_pack, "", 2),
+                (dialog.game_window, "Actual game", "Capture and OCR"),
+                (dialog.voice_manifest, "", "Speech"),
+                (dialog.game_pack, "", "Speech"),
             ):
                 if field is dialog.voice_manifest:
                     field.setText(str(root / "missing-voices.json"))
@@ -7997,7 +8107,7 @@ class TrayApplicationTest(unittest.TestCase):
                     field.setText(str(root / "missing.json"))
                 dialog.save_button.click()
                 self.application.processEvents()
-                self.assertEqual(dialog.section_navigation.currentIndex(), section)
+                self.assertEqual(dialog.navigation.current_section, section)
                 self.assertTrue(field.hasFocus())
                 self.assertTrue(dialog.save_button.isVisibleTo(dialog))
                 if field is dialog.game_window:
@@ -8858,7 +8968,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         errors = dialog.validation_errors()
         self.assertEqual(
-            [(widget, message) for _, widget, message in errors],
+            list(errors),
             [
                 (
                     dialog.live_hotkey,
@@ -8868,7 +8978,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog.read_hotkey.clear()
         self.assertEqual(
-            [widget for _, widget, _ in dialog.validation_errors()],
+            [widget for widget, _ in dialog.validation_errors()],
             [dialog.read_hotkey, dialog.live_hotkey],
         )
         delete_dialog(dialog)
@@ -8879,7 +8989,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.live_hotkey.clear()
         dialog.output_volume.setValue(37)
         errors = dialog.update_validation_summary()
-        self.assertEqual([widget for _, widget, _ in errors], [dialog.live_hotkey])
+        self.assertEqual([widget for widget, _ in errors], [dialog.live_hotkey])
         self.assertIn("Live reading", dialog.validation_summary.toPlainText())
         draft = dialog._raw_settings()
         self.assertEqual(draft.output_volume_percent, 37)
@@ -8889,7 +8999,7 @@ class TrayApplicationTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             dialog.game_pack.setText(str(Path(directory) / "missing-pack.json"))
             errors = dialog.update_validation_summary()
-            self.assertIn(dialog.game_pack, [widget for _, widget, _ in errors])
+            self.assertIn(dialog.game_pack, [widget for widget, _ in errors])
         dialog.game_pack.clear()
         dialog.read_hotkey.set_hotkey("<ctrl>+j")
         dialog.live_hotkey.set_hotkey("<ctrl>+k")
@@ -8904,11 +9014,11 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.validate_and_accept()
 
         self.assertEqual(
-            [widget for _, widget, _ in dialog.validation_errors()],
+            [widget for widget, _ in dialog.validation_errors()],
             [dialog.live_hotkey],
         )
         self.assertIn("duplicates", dialog.validation_summary.toPlainText())
-        self.assertEqual(dialog.section_navigation.currentIndex(), 0)
+        self.assertEqual(dialog.navigation.current_section, "Keyboard shortcuts")
         self.assertNotEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
         delete_dialog(dialog)
 

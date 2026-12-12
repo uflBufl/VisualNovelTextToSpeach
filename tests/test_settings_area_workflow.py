@@ -67,7 +67,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                 observations.append(
                     (
                         dialog.isVisible(),
-                        dialog.section_navigation.currentIndex(),
+                        dialog.navigation.current_section,
                         dialog.ocr_language.text(),
                         dialog.focusWidget(),
                     )
@@ -138,7 +138,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                 strict=True,
             ):
                 self.assertTrue(visible)
-                self.assertEqual(section, 1)
+                self.assertEqual(section, "Capture and OCR")
                 self.assertEqual(text, "unsaved")
                 self.assertIs(focus, button)
             owner.show_error.assert_not_called()

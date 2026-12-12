@@ -68,6 +68,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QStyle,
     QSystemTrayIcon,
@@ -143,6 +144,7 @@ from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
 from vntts.hotkeys import validate_hotkey_assignments
+from vntts.inline_notice import NoticeFrame
 from vntts.live import LiveDialogReader, ScreenObservation
 from vntts.macos import (
     configure_macos_launch_at_login,
@@ -155,7 +157,7 @@ from vntts.model_download_ui import (
     ModelCatalogPanel,
     ModelSetup,
 )
-from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
+from vntts.model_picker_ui import InstalledModelPicker
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.moss_runtime import RetainedMossRuntime
 from vntts.ocr import (
@@ -226,10 +228,12 @@ from vntts.settings import (
     restart_required_setting_changes,
     user_preferences,
 )
+from vntts.settings_navigation import SettingsNavigation
 from vntts.speech_backend import default_moss_tts_model
 from vntts.speech_presentation import (
     playback_labels,
     playback_status_label,
+    reading_policy_label,
     speech_runtime_label,
 )
 from vntts.speech_worker import RetainedWorkerRuntime, create_pocket_worker_backend
@@ -279,7 +283,7 @@ from vntts.window_capture import (
 
 application_name = "Visual Novel Text to Speech"
 default_xtts_model = "tts_models/multilingual/multi-dataset/xtts_v2"
-ValidationError = tuple[int, QWidget, str]
+ValidationError = tuple[QWidget, str]
 
 
 @dataclass
@@ -473,43 +477,14 @@ class SettingsDialog(QDialog):
         self._build_speech_routing_controls(settings)
         self._build_playback_controls(settings)
         self._build_application_controls(settings)
-        (
-            game_pack_layout,
-            voice_manifest_layout,
-            story_index_layout,
-            live_sequence_plan_layout,
-            live_speaker_corpus_layout,
-            generated_audio_manifest_layout,
-        ) = self._build_path_selectors()
-        shortcuts_form = self._build_shortcuts_form()
-        capture_form = self._build_capture_form(window_layout)
-        speech_form = self._build_speech_form(
-            game_pack_layout,
-            voice_manifest_layout,
-            story_index_layout,
-            live_sequence_plan_layout,
-            live_speaker_corpus_layout,
-            generated_audio_manifest_layout,
+        self._build_settings_content(
+            self._build_capture_form(window_layout),
+            self._build_speech_form(),
+            self._build_playback_form(),
+            self._build_shortcuts_form(),
+            self._build_application_form(),
         )
-        playback_form = self._build_playback_form(
-            capture_form,
-            speech_form,
-            game_pack_layout,
-            voice_manifest_layout,
-            story_index_layout,
-            live_sequence_plan_layout,
-            live_speaker_corpus_layout,
-            generated_audio_manifest_layout,
-        )
-        application_form = self._build_application_form()
-        content_layout = self._build_settings_content(
-            shortcuts_form,
-            capture_form,
-            speech_form,
-            playback_form,
-            application_form,
-        )
-        self._build_dialog_layout(content_layout)
+        self._build_dialog_layout()
         self._connect_controls()
 
     def _initialize_settings(self, settings: AppSettings) -> None:
@@ -575,6 +550,7 @@ class SettingsDialog(QDialog):
         self.offline_tts_model = QLineEdit(settings.offline_tts_model or "")
         self.offline_tts_model.setAccessibleName("Offline preparation model")
         self.speech_backend = InstalledModelPicker()
+        self.speech_backend.setAccessibleName("Live reading engine")
         self.offline_speech_backend = InstalledModelPicker()
         self.offline_speech_backend.setAccessibleName("Offline preparation engine")
         self._live_choice = settings.live_model_choice
@@ -635,33 +611,30 @@ class SettingsDialog(QDialog):
             self._remember_live_choice(choice)
         self.update_speech_backend_controls()
 
-    def show_models(self) -> None:
-        self.section_navigation.setCurrentText("Models")
+    def select_section(self, title: str) -> None:
+        self.navigation.select(title)
+        if title == "Speech":
+            target = (
+                self.speech_backend
+                if self.speech_backend.count()
+                else self.add_model_button
+            )
+            target.setFocus()
 
     def _build_speech_routing_controls(self, settings: AppSettings) -> None:
         self.ocr_language = QLineEdit(settings.ocr_language)
+        self.ocr_language.setPlaceholderText("Language code, e.g. eng or jpn")
         self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
         self.discover_text_layouts.setChecked(settings.discover_text_layouts)
         self.discover_text_layouts.setToolTip(STORY_READING_HINT)
         self.story_area_button = QPushButton()
-        self.story_area_button.setToolTip(
-            "Select where story text may appear. Save Settings to keep the selection. "
-            "Keep game controls and menus outside the area."
-        )
         self.story_area_button.clicked.connect(
             lambda: self._request_area(AreaSelection.STORY)
         )
         self.dialogue_area_button = QPushButton()
-        self.dialogue_area_button.setToolTip(
-            "Select the dialogue text area. Save Settings to keep the selection."
-        )
         self.dialogue_area_button.clicked.connect(
             lambda: self._request_area(AreaSelection.DIALOGUE)
         )
-        self.dialogue_area_summary = QLabel()
-        self.story_area_summary = QLabel()
-        for summary in (self.dialogue_area_summary, self.story_area_summary):
-            summary.setWordWrap(True)
         self.tts_language = QLineEdit(settings.tts_language or "")
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
@@ -699,6 +672,14 @@ class SettingsDialog(QDialog):
         self.output_volume = QSpinBox()
         self.output_volume.setRange(0, 100)
         self.output_volume.setSuffix("%")
+        self.output_volume.setAccessibleName("Output volume")
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setAccessibleName("Output volume")
+        self.volume_slider.setRange(
+            self.output_volume.minimum(), self.output_volume.maximum()
+        )
+        self.volume_slider.valueChanged.connect(self.output_volume.setValue)
+        self.output_volume.valueChanged.connect(self.volume_slider.setValue)
         self.output_volume.setValue(settings.output_volume_percent)
         self.speech_rate = QSpinBox()
         self.speech_rate.setRange(50, 150)
@@ -761,61 +742,42 @@ class SettingsDialog(QDialog):
         self.keep_running_on_close = QCheckBox("Read with Full controls closed")
         self.keep_running_on_close.setChecked(settings.keep_running_on_close)
 
-    def _build_path_selectors(
-        self,
-    ) -> tuple[QHBoxLayout, ...]:
-        game_pack_layout, self.game_pack_button = self._path_selector(
+    def _build_path_selectors(self) -> None:
+        self.game_pack_button = self._path_selector(
             self.game_pack,
             "Game pack",
             "Choose a verified game-pack manifest",
             file_filter="JSON files (*.json);;All files (*)",
         )
-        voice_manifest_layout, self.voice_manifest_button = self._path_selector(
+        self.voice_manifest_button = self._path_selector(
             self.voice_manifest,
             "Voice manifest",
             "Choose the character voice manifest",
             file_filter="JSON files (*.json);;All files (*)",
         )
-        story_index_layout, self.story_index_button = self._path_selector(
+        self.story_index_button = self._path_selector(
             self.story_index,
             "Story index",
             "Choose the story index used for source and generated audio routing",
             file_filter="Story indexes (*.jsonl *.json);;All files (*)",
         )
-        (
-            live_sequence_plan_layout,
-            self.live_sequence_plan_button,
-        ) = self._path_selector(
+        self.live_sequence_plan_button = self._path_selector(
             self.live_sequence_plan,
             "Live sequence plan",
             "Choose the checksum-bound live story sequence plan",
             file_filter="JSON files (*.json);;All files (*)",
         )
-        (
-            live_speaker_corpus_layout,
-            self.live_speaker_corpus_button,
-        ) = self._path_selector(
+        self.live_speaker_corpus_button = self._path_selector(
             self.live_speaker_corpus,
             "Live speaker corpus",
             "Choose the explicit speaker corpus for sessions without a story index",
             file_filter="JSON files (*.json);;All files (*)",
         )
-        (
-            generated_audio_manifest_layout,
-            self.generated_audio_manifest_button,
-        ) = self._path_selector(
+        self.generated_audio_manifest_button = self._path_selector(
             self.generated_audio_manifest,
             "Generated audio manifest",
             "Choose the generated-audio manifest used during live routing",
             file_filter="JSON files (*.json);;All files (*)",
-        )
-        return (
-            game_pack_layout,
-            voice_manifest_layout,
-            story_index_layout,
-            live_sequence_plan_layout,
-            live_speaker_corpus_layout,
-            generated_audio_manifest_layout,
         )
 
     def _build_shortcuts_form(self) -> QFormLayout:
@@ -910,46 +872,46 @@ class SettingsDialog(QDialog):
         self.game_window_layout = window_layout
         capture_form.addRow(self.game_window_help)
         add_section_heading(capture_form, "Text areas", divider=True)
-        for title, button, summary in (
-            ("Dialogue area", self.dialogue_area_button, self.dialogue_area_summary),
-            ("Story area", self.story_area_button, self.story_area_summary),
-        ):
-            area_layout = QVBoxLayout()
-            if button is self.story_area_button:
-                area_layout.addWidget(self.discover_text_layouts)
-            area_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-            area_layout.addWidget(summary)
-            _add_composite_form_row(capture_form, title, button, area_layout)
+        for button in (self.dialogue_area_button, self.story_area_button):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            set_action_icon(button, "scan")
+        capture_form.addRow(self.dialogue_area_button)
+        capture_form.addRow(self.discover_text_layouts)
+        capture_form.addRow(self.story_area_button)
         add_section_heading(capture_form, "Text recognition", divider=True)
         capture_form.addRow("OCR language", self.ocr_language)
+        self.ocr_options = SectionButton("OCR options")
+        capture_form.addRow(self.ocr_options)
         capture_form.addRow("Minimum OCR confidence", self.ocr_minimum_confidence)
         capture_form.addRow("OCR diagnostics", self.retain_uncertain_frames)
+
+        def show_options(visible: bool) -> None:
+            capture_form.setRowVisible(self.ocr_minimum_confidence, visible)
+            capture_form.setRowVisible(self.retain_uncertain_frames, visible)
+
+        self.ocr_options.toggled.connect(show_options)
+        show_options(False)
         return capture_form
 
-    def _build_speech_form(
-        self,
-        game_pack_layout: QHBoxLayout,
-        voice_manifest_layout: QHBoxLayout,
-        story_index_layout: QHBoxLayout,
-        live_sequence_plan_layout: QHBoxLayout,
-        live_speaker_corpus_layout: QHBoxLayout,
-        generated_audio_manifest_layout: QHBoxLayout,
-    ) -> QFormLayout:
-        speech_form = QFormLayout()
-        self.speech_form = speech_form
-
-        def add_model_row(label: str, picker: InstalledModelPicker) -> ModelPickerRow:
-            button = QPushButton()
-            button.clicked.connect(self.show_models)
-            picker.setAccessibleName(label)
-            row = ModelPickerRow(picker, button)
-            speech_form.addRow(label, row)
-            return row
-
-        add_section_heading(speech_form, "Speech engines")
-        self.live_speech_model_row = add_model_row(
-            "Live reading engine", self.speech_backend
+    def _build_speech_form(self) -> QFormLayout:
+        speech_form = self.speech_form = QFormLayout()
+        add_section_heading(speech_form, "Speech models")
+        self.add_model_button = QPushButton("Add model…")
+        self.add_model_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
+        set_action_icon(self.add_model_button, "download")
+        self.add_model_button.clicked.connect(lambda: self.navigation.select("Models"))
+        self.missing_models = QLabel()
+        self.missing_models.setBuddy(self.add_model_button)
+        speech_form.addRow(self.missing_models, self.add_model_button)
+        speech_form.addRow("Live reading", self.speech_backend)
+        speech_form.addRow("Story preparation", self.offline_speech_backend)
+        self.speech_backend.models_refreshed.connect(self._update_model_visibility)
+        self.offline_speech_backend.models_refreshed.connect(
+            self._update_model_visibility
+        )
+        self._update_model_visibility()
         if self.moss_runtime_action is not None:
             self.moss_runtime_button = QPushButton()
             self.moss_runtime_button.setSizePolicy(
@@ -960,44 +922,51 @@ class SettingsDialog(QDialog):
             speech_form.addRow("OpenMOSS runtime", self.moss_runtime_button)
             self.moss_runtime_action.changed.connect(self._update_moss_runtime_controls)
             self._update_moss_runtime_controls()
+        self.model_options = SectionButton("Model options")
+        speech_form.addRow(self.model_options)
         speech_form.addRow("Live reading model", self.tts_model)
-        add_model_row("Offline preparation engine", self.offline_speech_backend)
         speech_form.addRow("Offline preparation model", self.offline_tts_model)
+        speech_form.addRow("TTS language", self.tts_language)
+        speech_form.addRow("Generation profile", self.tts_profile)
+        self.model_options.toggled.connect(self.update_speech_backend_controls)
+
         add_section_heading(speech_form, "Audio routing", divider=True)
         speech_form.addRow("Audio source", self.audio_source_policy)
-        speech_form.addRow("TTS language", self.tts_language)
-        _add_composite_form_row(
-            speech_form, "Game pack", self.game_pack, game_pack_layout
+        self.audio_source_hint = QLabel(wordWrap=True)
+        self.audio_source_hint.setTextFormat(Qt.TextFormat.PlainText)
+        speech_form.addRow(self.audio_source_hint)
+        self.audio_source_policy.currentIndexChanged.connect(
+            self._update_audio_source_hint
         )
-        _add_composite_form_row(
-            speech_form,
-            "Voice manifest",
-            self.voice_manifest,
-            voice_manifest_layout,
-        )
-        _add_composite_form_row(
-            speech_form, "Story index", self.story_index, story_index_layout
-        )
-        _add_composite_form_row(
-            speech_form,
-            "Live sequence plan",
-            self.live_sequence_plan,
-            live_sequence_plan_layout,
-        )
-        _add_composite_form_row(
-            speech_form,
-            "Live speaker corpus",
-            self.live_speaker_corpus,
-            live_speaker_corpus_layout,
-        )
-        _add_composite_form_row(
-            speech_form,
-            "Generated audio manifest",
-            self.generated_audio_manifest,
-            generated_audio_manifest_layout,
-        )
-        speech_form.addRow("Generation profile", self.tts_profile)
+        self._update_audio_source_hint()
+        self.content_files = SectionButton("Game and voice files")
+        speech_form.addRow(self.content_files)
+        self._build_path_selectors()
         return speech_form
+
+    def _update_audio_source_hint(self) -> None:
+        self.audio_source_hint.setText(
+            reading_policy_label(
+                self.original_settings.updated(
+                    audio_source_policy=self.audio_source_policy.currentData()
+                )
+            )
+        )
+
+    def _update_model_visibility(self) -> None:
+        live = bool(self.speech_backend.count())
+        offline = bool(self.offline_speech_backend.count())
+        self.speech_form.setRowVisible(self.speech_backend, live)
+        self.speech_form.setRowVisible(self.offline_speech_backend, offline)
+        self.speech_form.setRowVisible(self.add_model_button, not (live and offline))
+        if not (live and offline):
+            self.missing_models.setText(
+                "No speech models installed"
+                if not (live or offline)
+                else "No live reading model"
+                if not live
+                else "No preparation model"
+            )
 
     def _update_moss_runtime_controls(self) -> None:
         action = self.moss_runtime_action
@@ -1009,21 +978,16 @@ class SettingsDialog(QDialog):
             button.setEnabled(action.isEnabled())
             self.speech_form.setRowVisible(button, action.isVisible())
 
-    def _build_playback_form(
-        self,
-        capture_form: QFormLayout,
-        speech_form: QFormLayout,
-        game_pack_layout: QHBoxLayout,
-        voice_manifest_layout: QHBoxLayout,
-        story_index_layout: QHBoxLayout,
-        live_sequence_plan_layout: QHBoxLayout,
-        live_speaker_corpus_layout: QHBoxLayout,
-        generated_audio_manifest_layout: QHBoxLayout,
-    ) -> QFormLayout:
-        playback_form = QFormLayout()
+    def _build_playback_form(self) -> QFormLayout:
+        playback_form = self.playback_form = QFormLayout()
         add_section_heading(playback_form, "Audio output")
-        playback_form.addRow("Output volume", self.output_volume)
-        speed_layout = QHBoxLayout()
+        volume = QHBoxLayout()
+        volume.addWidget(self.volume_slider, 1)
+        volume.addWidget(self.output_volume)
+        _add_composite_form_row(
+            playback_form, "Output volume", self.output_volume, volume
+        )
+        speed_layout = self.speed_layout = QHBoxLayout()
         speed_layout.addWidget(self.speech_rate, 1)
         speed_layout.addWidget(self.reset_speech_rate)
         _add_composite_form_row(
@@ -1034,27 +998,17 @@ class SettingsDialog(QDialog):
         add_section_heading(playback_form, "Auto advance", divider=True)
         playback_form.addRow(self.auto_advance)
         playback_form.addRow(self.auto_advance_reason)
-        playback_form.addRow("Sequence-first rollout", self.live_sequence_mode)
         playback_form.addRow("Advance key", self.auto_advance_key)
         playback_form.addRow("Advance delay", self.auto_advance_delay)
-
-        self.advanced_settings = SectionButton("Advanced settings")
-        self._advanced_rows = (
-            (capture_form, self.ocr_minimum_confidence),
-            (capture_form, self.retain_uncertain_frames),
-            (speech_form, self.tts_language),
-            (speech_form, game_pack_layout),
-            (speech_form, voice_manifest_layout),
-            (speech_form, story_index_layout),
-            (speech_form, live_sequence_plan_layout),
-            (speech_form, live_speaker_corpus_layout),
-            (speech_form, generated_audio_manifest_layout),
-            (speech_form, self.tts_profile),
-            (playback_form, self.live_sequence_mode),
-            (playback_form, self.auto_advance_key),
-            (playback_form, self.auto_advance_delay),
+        self.automation_options = SectionButton("Advanced automation")
+        playback_form.addRow(self.automation_options)
+        playback_form.addRow("Story sequence mode", self.live_sequence_mode)
+        self.automation_options.toggled.connect(
+            lambda visible: playback_form.setRowVisible(
+                self.live_sequence_mode, visible
+            )
         )
-        self.advanced_settings.toggled.connect(self._set_advanced_settings)
+        playback_form.setRowVisible(self.live_sequence_mode, False)
         return playback_form
 
     def _build_application_form(self) -> QFormLayout:
@@ -1062,6 +1016,7 @@ class SettingsDialog(QDialog):
         add_section_heading(application_form, "Startup and reading")
         application_form.addRow(self.warm_up_voices)
         application_form.addRow(self.launch_at_login)
+        self.launch_at_login.setVisible(sys.platform == "darwin")
         application_form.addRow(self.keep_running_on_close)
         add_section_heading(application_form, "Storage", divider=True)
         self.data_folder = DataFolderPanel(self)
@@ -1070,32 +1025,39 @@ class SettingsDialog(QDialog):
 
     def _build_settings_content(
         self,
-        shortcuts_form: QFormLayout,
         capture_form: QFormLayout,
         speech_form: QFormLayout,
         playback_form: QFormLayout,
+        shortcuts_form: QFormLayout,
         application_form: QFormLayout,
-    ) -> QVBoxLayout:
+    ) -> None:
         self.model_catalog = ModelCatalogPanel(
             self.model_setup, self, settings=self.original_settings
         )
         models_form = QFormLayout()
         models_form.addRow(self.model_catalog)
-        self.settings_regions = (
-            self._settings_region("Keyboard shortcuts", shortcuts_form),
-            self._settings_region("Capture and OCR", capture_form),
-            self._settings_region("Speech", speech_form),
-            self._settings_region("Playback and automation", playback_form),
-            self._settings_region("Application behavior", application_form),
-            self._settings_region("Models", models_form),
+        pages = (
+            ("Capture and OCR", "Capture", "scan", capture_form),
+            ("Speech", "Speech", "audio-lines", speech_form),
+            ("Playback and automation", "Playback", "volume-2", playback_form),
+            ("Models", "Models", "download", models_form),
+            ("Keyboard shortcuts", "Shortcuts", "key-round", shortcuts_form),
+            ("Application behavior", "General", "settings", application_form),
         )
-        settings_content = QWidget()
-        settings_content_layout = QVBoxLayout(settings_content)
-        settings_content_layout.setContentsMargins(0, 0, 0, 0)
-        settings_content_layout.setSpacing(14)
-        for region in self.settings_regions:
-            settings_content_layout.addWidget(region)
-        settings_content_layout.addStretch()
+        self.navigation = SettingsNavigation(
+            (title, caption, icon) for title, caption, icon, _form in pages
+        )
+        self.settings_regions = {
+            title: self._settings_region(title, form)
+            for title, _caption, _icon, form in pages
+        }
+        self.settings_content = QWidget()
+        layout = QVBoxLayout(self.settings_content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        for region in self.settings_regions.values():
+            layout.addWidget(region)
+        layout.addStretch()
 
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
@@ -1103,24 +1065,9 @@ class SettingsDialog(QDialog):
         self.settings_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.settings_scroll.setWidget(settings_content)
-        return settings_content_layout
+        self.settings_scroll.setWidget(self.settings_content)
 
-    def _build_dialog_layout(self, settings_content_layout: QVBoxLayout) -> None:
-        self.section_navigation = QComboBox()
-        self.section_navigation.addItems(
-            [region.accessibleName() for region in self.settings_regions]
-        )
-        self.section_navigation.setAccessibleName("Settings section")
-        self.section_navigation.setAccessibleDescription(
-            "Choose the settings category to display"
-        )
-        section_label = QLabel("Section")
-        section_label.setBuddy(self.section_navigation)
-        section_navigation_layout = QHBoxLayout()
-        section_navigation_layout.addWidget(section_label)
-        section_navigation_layout.addWidget(self.section_navigation, 1)
-
+    def _build_dialog_layout(self) -> None:
         self.validation_summary = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
         self.validation_summary.setFrameShape(QFrame.Shape.NoFrame)
         self.validation_summary.viewport().setAutoFillBackground(False)
@@ -1129,11 +1076,9 @@ class SettingsDialog(QDialog):
         )
         self.validation_summary.installEventFilter(self)
         self.validation_summary.setAccessibleName("Settings validation summary")
+        self.validation_notice = NoticeFrame(self.validation_summary)
         self.section_note = QLabel()
         self.section_note.setWordWrap(True)
-        settings_content_layout.insertWidget(
-            settings_content_layout.count() - 1, self.section_note
-        )
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
             | QDialogButtonBox.StandardButton.Cancel
@@ -1148,9 +1093,9 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
-        layout.addLayout(section_navigation_layout)
-        layout.addWidget(self.advanced_settings)
-        layout.addWidget(self.validation_summary)
+        layout.addWidget(self.navigation)
+        layout.addWidget(self.section_note)
+        layout.addWidget(self.validation_notice)
         layout.addWidget(self.settings_scroll, 1)
         layout.addWidget(buttons)
         self._resize_for_available_screen()
@@ -1184,14 +1129,13 @@ class SettingsDialog(QDialog):
         self.live_sequence_mode.currentIndexChanged.connect(
             self.update_auto_advance_controls
         )
-        self.section_navigation.currentIndexChanged.connect(self.show_settings_section)
+        self.navigation.section_changed.connect(self.show_settings_section)
         self._connect_validation_updates()
         self.update_capture_controls()
         self.update_speech_backend_controls()
         self.update_auto_advance_controls()
         self.update_validation_summary()
-        self.section_navigation.setCurrentIndex(1)
-        self._set_advanced_settings(False)
+        self.show_settings_section(self.navigation.current_section)
         self.settings_scroll.viewport().installEventFilter(self)
         make_text_copyable(self)
 
@@ -1283,7 +1227,7 @@ class SettingsDialog(QDialog):
                 )
                 + 3 * metrics.height()
             )
-            for region in self.settings_regions:
+            for region in self.settings_regions.values():
                 form = region.layout()
                 assert isinstance(form, QFormLayout)
                 form.setRowWrapPolicy(
@@ -1293,16 +1237,11 @@ class SettingsDialog(QDialog):
                 )
         return super().eventFilter(watched, event)
 
-    def _set_advanced_settings(self, visible: bool) -> None:
-        for form, field in self._advanced_rows:
-            form.setRowVisible(field, visible)
-        self.update_speech_backend_controls()
-
     @staticmethod
     def _settings_region(title: str, form: QFormLayout) -> QWidget:
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(14)
+        form.setVerticalSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setLabelAlignment(
@@ -1336,7 +1275,7 @@ class SettingsDialog(QDialog):
         *,
         directory: bool = False,
         file_filter: str = "All files (*)",
-    ) -> tuple[QHBoxLayout, QPushButton]:
+    ) -> QPushButton:
         field.setAccessibleName(name)
         field.setAccessibleDescription(description)
         button = QPushButton("Browse...")
@@ -1354,7 +1293,11 @@ class SettingsDialog(QDialog):
         field_layout = QHBoxLayout()
         field_layout.addWidget(field)
         field_layout.addWidget(button)
-        return field_layout, button
+        _add_composite_form_row(self.speech_form, name, field, field_layout)
+        set_visible = partial(self.speech_form.setRowVisible, field_layout)
+        self.content_files.toggled.connect(set_visible)
+        set_visible(False)
+        return button
 
     def _browse_path(
         self,
@@ -1381,19 +1324,17 @@ class SettingsDialog(QDialog):
             field.setText(selected)
         return selected
 
-    def show_settings_section(self, index: int) -> None:
-        if 0 <= index < len(self.settings_regions):
-            for position, region in enumerate(self.settings_regions):
-                region.setVisible(position == index)
-            self.advanced_settings.setVisible(index in {1, 2, 3})
-            note = ""
-            if self.section_navigation.itemText(index) == "Models":
-                note = "Downloads and removals take effect immediately."
-            elif index == 0 and sys.platform != "darwin":
-                note = "Hotkey changes take effect when saved."
-            self.section_note.setText(note)
-            self.section_note.setVisible(bool(note))
-            self.settings_scroll.verticalScrollBar().setValue(0)
+    def show_settings_section(self, title: str) -> None:
+        for name, region in self.settings_regions.items():
+            region.setVisible(name == title)
+        note = ""
+        if title == "Models":
+            note = "Downloads and removals take effect immediately."
+        elif title == "Keyboard shortcuts" and sys.platform != "darwin":
+            note = "Hotkey changes take effect when saved."
+        self.section_note.setText(note)
+        self.section_note.setVisible(bool(note))
+        self.settings_scroll.verticalScrollBar().setValue(0)
 
     def _connect_validation_updates(self) -> None:
         self.model_setup.pocket_cloning_installed.connect(
@@ -1480,30 +1421,28 @@ class SettingsDialog(QDialog):
     def validation_errors(self) -> tuple[ValidationError, ...]:
         errors: list[ValidationError] = []
 
-        def add(section: int, widget: QWidget, message: str | None) -> None:
+        def add(widget: QWidget, message: str | None) -> None:
             if message:
-                errors.append((section, widget, message))
+                errors.append((widget, message))
 
         for recorder, message in hotkey_recording_errors(
             {"Read once": self.read_hotkey, "Live reading": self.live_hotkey}
         ):
-            add(0, recorder, message)
+            add(recorder, message)
         if (
             self.capture_mode.currentData() == "window"
             and not self.game_window.selected_text().strip()
         ):
-            add(1, self.game_window, "Capture source: select the game window.")
+            add(self.game_window, "Capture source: select the game window.")
         if not self.ocr_language.text().strip():
-            add(1, self.ocr_language, "OCR language: enter a Tesseract language code.")
+            add(self.ocr_language, "OCR language: enter a Tesseract language code.")
         if (
             self.speech_backend.currentData() == "coqui-xtts"
             or self.offline_speech_backend.currentData() == "coqui-xtts"
         ) and not self.model_catalog.xtts_terms.isChecked():
-            add(
-                5, self.model_catalog.xtts_terms, "XTTS license: accept the CPML terms."
-            )
+            add(self.model_catalog.xtts_terms, "XTTS license: accept the CPML terms.")
         errors.extend(
-            (2, getattr(self, name), message)
+            (getattr(self, name), message)
             for name, message in content_path_import_errors(
                 {
                     name: getattr(self, name).text()
@@ -1516,10 +1455,9 @@ class SettingsDialog(QDialog):
         effective_settings: AppSettings | None = None
         if game_pack:
             effective_settings, pack_error = self._validate_game_pack()
-            add(2, self.game_pack, pack_error)
+            add(self.game_pack, pack_error)
 
         add(
-            2,
             self.live_speaker_corpus,
             self._file_validation_error(
                 "Live speaker corpus", self.live_speaker_corpus.text()
@@ -1558,7 +1496,7 @@ class SettingsDialog(QDialog):
             ),
         )
         for label, field, value in derived_paths:
-            add(2, field, self._file_validation_error(label, value or ""))
+            add(field, self._file_validation_error(label, value or ""))
         sequence_mode = (
             effective_settings.live_sequence_mode
             if effective_settings is not None
@@ -1580,14 +1518,12 @@ class SettingsDialog(QDialog):
         ):
             if not sequence_plan:
                 add(
-                    2,
                     self.live_sequence_plan,
                     "Sequence-first rollout: choose a live sequence plan for "
                     "the selected mode.",
                 )
             if not story_index:
                 add(
-                    2,
                     self.story_index,
                     "Story index: choose the exact index bound by the live "
                     "sequence plan.",
@@ -1601,17 +1537,24 @@ class SettingsDialog(QDialog):
         errors = self.validation_errors()
         message = (
             "Check these settings before saving:\n"
-            + "\n".join(f"- {message}" for _section, _widget, message in errors)
+            + "\n".join(f"- {message}" for _widget, message in errors)
             if errors
             else ""
         )
         self._show_validation_message(message)
         return errors
 
-    def _show_validation_message(self, message: str) -> None:
+    def _show_validation_message(self, message: str, *, busy: bool = False) -> None:
+        if message:
+            self.validation_notice.set_symbol(
+                QStyle.StandardPixmap.SP_MessageBoxInformation
+                if busy
+                else QStyle.StandardPixmap.SP_MessageBoxWarning
+            )
         if self.validation_summary.toPlainText() != message:
             self.validation_summary.setPlainText(message)
         self.validation_summary.setVisible(bool(message))
+        self.validation_notice.setVisible(bool(message))
 
     def _resize_for_available_screen(self) -> None:
         available = self.screen().availableGeometry()
@@ -1645,6 +1588,8 @@ class SettingsDialog(QDialog):
         self.auto_advance_reason.setVisible(bool(guidance))
         self.auto_advance_key.setEnabled(enabled)
         self.auto_advance_delay.setEnabled(enabled)
+        self.playback_form.setRowVisible(self.auto_advance_key, enabled)
+        self.playback_form.setRowVisible(self.auto_advance_delay, enabled)
 
     def refresh_windows(self) -> None:
         message = self.game_window.refresh_windows(list_windows)
@@ -1659,7 +1604,7 @@ class SettingsDialog(QDialog):
         self.discover_text_layouts.setEnabled(can_select)
         self.dialogue_area_button.setEnabled(can_select)
         self.story_area_button.setEnabled(can_select and story_enabled)
-        self.story_area_summary.setVisible(story_enabled)
+        self.story_area_button.setVisible(story_enabled)
 
     def update_capture_controls(self) -> None:
         window_capture = self.capture_mode.currentData() == "window"
@@ -1673,28 +1618,28 @@ class SettingsDialog(QDialog):
         self.refresh_windows_button.setEnabled(window_capture)
         self._update_area_availability()
         dialogue_region, story_region = self.capture_areas()
-        for button, summary, region, name in (
-            (
-                self.dialogue_area_button,
-                self.dialogue_area_summary,
-                dialogue_region,
-                "dialogue",
-            ),
-            (
-                self.story_area_button,
-                self.story_area_summary,
-                story_region,
-                "story",
-            ),
+        for button, region, name in (
+            (self.dialogue_area_button, dialogue_region, "dialogue"),
+            (self.story_area_button, story_region, "story"),
         ):
-            selected = region is not None
-            button.setText(f"{'Adjust' if selected else 'Set'} {name} area...")
-            summary.setText(
+            button.setText(
+                f"{'Adjust' if region is not None else 'Set'} {name} area..."
+            )
+            summary = (
                 f"Selection: left {region.left:.0%}, top {region.top:.0%}, "
                 f"width {region.width:.0%}, height {region.height:.0%}."
                 if region is not None
                 else "Not set for this capture source."
             )
+            guidance = (
+                "Select where story text may appear. Keep game controls and menus "
+                "outside the area."
+                if button is self.story_area_button
+                else "Select the dialogue text area."
+            )
+            description = f"{summary}\n{guidance} Save Settings to keep the selection."
+            button.setToolTip(description)
+            button.setAccessibleDescription(description)
         self.update_auto_advance_controls()
 
     def _offline_backend_changed(self) -> None:
@@ -1723,7 +1668,13 @@ class SettingsDialog(QDialog):
             "moss-tts",
         }
         self.offline_tts_model.setEnabled(offline_model)
-        advanced = self.advanced_settings.isChecked()
+        configurable = uses_moss or uses_xtts or offline_model
+        self.model_options.setVisible(configurable)
+        advanced = self.model_options.isChecked() and configurable
+        self.speech_form.setRowVisible(self.tts_language, advanced)
+        self.speech_form.setRowVisible(
+            self.tts_profile, advanced and (uses_xtts or uses_moss)
+        )
         self.speech_form.setRowVisible(
             self.offline_tts_model, advanced and offline_model
         )
@@ -1737,7 +1688,9 @@ class SettingsDialog(QDialog):
     def update_speech_rate_controls(self) -> None:
         uses_xtts = self.speech_backend.currentData() == "coqui-xtts"
         changed_speed = self.speech_rate.value() != 100
+        self.playback_form.setRowVisible(self.speed_layout, uses_xtts or changed_speed)
         self.speech_rate.setEnabled(uses_xtts)
+        self.reset_speech_rate.setVisible(changed_speed)
         self.reset_speech_rate.setEnabled(changed_speed)
         self.speech_rate_notice.setText(
             "Prepared audio requires 100% speed."
@@ -1766,7 +1719,9 @@ class SettingsDialog(QDialog):
             self._pending_pack_settings = settings
             self.save_button.setEnabled(False)
             self._update_area_availability()
-            self._show_validation_message("Checking game pack before saving...")
+            self._show_validation_message(
+                "Checking game pack before saving...", busy=True
+            )
             self.game_pack_runner.start(
                 self._apply_game_pack,
                 settings,
@@ -1778,16 +1733,25 @@ class SettingsDialog(QDialog):
     def _focus_validation_errors(self, errors: tuple[ValidationError, ...]) -> None:
         if not errors:
             return
-        section, widget, _message = errors[0]
-        self.section_navigation.setCurrentIndex(section)
-        self.show_settings_section(section)
-        if not self.advanced_settings.isHidden():
-            self.advanced_settings.setChecked(True)
-        widget.setFocus(Qt.FocusReason.OtherFocusReason)
-        # Switching sections updates the scroll range on the next layout pass.
-        QTimer.singleShot(
-            0, widget, lambda: self.settings_scroll.ensureWidgetVisible(widget, 0, 12)
+        widget, _message = errors[0]
+        section = next(
+            title
+            for title, region in self.settings_regions.items()
+            if region.isAncestorOf(widget)
         )
+        self.navigation.select(section)
+        if section == "Speech" and not widget.isVisibleTo(self):
+            self.content_files.setChecked(True)
+        widget.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        def reveal_field() -> None:
+            # ensureWidgetVisible can scroll just the text cursor into view.
+            area = self.settings_scroll
+            center = widget.mapTo(self.settings_content, widget.rect().center())
+            area.ensureVisible(center.x(), center.y(), 0, widget.height() // 2 + 12)
+
+        # Switching sections updates the scroll range on the next layout pass.
+        QTimer.singleShot(0, widget, reveal_field)
 
     def _raw_settings(self) -> AppSettings:
         """Project draft controls; recorded shortcuts are applied on save."""

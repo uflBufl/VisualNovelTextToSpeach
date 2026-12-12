@@ -1035,25 +1035,32 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
             model_setup=setup,
         )
         section = {
-            "models": 5,
-            "shortcuts": 0,
-            "shortcuts-windows": 0,
-            "capture": 1,
-            "capture-window": 1,
-            "advanced-capture": 1,
-            "compact-capture": 1,
-            "compact-shortcuts": 0,
-            "compact-playback": 3,
-            "compact-application": 4,
-            "playback": 3,
-            "playback-advanced": 3,
-            "playback-speed-reset-needed": 3,
-            "playback-speed-reset": 3,
-            "application": 4,
-            "checkbox-focus": 4,
-        }.get(state, 2)
-        dialog.section_navigation.setCurrentIndex(section)
-    dialog.advanced_settings.setChecked("advanced" in state)
+            "models": "Models",
+            "shortcuts": "Keyboard shortcuts",
+            "shortcuts-windows": "Keyboard shortcuts",
+            "capture": "Capture and OCR",
+            "capture-window": "Capture and OCR",
+            "advanced-capture": "Capture and OCR",
+            "compact-capture": "Capture and OCR",
+            "compact-shortcuts": "Keyboard shortcuts",
+            "compact-playback": "Playback and automation",
+            "compact-application": "Application behavior",
+            "playback": "Playback and automation",
+            "playback-advanced": "Playback and automation",
+            "playback-speed-reset-needed": "Playback and automation",
+            "playback-speed-reset": "Playback and automation",
+            "application": "Application behavior",
+            "checkbox-focus": "Application behavior",
+        }.get(state, "Speech")
+        dialog.navigation.select(section)
+    if "advanced" in state:
+        if section == "Capture and OCR":
+            dialog.ocr_options.setChecked(True)
+        elif section == "Playback and automation":
+            dialog.automation_options.setChecked(True)
+        else:
+            dialog.model_options.setChecked(True)
+            dialog.content_files.setChecked(True)
     dialog.resize(760, 600)
     if state.startswith("compact-"):
         dialog.resize(620, 500)

@@ -242,7 +242,7 @@ def _complete_fresh_onboarding(application, settings):
                 try:
                     if editor is None:
                         raise AssertionError("Reading did not open Settings")
-                    if editor.section_navigation.currentText() != "Models":
+                    if editor.navigation.current_section != "Models":
                         raise AssertionError("Reading did not open Settings > Models")
                     prepare_model.assert_not_called()
                     editor.model_catalog.rows["pocket-tts"][1].click()
