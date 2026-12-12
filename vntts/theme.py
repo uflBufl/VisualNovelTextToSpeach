@@ -183,11 +183,11 @@ def _stylesheet(c: _Colors) -> str:
     QPlainTextEdit[phrase="true"] {{ padding: 3px 5px; }}
     QGroupBox {{
         background: {c.panel}; border: 1px solid {c.divider}; border-radius: 12px;
-        margin-top: 0px; padding-top: 1.4em; font-weight: 600;
+        margin-top: 0px; padding-top: 1.4em;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin; subcontrol-position: top left;
-        left: 12px; top: 8px; color: {c.text};
+        left: 12px; top: 8px; color: {c.text}; font-weight: 600;
     }}
     QGroupBox[currentLine="true"]::title {{ left: 18px; top: 14px; color: {c.label}; }}
     QGroupBox[candidate="true"] {{ border-color: {c.accent}; }}
@@ -239,6 +239,8 @@ def set_style_flag(widget: QWidget, name: str, enabled: bool) -> None:
 
 def apply_north_theme(app: QApplication, scheme: Qt.ColorScheme) -> None:
     """Apply a specific palette, including to windows that are already open."""
+    # Keep explicit dialog font changes inheritable under the application stylesheet.
+    app.setAttribute(Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles)
     colors = _DARK if scheme == Qt.ColorScheme.Dark else _LIGHT
     QDir.setSearchPaths("north", [str(Path(__file__).parent / "icons" / "lucide")])
     app.setPalette(_palette(colors))

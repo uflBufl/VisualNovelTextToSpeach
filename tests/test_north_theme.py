@@ -19,6 +19,10 @@ class NorthThemeTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        propagation = Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
+        self.addCleanup(
+            self.app.setAttribute, propagation, self.app.testAttribute(propagation)
+        )
         self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
         self.addCleanup(self.app.setPalette, self.app.palette())
         self.addCleanup(QDir.setSearchPaths, "north", QDir.searchPaths("north"))
@@ -27,6 +31,21 @@ class NorthThemeTest(unittest.TestCase):
         self.addCleanup(self.reader.deleteLater)
         self.addCleanup(self.reader.hide)
         self.reader.show_reading()
+
+    def test_child_controls_inherit_scaled_fonts_without_bold_body_text(self):
+        self.reader.show()
+        self.app.processEvents()
+        original_weight = self.reader.font().weight()
+        font = self.reader.font()
+        font.setPointSize(20)
+        self.reader.setFont(font)
+        for scheme in (Qt.ColorScheme.Dark, Qt.ColorScheme.Light):
+            with self.subTest(scheme=scheme):
+                apply_north_theme(self.app, scheme)
+                self.app.processEvents()
+                self.assertEqual(self.reader.settings_button.font().pointSize(), 20)
+                self.assertEqual(self.reader.voice.font().pointSize(), 20)
+                self.assertEqual(self.reader.dialogue.font().weight(), original_weight)
 
     def test_open_windows_follow_the_palette_without_resetting_reading(self):
         compact = CompactController()
