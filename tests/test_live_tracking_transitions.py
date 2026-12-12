@@ -1,7 +1,9 @@
 import unittest
 from dataclasses import replace
 
-from vntts.chapter_voice_preload import ChapterDialogue
+from vntts_artifacts.generated_audio import text_sha256
+
+from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.live_tracking import IncrementalDialogTracker, SpeechChunk
 
 
@@ -37,6 +39,118 @@ class IdentifiedDialogTransitionsTest(unittest.TestCase):
         )
         tracker.observe("Bea", "The river runs")
         self.assertEqual(tracker.observe("Bea", "The river runs dry"), [])
+        self.assertIsNone(tracker.canonical_line_id)
+        self.assertFalse(tracker.accepted_line_ids)
+
+    @staticmethod
+    def growing_line():
+        text = "Their beloved guide has closed her eyes, and she has slipped away."
+        return ChapterDialogue("B", "chapter", 2, "Bea", text, text_sha256(text))
+
+    def test_growing_edge_letter_error_admits_the_confirmed_opening_once(self):
+        line = self.growing_line()
+        for transition in (False, True):
+            with self.subTest(transition=transition):
+                resolved = []
+
+                def resolve(character, text):
+                    resolved.append((character, text))
+                    return line
+
+                tracker = IncrementalDialogTracker(
+                    complete_dialogue_only=True,
+                    early_dialogue_resolver=resolve,
+                    clock=lambda: 0,
+                )
+                if transition:
+                    tracker.observe_canonical("Ada", "Listen.", "A")
+                    tracker.expect_new_dialog()
+                self.assertEqual(tracker.observe("Bea", "Their beloved guide"), [])
+                chunks = tracker.observe("Bea", "Their beloved guide has closed hei")
+                self.assertEqual(resolved, [("Bea", "Their beloved guide")])
+                self.assertEqual(
+                    [(chunk.text, chunk.line_id) for chunk in chunks],
+                    [(line.text, line.line_id)],
+                )
+                generation = tracker.generation
+                self.assertEqual(
+                    tracker.observe_identified("Bea", line.text, "B", exact=True), []
+                )
+                self.assertEqual(tracker.generation, generation)
+                self.assertTrue(tracker.is_idle_complete())
+
+    def test_growing_edge_corrections_can_span_the_stability_window(self):
+        line = self.growing_line()
+        tracker = IncrementalDialogTracker(
+            stability_frames=3,
+            complete_dialogue_only=True,
+            early_dialogue_resolver=lambda *_: line,
+        )
+        self.assertEqual(tracker.observe("Bea", "Their beloved guide"), [])
+        self.assertEqual(
+            tracker.observe("Bea", "Their beloved guide has closed hei"), []
+        )
+        chunks = tracker.observe(
+            "Bea", "Their beloved guide has closed her eyes, and she has slit"
+        )
+        self.assertEqual([chunk.line_id for chunk in chunks], ["B"])
+
+    def test_edge_tolerance_requires_growth_and_no_internal_disagreement(self):
+        line = self.growing_line()
+        for previous, latest in (
+            ("Their beloved guide", "Their beloved guide had closed her"),
+            ("Their beloved guide", "Their beloved guide has closed hxi"),
+            ("Their beloved guide", "Their beloved guide has closed hei."),
+            ("Their beloved guide", line.text[:-2] + "x"),
+            (
+                "Their beloved guide has closed hei",
+                "Their beloved guide has closed hei",
+            ),
+            ("Their beloved guide has closed he", "Their beloved guide has closed hi"),
+            (
+                "Their beloved guide has closed her eyes",
+                "Their beloved guide has closed hei",
+            ),
+            (
+                "Their beloved guide has closed hei",
+                "Their beloved guide has closed hei eyes",
+            ),
+        ):
+            with self.subTest(previous=previous, latest=latest):
+                tracker = IncrementalDialogTracker(
+                    complete_dialogue_only=True,
+                    early_dialogue_resolver=lambda *_: line,
+                    clock=lambda: 0,
+                )
+                tracker.observe("Bea", previous)
+                self.assertEqual(tracker.observe("Bea", latest), [])
+                self.assertIsNone(tracker.canonical_line_id)
+                self.assertFalse(tracker.accepted_line_ids)
+
+    def test_growing_edge_error_cannot_break_a_real_prefix_tie(self):
+        line = self.growing_line()
+        text = "Their beloved guide has closed his eyes before the journey."
+        competitor = replace(
+            line,
+            line_id="C",
+            sequence=3,
+            text=text,
+            text_sha256=text_sha256(text),
+        )
+        opening = "Their beloved guide has closed h"
+        for candidate in (line, competitor):
+            single = ChapterVoicePreloader((candidate,))
+            self.assertEqual(single.resolve_unique_prefix("Bea", opening), candidate)
+        preloader = ChapterVoicePreloader((line, competitor))
+        tracker = IncrementalDialogTracker(
+            complete_dialogue_only=True,
+            early_dialogue_resolver=preloader.resolve_unique_prefix,
+            clock=lambda: 0,
+        )
+        tracker.observe("Bea", opening)
+        self.assertEqual(
+            tracker.observe("Bea", "Their beloved guide has closed hei"), []
+        )
         self.assertIsNone(tracker.canonical_line_id)
         self.assertFalse(tracker.accepted_line_ids)
 

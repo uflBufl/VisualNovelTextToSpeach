@@ -3285,6 +3285,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         start_live: bool,
         sequence_reason: SequenceUnavailableReason | None = None,
     ) -> bool:
+        if not self.controller.is_ready:
+            # Cold startup applies these settings in the reading worker, where
+            # recognition can warm up alongside the content preparation.
+            return False
         generation = self._begin_controller_lifecycle()
         applied = self.session_owner.attach(generation, runtime_settings)
         self._finish_controller_lifecycle()

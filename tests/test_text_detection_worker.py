@@ -98,6 +98,32 @@ class TextDetectionWorkerTest(unittest.TestCase):
             self.assertEqual(self.owner.pid, pid)
             self.assertEqual(detection.lines[0].text, "Hello world")
 
+    def test_first_detection_can_join_a_slow_model_start(self):
+        starting = Event()
+        original_wait = self.owner._wait
+
+        def wait(token, check):
+            if token == b"ready":
+                starting.set()
+                sleep(0.2)
+            original_wait(token, check)
+
+        self.owner.timeout_seconds = 0.1
+        with (
+            patch.object(worker, "_worker_main", successful_worker),
+            patch.object(self.owner, "_wait", side_effect=wait),
+        ):
+            preparation = Thread(target=self.owner.prepare)
+            preparation.start()
+            try:
+                self.assertTrue(starting.wait(3))
+                pid = self.owner.pid
+                detection = self.owner.detect(self.image)
+                self.assertEqual(self.owner.pid, pid)
+                self.assertEqual(detection.lines[0].text, "Hello world")
+            finally:
+                preparation.join(3)
+
     def test_cancelled_preparation_never_spawns(self):
         stop = Event()
         stop.set()

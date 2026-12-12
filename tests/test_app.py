@@ -2480,11 +2480,13 @@ class TrayApplicationTest(unittest.TestCase):
                     tray.prepare_reading()
                 if loaded:
                     start.assert_not_called()
+                    controller.apply_settings.assert_called_once_with(
+                        saved, cancellation=ANY
+                    )
                 else:
                     start.assert_called_once()
-                controller.apply_settings.assert_called_once_with(
-                    saved, cancellation=ANY
-                )
+                    self.assertEqual(start.call_args.args[2], saved)
+                    controller.apply_settings.assert_not_called()
                 self.assertEqual(controller.settings, saved)
                 self.assertEqual(tray.settings, saved)
                 preparation._cancel_or_reject.assert_not_called()
@@ -11124,11 +11126,14 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertTrue(state.can_initialize)
                     self.assertFalse(tray.toggle_live())
                     self.assertEqual(len(pool.tasks), 1)
+                    controller.apply_settings.assert_not_called()
+                    controller.prepare_reading_recognition.assert_not_called()
                     pool.run_next()
                     self.application.processEvents()
                     controller.start.assert_called_once_with()
                     controller.toggle_live.assert_called_once_with()
-                    controller.apply_settings.assert_called_once_with(
+                    controller.apply_settings.assert_not_called()
+                    controller.prepare_reading_recognition.assert_called_once_with(
                         reading, cancellation=ANY
                     )
                 tray.pregeneration_dialog = None

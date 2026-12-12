@@ -166,6 +166,7 @@ class TextDetectionWorker:
         self.startup_timeout_seconds = startup_timeout_seconds
         self._lock = Lock()
         self._state_lock = Lock()
+        self._startup_deadline = 0.0
         self._cancel = Event()
         self._closed = False
         self._process: BaseProcess | None = None
@@ -268,11 +269,15 @@ class TextDetectionWorker:
                 raise TimeoutError("Screen text worker startup timed out")
             return remaining
 
+        self._startup_deadline = deadline
         try:
-            self._process.start()
+            try:
+                self._process.start()
+            finally:
+                child.close()
+            self._wait(b"ready", check_startup)
         finally:
-            child.close()
-        self._wait(b"ready", check_startup)
+            self._startup_deadline = 0.0
 
     def prepare(self, *, cancel_event: Event | None = None) -> None:
         """Load the child models without capturing or sending a frame."""
@@ -334,7 +339,9 @@ class TextDetectionWorker:
         try:
             check()
             while not self._lock.acquire(timeout=min(0.025, check())):
-                pass
+                # A concurrent warm-up owns the same lock. Wait for its
+                # bounded model startup before charging inference time.
+                deadline = max(deadline, self._startup_deadline)
             acquired = True
             check()
             self._ensure_worker(cancelled)

@@ -425,6 +425,83 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     self.recognize(controller, rejected)
                 library.find_with_preflight.assert_not_called()
 
+    def test_rendered_cue_with_a_noisy_unknown_speaker_advances_once(self):
+        previous, event, mixed = self.audio_event_lines()
+        controller, harness, library = self.ordinary((previous, event, mixed))
+        library.has_rendered_audio_events.return_value = True
+        controller.voice_router.registry = CharacterVoiceRegistry(
+            [CharacterVoice("Narrator", "narrator")]
+        )
+        controller.dialog_handler = Mock()
+        harness.reader.dialog_observed = controller._dialog_observed
+
+        observed_name = ""
+
+        def recognize(frame):
+            confidence = 65 if frame["background"] == "new" else 63
+            raw = replace(
+                authority.observed(frame["text"], observed_name, confidence),
+                confidence=confidence,
+                speaker_confidence=81,
+            )
+            return self.recognize(controller, raw)
+
+        def observe(line, name, background):
+            # Frame equivalence compares the visible name, independent of OCR.
+            nonlocal observed_name
+            observed_name = name
+            harness.clock.advance(0.65)
+            harness.push(
+                line.speaker,
+                line.text,
+                background=background,
+                complete=True,
+            )
+
+        harness.reader.recognize_frame = recognize
+        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+            harness.start()
+            try:
+                observe(previous, previous.speaker, "new")
+                harness.finish_playback()
+                harness.fire_advance()
+                observe(event, "222", "new")
+                harness.finish_playback()
+                observe(event, "2 2 2", "animated")
+                observe(event, "2Z2", "animated")
+                harness.timer_scheduler.fire_next("_run_auto_advance")
+                observe(event, "222", "recheck")
+                self.assertEqual(len(harness.advance_calls), 2)
+                observe(mixed, "222", "new")
+                harness.finish_playback()
+                self.assertEqual(
+                    [chunk.line_id for chunk, _ in harness.played],
+                    [previous.line_id, event.line_id, mixed.line_id],
+                )
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
+
+    def test_numeric_nameplate_needs_unknown_speaker_and_no_numeric_actor(self):
+        previous, event, mixed = self.audio_event_lines()
+        numeric = replace(authority.story_line("Hello.", "222", "actor"), sequence=4)
+        for rows, expected in (
+            ((previous, event, mixed), "???"),
+            ((previous, event, mixed, numeric), "222"),
+            ((previous,), "222"),
+        ):
+            with self.subTest(expected=expected, rows=len(rows)):
+                controller, _, _ = self.ordinary(rows)
+                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                raw = replace(
+                    authority.observed("*wh", "222", 90),
+                    confidence=90,
+                    speaker_confidence=81,
+                )
+                result = controller._resolve_story_ocr_result(raw)
+                self.assertIsNone(result.line)
+                self.assertEqual(result.ocr_result.character, expected)
+
     def test_auto_advance_uses_omission_then_prepared_speech_for_short_audio_events(
         self,
     ):

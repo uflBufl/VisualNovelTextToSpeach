@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from hashlib import sha256
+from itertools import pairwise
 from time import monotonic
 from typing import TYPE_CHECKING
 from unicodedata import normalize
@@ -226,10 +227,7 @@ class IncrementalDialogTracker:
                     self.admission_reason = "canonical-held"
                     return []
                 source = prepare_text(line.text).key
-                if any(
-                    not source.startswith(prepare_text(sample).key)
-                    for sample in self.history
-                ):
+                if not self._history_matches_early_source(source):
                     self.admission_reason = "waiting-stability"
                     return []
                 self.character = line.speaker
@@ -250,6 +248,29 @@ class IncrementalDialogTracker:
             self.admission_reason = "incomplete-source-prefix"
             return []
         return self._emit(stable_text, flush=idle)
+
+    def _history_matches_early_source(self, source: str) -> bool:
+        samples = [prepare_text(sample).key for sample in self.history]
+        if all(source.startswith(sample) for sample in samples):
+            return True
+        # The resolver already established an unambiguous stable opening.
+        # Only a strictly growing, unfinished letter may disagree with it;
+        # a repeated or internal error is not evidence of typewriter progress.
+        if len(samples) < 2 or any(
+            len(current) <= len(previous) for previous, current in pairwise(samples)
+        ):
+            return False
+        return all(
+            source.startswith(sample)
+            or (
+                1 < len(sample) < len(source)
+                and source.startswith(sample[:-1])
+                and sample[-1].isalpha()
+                and source[len(sample) - 1].isalpha()
+                and raw.rstrip()[-1].isalpha()
+            )
+            for raw, sample in zip(self.history, samples, strict=True)
+        )
 
     def _observation_is_blocked(self, character: str, text: str, now: float) -> bool:
         if (

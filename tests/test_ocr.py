@@ -530,7 +530,7 @@ class RecognizedDialogTest(unittest.TestCase):
 
     def test_unknown_nameplate_glyph_variants_are_isolated_before_dialogue_ocr(self):
         dialog_data = {"text": ["Who", "are", "you?"], "conf": [96, 96, 96]}
-        for nameplate in ("2???", "22?"):
+        for nameplate in ("2???", "22?", "2 ? 2", "？ ？ ？"):
             with self.subTest(nameplate=nameplate):
                 frame_data = {
                     "text": [nameplate, "Who", "are", "you?"],

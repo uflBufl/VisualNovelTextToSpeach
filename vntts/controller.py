@@ -831,6 +831,10 @@ class AppController:
         self.ocr_executor = None
         self.speech_executor = None
         self.playback_executor = None
+        self.recognition_prepare_executor: _Executor | None = None
+        self.recognition_prepare_futures: tuple[_ExecutorFuture, ...] = ()
+        self.ocr_prepare_lock = Lock()
+        self.prepared_ocr_language: str | None = None
         self.live_reader = None
         self.live_speech_backpressure = self.speech_backpressure_factory()
         self.schedule_dialog_read = None
@@ -929,6 +933,13 @@ class AppController:
         with self.speaker_announcement_lock:
             self.unavailable_speaker_announcement_configuration = None
         self.runtime_lifecycle.prepare_startup()
+
+    def prepare_reading_recognition(
+        self, settings: AppSettings, *, cancellation: Event
+    ) -> None:
+        self.runtime_lifecycle.prepare_reading_recognition(
+            settings, cancellation=cancellation
+        )
 
     def request_shutdown(self) -> None:
         self.shutdown_requested.set()
@@ -1919,27 +1930,36 @@ class AppController:
             0,
         )
 
-    def _prepare_live_ocr(self, stop: Event) -> None:
+    def _prepare_live_ocr(self, stop: Event, *, language: str | None = None) -> None:
         """Start the persistent recognizer in parallel with frame acquisition."""
+        language = language if language is not None else self.settings.ocr_language
         try:
-            probe_native_ocr(
-                language=self.settings.ocr_language,
-                cancelled=lambda: stop.is_set() or self.shutdown_requested.is_set(),
-            )
+            with self.ocr_prepare_lock:
+                if (
+                    stop.is_set()
+                    or self.shutdown_requested.is_set()
+                    or self.prepared_ocr_language == language
+                ):
+                    return
+                probe_native_ocr(
+                    language=language,
+                    cancelled=lambda: stop.is_set() or self.shutdown_requested.is_set(),
+                )
+                self.prepared_ocr_language = language
         except OCRPreviewCancelled:
             return
         except Exception:
             # The first real request owns error reporting and recovery.
             logging.getLogger(__name__).debug("OCR warm-up failed", exc_info=True)
 
-    def _prepare_live_layout(self, stop: Event) -> None:
-        if (
-            not self.settings.discover_text_layouts
-            or self.caption_discovery_unavailable
-        ):
+    def _prepare_live_layout(
+        self, stop: Event, *, settings: AppSettings | None = None
+    ) -> None:
+        settings = settings if settings is not None else self.settings
+        if not settings.discover_text_layouts or self.caption_discovery_unavailable:
             return
         try:
-            if self._story_region() is not None:
+            if resolve_story_region(settings, self.profile_store) is not None:
                 self._prepare_caption_discovery(stop).prepare(cancel_event=stop)
         except OCRPreviewCancelled:
             return
@@ -2369,6 +2389,20 @@ class AppController:
                 return _StoryOCRResolution(result, "stale-observation")
             owner_preloader = self.chapter_voice_preloader
             preloader = owner_preloader
+            # Unlike "22?", "222" can be a real name. Only repair it when
+            # the active story has an unknown speaker and no such numeric NPC.
+            if (
+                "".join(result.character.split()) == "222"
+                and "222" not in preloader.speaker_names
+                and preloader.current_match is not None
+                and any(
+                    is_unattributed_speaker(row.speaker)
+                    for row in preloader.chapter_rows(preloader.current_match.chapter)
+                )
+            ):
+                result = replace(result, character="???")
+                if speaker:
+                    speaker = result.character
             settings = self.settings
             automatic_prepared_reading = self.automatic_prepared_reading
             plan, cursor = self.live_sequence_plan, self.story_cursor
@@ -2719,6 +2753,19 @@ class AppController:
             return None
         if successor is not None:
             expected.append(successor)
+        if (
+            include_current
+            and current is not None
+            and not transition_dispatched
+            and fully_observed_line_id is not None
+            and current.line_id == fully_observed_line_id
+            and text == current.text
+            and is_unattributed_speaker(current.speaker)
+            and (not speaker_key or speaker_key not in preloader.speaker_names)
+        ):
+            # The same fully seen cue can also prefix its successor. A new
+            # misreading of the nameplate must not restart the advance timer.
+            return current, "expected-text-only"
         events = {
             row: plan
             for row in expected

@@ -116,11 +116,18 @@ class PlayerSessionOwner:
         )
 
     def start(self, generation: int, *, settings: AppSettings | None = None) -> bool:
+        def operation(cancellation: Event) -> bool:
+            ready = False
+            try:
+                ready = self._start_runtime(generation, cancellation, settings)
+                return ready
+            finally:
+                if not ready:
+                    cancellation.set()
+
         return self.run(
             generation,
-            lambda cancellation: self._start_runtime(
-                generation, cancellation, settings
-            ),
+            operation,
             False,
         )
 
@@ -128,16 +135,21 @@ class PlayerSessionOwner:
         self, generation: int, cancellation: Event, settings: AppSettings | None = None
     ) -> bool:
         loaded = self.controller.settings
+        if settings is not None and restart_required_setting_changes(loaded, settings):
+            current, applied = self._replace_runtime(
+                generation, settings, cancellation, prepare_recognition=True
+            )
+            return current and applied
+        if not self._prepare_reading_runtime(
+            generation, cancellation, settings if settings is not None else loaded
+        ):
+            return False
         if settings is not None and loaded != settings:
-            restart = bool(restart_required_setting_changes(loaded, settings))
             current, applied = self._configure_runtime(
-                generation, settings, cancellation, restart=restart
+                generation, settings, cancellation, restart=False
             )
             if not current or not applied:
                 return False
-            if restart:
-                return True
-        self.controller.prepare_startup()
         if cancellation.is_set() or not self.is_current(generation):
             self.controller.request_shutdown()
             return False
@@ -152,6 +164,16 @@ class PlayerSessionOwner:
             self.controller.shutdown()
             return False
         return ready
+
+    def _prepare_reading_runtime(
+        self, generation: int, cancellation: Event, settings: AppSettings
+    ) -> bool:
+        self.controller.prepare_startup()
+        if cancellation.is_set() or not self.is_current(generation):
+            self.controller.request_shutdown()
+            return False
+        self.controller.prepare_reading_recognition(settings, cancellation=cancellation)
+        return True
 
     def attach(self, generation: int, settings: AppSettings) -> bool:
         return self.run(
@@ -193,12 +215,22 @@ class PlayerSessionOwner:
         return self.is_current(generation), applied is not False
 
     def _replace_runtime(
-        self, generation: int, settings: AppSettings, cancellation: Event
+        self,
+        generation: int,
+        settings: AppSettings,
+        cancellation: Event,
+        *,
+        prepare_recognition: bool = False,
     ) -> tuple[bool, bool]:
         previous_settings = self.controller.settings
         was_ready = bool(self.controller.is_ready)
         self.controller.shutdown()
         if cancellation.is_set() or not self.is_current(generation):
+            self._restore_previous_runtime(generation, previous_settings, was_ready)
+            return False, False
+        if prepare_recognition and not self._prepare_reading_runtime(
+            generation, cancellation, settings
+        ):
             self._restore_previous_runtime(generation, previous_settings, was_ready)
             return False, False
         try:

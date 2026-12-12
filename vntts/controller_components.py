@@ -284,6 +284,7 @@ class RuntimeLifecycleComponent:
                 self._shutdown_started.clear()
                 self.controller.shutdown_complete.clear()
                 self.controller.reading_content.reopen()
+                self.controller.prepared_ocr_language = None
             self.controller.shutdown_requested.clear()
             open_ocr_worker()
 
@@ -328,6 +329,44 @@ class RuntimeLifecycleComponent:
             "Screenshot directory for saved diagnostics: %s", screenshot_directory
         )
         return True
+
+    def prepare_reading_recognition(
+        self, settings: AppSettings, *, cancellation: Event
+    ) -> None:
+        """Overlap recognition startup with this reading request's content loading."""
+        controller = self.controller
+        with self._shutdown_lock:
+            if cancellation.is_set() or controller.shutdown_requested.is_set():
+                return
+            if controller.recognition_prepare_executor is None:
+                controller.recognition_prepare_executor = (
+                    controller.thread_pool_executor_factory(
+                        max_workers=2, thread_name_prefix="reading-recognition"
+                    )
+                )
+            executor = controller.recognition_prepare_executor
+            controller.recognition_prepare_futures = tuple(
+                future
+                for future in controller.recognition_prepare_futures
+                if not future.done()
+            ) + (
+                executor.submit(
+                    controller._prepare_live_layout, cancellation, settings=settings
+                ),
+                executor.submit(
+                    self._prepare_reading_ocr,
+                    settings,
+                    cancellation,
+                ),
+            )
+
+    def _prepare_reading_ocr(self, settings: AppSettings, cancellation: Event) -> None:
+        if cancellation.is_set() or self.controller.shutdown_requested.is_set():
+            return
+        # Sparse-model configuration is part of the native worker identity.
+        # Set it before probing so runtime construction can reuse this worker.
+        self._configure_sparse_ocr(settings)
+        self.controller._prepare_live_ocr(cancellation, language=settings.ocr_language)
 
     def _initialize_backend(self, use_xtts: bool) -> bool:
         controller = self.controller
@@ -583,9 +622,10 @@ class RuntimeLifecycleComponent:
             load()
         return False
 
-    def _configure_sparse_ocr(self) -> None:
+    def _configure_sparse_ocr(self, settings: AppSettings | None = None) -> None:
+        settings = settings if settings is not None else self.controller.settings
         model = None
-        if self.controller.settings.ocr_language.casefold() in {"eng", "en"}:
+        if settings.ocr_language.casefold() in {"eng", "en"}:
             try:
                 model = cached_sparse_ocr_model()
             except OSError, ModelIntegrityError:
@@ -777,7 +817,9 @@ class RuntimeLifecycleComponent:
 
     def _refresh_live_reader_settings(self) -> bool | None:
         controller = self.controller
-        controller._close_text_layouts()
+        # Detection models do not depend on the selected story or capture region.
+        # Preserve the worker, including a reading request's in-flight warm-up.
+        controller.retry_story_detection()
         reader = controller.live_reader
         if reader is None:
             return None
@@ -903,6 +945,9 @@ class RuntimeLifecycleComponent:
             defer
             or not reader_stop_confirmed
             or not controller.reading_content.is_stopped
+            or any(
+                not future.done() for future in controller.recognition_prepare_futures
+            )
         )
 
         def finish() -> None:
@@ -989,6 +1034,7 @@ class RuntimeLifecycleComponent:
                 )
             for attribute in reversed(
                 (
+                    "recognition_prepare_executor",
                     "capture_executor",
                     "ocr_executor",
                     "speech_executor",

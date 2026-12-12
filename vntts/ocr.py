@@ -1295,10 +1295,11 @@ def recognize_speaker_from_data(
 
 def _normalize_unknown_nameplate(text: str) -> str:
     value = text.strip()
+    glyphs = "".join(value.split()).replace("？", "?")
     # Tesseract reads the game's ``???`` as 22, 22?, or 2???; do not turn
     # ordinary numeric NPC labels such as 6 or 37 into an unknown speaker.
     if value == "22" or (
-        2 <= len(value) <= 4 and "?" in value and set(value) <= {"2", "?"}
+        2 <= len(glyphs) <= 4 and "?" in glyphs and set(glyphs) <= {"2", "?"}
     ):
         return "???"
     return value
