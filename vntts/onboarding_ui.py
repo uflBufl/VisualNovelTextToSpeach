@@ -1592,9 +1592,11 @@ class CalibrationPage(QWizardPage):
         self.status_notice.show_message(
             "Set the dialogue area first."
             if not self.calibrated
-            else "Set the story area to continue."
+            else "Set a story area for captions or read dialogue only. "
+            "You can add the story area later in Settings."
             if discovery_enabled and not self.story_calibrated
-            else ""
+            else "",
+            QStyle.StandardPixmap.SP_MessageBoxInformation,
         )
 
     def calibrate(self, *, story_area: bool = False) -> None:
@@ -2248,6 +2250,9 @@ class OnboardingWizard(QDialog):
         set_action_icon(self.cancel_button, "x")
         self.back_button.clicked.connect(self.previous_page)
         self.next_button.clicked.connect(lambda: self.next_page(read_line=True))
+        self.dialogue_only_button = QPushButton("Read dialogue only")
+        self.dialogue_only_button.setAutoDefault(False)
+        self.dialogue_only_button.clicked.connect(self._read_dialogue_only)
         self.finish_button.clicked.connect(self.accept)
         self.cancel_button.clicked.connect(self.reject)
         navigation = QHBoxLayout()
@@ -2255,6 +2260,7 @@ class OnboardingWizard(QDialog):
         navigation.addStretch()
         navigation.addWidget(self.back_button)
         navigation.addWidget(self.next_button)
+        navigation.addWidget(self.dialogue_only_button)
         navigation.addWidget(self.finish_button)
         return navigation
 
@@ -2328,6 +2334,10 @@ class OnboardingWizard(QDialog):
     def previous_page(self) -> None:
         if self.current_page_index:
             self.show_page(self.current_page_index - 1)
+
+    def _read_dialogue_only(self) -> None:
+        self.calibration_page.discover_text_layouts.setChecked(False)
+        self.next_page(read_line=True)
 
     def next_page(self, *, read_line: bool = False) -> None:
         page = self.pages[self.current_page_index]
@@ -2435,7 +2445,14 @@ class OnboardingWizard(QDialog):
         self.back_button.setEnabled(self.current_page_index > 0 and not test_running)
         self.back_button.setVisible(self.current_page_index > 0)
         self.cancel_button.setEnabled(not test_running)
-        self.next_button.setVisible(not final)
+        offer_dialogue_only = (
+            self.reading_setup
+            and page is self.calibration_page
+            and self.calibration_page.calibrated
+            and not complete
+        )
+        self.dialogue_only_button.setVisible(offer_dialogue_only)
+        self.next_button.setVisible(not final and not offer_dialogue_only)
         self.next_button.setText(
             "Read this line"
             if self.reading_setup

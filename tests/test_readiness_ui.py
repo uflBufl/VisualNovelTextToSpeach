@@ -326,6 +326,30 @@ class ReadinessDialogTest(unittest.TestCase):
         dialog.close()
         dialog.deleteLater()
 
+    def test_wrapped_reason_remains_readable_after_resizing(self):
+        pool = ManualThreadPool()
+        diagnostics = Mock()
+        message = (
+            "The selected game window is no longer available. "
+            "Open the game and select its window again in Settings."
+        )
+        diagnostics.run.return_value = (
+            DiagnosticResult("Capture source", "error", message, "settings"),
+        )
+        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
+        pool.run_next()
+        dialog.show()
+        for width in (760, 600, 520, 760):
+            dialog.resize(width, 480)
+            QTest.qWait(20)
+            label = dialog.remediation_reason
+            area = dialog.reason_scroll
+            required = label.heightForWidth(label.width())
+            self.assertGreaterEqual(label.height(), required)
+            self.assertGreaterEqual(
+                area.viewport().height() + area.verticalScrollBar().maximum(), required
+            )
+
     def test_long_reason_scrolls_without_displacing_the_fix_or_the_selected_row(self):
         pool = ManualThreadPool()
         diagnostics = Mock()

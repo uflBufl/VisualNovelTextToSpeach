@@ -8,6 +8,7 @@ from PySide6.QtCore import (
     QSignalBlocker,
     Qt,
     QThreadPool,
+    QTimer,
     QUrl,
     Signal,
 )
@@ -242,6 +243,9 @@ class ReadinessDialog(QDialog):
         layout.addLayout(controls)
         make_text_copyable(self)
         self.table.installEventFilter(self)
+        self._reason_resize = QTimer(self)
+        self._reason_resize.setSingleShot(True)
+        self._reason_resize.timeout.connect(self._fit_reason)
         self.reason_scroll.viewport().installEventFilter(self)
         self.refresh()
 
@@ -353,14 +357,17 @@ class ReadinessDialog(QDialog):
             QEvent.Type.Resize,
             QEvent.Type.Show,
         ):
-            label = self.remediation_reason
-            self.reason_scroll.setFixedHeight(
-                min(
-                    label.heightForWidth(self.reason_scroll.width()),
-                    4 * label.fontMetrics().lineSpacing(),
-                )
-            )
+            # QScrollArea can still be resizing its child during this event.
+            self._reason_resize.start(0)
         return super().eventFilter(watched, event)
+
+    def _fit_reason(self) -> None:
+        label = self.remediation_reason
+        height = label.heightForWidth(self.reason_scroll.viewport().width())
+        label.setMinimumHeight(height)
+        self.reason_scroll.setFixedHeight(
+            min(height, 4 * label.fontMetrics().lineSpacing())
+        )
 
     def _update_status_colors(self) -> None:
         dark = self.table.palette().color(QPalette.ColorRole.Base).lightness() < 128

@@ -82,6 +82,28 @@ class StoryAreaSetupTest(unittest.TestCase):
         wizard.show_page(wizard.pages.index(wizard.calibration_page))
         return wizard
 
+    def test_dialogue_only_tries_the_line_without_saving_or_requiring_captions(self):
+        wizard = self.wizard()
+        page = wizard.calibration_page
+        page.finish_calibration(self.dialogue)
+        self.assertTrue(wizard.dialogue_only_button.isVisibleTo(wizard))
+        self.assertTrue(wizard.next_button.isHidden())
+        self.assertIn("later in Settings", page.status.text())
+        with patch.object(wizard.test_page, "run_test") as run:
+            wizard.dialogue_only_button.click()
+            run.assert_called_once_with()
+        self.assertIs(wizard.pages[wizard.current_page_index], wizard.test_page)
+        self.assertFalse(wizard.draft_settings.discover_text_layouts)
+        self.assertTrue(self.settings.discover_text_layouts)
+        self.assertEqual(wizard.capture_regions(), (self.dialogue, None))
+        wizard.previous_page()
+        self.assertTrue(wizard.dialogue_only_button.isHidden())
+        page.discover_text_layouts.setChecked(True)
+        self.assertTrue(wizard.dialogue_only_button.isVisibleTo(wizard))
+        page.finish_story_area(self.story)
+        self.assertTrue(wizard.dialogue_only_button.isHidden())
+        self.assertTrue(wizard.next_button.isVisibleTo(wizard))
+
     def test_story_area_is_explicit_and_separate_from_dialogue(self):
         wizard = self.wizard()
         page = wizard.calibration_page
