@@ -13,7 +13,7 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [{ name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=146cf1fb41301f6a0733e1b6c1fbf48babcaab66" }]
+overrides = [{ name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=a7fc0088bb7c4d6ff110ef5861eef2cdf011dd03" }]
 
 [[package]]
 name = "absl-py"
@@ -4746,7 +4746,7 @@ requires-dist = [
     { name = "torchcodec", marker = "sys_platform == 'linux'", specifier = ">=0.17,<0.18", index = "https://download.pytorch.org/whl/cu130" },
     { name = "torchcodec", marker = "sys_platform == 'win32'", specifier = ">=0.17,<0.18" },
     { name = "transformers", specifier = ">=5.17,<5.24" },
-    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=146cf1fb41301f6a0733e1b6c1fbf48babcaab66" },
+    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=a7fc0088bb7c4d6ff110ef5861eef2cdf011dd03" },
 ]
 
 [package.metadata.requires-dev]
@@ -4766,7 +4766,7 @@ notebook = [
 [[package]]
 name = "vntts-artifacts"
 version = "0.7.4"
-source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=146cf1fb41301f6a0733e1b6c1fbf48babcaab66#146cf1fb41301f6a0733e1b6c1fbf48babcaab66" }
+source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=a7fc0088bb7c4d6ff110ef5861eef2cdf011dd03#a7fc0088bb7c4d6ff110ef5861eef2cdf011dd03" }
 dependencies = [
     { name = "durable-file" },
 ]
