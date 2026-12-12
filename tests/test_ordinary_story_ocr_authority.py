@@ -17,6 +17,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.live import RecognizedDialog
+from vntts.ocr import DialogRegion, OCRRegions
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -898,6 +899,51 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.assertIsNone(resolution.line)
         library.has_entry.assert_not_called()
         library.find_with_preflight.assert_not_called()
+
+    def test_band_recheck_requires_fresh_complete_story_evidence(self):
+        line = authority.story_line("Ah ... ugh ... ah!", "Narcissus")
+        following = replace(
+            authority.story_line("A different line.", "Narrator", "next"), sequence=2
+        )
+        controller, harness, _ = self.ordinary((line, following), owner=line)
+        controller.chapter_voice_preloader.select_line_id(line.line_id)
+        frame = CapturedDialogFrame(
+            Image.new("RGB", (300, 100)),
+            0,
+            OCRRegions(DialogRegion(0, 0, 1, 0.4), DialogRegion(0, 0.4, 1, 0.6)),
+        )
+        raw = authority.observed("4 |", "y", 28)
+        with patch("vntts.controller.recognize_dialogue_band") as band:
+            resolve = controller._resolve_story_ocr_result
+            self.assertIsNone(resolve(raw, frame=frame).line)
+            harness.reader._fully_observed_dialog = RecognizedDialog(
+                line.speaker, line.text, line.line_id
+            )
+            self.assertEqual(resolve(self.raw(line), frame=frame).line, line)
+            changed = authority.observed(following.text, "y", 86)
+            self.assertNotEqual(resolve(changed, frame=frame).line, line)
+            band.assert_not_called()
+            controller.chapter_voice_preloader.select_line_id(line.line_id)
+            for text, score in (
+                ("Ah ... ugh", 98),
+                ("Different line", 97),
+                (line.text, 12),
+            ):
+                band.return_value = (text, score)
+                self.assertIsNone(resolve(raw, frame=frame).line)
+            band.return_value = ("Ah...uh..ah!", 83)
+            other = replace(raw, character="Other", speaker_confidence=95)
+            self.assertIsNone(resolve(other, frame=frame).line)
+            result = resolve(raw, frame=frame)
+            self.assertEqual(result.line, line)
+            self.assertEqual(result.band_text, band.return_value[0])
+            self.assertEqual(result.ocr_result.confidence, raw.confidence)
+            self.assertTrue(result.ocr_result.source_text_confirmed)
+            harness.reader.last_auto_advance_dispatched_generation = (
+                harness.reader.active_generation
+            )
+            band.return_value = (following.text, 95)
+            self.assertEqual(resolve(raw, frame=frame).line, following)
 
     def test_reliable_name_cannot_confirm_another_speakers_current_text(self):
         previous = authority.story_line("Yes.", "Hedone", "previous")

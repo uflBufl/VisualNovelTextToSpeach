@@ -127,7 +127,7 @@ from vntts.ocr import (
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
-from vntts.ocr_worker import probe_native_ocr
+from vntts.ocr_worker import probe_native_ocr, recognize_dialogue_band
 from vntts.playback import (
     PreparedPlayback,
     ReplayAudio,
@@ -620,6 +620,7 @@ class _StoryOCRResolution:
     match_result: str
     line: ChapterDialogue | None = None
     equivalent_speech: ChapterDialogue | None = None
+    band_text: str | None = None
 
 
 @dataclass
@@ -2222,7 +2223,10 @@ class AppController:
             error_type: str | None = None
             try:
                 resolution = self._resolve_story_ocr_result(
-                    result, lease=lease, allow_prefix_speaker=True
+                    result,
+                    lease=lease,
+                    allow_prefix_speaker=True,
+                    frame=frame if isinstance(frame, CapturedDialogFrame) else None,
                 )
                 return resolution.ocr_result
             except BaseException as error:
@@ -2295,7 +2299,8 @@ class AppController:
                 canonical_line.line_id,
                 exact_match=resolution.match_result in EXACT_STORY_MATCHES,
                 allow_unheard_replacement=replacement,
-                observed_text=raw_result.text if raw_result is not None else text,
+                observed_text=resolution.band_text
+                or (raw_result.text if raw_result is not None else text),
             )
         equivalent_speech = resolution.equivalent_speech
         if equivalent_speech is not None:
@@ -2359,13 +2364,14 @@ class AppController:
         *,
         lease: _StoryObservationLease | None = None,
         allow_prefix_speaker: bool = False,
+        frame: CapturedDialogFrame | None = None,
     ) -> _StoryOCRResolution:
         confidence = (
             result.confidence
             if result.dialogue_confidence is None
             else result.dialogue_confidence
         )
-        if not result.text.strip():
+        if not result.text.strip() and (frame is None or frame.ocr_regions is None):
             return _StoryOCRResolution(result, "empty")
         confident = confidence >= self.settings.ocr_minimum_confidence
         speaker_confidence = (
@@ -2523,6 +2529,7 @@ class AppController:
             lease.owner = owner
         equivalent_speech = None
         prepared_line_match = None
+        band_text = None
         try:
             if confirmation_candidate_ids:
                 candidate, candidate_match = self._resolve_complete_exact_line(
@@ -2565,16 +2572,46 @@ class AppController:
                 and isinstance(backend, GeneratedAudioFallbackBackend)
                 and backend.library is not None
             ):
-                prepared_line_match = self._resolve_prepared_line_confirmation(
+                confirm = partial(
+                    self._resolve_prepared_line_confirmation,
                     preloader,
                     event_owner,
                     speaker,
-                    result.text,
-                    backend,
+                    backend=backend,
                     transition_dispatched=event_transition_dispatched,
                     fully_observed_line_id=fully_observed_line_id,
                     include_current=not using_advance_origin,
                 )
+                prepared_line_match = confirm(result.text)
+                if (
+                    prepared_line_match is None
+                    and not result.is_readable(settings.ocr_minimum_confidence)
+                    and (
+                        fully_observed_line_id == event_owner.line_id
+                        or event_transition_dispatched
+                    )
+                    and frame is not None
+                    and frame.ocr_regions is not None
+                    and settings.ocr_language.casefold() in {"en", "eng"}
+                    and not preloader.store.exact_rows(result.text)
+                ):
+                    # A moving overlay can break OCR even after the line finished typing.
+                    # The second reading can only confirm the same bounded candidates.
+                    band = recognize_dialogue_band(
+                        frame.ocr_regions.dialogue.crop(frame.image)
+                    )
+                    if band and band[1] >= settings.ocr_minimum_confidence:
+                        prepared_line_match = confirm(band[0])
+                        if prepared_line_match is not None:
+                            band_text = band[0]
+                            result = replace(
+                                result,
+                                profile="ppocrv5-band",
+                                attempts=result.attempts + 1,
+                                dialogue_confidence=band[1],
+                            )
+            if not result.text.strip() and prepared_line_match is None:
+                return _StoryOCRResolution(result, "empty")
             if using_advance_origin and prepared_line_match is None and not confident:
                 return _StoryOCRResolution(result, "ocr-uncertain")
             if confirmation_line_id is not None:
@@ -2711,7 +2748,7 @@ class AppController:
                     f"Speaker from the prepared story; OCR name ignored: {result.character}"
                 ),
             )
-        return _StoryOCRResolution(result, match, line, equivalent_speech)
+        return _StoryOCRResolution(result, match, line, equivalent_speech, band_text)
 
     def _resolve_prepared_line_confirmation(
         self,
@@ -5510,6 +5547,7 @@ class AppController:
                 reader.set_reading_notice(_generation, notices[state])
         messages = {
             "focus-wait": "Auto advance is waiting; focus the selected game window",
+            "dialogue-hidden": "Waiting for dialogue to return",
             "typing": "The game advanced; waiting for the next line to finish typing",
             "recognition-wait": "The game image changed; waiting to identify the next dialogue",
             "successor-unavailable": "The game image changed but the next dialogue is unavailable; read the current line or continue manually",

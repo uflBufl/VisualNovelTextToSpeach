@@ -517,6 +517,20 @@ def recognize_dialog_image_result(
     return _shared_service().recognize(image, voice_registry, **options)
 
 
+def recognize_dialogue_band(image: Image.Image) -> tuple[str, float] | None:
+    """Recheck a noisy dialogue body with the already configured English worker."""
+    from vntts.sparse_ocr import isolate_dialogue_band
+
+    service = _shared_service()
+    if not service._sparse_model_path:
+        return None
+    crop = isolate_dialogue_band(image)
+    if crop is None:
+        return None
+    with service._request_scope(crop, None, None) as (check, _):
+        return service._run_sparse(crop, check)
+
+
 def cancel_pending_ocr() -> None:
     with _service_lock:
         if _service is not None:

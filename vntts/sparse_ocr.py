@@ -70,8 +70,7 @@ def _otsu(pixels: np.ndarray) -> int:
     return int(np.argmax(variance))
 
 
-def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
-    """Keep exactly one compact foreground group, without guessing its text."""
+def _foreground(image: Image.Image) -> np.ndarray | None:
     if image.width <= 0 or image.height <= 0:
         return None
     pixels = np.asarray(image.convert("L"))
@@ -83,7 +82,55 @@ def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
     upper = pixels[pixels > threshold]
     if not upper.size:
         return None
-    mask = pixels > max(threshold, _otsu(upper))
+    return pixels > max(threshold, _otsu(upper))
+
+
+def isolate_dialogue_band(image: Image.Image) -> Image.Image | None:
+    """Keep a single text baseline across word gaps, ignoring isolated highlights."""
+    mask = _foreground(image)
+    if mask is None:
+        return None
+    rows = mask.sum(axis=1)
+    runs = find_objects(label(rows > rows.mean())[0])
+    if not runs:
+        return None
+    band = max(runs, key=lambda run: rows[run[0]].sum())[0]
+    height = band.stop - band.start
+    if height < 3 or band.start == 0 or band.stop == image.height:
+        return None
+    # A second baseline may contain the rest of the sentence.
+    if any(
+        (y.stop <= band.start - height // 2 or y.start >= band.stop + height // 2)
+        and y.stop - y.start >= height // 2
+        for (y,) in runs
+    ):
+        return None
+    columns = mask[band].sum(axis=0)
+    groups = find_objects(label(maximum_filter(columns, size=2 * height + 1) > 0)[0])
+    spans = [x for (x,) in groups if columns[x].sum() >= height]
+    if len(spans) != 1:
+        return None
+    span = spans[0]
+    xs = np.flatnonzero(columns[span]) + span.start
+    left, right = int(xs[0]), int(xs[-1]) + 1
+    if left == 0 or right == image.width:
+        return None
+    pad = max(2, round(height * 0.1))
+    return image.crop(
+        (
+            max(0, left - pad),
+            max(0, band.start - height // 4),
+            min(image.width, right + pad),
+            min(image.height, band.stop + height // 4),
+        )
+    )
+
+
+def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
+    """Keep exactly one compact foreground group, without guessing its text."""
+    mask = _foreground(image)
+    if mask is None:
+        return None
     components, _ = label(mask, structure=np.ones((3, 3)))
     clean = np.zeros_like(mask)
     for index, box in enumerate(find_objects(components), 1):

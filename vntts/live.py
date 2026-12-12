@@ -612,6 +612,7 @@ class LiveDialogReader:
         self.pending_transition_seen = False
         self.pending_transition_typing = False
         self.pending_transition_text = ""
+        self.pending_transition_hidden = False
 
     def _reset_frame_observations(self) -> None:
         self._screen_observation_serial = 0
@@ -3530,6 +3531,31 @@ class LiveDialogReader:
             visual_transition = self.pending_transition_seen
             typing = self.pending_transition_typing
             progress_at = self.pending_transition_progress_at
+            dispatched_at = self.pipeline_metrics.last_auto_advance_dispatched_at
+            dialogue_hidden = bool(
+                not self.latest_frame_visible
+                and self.latest_frame_captured_at is not None
+                and dispatched_at is not None
+                and self.latest_frame_captured_at > dispatched_at
+            )
+            report_hidden = dialogue_hidden and not self.pending_transition_hidden
+            self.pending_transition_hidden = dialogue_hidden
+        if dialogue_hidden:
+            if report_hidden:
+                self._report_auto_advance_state("dialogue-hidden", generation, attempt)
+            # Disappearance can be a puzzle or a transient hide, not confirmation.
+            self._schedule_auto_advance_confirmation(
+                generation,
+                attempt,
+                delay_seconds=(
+                    None
+                    if terminal
+                    else self.auto_advance_terminal_timeout_seconds
+                    - self.auto_advance_confirmation_timeout_seconds
+                ),
+                terminal=True,
+            )
+            return
         progress_recent = (
             progress_at is None
             or monotonic() - progress_at < self.auto_advance_terminal_timeout_seconds

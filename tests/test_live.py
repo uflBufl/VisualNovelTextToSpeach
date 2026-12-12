@@ -941,6 +941,68 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     finally:
                         harness.stop()
 
+    def test_puzzle_after_advance_waits_for_dialogue_without_manual_warning(self):
+        harness = AutoAdvanceFakeFrameHarness()
+        with patch(
+            "vntts.live.Timer",
+            side_effect=harness.timer_scheduler.create,
+        ):
+            harness.start()
+            self.addCleanup(harness.stop)
+            harness.prepare_ready_dialogue()
+            harness.finish_playback()
+            harness.fire_advance()
+            for background in ("puzzle-start", "puzzle-wait", "puzzle-still-open"):
+                harness.push(None, "", background=background, visible=False)
+                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+
+            self.assertEqual(
+                harness.states,
+                [("dispatched", 1, 1), ("dialogue-hidden", 1, 1)],
+            )
+            self.assertEqual(harness.reader.pending_auto_advance_generation, 1)
+            self.assertIsNone(harness.reader.failed_auto_advance_generation)
+            self.assertIsNone(
+                harness.reader.get_pipeline_metrics().last_auto_advance_at
+            )
+            self.assertEqual(harness.advance_calls, [1])
+
+            harness.push("Hotelier", "The recovered line.", background="recovery-a")
+            harness.push("Hotelier", "The recovered line.", background="recovery-b")
+
+            self.assertEqual(harness.reader.active_generation, 2)
+            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertEqual(harness.states[-1], ("confirmed", 1, 1))
+            self.assertEqual(harness.advance_calls, [1])
+            self.assertEqual(harness.errors, [])
+
+    def test_original_line_returning_after_disappearance_still_warns_without_retry(
+        self,
+    ):
+        harness = AutoAdvanceFakeFrameHarness()
+        with patch(
+            "vntts.live.Timer",
+            side_effect=harness.timer_scheduler.create,
+        ):
+            harness.start()
+            self.addCleanup(harness.stop)
+            harness.prepare_ready_dialogue()
+            harness.finish_playback()
+            harness.fire_advance()
+            harness.push(None, "", background="temporary-hide", visible=False)
+            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.push("Rhiannon", "I, erhm ...", background="original-returns")
+            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+
+            self.assertEqual(harness.states[-1], ("failed", 1, 1))
+            self.assertEqual(harness.reader.failed_auto_advance_generation, 1)
+            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertIsNone(
+                harness.reader.get_pipeline_metrics().last_auto_advance_at
+            )
+            self.assertEqual(harness.advance_calls, [1])
+            self.assertEqual(harness.errors, [])
+
     def test_unconfirmed_press_is_not_retried_after_focus_returns(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
@@ -3081,6 +3143,26 @@ class LiveDialogReaderTest(unittest.TestCase):
         report_error.assert_not_called()
         state_changed.assert_any_call("waiting", 3, 1)
         state_changed.assert_any_call("failed", 3, 1)
+
+    def test_pre_dispatch_hidden_capture_does_not_suppress_ignored_key_warning(self):
+        state_changed = Mock()
+        auto_advance = Mock(return_value=True)
+        reader = self.create_reader(
+            auto_advance=auto_advance,
+            auto_advance_state_changed=state_changed,
+        )
+        reader.active_generation = 3
+        reader.dialog_ready_generation = 3
+        reader.latest_frame_captured_at = 0.0
+        reader.latest_frame_visible = False
+
+        with patch("vntts.live.Timer"):
+            reader._run_auto_advance(3)
+            reader._auto_advance_confirmation_expired(3, 1, True)
+
+        state_changed.assert_called_with("failed", 3, 1)
+        self.assertNotIn(call("dialogue-hidden", 3, 1), state_changed.call_args_list)
+        auto_advance.assert_called_once_with()
 
     def test_cancelled_auto_advance_timer_cannot_dispatch_after_replacement(self):
         scheduler = ManualTimerScheduler()
