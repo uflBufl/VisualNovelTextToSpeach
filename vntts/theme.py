@@ -223,11 +223,15 @@ def _stylesheet(c: _Colors) -> str:
     QLabel[storyMembership="true"][included="true"] {{
         color: {c.on_selection}; background: {c.selection}; border-color: {c.selection};
     }}
-    QLabel[storyLines="true"] {{
+    QLabel[storyLines="true"], QLabel[roleCount="true"] {{
         background: {c.panel}; color: {c.accent}; font-weight: 600;
         padding: 3px 8px; border-radius: 6px;
     }}
-    QLabel[storyTotals="true"] {{ color: {c.text}; font-weight: 600; }}
+    QLabel[storyTotals="true"], QLabel[roleCaption="true"] {{ color: {c.text}; font-weight: 600; }}
+    QLabel[recordingDetails="true"] {{
+        background: {c.field}; color: {c.accent}; border-radius: 6px;
+        padding: 2px 7px; font-weight: 500;
+    }}
     QFrame[readinessAction="true"] {{
         background: {c.panel}; border: 1px solid {c.divider}; border-radius: 10px;
     }}

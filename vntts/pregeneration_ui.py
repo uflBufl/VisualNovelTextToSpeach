@@ -24,7 +24,6 @@ from PySide6.QtGui import (
     QCloseEvent,
     QIcon,
     QKeyEvent,
-    QPixmap,
     QResizeEvent,
     QShowEvent,
     QStandardItemModel,
@@ -149,6 +148,7 @@ from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
 from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.release_backends import speech_model_profile, speech_model_selection
+from vntts.role_portrait import role_portrait
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
@@ -501,8 +501,8 @@ class _VoiceRouteList(QListWidget):
         if not self.count() or (first := self.itemWidget(self.item(0))) is None:
             return
         viewport = self.viewport().geometry()
-        # Qt starts each item widget just after its own portrait. Reserve the
-        # widest inset even for narrow portraits and missing image files.
+        # Qt starts each item widget just after its portrait. Every role has
+        # the same square thumbnail, including roles without an image.
         padding = self.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin) + 1
         insets = []
         for row in range(self.count()):
@@ -1310,7 +1310,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _build_voice_route_confirmation_controls(self) -> None:
         self.voice_routes = _VoiceRouteList()
-        self.voice_routes.setIconSize(QSize(64, 64))
+        self.voice_routes.setIconSize(QSize(34, 34))
         self.voice_routes.setAccessibleName("Character voices for selected stories")
         self._summary_preview_rows: dict[str, QPushButton] = {}
         self.voice_routes.setAlternatingRowColors(True)
@@ -2513,9 +2513,6 @@ class OfflineAudioPreparationDialog(QDialog):
         summary_font = self.voice_route_summary.font()
         summary_font.setBold(bool(needs_review))
         self.voice_route_summary.setFont(summary_font)
-        show_portraits = bool(groups) and all(
-            group.portrait_image and group.portrait_image_sha256 for group in groups
-        )
         labels = self._voice_selection_labels(groups, library=library)
         for group in sorted(
             groups,
@@ -2533,7 +2530,6 @@ class OfflineAudioPreparationDialog(QDialog):
             item = self._voice_route_item(
                 group,
                 status=labels[group.group_id],
-                show_portraits=show_portraits,
                 suggested_link=suggested_link,
                 library=library,
             )
@@ -2560,7 +2556,6 @@ class OfflineAudioPreparationDialog(QDialog):
         group: VoiceGroup,
         *,
         status: str,
-        show_portraits: bool,
         suggested_link: bool,
         library: VoiceLibrary,
     ) -> QListWidgetItem:
@@ -2643,14 +2638,16 @@ class OfflineAudioPreparationDialog(QDialog):
             ),
         )
         item.setData(int(Qt.ItemDataRole.UserRole) + 3, reference_details)
-        if show_portraits and group.portrait_image and group.portrait_image_sha256:
-            try:
-                if sha256_file(group.portrait_image) == group.portrait_image_sha256:
-                    pixmap = QPixmap(group.portrait_image)
-                    if not pixmap.isNull():
-                        item.setIcon(QIcon(pixmap))
-            except OSError:
-                pass
+        item.setIcon(
+            QIcon(
+                role_portrait(
+                    group.character,
+                    group.portrait_image,
+                    group.portrait_image_sha256,
+                    size=34,
+                )
+            )
+        )
         return item
 
     def _voice_reference_details(

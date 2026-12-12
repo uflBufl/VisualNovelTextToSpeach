@@ -1349,18 +1349,24 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.voice_routes.count(),
             sum(group.character != "Narrator" for group in dialog._voice_plan.groups),
         )
-        for index in range(dialog.voice_routes.count()):
-            item = dialog.voice_routes.item(index)
-            if not item.isHidden():
-                self.assertTrue(item.icon().isNull())
+
+        def role_icons():
+            routes = dialog.voice_routes
+            icons = {}
+            for index in range(routes.count()):
+                item = routes.item(index)
+                self.assertFalse(item.icon().isNull())
+                icons[item.data(Qt.ItemDataRole.UserRole)] = (
+                    item.icon().pixmap(routes.iconSize()).toImage()
+                )
+            return icons
+
+        before = role_icons()
         (portraits / "10.png").unlink()
         dialog._render_voice_routes(dialog._voice_plan)
-        self.assertTrue(
-            all(
-                dialog.voice_routes.item(index).icon().isNull()
-                for index in range(dialog.voice_routes.count())
-            )
-        )
+        after = role_icons()
+        self.assertNotEqual(before["Rhiannon"], after["Rhiannon"])
+        self.assertEqual(before["Hotelier"], after["Hotelier"])
         self.assertIn("Step 2", dialog.step.text())
         self.assertEqual(dialog.engine_choice.currentData(), "pocket-tts")
         self.assertIn("Pocket TTS", dialog.confirmed_narrator.toolTip())

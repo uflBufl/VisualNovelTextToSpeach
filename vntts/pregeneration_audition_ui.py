@@ -33,7 +33,6 @@ from PySide6.QtGui import (
     QHelpEvent,
     QHideEvent,
     QIcon,
-    QPixmap,
     QStandardItem,
     QStandardItemModel,
     QTextOption,
@@ -63,7 +62,6 @@ from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.authoring.audio_events import voice_sample_text
 from vntts.authoring.pcm_playback import PcmPlaybackError
-from vntts.document_identity import sha256_file
 from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
 from vntts.path_safety import read_regular_bytes
@@ -370,7 +368,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._terminal_emitted = False
         self._shutdown_requested = False
         self._policy_choice: tuple[str, str] | None = None
-        self._show_portraits = False
         self._playing_source: str | None = None
         self._current_voice: tuple[VoicePlan, VoiceGroup, VoiceCandidate] | None = None
         self._current_original_reference_sha256s: tuple[str, ...] | None = None
@@ -382,10 +379,6 @@ class VoiceAuditionPanel(QGroupBox):
         ) = None
         self._original_cancel = Event()
 
-        self.portrait_image = QLabel()
-        self.portrait_image.setAccessibleName("Exact game character portrait")
-        self.portrait_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.portrait_image.setVisible(False)
         self.candidate_voice_label = QLabel()
         self.candidate_voice_label.setTextFormat(Qt.TextFormat.PlainText)
         self.candidate_voice_label.setWordWrap(True)
@@ -439,10 +432,11 @@ class VoiceAuditionPanel(QGroupBox):
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.portrait_image)
         layout.addWidget(self.phrase_box)
         layout.addWidget(self.reference_browser)
-        layout.addWidget(self.candidate_voice_label)
+        self.candidate_recording = self._add_recording_header(
+            layout, self.candidate_voice_label
+        )
         layout.addLayout(self._listen_actions(self.a_original, self.a_play))
         self.a_original.setFont(self.current_original.font())
         self.a_play.setFont(self.current_play.font())
@@ -574,6 +568,17 @@ class VoiceAuditionPanel(QGroupBox):
         row.addWidget(preview, 1)
         return row
 
+    @staticmethod
+    def _add_recording_header(layout: QVBoxLayout, name: QLabel) -> QLabel:
+        identity = QHBoxLayout()
+        identity.addWidget(name, 1)
+        details = QLabel()
+        details.setProperty("recordingDetails", True)
+        details.hide()
+        identity.addWidget(details)
+        layout.addLayout(identity)
+        return details
+
     def _build_current_voice(self) -> QGroupBox:
         box = QGroupBox("Current voice")
         box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -599,7 +604,9 @@ class VoiceAuditionPanel(QGroupBox):
         set_action_icon(self.current_play, "play")
         self.current_play.setAccessibleName("Play current voice preview")
         self.current_play.clicked.connect(self.play_current)
-        layout.addWidget(self.current_voice_label)
+        self.current_recording = self._add_recording_header(
+            layout, self.current_voice_label
+        )
         layout.addLayout(self._listen_actions(self.current_original, self.current_play))
         layout.addWidget(self.current_reason)
         box.hide()
@@ -772,7 +779,18 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_search = QLineEdit()
         self.reference_search.setPlaceholderText("Search references")
         self.reference_search.setAccessibleName("Search voice references")
-        layout.addWidget(self.reference_search)
+        self.reference_search.setClearButtonEnabled(True)
+        search = QHBoxLayout()
+        search.addWidget(self.reference_search, 1)
+        self.select_current = QPushButton("Select current")
+        self.select_current.setAutoDefault(False)
+        self.select_current.setToolTip(
+            "Clear the search and select the assigned recording"
+        )
+        self.select_current.clicked.connect(self._select_current_reference)
+        self.select_current.hide()
+        search.addWidget(self.select_current)
+        layout.addLayout(search)
         self.reference_model = QStandardItemModel(0, len(ReferenceColumn), self)
         self.reference_model.setHorizontalHeaderLabels(
             ("", "Ref", "Source", "Text", "Length")
@@ -801,7 +819,6 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_table.setItemDelegate(
             _ReferenceTextDelegate(self.reference_table)
         )
-        self.reference_table.setMinimumHeight(200)
         self.reference_table.setShowGrid(False)
         self.reference_table.setAlternatingRowColors(False)
         self.reference_table.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
@@ -969,11 +986,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._plan = plan
         self._policy_choice = policy_choice
         self._selected_reference_cache_only = selected_reference_cache_only
-        self._show_portraits = all(
-            group.portrait_image and group.portrait_image_sha256
-            for group in plan.groups
-            if group.character != "Narrator"
-        )
         self._group = groups[0]
         self._pending_decisions = []
         self._preview_errors.clear()
@@ -1173,7 +1185,6 @@ class VoiceAuditionPanel(QGroupBox):
         self._previews = {}
         group = self.current_group()
         self.reference_browser.setEnabled(True)
-        self._show_portrait(group)
         self.a_use.show()
         self.phrase_box.show()
         self.a_original.setVisible(self._policy_choice is None)
@@ -1258,6 +1269,9 @@ class VoiceAuditionPanel(QGroupBox):
         )
 
     def update_reference_browser_visibility(self) -> None:
+        if self.isHidden():
+            # The current voice stays visible while another source is loading.
+            self.current_recording.hide()
         # A single preset has no recording to inspect. Multiple choices still
         # need the browser, as does a recording awaiting deferred decoding.
         self.reference_browser.setVisible(
@@ -1270,6 +1284,20 @@ class VoiceAuditionPanel(QGroupBox):
         )
 
     def _populate_reference_choices(self) -> None:
+        # Reserve space for long lists, but let a short one give the comparison
+        # controls room on small screens. Filtering must not move the controls.
+        table = self.reference_table
+        rows_height = (
+            len(self._candidate_entries) * table.verticalHeader().defaultSectionSize()
+        )
+        table.setMinimumHeight(
+            min(
+                200,
+                table.horizontalHeader().sizeHint().height()
+                + rows_height
+                + 2 * table.frameWidth(),
+            )
+        )
         self.reference_table.setColumnHidden(
             ReferenceColumn.SOURCE,
             len(self.reference_source_names) <= 1
@@ -1336,6 +1364,44 @@ class VoiceAuditionPanel(QGroupBox):
                 self.reference_proxy.mapToSource(index).row()
             )
 
+    def _current_reference_index(self) -> int | None:
+        return next(
+            (
+                index
+                for index, (candidate, *_) in enumerate(self._candidate_entries)
+                if self.matches_saved_voice(candidate)
+            ),
+            None,
+        )
+
+    def _select_current_reference(self) -> None:
+        row = self._current_reference_index()
+        if row is None or not self.reference_table.isEnabled():
+            return
+        self.reference_search.clear()
+        index = self.reference_proxy.mapFromSource(
+            self.reference_model.index(row, ReferenceColumn.NUMBER)
+        )
+        self.reference_table.setCurrentIndex(index)
+        self.reference_table.scrollTo(index)
+        self.reference_table.setFocus()
+
+    def _show_recording_details(
+        self, label: QLabel, candidate: VoiceCandidate | None, row: int | None
+    ) -> None:
+        if candidate is None or self.isHidden():
+            label.clear()
+            label.hide()
+            return
+        text = f"Ref {row + 1}" if row is not None else "Saved recording"
+        duration = candidate.reference_duration_seconds
+        if duration is None and row is not None:
+            duration = self._candidate_entries[row][0].reference_duration_seconds
+        if duration is not None:
+            text += f" · {duration:.1f} s"
+        label.setText(text)
+        label.show()
+
     @property
     def has_current_voice(self) -> bool:
         return self._current_voice is not None
@@ -1368,9 +1434,23 @@ class VoiceAuditionPanel(QGroupBox):
         )
 
     def _refresh_saved_reference(self) -> None:
-        same_voice = bool(self._candidate_entries) and self.matches_saved_voice(
-            self._current_entry()[0]
+        current_row = self._current_reference_index()
+        self.select_current.setVisible(
+            current_row is not None and len(self._candidate_entries) > 1
         )
+        saved = self._current_voice[2] if self._current_voice else None
+        self._show_recording_details(
+            self.current_recording,
+            saved if saved and saved.reference_sha256s else None,
+            current_row,
+        )
+        selected = self._current_entry()[0] if self._candidate_entries else None
+        self._show_recording_details(
+            self.candidate_recording,
+            selected if selected and self._candidate_has_reference(selected) else None,
+            self._candidate_offset,
+        )
+        same_voice = selected is not None and self.matches_saved_voice(selected)
         same_preview = (
             same_voice
             and self._plan is not None
@@ -2231,33 +2311,6 @@ class VoiceAuditionPanel(QGroupBox):
             self._cancel_transcription()
             self.current_play.setEnabled(False)
             self.current_original.setEnabled(False)
-
-    def _show_portrait(self, group: VoiceGroup) -> None:
-        self.portrait_image.clear()
-        self.portrait_image.setVisible(False)
-        if (
-            not self._show_portraits
-            or not group.portrait_image
-            or not group.portrait_image_sha256
-        ):
-            return
-        try:
-            if sha256_file(group.portrait_image) != group.portrait_image_sha256:
-                return
-        except OSError:
-            return
-        pixmap = QPixmap(group.portrait_image)
-        if pixmap.isNull():
-            return
-        self.portrait_image.setPixmap(
-            pixmap.scaled(
-                180,
-                180,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
-        self.portrait_image.setVisible(True)
 
     def _emit_cancelled(self) -> None:
         if self._terminal_emitted:

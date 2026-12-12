@@ -15,7 +15,7 @@ from tests.pocket_model_fixtures import installed_speech_models, pocket_model_re
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSignalBlocker, Qt
-from PySide6.QtGui import QRegion
+from PySide6.QtGui import QColor, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -630,7 +630,7 @@ class GameNarratorTest(unittest.TestCase):
             panel.reference_browser.geometry().bottom(), dialog.content_scroll.y()
         )
 
-    def test_reference_list_stays_large_while_details_scroll(self):
+    def test_short_reference_list_fits_above_scrollable_details(self):
         dialog = self.editor()
         self.select(dialog, "catalog", source="character:centurion")
         panel = dialog.voice_panel
@@ -642,7 +642,10 @@ class GameNarratorTest(unittest.TestCase):
         for width, height in ((900, 650), (1100, 800), (900, 650)):
             dialog.resize(width, height)
             self.application.processEvents()
-            self.assertGreaterEqual(panel.reference_table.height(), 200)
+            table = panel.reference_table
+            self.assertEqual(table.verticalScrollBar().maximum(), 0)
+            if height == 650:
+                self.assertLess(table.minimumHeight(), 200)
             self.assertEqual(dialog.content_scroll.horizontalScrollBar().maximum(), 0)
             for label in (panel.a_reason, panel.current_reason):
                 self.assertGreaterEqual(
@@ -674,12 +677,63 @@ class GameNarratorTest(unittest.TestCase):
             self.application.processEvents()
             self.assertTrue(button.isVisible())
 
+    def test_role_portrait_and_line_scope_follow_the_recipient(self):
+        plan, group, manifest = ambiguous_fixture(self.root / "portraits")
+        self.importer.open_game_voice_references.return_value = manifest
+        path = self.root / "portrait.png"
+        image = QPixmap(32, 32)
+        image.fill(QColor("#ff00ff"))
+        self.assertTrue(image.save(str(path)))
+        group = replace(
+            group,
+            routing_role=group.character,
+            line_ids=("a", "b"),
+            portrait_image=str(path),
+            portrait_image_sha256=sha256_file(path),
+        )
+        other = replace(
+            group,
+            group_id="other",
+            character="Other",
+            routing_role="Other",
+            portrait_image=None,
+            portrait_image_sha256=None,
+            route="narrator",
+            line_ids=("c",),
+        )
+        dialog = self.editor()
+        dialog.set_voice_context(
+            replace(plan, groups=(group, other)), character=group.character
+        )
+        self.drain()
+
+        def portrait_color():
+            portrait = dialog.portrait.pixmap().toImage()
+            return portrait.pixelColor(portrait.rect().center()).name()
+
+        self.assertEqual(portrait_color(), "#ff00ff")
+        self.assertIn("future reading and preparation", dialog.save_scope.text())
+        self.assertIn("2 lines in selected stories", dialog.save_scope.text())
+        dialog.select_role("Other")
+        self.drain()
+        self.assertFalse(dialog.role.currentItem().icon().isNull())
+        self.assertNotEqual(portrait_color(), "#ff00ff")
+        self.assertIn("1 line in selected stories", dialog.save_scope.text())
+        dialog.select_role("Narrator")
+        self.drain()
+        self.assertIn("Includes roles using the narrator", dialog.save_scope.text())
+
     def test_character_search_preserves_saved_role_and_discloses_sources(self):
         dialog = self.editor()
         dialog.set_voice_context(roles=("Sonetto", "Regulus"), character="Sonetto")
         self.drain()
         before = self.library.bindings()
+        dialog.role_search.setText("unlisted")
+        self.assertFalse(dialog.no_roles.isHidden())
+        self.assertEqual(dialog.role_count.text(), "0")
         dialog.role_search.setText("reg")
+        self.assertTrue(dialog.no_roles.isHidden())
+        self.assertEqual(dialog.role_count.text(), "1")
         self.assertEqual(dialog.selected_role, "Sonetto")
         self.assertIn("Sonetto", dialog.save_scope.text())
         self.assertEqual(
@@ -958,6 +1012,9 @@ class GameNarratorTest(unittest.TestCase):
         self.assertIn("Rhiannon", panel.current_voice_label.text())
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
         self.assertEqual(panel.current_reason.text(), old_text)
+        self.assertTrue(panel.current_recording.text().startswith("Saved recording"))
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 1"))
+        self.assertTrue(panel.select_current.isHidden())
         self.assertEqual(panel.a_reason.text(), new_text)
         self.assertTrue(panel.current_reason.isVisible())
         self.assertTrue(panel.a_reason.isVisible())

@@ -1797,39 +1797,6 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 )
                 self.assertEqual(panel.preview_text.toPlainText(), text)
 
-    def test_sparse_portraits_are_hidden_consistently(self):
-        with TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            plan, group, _manifest = ambiguous_fixture(root)
-            portrait = root / "portrait.png"
-            self.assertTrue(QPixmap(2, 2).save(str(portrait)))
-            group = replace(
-                group,
-                portrait_image=str(portrait),
-                portrait_image_sha256=sha256_file(portrait),
-            )
-            plan = replace(plan, groups=(group,))
-            panel = VoiceAuditionPanel(
-                VoiceDecisionStore(root / "decisions.json"),
-                preview_service=Mock(),
-            )
-            self.addCleanup(panel.deleteLater)
-            panel.start(plan, group_id=group.group_id)
-            self.assertTrue(panel.portrait_image.isVisible())
-            panel.cancel()
-
-            sparse, other = with_second_group(plan, group)
-            sparse = replace(
-                sparse,
-                groups=(
-                    group,
-                    replace(other, portrait_image=None, portrait_image_sha256=None),
-                ),
-            )
-            panel.start(sparse, group_id=group.group_id)
-            self.assertFalse(panel.portrait_image.isVisible())
-            panel.cancel()
-
     def test_game_subtitle_is_identified_without_showing_internal_source_id(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -3475,7 +3442,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._update_voice_route_actions()
             self.assertTrue(dialog.identity_suggestion.isHidden())
 
-    def test_voice_plan_hides_icons_when_portrait_coverage_is_sparse(self):
+    def test_voice_plan_keeps_icons_when_portrait_coverage_is_sparse(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             dialog, _pool, plan, group, _decisions, _store = self._story_voice_dialog(
@@ -3504,7 +3471,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._show_voice_confirmation(replace(plan, groups=(group, other)))
             self.assertTrue(
                 all(
-                    dialog.voice_routes.item(row).icon().isNull()
+                    not dialog.voice_routes.item(row).icon().isNull()
                     for row in range(dialog.voice_routes.count())
                 )
             )

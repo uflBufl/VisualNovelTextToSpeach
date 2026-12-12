@@ -10,7 +10,7 @@ from tests.pocket_model_fixtures import installed_speech_models, pocket_model_re
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QKeySequence, QPixmap  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -36,6 +36,7 @@ from vntts.pregeneration_setup import (  # noqa: E402
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import VoiceDecisionStore  # noqa: E402
+from vntts.role_portrait import role_portrait  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 
@@ -681,13 +682,26 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 )
             )
         portrait.unlink()
+        groups.append(
+            self.saved_group(
+                group_id="no-portrait",
+                character="Unpictured role",
+                routing_role="Unpictured role",
+            )
+        )
         self.show_plan(groups)
         self.dialog.show()
         self.addCleanup(self.dialog.close)
         for _ in range(3):
             self.application.processEvents()
         routes = self.dialog.voice_routes
-        self.assertEqual(sum(not routes.item(i).icon().isNull() for i in range(3)), 2)
+        self.assertEqual(routes.iconSize().width(), 34)
+        for row in range(routes.count()):
+            self.assertFalse(routes.item(row).icon().isNull())
+            self.assertEqual(
+                routes.item(row).icon().actualSize(routes.iconSize()), routes.iconSize()
+            )
+            self.assertLessEqual(routes.visualItemRect(routes.item(row)).height(), 50)
         self.assert_voice_columns_aligned()
 
     def test_compact_confirmation_keeps_list_and_actions_reachable(self):
@@ -1039,6 +1053,69 @@ class VoicePlanOverviewTest(unittest.TestCase):
             confirm.return_value = QMessageBox.StandardButton.Yes
             self.dialog.rematch_voices.click()
             replan.assert_called_once_with(ignore_decisions=True)
+
+
+class RolePortraitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
+    def test_verified_portrait_uses_the_hashed_bytes_and_square_center_crop(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "portrait.png"
+            image = QImage(120, 40, QImage.Format.Format_ARGB32)
+            image.fill(QColor("red"))
+            painter = QPainter(image)
+            painter.fillRect(40, 0, 40, 40, QColor("green"))
+            painter.end()
+            self.assertTrue(image.save(str(path)))
+            digest = sha256_file(path)
+            data = path.read_bytes()
+
+            def replace_after_read():
+                path.write_bytes(b"changed after reading")
+                return data
+
+            with patch.object(
+                Path, "read_bytes", side_effect=replace_after_read
+            ) as read:
+                portrait = role_portrait("Role", str(path), digest)
+            read.assert_called_once_with()
+            self.assertGreaterEqual(portrait.devicePixelRatio(), 2)
+            self.assertEqual(portrait.deviceIndependentSize().width(), 32)
+            pixels = portrait.toImage()
+            for x in (4, pixels.width() // 2, pixels.width() - 5):
+                self.assertEqual(
+                    pixels.pixelColor(x, pixels.height() // 2), QColor("green")
+                )
+            self.assertEqual(pixels.pixelColor(0, 0).alpha(), 0)
+
+    def test_untrusted_or_unreadable_images_use_the_same_readable_fallback(self):
+        expected = role_portrait("Madam Z").toImage()
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "portrait.png"
+            image = QPixmap(32, 32)
+            image.fill(QColor("red"))
+            self.assertTrue(image.save(str(path)))
+            self.assertEqual(
+                role_portrait("Madam Z", str(path), "invalid-hash").toImage(),
+                expected,
+            )
+            self.assertEqual(role_portrait("Madam Z", str(path)).toImage(), expected)
+            path.write_bytes(b"not an image")
+            self.assertEqual(
+                role_portrait("Madam Z", str(path), sha256_file(path)).toImage(),
+                expected,
+            )
+            path.unlink()
+            self.assertEqual(
+                role_portrait("Madam Z", str(path), "missing").toImage(), expected
+            )
+        self.assertNotEqual(expected, role_portrait("Madam X").toImage())
+        self.assertNotEqual(
+            role_portrait("Narrator").toImage(),
+            role_portrait("Narrator", narrator=True).toImage(),
+        )
 
 
 if __name__ == "__main__":

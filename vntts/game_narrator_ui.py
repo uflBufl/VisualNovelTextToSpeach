@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QSignalBlocker,
+    QSize,
     Qt,
     QThreadPool,
     QTimer,
@@ -24,7 +25,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QCloseEvent,
     QHideEvent,
-    QPixmap,
+    QIcon,
     QShowEvent,
     QStandardItemModel,
 )
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -83,6 +85,7 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
 )
 from vntts.qt_audio import QtPcmPlayer
+from vntts.role_portrait import role_portrait
 from vntts.searchable_combo import SearchableComboBox
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
@@ -139,13 +142,15 @@ class GameNarratorDialog(QDialog):
         editor_layout.setContentsMargins(0, 0, 0, 0)
         editor_layout.setSpacing(7)
         heading = QHBoxLayout()
+        heading.setSpacing(10)
         heading.addWidget(self.portrait)
-        heading.addWidget(self.role_heading, 1)
+        identity = QVBoxLayout()
+        identity.setSpacing(2)
+        identity.addWidget(self.role_heading)
+        identity.addWidget(self.reference_source_label)
+        heading.addLayout(identity, 1)
+        heading.addWidget(self.source_toggle)
         editor_layout.addLayout(heading)
-        source_heading = QHBoxLayout()
-        source_heading.addWidget(self.reference_source_label, 1)
-        source_heading.addWidget(self.source_toggle)
-        editor_layout.addLayout(source_heading)
         editor_layout.addWidget(self.source_controls)
         editor_layout.addWidget(self.reference_splitter, 1)
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -153,7 +158,7 @@ class GameNarratorDialog(QDialog):
         self.editor_splitter.setHandleWidth(14)
         self.editor_splitter.addWidget(self.role_navigation)
         self.editor_splitter.addWidget(self.editor_body)
-        self.editor_splitter.setSizes([190, 880])
+        self.editor_splitter.setSizes([218, 830])
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
         self.story_context_warning = InlineNotice()
@@ -383,6 +388,7 @@ class GameNarratorDialog(QDialog):
         )
         self._catalog_registry = CharacterVoiceRegistry()
         self._voice_context: VoicePlan | None = None
+        self._role_groups: dict[str, VoiceGroup] = {}
         self._story_titles: tuple[str, ...] = ()
         self._saving_role = "Narrator"
         self._narrator_binding: VoiceBinding | None = None
@@ -398,8 +404,14 @@ class GameNarratorDialog(QDialog):
         role_layout = QVBoxLayout(self.role_navigation)
         role_layout.setContentsMargins(0, 0, 0, 0)
         role_layout.setSpacing(9)
-        self.role_caption = QLabel("Voice for", wordWrap=True)
-        role_layout.addWidget(self.role_caption)
+        self.role_caption = QLabel("Voice roles", wordWrap=True)
+        self.role_caption.setProperty("roleCaption", True)
+        self.role_count = QLabel()
+        self.role_count.setProperty("roleCount", True)
+        caption = QHBoxLayout()
+        caption.addWidget(self.role_caption, 1)
+        caption.addWidget(self.role_count)
+        role_layout.addLayout(caption)
         self.role_search = QLineEdit()
         self.role_search.setPlaceholderText("Find character")
         self.role_search.setAccessibleName("Find narrator or character")
@@ -410,11 +422,17 @@ class GameNarratorDialog(QDialog):
         self.role.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         self.role.setMinimumHeight(200)
         self.role.setMinimumWidth(150)
+        self.role.setIconSize(QSize(30, 30))
+        self.role.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.role.setWordWrap(True)
         self.role.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.role.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.role.setAccessibleName("Narrator or character role")
         role_layout.addWidget(self.role, 1)
+        self.no_roles = QLabel("No matching characters", wordWrap=True)
+        self.no_roles.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_roles.hide()
+        role_layout.addWidget(self.no_roles, 1)
 
     def _build_voice_sources(self, content: QVBoxLayout) -> None:
         self.source_controls = QWidget()
@@ -488,9 +506,16 @@ class GameNarratorDialog(QDialog):
         return item.text() if item is not None else "Narrator"
 
     def _filter_roles(self, text: str) -> None:
+        query = text.casefold().strip()
+        found = 0
         for index in range(self.role.count()):
             item = self.role.item(index)
-            item.setHidden(text.casefold() not in item.text().casefold())
+            match = query in item.text().casefold()
+            item.setHidden(not match)
+            found += match
+        self.role_count.setText(str(found))
+        self.role.setVisible(bool(found))
+        self.no_roles.setVisible(not found)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.voice_panel and event.type() in (
@@ -513,10 +538,7 @@ class GameNarratorDialog(QDialog):
         self.save_scope = QLabel(wordWrap=True)
         self.save_scope.setTextFormat(Qt.TextFormat.PlainText)
         self.save_scope.setProperty("step", True)
-        self.save_hint = QLabel(
-            "Saved clips stay on disk. Reading skips audio generated with a different voice.",
-            wordWrap=True,
-        )
+        self.save_hint = QLabel(wordWrap=True)
         scope.addWidget(self.save_scope)
         scope.addWidget(self.save_hint)
         actions.addLayout(scope, 1)
@@ -622,6 +644,19 @@ class GameNarratorDialog(QDialog):
     def _selected_character(self) -> str:
         return self.characters.itemText(self.characters.currentIndex())
 
+    def _add_role(self, name: str) -> None:
+        group = self._role_groups.get(normalize_character_name(name))
+        pixmap = role_portrait(
+            name,
+            group.portrait_image if group else None,
+            group.portrait_image_sha256 if group else None,
+            size=44,
+            narrator=is_narrator(name),
+        )
+        icon = QIcon(pixmap)
+        icon.addPixmap(pixmap, QIcon.Mode.Selected)
+        self.role.addItem(QListWidgetItem(icon, name))
+
     def select_role(self, role: str) -> bool:
         """Select a trusted application-provided role without enabling free-form UI."""
         display_role = role.strip()
@@ -637,8 +672,9 @@ class GameNarratorDialog(QDialog):
             -1,
         )
         if index < 0:
-            self.role.addItem(display_role)
+            self._add_role(display_role)
             index = self.role.count() - 1
+            self._filter_roles(self.role_search.text())
         self.role.setCurrentRow(index)
         self.role_search.clear()
         self.role.scrollToItem(self.role.item(index))
@@ -664,6 +700,13 @@ class GameNarratorDialog(QDialog):
         if self.runner.active:
             return
         self._voice_context = plan
+        self._role_groups.clear()
+        if plan is not None:
+            for group in plan.groups:
+                identity = normalize_character_name(
+                    group.routing_role or group.character
+                )
+                self._role_groups.setdefault(identity, group)
         self._story_titles = tuple(story_titles)
         if plan is not None and plan.voice_manifest:
             self._catalog_manifest = plan.voice_manifest
@@ -718,9 +761,9 @@ class GameNarratorDialog(QDialog):
                 display_roles.setdefault(identity, _display_role_name(role))
         with QSignalBlocker(self.role):
             self.role.clear()
-            self.role.addItems(
-                ["Narrator", *sorted(display_roles.values(), key=str.casefold)]
-            )
+            for name in ("Narrator", *sorted(display_roles.values(), key=str.casefold)):
+                self._add_role(name)
+            self._filter_roles(self.role_search.text())
             self.select_role(selected)
         self._role_changed()
 
@@ -752,60 +795,36 @@ class GameNarratorDialog(QDialog):
         return saved_binding, selected
 
     def _show_role_context(self, role: str) -> None:
-        self.portrait.clear()
-        self.portrait.hide()
-        self._show_role_plan(role)
-        self.save_scope.setText(f"{role} · Voice for future reading and preparation")
-        self.voice_panel.a_use.setAccessibleName(f"Save voice for {role}")
-        scope = f"{self.save_scope.text()}\n{self.save_hint.text()}"
-        self.role_heading.setToolTip("\n".join((scope, *self._story_titles)))
-        self.role_heading.setAccessibleDescription(scope)
-
-    def _show_role_plan(self, role: str) -> None:
-        if self._voice_context is None:
-            return
-        group = next(
-            (
-                group
+        item = self.role.currentItem()
+        self.portrait.setPixmap(
+            item.icon().pixmap(QSize(44, 44), self.devicePixelRatioF())
+        )
+        self.portrait.setAccessibleName(role)
+        narrator = is_narrator(role)
+        scope = f"{role} · For future reading and preparation"
+        if self._voice_context is not None:
+            identity = normalize_character_name(role)
+            lines = {
+                line_id
                 for group in self._voice_context.groups
                 if normalize_character_name(group.routing_role or group.character)
-                == normalize_character_name(role)
-            ),
-            None,
+                == identity
+                or (narrator and group.route == "narrator")
+                for line_id in group.line_ids
+            }
+            if lines:
+                unit = "line" if len(lines) == 1 else "lines"
+                scope += f" · {len(lines)} {unit} in selected stories"
+        if narrator:
+            scope += " · Includes roles using the narrator"
+        self.save_scope.setText(scope)
+        self.save_hint.setText(
+            "Reading skips clips in the old voice. Generate audio again to update them."
         )
-        if group is None:
-            return
-        if all(
-            value.portrait_image and value.portrait_image_sha256
-            for value in self._voice_context.groups
-            if normalize_character_name(value.character) != "narrator"
-        ):
-            self._show_verified_portrait(
-                group.portrait_image, group.portrait_image_sha256
-            )
-
-    def _show_verified_portrait(
-        self, portrait_image: str | None, portrait_image_sha256: str | None
-    ) -> None:
-        if not portrait_image or not portrait_image_sha256:
-            return
-        try:
-            if sha256_file(portrait_image) != portrait_image_sha256:
-                return
-            pixmap = QPixmap(portrait_image)
-            if pixmap.isNull():
-                return
-            self.portrait.setPixmap(
-                pixmap.scaled(
-                    48,
-                    48,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-            self.portrait.show()
-        except OSError:
-            return
+        self.voice_panel.a_use.setAccessibleName(f"Save voice for {role}")
+        description = f"{scope}\n{self.save_hint.text()}"
+        self.role_heading.setToolTip("\n".join((description, *self._story_titles)))
+        self.role_heading.setAccessibleDescription(description)
 
     def _select_role_source(self, narrator: bool, selected: str | None) -> None:
         binding, _saved = self._saved_role_voice(self.selected_role, narrator)
@@ -1461,19 +1480,7 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.start(replace(plan, groups=(group,)), group_id=group.group_id)
 
     def _story_group(self) -> VoiceGroup | None:
-        return (
-            next(
-                (
-                    group
-                    for group in self._voice_context.groups
-                    if normalize_character_name(group.routing_role or group.character)
-                    == normalize_character_name(self.selected_role)
-                ),
-                None,
-            )
-            if self._voice_context
-            else None
-        )
+        return self._role_groups.get(normalize_character_name(self.selected_role))
 
     def _show_plan_candidates(
         self, manifest: str | Path | None, group: VoiceGroup

@@ -64,8 +64,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Remaining Reading and deferred layout work
 
-- [ ] Revisit character portraits across the app when redesigning the character interface. Decide whether they help users identify characters and, if retained, how to display them consistently.
-
 - [ ] **Deferred document and new-game reading layouts.**
       Architecture: [text-reading-architecture.md](docs/text-reading-architecture.md).
       Plan these features separately when requested:

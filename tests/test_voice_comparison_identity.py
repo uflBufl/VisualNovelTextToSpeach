@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.pregeneration_fixtures import (  # noqa: E402
@@ -62,6 +63,43 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         item = self.panel.reference_model.item(0, 0)
         self.assertEqual(item.icon().isNull(), different)
         self.assertEqual(item.font().bold(), not different)
+
+    def test_recording_numbers_survive_sort_filter_and_return_to_current(self):
+        alternate = replace(
+            self.candidate,
+            source_id="character:alternate",
+            reference_sha256s=("d" * 64,),
+            reference_duration_seconds=6.5,
+            source_excerpts=("A different take.",),
+        )
+        entries = (replace(self.candidate, reference_duration_seconds=6.0), alternate)
+        group = replace(
+            self.group,
+            source_id=self.candidate.source_id,
+            candidates=entries,
+            candidate_inventory=entries,
+            narrator_candidate=None,
+        )
+        plan = replace(self.plan, groups=(group,))
+        panel = self.panel
+        saved = replace(self.candidate, reference_duration_seconds=None)
+        saved_group = replace(group, candidates=(saved,), candidate_inventory=(saved,))
+        panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
+        panel.start(plan, group_id=group.group_id)
+        panel.reference_proxy.sort(1, Qt.SortOrder.DescendingOrder)
+        panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
+        self.assertEqual(panel.candidate_recording.text(), "Ref 2 · 6.5 s")
+        self.assertEqual(panel.current_recording.text(), "Ref 1 · 6.0 s")
+        self.assertFalse(panel.current_voice_box.isHidden())
+        panel.preview_text.setPlainText("Keep my phrase.")
+        panel.reference_search.setText("unlisted")
+        self.assertFalse(panel.select_current.isHidden())
+        panel.select_current.click()
+        self.assertEqual(panel.reference_search.text(), "")
+        self.assertEqual(panel.reference_table.currentIndex().row(), 1)
+        self.assertTrue(panel.candidate_recording.text().startswith("Ref 1"))
+        self.assertTrue(panel.current_voice_box.isHidden())
+        self.assertEqual(panel.preview_text.toPlainText(), "Keep my phrase.")
 
     def test_same_wav_ignores_saved_alias_and_donor_metadata(self):
         saved = replace(

@@ -1161,6 +1161,9 @@ class VoicePlanStore:
             if self.voice_library is not None
             else None
         )
+        # A selected-story snapshot contains the lines, but portraits stay
+        # beside the original catalog.
+        content_root = resolve_data_reference(job.catalog_story_index).parent
         portrait_snapshots: dict[str, PortraitSnapshot] = {}
         grouped: dict[str, list[GroupValue]] = {}
         role_cache: dict[str, str] = {}
@@ -1179,7 +1182,7 @@ class VoicePlanStore:
             evidence = _variant_evidence(record)
             bound_source = _bound_source_for_record(record, queue_bindings)
             portrait_image, portrait_image_sha256 = _portrait_snapshot(
-                resolve_data_reference(job.story_index).parent,
+                content_root,
                 evidence.portrait,
                 portrait_snapshots,
             )
