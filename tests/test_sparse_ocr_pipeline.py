@@ -26,6 +26,8 @@ class SparseOCRPipelineTest(unittest.TestCase):
         sparse,
         *,
         text="",
+        confidence=95,
+        minimum_confidence=60,
         language="eng",
         cancelled=None,
         diagnose_missing_sparse_model=False,
@@ -33,7 +35,13 @@ class SparseOCRPipelineTest(unittest.TestCase):
         return recognize_dialog_image_result(
             self.image(),
             recognize_text=Mock(return_value=text),
-            recognize_data=Mock(return_value={"text": [], "conf": []}),
+            recognize_data=Mock(
+                side_effect=[
+                    {"text": [], "conf": []},
+                    {"text": [text], "conf": [confidence]},
+                ]
+            ),
+            minimum_confidence=minimum_confidence,
             recognize_sparse=sparse,
             ocr_regions=OCRRegions(
                 DialogRegion(0, 0, 1, 0.3),
@@ -129,6 +137,60 @@ class SparseOCRPipelineTest(unittest.TestCase):
                 result = self.recognize(sparse, text=text, language=language)
                 self.assertEqual(result.text, text)
                 sparse.assert_not_called()
+
+    def test_weak_compact_line_uses_readable_sparse_result(self):
+        result = self.recognize(
+            Mock(return_value=("zzzZZZZ ...", 88.128)),
+            text="ZZZLLLZ ...",
+            confidence=57.125,
+        )
+        self.assertEqual(result.text, "zzzZZZZ ...")
+        self.assertEqual(result.dialogue_confidence, 88.128)
+        self.assertEqual(result.profile, "ppocrv5-sparse")
+        self.assertFalse(result.source_text_confirmed)
+
+    def test_rescue_keeps_weak_text_when_second_read_is_not_usable(self):
+        for alternate in (("", 99), ("...", 99), ("Other", 23), ("Other", 72)):
+            with self.subTest(alternate=alternate):
+                result = self.recognize(
+                    Mock(return_value=alternate),
+                    text="Hmm...",
+                    confidence=64,
+                    minimum_confidence=75,
+                )
+                self.assertEqual(
+                    (result.text, result.dialogue_confidence), ("Hmm...", 64)
+                )
+                self.assertEqual(result.attempts, 2)
+
+    def test_rescue_skips_readable_words_and_weak_sentences_or_symbols(self):
+        for text, confidence in (("Hmm", 55), ("Hello there", 12), ("...", 12)):
+            with self.subTest(text=text):
+                sparse = Mock()
+                result = self.recognize(
+                    sparse, text=text, confidence=confidence, minimum_confidence=55
+                )
+                self.assertEqual(result.text, text)
+                sparse.assert_not_called()
+
+    def test_derived_dialogue_recovers_weak_word_without_losing_speaker(self):
+        with patch(
+            "vntts.ocr.recognize_speaker_from_data",
+            return_value=("Marcus", OCRLine("Marcus", 10, 5, 100, 25)),
+        ):
+            result = _recognize_preprocessed_dialog(
+                self.image(),
+                None,
+                Mock(),
+                Mock(),
+                "eng",
+                Mock(return_value=("Hmrn", {"text": ["Hmrn"], "conf": [65]})),
+                lambda: None,
+                Mock(return_value=("Hmm", 89)),
+                minimum_confidence=75,
+            )
+        self.assertEqual((result.character, result.text), ("Marcus", "Hmm"))
+        self.assertEqual(result.dialogue_confidence, 89)
 
     def test_empty_and_uncertain_rescue_never_gain_source_authority(self):
         for text in ("", "?"):

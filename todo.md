@@ -1,14 +1,16 @@
 # TODO
 
-## Reading and voice review
+## Live Reading check
 
-- [ ] Explore offering an editable local Whisper transcript for references without game text or a known transcript, only on models that use it for cloning.
+- [ ] Investigate a missed macOS auto-advance in Insatiable Curiosity at `reverse1999:315702:72` (“It makes me feel like an outsider…”). Reading matched the line and sent Space with focus intact, but the game still showed it after timeout. A manual Space reached line 73. Check input timing and game readiness under load without blindly resending keys or skipping a line.
+- [ ] After the puzzle, Reading reanchors to `reverse1999:315703:5` and plays “Ah ... ugh ... ah!”, but animated water corrupts later OCR and blocks auto-advance. Evaluate isolating the full text band for PP-OCR against the confirmed line. Reject partial readings and real line changes. Verify one advance after playback, silent handling of `*cough*`, and the following narrator line without a manual key.
+- [ ] Distinguish a transition out of dialogue from an ignored key. Themis's ellipsis enters the puzzle successfully, but Reading reports “Advance manually” while no dialogue is visible. Preserve the warning when the original line stays on screen.
 
 ## Reader-first desktop experience
 
 ### First audible line
 
-- [ ] During the next user-driven macOS first-run walkthrough, verify startup and the first audible line against `session-timings.log`, and check speech setup and story import timing in the corresponding logs. If live speech stutters again, correlate the affected line with synthesis and playback timing.
+- [ ] During the next user-driven macOS first-run walkthrough, verify startup and the first audible line against `session-timings.log`, separating any speaker announcement from the first line. Check speech setup and story import timing in the corresponding logs. If live speech stutters again, correlate the affected line with synthesis and playback timing.
 - [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
 
 ### Game and live speech setup

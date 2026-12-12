@@ -938,6 +938,7 @@ def recognize_dialog_image_result(
             language,
             remaining_timeout,
             speaker=False,
+            minimum_confidence=minimum_confidence,
             recognize_combined=recognize_combined,
             recognize_sparse=recognize_sparse,
             diagnose_missing_sparse_model=diagnose_missing_sparse_model,
@@ -977,6 +978,7 @@ def recognize_dialog_image_result(
         remaining_timeout,
         recognize_sparse,
         diagnose_missing_sparse_model,
+        minimum_confidence=minimum_confidence,
     )
 
 
@@ -989,6 +991,7 @@ def _recognize_isolated_region(
     *,
     speaker: bool,
     recognize_combined: OcrCombinedRecognizer | None,
+    minimum_confidence: float = default_minimum_ocr_confidence,
     recognize_sparse: OcrSparseRecognizer | None = None,
     diagnose_missing_sparse_model: bool = False,
 ) -> OCRResult:
@@ -1059,6 +1062,7 @@ def _recognize_isolated_region(
             remaining_timeout,
             recognize_sparse,
             diagnose_missing_sparse_model,
+            minimum_confidence=minimum_confidence,
         )
         if not speaker
         else result
@@ -1072,11 +1076,20 @@ def _recover_sparse_dialogue(
     remaining_timeout: Callable[[], float | None],
     recognize_sparse: OcrSparseRecognizer | None,
     diagnose_missing_sparse_model: bool = False,
+    *,
+    minimum_confidence: float,
 ) -> OCRResult:
     if (
-        result.text.strip()
-        or (recognize_sparse is None and not diagnose_missing_sparse_model)
-        or language.casefold() not in {"eng", "en"}
+        recognize_sparse is None and not diagnose_missing_sparse_model
+    ) or language.casefold() not in {"eng", "en"}:
+        return result
+    # A short utterance can be misread as a single low-confidence word.
+    # Never substitute a compact fragment for a sentence or a silent cue.
+    has_text = bool(result.text.strip())
+    if has_text and (
+        recognize_sparse is None
+        or result.confidence >= minimum_confidence
+        or sum(any(c.isalnum() for c in word) for word in result.text.split()) != 1
     ):
         return result
     from vntts.sparse_ocr import isolate_sparse_line
@@ -1090,10 +1103,15 @@ def _recover_sparse_dialogue(
         return replace(result, sparse_model_needed=True)
     text, confidence = recognize_sparse(crop, remaining_timeout)
     remaining_timeout()
+    if has_text and (
+        confidence < minimum_confidence or not any(c.isalnum() for c in text)
+    ):
+        return replace(result, attempts=result.attempts + 1)
     return replace(
         result,
         text=text.strip(),
         confidence=confidence,
+        dialogue_confidence=confidence,
         profile="ppocrv5-sparse",
         attempts=result.attempts + 1,
         processed_image=crop,
@@ -1110,6 +1128,8 @@ def _recognize_preprocessed_dialog(
     remaining_timeout: Callable[[], float | None],
     recognize_sparse: OcrSparseRecognizer | None = None,
     diagnose_missing_sparse_model: bool = False,
+    *,
+    minimum_confidence: float = default_minimum_ocr_confidence,
 ) -> OCRResult:
     if recognize_combined is not None:
         recognized_text, data = recognize_combined(image, language, remaining_timeout)
@@ -1178,15 +1198,25 @@ def _recognize_preprocessed_dialog(
                     lang=language,
                 )
             dialog_lines = clean_dialog_lines_from_data(dialog_data, dialog_lines)
-            return OCRResult(
+            confidence = calculate_ocr_confidence(dialog_data)
+            result = OCRResult(
                 character,
                 " ".join(dialog_lines),
-                calculate_ocr_confidence(dialog_data),
+                confidence,
                 "sauvola",
                 1,
                 processed_image=dialog_image,
                 speaker_image=image,
-                dialogue_confidence=calculate_ocr_confidence(dialog_data),
+                dialogue_confidence=confidence,
+            )
+            return _recover_sparse_dialogue(
+                result,
+                dialog_image,
+                language,
+                remaining_timeout,
+                recognize_sparse,
+                diagnose_missing_sparse_model,
+                minimum_confidence=minimum_confidence,
             )
 
     if recognized_text is None:
@@ -1207,22 +1237,25 @@ def _recognize_preprocessed_dialog(
         1,
         processed_image=image,
     )
-    if dialog_image is not None and not text.strip():
-        recovered = _recover_sparse_dialogue(
-            replace(result, character=speaker[0] if speaker else character),
-            dialog_image,
-            language,
-            remaining_timeout,
-            recognize_sparse,
-            diagnose_missing_sparse_model,
+    if dialog_image is None:
+        return result
+    recovered = _recover_sparse_dialogue(
+        result,
+        dialog_image,
+        language,
+        remaining_timeout,
+        recognize_sparse,
+        diagnose_missing_sparse_model,
+        minimum_confidence=minimum_confidence,
+    )
+    if recovered.sparse_model_needed or recovered.profile != result.profile:
+        return replace(
+            recovered,
+            character=speaker[0] if speaker else character,
+            speaker_image=image,
+            dialogue_confidence=recovered.confidence,
         )
-        if recovered.sparse_model_needed or recovered.attempts > result.attempts:
-            return replace(
-                recovered,
-                speaker_image=image,
-                dialogue_confidence=recovered.confidence,
-            )
-    return result
+    return recovered
 
 
 def recognize_speaker_from_data(
