@@ -80,8 +80,10 @@ from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_audition import COMPARISON_PREVIEW_TEXT
 from vntts.pregeneration_audition_ui import (
+    VoicePreviewNotice,
     _preview_service_factory,
     _VoiceAuditionPreviewer,
+    preview_tooltip,
     voice_preview_progress_label,
 )
 from vntts.pregeneration_failures import (
@@ -1368,14 +1370,27 @@ class OfflineAudioPreparationDialog(QDialog):
         self._build_generation_estimate()
         self._build_narrator_confirmation_controls()
         self._build_voice_route_confirmation_controls()
-        self.voice_confirmation_status = QLabel()
-        self.voice_confirmation_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.voice_confirmation_status.setWordWrap(True)
-        self.voice_confirmation_status.hide()
+        self._confirmation_notice = VoicePreviewNotice(
+            "Story voice selection status", compact=True
+        )
+        self.voice_confirmation_status = self._confirmation_notice.text
+        self.copy_confirmation_error = copy_text_button(
+            "Copy",
+            self.voice_confirmation_status.toPlainText,
+            self._confirmation_notice,
+        )
+        self.copy_confirmation_error.setAccessibleName("Copy voice error details")
+        self.copy_confirmation_error.setAutoDefault(False)
+        notice_layout = self._confirmation_notice.layout()
+        assert notice_layout is not None
+        notice_layout.setContentsMargins(10, 3, 6, 3)
+        notice_layout.addWidget(self.copy_confirmation_error)
         self.summary_voice_preview.statusChanged.connect(
             self._summary_preview_status_changed
         )
-        self.summary_voice_preview.errorOccurred.connect(self._set_confirmation_status)
+        self.summary_voice_preview.errorOccurred.connect(
+            lambda message: self._set_confirmation_status(message, error=True)
+        )
         self.summary_voice_preview.activeChanged.connect(self._summary_preview_changed)
         self.summary_voice_preview.stateChanged.connect(
             lambda _state: self._summary_preview_changed(
@@ -1583,7 +1598,7 @@ class OfflineAudioPreparationDialog(QDialog):
         confirmation_layout.addWidget(self.confirmation_options_scroll)
         confirmation_layout.addWidget(self.generation_estimate)
         confirmation_layout.addWidget(self.change_summary)
-        confirmation_layout.addWidget(self.voice_confirmation_status)
+        confirmation_layout.addWidget(self._confirmation_notice)
         self._update_confirmation_options()
 
     def _show_preview_progress(self, text: str) -> None:
@@ -1591,9 +1606,10 @@ class OfflineAudioPreparationDialog(QDialog):
         self.summary_preview_progress.setVisible(bool(text))
         self.voice_scope.setVisible(not text)
 
-    def _set_confirmation_status(self, text: str) -> None:
-        self.voice_confirmation_status.setText(text)
-        self.voice_confirmation_status.setVisible(bool(text))
+    def _set_confirmation_status(self, text: str, *, error: bool = False) -> None:
+        self._confirmation_notice.set_message(text, error=error)
+        self.copy_confirmation_error.setVisible(error)
+        self._confirmation_notice.setVisible(bool(text))
 
     def _update_confirmation_options(self) -> None:
         actions_open = (
@@ -1900,7 +1916,7 @@ class OfflineAudioPreparationDialog(QDialog):
             else self._summary_preview_rows.get(self._summary_preview_target or "")
         )
         if button is not None:
-            button.setToolTip(f"{button.accessibleName()}.\n{message}")
+            button.setToolTip(f"{button.accessibleName()}.\n{preview_tooltip(message)}")
             button.setAccessibleDescription(message)
 
     def _stop_summary_preview(self) -> None:
@@ -1989,7 +2005,9 @@ class OfflineAudioPreparationDialog(QDialog):
             self.summary_voice_preview.play(plan, group, source, text)
         except (OSError, ValueError) as error:
             logging.getLogger(__name__).exception("Unable to preview story voice")
-            self._set_confirmation_status(f"Unable to preview this voice: {error}")
+            self._set_confirmation_status(
+                f"Unable to preview this voice: {error}", error=True
+            )
 
     def _selected_routing_role(self) -> str | None:
         item = self.voice_routes.currentItem()
@@ -2208,7 +2226,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self.voice_library.link_person(target, role)
         except (OSError, VoiceLibraryError) as error:
             logging.getLogger(__name__).exception("Unable to link character names")
-            self._set_confirmation_status(f"Unable to link names: {error}")
+            self._set_confirmation_status(f"Unable to link names: {error}", error=True)
             return
         self._replan_voice_choices()
 
@@ -2237,7 +2255,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 return
         except (OSError, VoiceLibraryError) as error:
             logging.getLogger(__name__).exception("Unable to unlink character name")
-            self._set_confirmation_status(f"Unable to unlink name: {error}")
+            self._set_confirmation_status(f"Unable to unlink name: {error}", error=True)
             return
         self._replan_voice_choices()
 
@@ -3259,7 +3277,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if self.play_narrator_reference.property("playbackState") != "idle":
             self._stop_narrator_reference()
             self._set_confirmation_status(
-                f"Unable to play the original game voice: {message}"
+                f"Unable to play the original game voice: {message}", error=True
             )
 
     def _confirm_voice_plan(self) -> None:
@@ -3317,7 +3335,7 @@ class OfflineAudioPreparationDialog(QDialog):
                     )
                 except Exception as error:
                     self._set_confirmation_status(
-                        f"Unable to save the narrator choice: {error}"
+                        f"Unable to save the narrator choice: {error}", error=True
                     )
                     return
                 self._provisional_binding_rollback = rollback
@@ -6374,7 +6392,9 @@ class OfflineAudioPreparationDialog(QDialog):
             logging.getLogger(__name__).exception("Unable to save voice confirmation")
             assert self._voice_plan is not None
             self._show_voice_confirmation(self._voice_plan)
-            self._set_confirmation_status(f"Unable to save voice confirmation: {error}")
+            self._set_confirmation_status(
+                f"Unable to save voice confirmation: {error}", error=True
+            )
             return
         self.step.setText("Generate audio")
         self.summary_voice_preview.close()

@@ -14,7 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import shiboken6  # noqa: E402
 import soundfile as sf  # noqa: E402
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QTextCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from tests.native_clip_fixtures import FakeClipController  # noqa: E402
@@ -26,6 +27,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.authoring.pcm_playback import PersistentPcmPlayer  # noqa: E402
+from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.pregeneration_audition import (  # noqa: E402
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionError,
@@ -163,7 +165,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertFalse(preview.active)
         self.assertEqual(self.pool.tasks, [])
         self.service.generate.assert_not_called()
-        self.assertIn(message, self.dialog.voice_confirmation_status.text())
+        self.assertIn(message, self.dialog.voice_confirmation_status.toPlainText())
         self.assertEqual(self.row_button(self.group).text(), "Play")
         self.assertEqual(
             self.row_button(self.group).accessibleName(),
@@ -241,7 +243,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertEqual(
             dialog.play_narrator_reference.property("playbackState"), "idle"
         )
-        self.assertIn("invalid recording", dialog.voice_confirmation_status.text())
+        self.assertIn(
+            "invalid recording", dialog.voice_confirmation_status.toPlainText()
+        )
 
     def test_worker_crash_during_start_clears_summary_busy_state(self):
         preview = self.dialog.summary_voice_preview
@@ -256,7 +260,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.row_button(self.group).click()
         self.run_tasks()
         self.assertFalse(preview.active)
-        self.assertIn("protocol mismatch", self.dialog.voice_confirmation_status.text())
+        self.assertIn(
+            "protocol mismatch", self.dialog.voice_confirmation_status.toPlainText()
+        )
         self.assertNotIn("Preparing", self.row_status(self.group))
         self.assertEqual(self.row_button(self.group).text(), "Play")
         self.assertEqual(
@@ -321,12 +327,71 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertEqual(
             self.row_button(self.group).property("vnttsActionIcon"), "refresh-cw"
         )
-        self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
+        self.assertEqual(self.dialog.voice_confirmation_status.toPlainText(), "")
         self.row_button(self.group).click()
         self.assertEqual(
             self.row_button(self.group).property("vnttsActionIcon"), "play"
         )
-        self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
+        self.assertEqual(self.dialog.voice_confirmation_status.toPlainText(), "")
+
+    def test_long_preview_error_scrolls_inside_a_resizable_stories_window(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.deleteLater)
+        dashboard.embed_preparation(self.dialog)
+        dashboard.resize(920, 720)
+        dashboard.show()
+        self.addCleanup(dashboard.close)
+        self.application.processEvents()
+        field = self.dialog.voice_confirmation_status
+        message = "Failed to compile kernel\n" + (
+            "header.hpp(101): error: expected a type <template>\n    ^\n" * 40
+            + "x" * 400
+            + "\nEnd of diagnostic"
+        )
+        self.service.generate.side_effect = VoiceAuditionError(message)
+        for button in (self.row_button(self.group), self.dialog.play_summary_narrator):
+            with self.subTest(button=button.accessibleName()):
+                button.click()
+                self.assertFalse(field.isVisibleTo(dashboard))
+                with self.assertLogs("vntts.async_ui", level="ERROR"):
+                    self.run_tasks()
+                dashboard.resize(820, 580)
+                self.application.processEvents(
+                    QEventLoop.ProcessEventsFlag.AllEvents, 1000
+                )
+                self.assertLess(dashboard.height(), 720)
+                for control in (
+                    field,
+                    self.dialog.copy_confirmation_error,
+                    self.dialog.voice_routes,
+                    self.dialog.continue_button,
+                    self.dialog.cancel_button,
+                ):
+                    self.assertTrue(control.isVisible())
+                    bounds = control.rect().translated(
+                        control.mapTo(dashboard, QPoint())
+                    )
+                    self.assertTrue(dashboard.rect().contains(bounds))
+                self.assertTrue(field.isReadOnly())
+                self.assertEqual(
+                    field.toPlainText(), f"Unable to preview this voice: {message}"
+                )
+                self.assertNotIn("End of diagnostic", button.toolTip())
+                self.assertEqual(field.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(field.verticalScrollBar().value(), 0)
+                self.assertGreater(field.verticalScrollBar().maximum(), 0)
+                field.moveCursor(QTextCursor.MoveOperation.End)
+                self.assertTrue(field.viewport().rect().intersects(field.cursorRect()))
+                self.assertGreater(field.verticalScrollBar().value(), 0)
+                field.selectAll()
+                self.assertEqual(
+                    field.textCursor().selection().toPlainText(), field.toPlainText()
+                )
+                with patch("vntts.ui_text.copy_text") as copy:
+                    self.dialog.copy_confirmation_error.click()
+                    copy.assert_called_once_with(
+                        field.toPlainText(), self.dialog.copy_confirmation_error
+                    )
 
     def test_preview_stage_is_visible_and_ignores_late_updates(self):
         stages = []
@@ -629,7 +694,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.player.play_bytes.assert_called_once()
         self.assertEqual(self.service.generate.call_args.args[1], self.other)
         self.assertIn("Starting", self.row_status(self.other))
-        self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
+        self.assertEqual(self.dialog.voice_confirmation_status.toPlainText(), "")
 
     def test_replacing_plan_cancels_old_result_and_uses_updated_assignment(self):
         self.row_button(self.group).click()
@@ -675,7 +740,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertIn(
             "Starting", self.dialog.play_summary_narrator.accessibleDescription()
         )
-        self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
+        self.assertEqual(self.dialog.voice_confirmation_status.toPlainText(), "")
 
         self.row_button(self.other).click()
         self.run_tasks()
@@ -685,7 +750,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
             self.row_button(self.other).property("playbackState"), "preparing"
         )
         self.assertIn("Starting", self.row_status(self.other))
-        self.assertEqual(self.dialog.voice_confirmation_status.text(), "")
+        self.assertEqual(self.dialog.voice_confirmation_status.toPlainText(), "")
 
     def test_dirty_plan_blocks_row_and_narrator_preview(self):
         self.enterContext(pocket_model_readiness(not self.plan.pocket_voice_cloning))
@@ -754,7 +819,8 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.player.play_bytes.assert_not_called()
         self.assertIn(
-            "changed after validation", self.dialog.voice_confirmation_status.text()
+            "changed after validation",
+            self.dialog.voice_confirmation_status.toPlainText(),
         )
         self.assertIn(
             "Unable to validate or start selected voice preview", logged.output[0]
@@ -771,7 +837,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.row_button(self.other).click()
 
-        self.assertIn("Choose a narrator", self.dialog.voice_confirmation_status.text())
+        self.assertIn(
+            "Choose a narrator", self.dialog.voice_confirmation_status.toPlainText()
+        )
         self.service.generate.assert_not_called()
         self.assertEqual(self.pool.tasks, [])
 

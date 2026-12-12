@@ -1150,7 +1150,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertTrue(dialog._awaiting_voice_confirmation)
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertIn(
-                "Choose a narrator in Voices", dialog.voice_confirmation_status.text()
+                "Choose a narrator in Voices",
+                dialog.voice_confirmation_status.toPlainText(),
             )
 
     def test_character_route_opens_editor_and_saved_choice_invalidates_plan(self):

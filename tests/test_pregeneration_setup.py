@@ -5151,7 +5151,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.continue_button.click()
             self.assertTrue(dialog._awaiting_voice_confirmation)
             self.assertFalse(dialog.generating)
-            self.assertIn("Disk is full", dialog.voice_confirmation_status.text())
+            self.assertIn(
+                "Disk is full", dialog.voice_confirmation_status.toPlainText()
+            )
             dialog.continue_button.click()
             self.assertTrue(dialog.generating)
             self.assertEqual(dialog.cancel_button.text(), "Cancel generation")

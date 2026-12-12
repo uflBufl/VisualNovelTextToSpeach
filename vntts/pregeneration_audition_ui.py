@@ -10,6 +10,7 @@ from hashlib import sha256
 from html import escape
 from math import ceil
 from pathlib import Path
+from textwrap import shorten
 from threading import Event
 from traceback import format_exception
 from typing import Protocol, TypeAlias, cast
@@ -184,11 +185,17 @@ class VoiceAuditionUIError(RuntimeError):
     """The player audition card received an invalid unresolved plan."""
 
 
-class _PreviewNotice(NoticeFrame):
-    def __init__(self, accessible_name: str) -> None:
+def preview_tooltip(message: str) -> str:
+    """Keep long diagnostics in the scrollable notice, out of floating tooltips."""
+    return shorten(message, width=160, placeholder="…")
+
+
+class VoicePreviewNotice(NoticeFrame):
+    def __init__(self, accessible_name: str, *, compact: bool = False) -> None:
         text = QTextEdit(readOnly=True, tabChangesFocus=True)
         super().__init__(text)
         self.text = text
+        self._compact = compact
         self._error = False
         text.setAccessibleName(accessible_name)
         text.setFrameShape(QFrame.Shape.NoFrame)
@@ -203,14 +210,21 @@ class _PreviewNotice(NoticeFrame):
         self.set_symbol(QStyle.StandardPixmap.SP_MessageBoxCritical if error else None)
         if self.text.toPlainText() != message:
             self.text.setPlainText(message)
-        self.text.setToolTip(message)
+            self.text.verticalScrollBar().setValue(0)
         self._fit_text(self.text.document().size())
 
     def _fit_text(self, size: QSizeF) -> None:
-        # Leave room for the editor and its actions when a backend returns a long report.
         line = self.text.fontMetrics().lineSpacing()
-        height = min(ceil(size.height()), line * 8) if self._error else line * 2
-        self.text.setFixedHeight(height + 2)
+        if not self._compact:
+            # The comparison editor scrolls as a whole. Reserve enough space
+            # for both previews when the user increases the font size.
+            height = min(ceil(size.height()), line * 8) if self._error else line * 2
+            self.text.setFixedHeight(height + 2)
+            return
+        # Choose voices shares the window with the list and its fixed footer.
+        height = max(line, min(ceil(size.height()), line * 4))
+        self.text.setMinimumHeight(min(2 * line, height) + 2)
+        self.text.setMaximumHeight(height + 2)
 
 
 def voice_preview_progress_label() -> QLabel:
@@ -412,8 +426,8 @@ class VoiceAuditionPanel(QGroupBox):
         self.messages = QWidget()
         messages_layout = QHBoxLayout(self.messages)
         messages_layout.setContentsMargins(0, 0, 0, 0)
-        self._current_notice = _PreviewNotice("Current voice preview status")
-        self._candidate_notice = _PreviewNotice("Voice preview status")
+        self._current_notice = VoicePreviewNotice("Current voice preview status")
+        self._candidate_notice = VoicePreviewNotice("Voice preview status")
         self.current_status = self._current_notice.text
         self.status = self._candidate_notice.text
         for notice in (self._current_notice, self._candidate_notice):
@@ -698,7 +712,7 @@ class VoiceAuditionPanel(QGroupBox):
         self, message: str, *, current_voice: bool = False, error: bool = False
     ) -> None:
         box = self.current_voice_box if current_voice else self
-        box.setToolTip(message)
+        box.setToolTip(preview_tooltip(message))
         box.setAccessibleDescription(message)
         if current_voice:
             self._current_notice.set_message(message if error else "", error=error)

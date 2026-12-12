@@ -177,7 +177,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertFalse(self.dialog.inspect_character_voice.isEnabled())
             self.assertFalse(self.dialog.back_to_story_selection.isEnabled())
             self.assertIn(
-                "Checking saved audio", self.dialog.voice_confirmation_status.text()
+                "Checking saved audio",
+                self.dialog.voice_confirmation_status.toPlainText(),
             )
             self.dialog.continue_button.click()
             self.dialog._confirm_voice_plan()
@@ -203,7 +204,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertIn("Saved recordings", estimate)
             self.assertIn("1 to reuse", estimate)
             self.assertNotIn(
-                "Checking saved audio", self.dialog.voice_confirmation_status.text()
+                "Checking saved audio",
+                self.dialog.voice_confirmation_status.toPlainText(),
             )
             self.assertIs(
                 self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(0)),
@@ -232,7 +234,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.dialog.cancel_button.click()
             self.assertTrue(self.dialog.voice_cancel_event.is_set())
             self.assertFalse(self.dialog.cancel_button.isEnabled())
-            self.assertIn("Cancelling", self.dialog.voice_confirmation_status.text())
+            self.assertIn(
+                "Cancelling", self.dialog.voice_confirmation_status.toPlainText()
+            )
             reject.assert_not_called()
 
             self.pool.run_next()
@@ -1103,7 +1107,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         start.assert_not_called()
         self.assertTrue(self.dialog._awaiting_voice_confirmation)
         self.assertFalse(self.dialog.continue_button.isEnabled())
-        self.assertIn("Choose a narrator", self.dialog.voice_confirmation_status.text())
+        self.assertIn(
+            "Choose a narrator", self.dialog.voice_confirmation_status.toPlainText()
+        )
 
     def test_missing_narrator_blocks_both_fallback_routes(self):
         for route in ("narrator", "needs-audition"):

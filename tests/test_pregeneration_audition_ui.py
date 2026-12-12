@@ -3377,7 +3377,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._show_voice_confirmation(plan)
             self.assertEqual(dialog.voice_routes.count(), 2)
             self.assertTrue(dialog.voice_route_summary.isHidden())
-            self.assertIn("Choose a narrator", dialog.voice_confirmation_status.text())
+            self.assertIn(
+                "Choose a narrator", dialog.voice_confirmation_status.toPlainText()
+            )
             self.assertFalse(dialog.continue_button.isEnabled())
             for row in range(dialog.voice_routes.count()):
                 item = dialog.voice_routes.item(row)
