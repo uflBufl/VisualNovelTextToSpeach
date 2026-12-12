@@ -1,7 +1,7 @@
 import os
 import unittest
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -27,6 +27,7 @@ class WorkflowOwner(QObject):
 
     def __init__(self):
         super().__init__()
+        self.application = QApplication.instance()
         self._calibration_capture_pending = False
         self.calibration_overlay = None
         self._controller_busy = False
@@ -124,8 +125,10 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             watchdog.setSingleShot(True)
             watchdog.timeout.connect(abort)
             watchdog.start(5000)
-            loop.exec()
+            with patch("sys.excepthook") as exception_hook:
+                loop.exec()
             watchdog.stop()
+            exception_hook.assert_not_called()
             self.assertEqual(dialog.edited_capture_areas(), (dialogue, story))
             self.assertEqual(len(observations), 3)
             for (visible, section, text, focus), button in zip(
