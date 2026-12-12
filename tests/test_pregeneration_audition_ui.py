@@ -580,6 +580,143 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     self.assertIn("Transcript unavailable", panel.a_reason.text())
                 self.assertIsNone(panel._current_entry()[0].reference_transcript)
 
+    def _draft_panel(self, root, *, deferred=None):
+        plan, group, manifest = ambiguous_fixture(root)
+        plan, group = with_second_candidate(plan, group)
+        plan = replace(
+            plan, synthesis_backend="fish-s2-pro", deferred_reference=deferred
+        )
+        service = Mock(spec=VoiceAuditionPreviewService)
+        path = manifest.parent / "references" / "rhiannon.wav"
+        service.reference_audio.return_value = VoiceAuditionReference(
+            path, path.read_bytes()
+        )
+        service.generate.return_value = generated_preview(root)
+        pool = ManualThreadPool()
+        panel = VoiceAuditionPanel(
+            Mock(), preview_service=service, player=Mock(), thread_pool=pool
+        )
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.shutdown)
+        panel.start(plan, group_id=group.group_id)
+        return panel, pool, service
+
+    def test_draft_reads_only_requested_original_and_edits_reach_preview_and_save(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.authoring.asr_model.resolve_managed_asr_model") as resolve,
+            patch("vntts.authoring.robustness_asr._WhisperTranscriber") as whisper,
+        ):
+            defer = Mock(side_effect=lambda plan, group, *_args, **_kw: (plan, group))
+            panel, pool, service = self._draft_panel(Path(directory), deferred=defer)
+            whisper.return_value.return_value = "Draft text."
+            panel.add_reference_transcript.click()
+            service.reference_audio.assert_not_called()
+            resolve.assert_not_called()
+            self.assertIn("Transcribing", panel.reference_transcript_label.text())
+            self.finish_task(pool.tasks.pop(0))
+            self.assertFalse(defer.call_args.kwargs["for_cloning"])
+            whisper.return_value.assert_called_once_with(
+                service.reference_audio.return_value.payload
+            )
+            self.assertEqual(panel.reference_transcript.toPlainText(), "Draft text.")
+            self.assertIn("Whisper draft", panel.reference_transcript_label.text())
+            panel.player.play_bytes.assert_not_called()
+            panel.reference_transcript.setPlainText("Correct words.")
+            select_reference(panel, 1)
+            panel.add_reference_transcript.click()
+            self.finish_task(pool.tasks.pop(0))
+            whisper.assert_called_once_with(resolve.return_value)
+            select_reference(panel, 0)
+            self.assertEqual(panel.reference_transcript.toPlainText(), "Correct words.")
+            panel.a_play.click()
+            self.finish_task(pool.tasks.pop(0))
+            self.assertEqual(
+                service.generate.call_args.args[1].candidates[0].reference_transcript,
+                "Correct words.",
+            )
+            panel.a_use.click()
+            self.finish_task(pool.tasks.pop(0))
+            ((saved, _source),) = panel.decisions.remember_many.call_args.args[0]
+            self.assertEqual(saved.candidates[0].reference_transcript, "Correct words.")
+
+    def test_late_draft_never_overwrites_an_edit_or_another_selection(self):
+        for action in ("edit", "clear", "switch", "hide", "shutdown", "save"):
+            with self.subTest(action=action), TemporaryDirectory() as directory:
+                panel, pool, _ = self._draft_panel(Path(directory))
+
+                def finish_late(*_args):
+                    if action in ("edit", "clear"):
+                        panel.reference_transcript.setPlainText("My text")
+                        if action == "clear":
+                            panel.reference_transcript.clear()
+                    elif action == "switch":
+                        select_reference(panel, 1)
+                    elif action == "hide":
+                        panel.hide()
+                    elif action == "save":
+                        panel.a_use.click()
+                    else:
+                        panel.shutdown()
+                    return "Stale words"
+
+                with patch(
+                    "vntts.pregeneration_audition.ReferenceTranscriber.draft",
+                    side_effect=finish_late,
+                ):
+                    panel.add_reference_transcript.click()
+                    self.finish_task(pool.tasks.pop(0))
+                self.assertEqual(
+                    panel.reference_transcript.toPlainText(),
+                    "My text" if action == "edit" else "",
+                )
+                self.assertTrue(panel._transcript_cancel.is_set())
+                self.assertNotEqual(
+                    panel._current_entry()[0].reference_transcript, "Stale words"
+                )
+
+    def test_failed_draft_does_not_expose_internal_errors_or_block_editing(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.pregeneration_audition.ReferenceTranscriber.draft",
+                side_effect=RuntimeError("internal detail"),
+            ),
+            self.assertLogs("vntts.async_ui", level="ERROR"),
+        ):
+            panel, pool, _ = self._draft_panel(Path(directory))
+            panel.add_reference_transcript.click()
+            self.finish_task(pool.tasks.pop(0))
+            self.assertIn("leave blank", panel.reference_transcript_label.text())
+            self.assertNotIn("internal detail", panel.reference_transcript_label.text())
+            self.assertTrue(panel.reference_transcript.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
+
+    def test_missing_local_model_leaves_manual_editing_available_without_reading_audio(
+        self,
+    ):
+        from vntts.authoring.asr_model import ManagedAsrModelError
+
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.authoring.asr_model.resolve_managed_asr_model",
+                side_effect=ManagedAsrModelError("missing"),
+            ),
+            patch("vntts.authoring.asr_model.install_managed_asr_model") as install,
+        ):
+            panel, pool, service = self._draft_panel(Path(directory))
+            panel.add_reference_transcript.click()
+            self.finish_task(pool.tasks.pop(0))
+            install.assert_not_called()
+            service.reference_audio.assert_not_called()
+            self.assertIn("leave blank", panel.reference_transcript_label.text())
+            self.assertTrue(panel.a_use.isEnabled())
+            panel.reference_transcript.setPlainText("Manual text")
+            self.assertEqual(
+                panel._current_entry()[0].reference_transcript, "Manual text"
+            )
+
     def test_multiline_transcript_edits_keep_original_and_apply_to_preview_and_save(
         self,
     ):

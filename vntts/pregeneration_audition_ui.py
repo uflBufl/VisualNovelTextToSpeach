@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import IntEnum
+from functools import partial
 from hashlib import sha256
 from html import escape
 from math import ceil
@@ -30,6 +31,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QFont,
     QHelpEvent,
+    QHideEvent,
     QIcon,
     QPixmap,
     QStandardItem,
@@ -68,6 +70,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
+    ReferenceTranscriber,
     VoiceAuditionCancelled,
     VoiceAuditionPreviewService,
     VoiceAuditionReference,
@@ -220,6 +223,24 @@ def _read_verified_audio(path: Path, expected_sha256: str | None) -> bytes:
     if sha256(payload).hexdigest() != expected_sha256:
         raise VoiceAuditionUIError("Voice sample changed after validation")
     return payload
+
+
+def _read_original(
+    service: _VoiceAuditionPreviewer,
+    plan: VoicePlan,
+    group: VoiceGroup,
+    source_id: str,
+    cancel_event: Event,
+) -> VoiceAuditionReference | None:
+    if cancel_event.is_set():
+        raise VoiceAuditionCancelled("Original reference request was cancelled")
+    if plan.deferred_reference is not None:
+        plan, group = plan.deferred_reference(
+            plan, group, source_id, for_cloning=False, cancel_event=cancel_event
+        )
+        if cancel_event.is_set():
+            raise VoiceAuditionCancelled("Original reference request was cancelled")
+    return service.reference_audio(plan, group, source_id)
 
 
 def _candidate_name(candidate: VoiceCandidate) -> str:
@@ -486,6 +507,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.add_reference_transcript, alignment=Qt.AlignmentFlag.AlignLeft
         )
         self.reference_transcript_label = QLabel("Reference transcript (optional)")
+        self.reference_transcript_label.setWordWrap(True)
         self.reference_transcript = QPlainTextEdit(tabChangesFocus=True)
         self.reference_transcript_label.setBuddy(self.reference_transcript)
         self.reference_transcript.setAccessibleName(
@@ -852,6 +874,10 @@ class VoiceAuditionPanel(QGroupBox):
         self.preview_runner.progressChanged.connect(self._preview_progress_changed)
         self.original_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.original_runner.finished.connect(self._original_finished)
+        self.transcript_runner = LatestTaskRunner(self, thread_pool=thread_pool)
+        self.transcript_runner.finished.connect(self._transcript_finished)
+        self._transcript_cancel = Event()
+        self._transcriber: ReferenceTranscriber | None = None
         self.decision_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.decision_runner.finished.connect(self._decision_finished)
         self._previews: dict[PreviewKey, _PreviewAudio] = {}
@@ -1102,7 +1128,15 @@ class VoiceAuditionPanel(QGroupBox):
         if not self.active:
             self._emit_cancelled()
 
+    def hideEvent(self, event: QHideEvent) -> None:
+        # A source change hides the editor while the next plan loads.
+        if self.isHidden():
+            self._cancel_transcription()
+        super().hideEvent(event)
+
     def shutdown(self) -> None:
+        self._cancel_transcription()
+        self._transcriber = None
         self._stop_player()
         self._shutdown_requested = True
         self.refresh_save_action()
@@ -1118,6 +1152,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.preview_service.close()
 
     def _show_group(self) -> None:
+        self._cancel_transcription()
         previous_source = (
             self._current_entry()[0].source_id if self._candidate_entries else None
         )
@@ -1436,6 +1471,39 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_transcript.show()
         self._refresh_reference_text()
         self.reference_transcript.setFocus()
+        self._set_transcript_label("Transcribing English locally…")
+        if self._transcriber is None:
+            self._transcriber = ReferenceTranscriber()
+        self._transcript_cancel = Event()
+        read_original = partial(
+            _read_original,
+            self.preview_service,
+            self._require_plan(),
+            self.current_group(),
+            self._current_entry()[0].source_id,
+            self._transcript_cancel,
+        )
+        self.transcript_runner.start(
+            self._transcriber.draft, read_original, self._transcript_cancel
+        )
+
+    def _cancel_transcription(self) -> None:
+        if self.transcript_runner.cancel():
+            self._transcript_cancel.set()
+            self._set_transcript_label("Reference transcript (optional)")
+
+    def _set_transcript_label(self, text: str) -> None:
+        self.reference_transcript_label.setText(text)
+        self.reference_transcript.setAccessibleName(text)
+
+    def _transcript_finished(self, text: str | None, error: Exception | None) -> None:
+        if error is not None or not text:
+            self._set_transcript_label(
+                "No draft available. Type the words or leave blank."
+            )
+            return
+        self.reference_transcript.setPlainText(text)
+        self._set_transcript_label("Whisper draft (check against Original)")
 
     def _refresh_reference_text(self) -> None:
         candidate = self._current_entry()[0]
@@ -1445,13 +1513,10 @@ class VoiceAuditionPanel(QGroupBox):
         editor_shows_subtitle = (
             show_editor and bool(subtitle) and transcript.strip() == subtitle.strip()
         )
-        self.reference_transcript_label.setText(
+        self._set_transcript_label(
             "Game subtitle"
             if editor_shows_subtitle
             else "Reference transcript (optional)"
-        )
-        self.reference_transcript.setAccessibleName(
-            self.reference_transcript_label.text()
         )
         if show_editor:
             text = (
@@ -1465,7 +1530,10 @@ class VoiceAuditionPanel(QGroupBox):
             if not self._candidate_has_reference(candidate):
                 text = "No original reference."
             elif not self.add_reference_transcript.isHidden():
-                text = "An exact transcript can improve voice cloning."
+                text = (
+                    "An exact transcript can improve voice cloning. "
+                    "Whisper can draft one locally for English speech."
+                )
             else:
                 text = (
                     "Transcript unavailable. Use Original to listen to the recording."
@@ -1474,6 +1542,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.a_reason.setVisible(bool(text))
 
     def _reference_transcript_edited(self) -> None:
+        self._cancel_transcription()
         if self.decision_runner.active or not self._candidate_entries:
             return
         candidate = self._current_entry()[0]
@@ -1536,6 +1605,7 @@ class VoiceAuditionPanel(QGroupBox):
         )
 
     def _show_current_candidate(self) -> None:
+        self._cancel_transcription()
         self._stop_player()
         candidate, _choice, _narrator = self._current_entry()
         self.candidate_voice_label.setText(_candidate_name(candidate))
@@ -1967,32 +2037,13 @@ class VoiceAuditionPanel(QGroupBox):
         self._original_request = plan, group, candidate, current_voice
         if not current_voice and plan.deferred_reference is not None:
             self._original_cancel = Event()
-            service = self.preview_service
-
-            def reference_audio(
-                plan: VoicePlan,
-                group: VoiceGroup,
-                source_id: str,
-                *,
-                cancel_event: Event,
-                progress: Callable[[str], object],
-            ) -> VoiceAuditionReference | None:
-                if cancel_event.is_set():
-                    raise VoiceAuditionCancelled("Original playback was cancelled")
-                assert plan.deferred_reference is not None
-                plan, group = plan.deferred_reference(
-                    plan, group, source_id, for_cloning=False, cancel_event=cancel_event
-                )
-                if cancel_event.is_set():
-                    raise VoiceAuditionCancelled("Original playback was cancelled")
-                return service.reference_audio(plan, group, source_id)
-
-            self.original_runner.start_with_progress(
-                reference_audio,
+            self.original_runner.start(
+                _read_original,
+                self.preview_service,
                 plan,
                 group,
                 candidate.source_id,
-                cancel_event=self._original_cancel,
+                self._original_cancel,
             )
         else:
             self.original_runner.start(
@@ -2146,6 +2197,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_transcript.setEnabled(enabled)
         self._refresh_current_actions()
         if not enabled:
+            self._cancel_transcription()
             self.current_play.setEnabled(False)
             self.current_original.setEnabled(False)
 

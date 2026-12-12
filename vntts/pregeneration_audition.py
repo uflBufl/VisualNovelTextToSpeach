@@ -250,6 +250,44 @@ class VoiceAuditionReference:
     payload: bytes
 
 
+class ReferenceTranscriber:
+    """Share one local English recognizer across requests in a voice editor."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._whisper: Callable[[bytes], str] | None = None
+
+    def draft(
+        self,
+        read_original: Callable[[], VoiceAuditionReference | None],
+        cancel_event: threading.Event,
+    ) -> str | None:
+        # Native loading and inference cannot be interrupted. A replacement
+        # request waits here off the UI thread and reuses the loaded model.
+        with self._lock:
+            if cancel_event.is_set():
+                return None
+            if self._whisper is None:
+                from vntts.authoring.asr_model import (
+                    ManagedAsrModelError,
+                    resolve_managed_asr_model,
+                )
+
+                try:
+                    model = resolve_managed_asr_model()
+                except ManagedAsrModelError:
+                    return None
+                from vntts.authoring.robustness_asr import _WhisperTranscriber
+
+                self._whisper = _WhisperTranscriber(model)
+            if cancel_event.is_set():
+                return None
+            reference = read_original()
+            if reference is None or cancel_event.is_set():
+                return None
+            return self._whisper(reference.payload)
+
+
 @dataclass(frozen=True)
 class VoiceAuditionPreview:
     identity: str
