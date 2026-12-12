@@ -16,7 +16,7 @@ from PIL import Image
 
 from vntts.asset_integrity import AssetError, ModelIntegrityError
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
-from vntts.ocr import DialogRegion
+from vntts.ocr import DialogRegion, has_dialogue_pixels
 from vntts.ocr_assets import (
     RecognitionFilesUnavailable,
     recognition_assets,
@@ -24,6 +24,7 @@ from vntts.ocr_assets import (
 )
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
+_DETECTION_MAX_SIDE = 640
 TEXT_DETECTION_DOWNLOAD_BYTES = 4_745_517
 _DETECTOR_ASSET = ModelAsset(
     name="rapidocr/ppocrv4-mobile-det",
@@ -283,7 +284,7 @@ class ScreenTextDetector:
         cfg.Det.ocr_version = OCRVersion.PPOCRV4
         cfg.Det.model_type = ModelType.MOBILE
         cfg.Det.model_path = str(detector_path)
-        cfg.Det.limit_side_len = 640
+        cfg.Det.limit_side_len = _DETECTION_MAX_SIDE
         cfg.Det.limit_type = "max"
         cfg.Rec.ocr_version = OCRVersion.PPOCRV6
         cfg.Rec.model_type = ModelType.SMALL
@@ -311,7 +312,23 @@ class ScreenTextDetector:
             raise ValueError("Screen text detection requires a nonempty image")
         self._load_models()
         assert self._detector and self._recognizer and self._crop_line
-        original = image.convert("RGB")
+        # The worker already sends RGB. Avoid copying the whole window just to
+        # inspect the dialogue strip.
+        original = image if image.mode == "RGB" else image.convert("RGB")
+        if (
+            dialogue_region is not None
+            and max(original.size) > _DETECTION_MAX_SIDE
+            and (allowed_region is None or allowed_region.contains(dialogue_region))
+        ):
+            # A few newly typed letters can disappear when the entire window is
+            # reduced for detection. Give the calibrated dialogue region priority.
+            body = dialogue_region.crop(original)
+            # On blank transitions go straight to full caption discovery. Pixel
+            # brightness alone never selects a layout or rules out dark text.
+            if has_dialogue_pixels(body.convert("L")):
+                body_boxes, _ = self._permitted_boxes(body, None)
+                if body_boxes:
+                    return ScreenTextDetection((), dialogue_text_present=True)
         normalized, valid_boxes = self._permitted_boxes(original, allowed_region)
         if dialogue_region is not None and any(
             center_in_region(region, dialogue_region) for region in normalized
@@ -358,7 +375,9 @@ class ScreenTextDetector:
     ) -> tuple[list[DialogRegion], list[np.ndarray]]:
         assert self._detector is not None
         small = image.copy()
-        small.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        small.thumbnail(
+            (_DETECTION_MAX_SIDE, _DETECTION_MAX_SIDE), Image.Resampling.LANCZOS
+        )
         pixels = np.ascontiguousarray(np.asarray(small)[:, :, ::-1])
         output = self._detector(pixels)
         if output.boxes is None or not len(output.boxes):

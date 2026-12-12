@@ -32,6 +32,7 @@ from vntts.playback import (
     PlaybackStatus,
     PreparedPlayback,
     ReplayAudioCapture,
+    announcement_chunks,
     outcome_for_prepared,
     prepare_playback_payload,
     prepared_playback_from_render,
@@ -1590,6 +1591,8 @@ class PocketTTSVoiceRouterBackend:
                     chunks: Iterator[SynthesisChunk] = rendered
                     if payload.cached_audio is None:
                         chunks = self._prefill_rendered_chunks(rendered)
+                    if prepared.speaker_announcement:
+                        chunks = announcement_chunks(chunks)
                     completed, underflowed, _first_write_ms = self._write_chunks(
                         stream,
                         (chunk.pcm for chunk in chunks),
@@ -2446,7 +2449,11 @@ class MossTTSVoiceRouterBackend:
                     )
                 rendered = self._render_prepared(playback_prepared, request)
                 played, underflowed, first_write_ms = self._play_rendered_stream(
-                    rendered, playback_guard, started=started, replay_capture=replay
+                    rendered,
+                    playback_guard,
+                    started=started,
+                    replay_capture=replay,
+                    speaker_announcement=prepared.speaker_announcement,
                 )
                 if not played:
                     try:
@@ -2554,9 +2561,11 @@ class MossTTSVoiceRouterBackend:
         *,
         started: float,
         replay_capture: ReplayAudioCapture | None = None,
+        speaker_announcement: bool = False,
     ) -> tuple[bool, bool, float | None]:
+        chunks = announcement_chunks(rendered) if speaker_announcement else rendered
         try:
-            first_chunk = next(rendered)
+            first_chunk = next(chunks)
         except StopIteration:
             return False, False, None
 
@@ -2590,7 +2599,7 @@ class MossTTSVoiceRouterBackend:
         consumer.start()
         render_exhausted = False
         try:
-            for chunk in rendered:
+            for chunk in chunks:
                 if not self._enqueue_stream_chunk(chunk_queue, chunk):
                     break
             else:

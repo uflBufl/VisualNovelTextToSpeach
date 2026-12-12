@@ -43,6 +43,7 @@ from vntts.ocr import (
     detect_standalone_ellipsis_frame,
     format_ocr_confidence,
     get_dialog_region,
+    has_dialogue_pixels,
     resolve_ocr_regions,
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable, recognition_repair_hint
@@ -652,12 +653,7 @@ def dialog_glyphs_visible(frame: object) -> bool:
     regions = getattr(frame, "ocr_regions", None)
     if isinstance(regions, OCRRegions):
         dialog = regions.dialogue.crop(grayscale)
-    histogram: list[int] = dialog.histogram()
-    bright_pixels = sum(histogram[160:])
-    dialog_width: int = dialog.width
-    dialog_height: int = dialog.height
-    pixels = max(1, dialog_width * dialog_height)
-    return 3 <= bright_pixels <= round(pixels * 0.25)
+    return has_dialogue_pixels(dialog)
 
 
 def _pixel_components(mask: NDArray[np.bool_]) -> list[list[tuple[int, int]]]:

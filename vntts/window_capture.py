@@ -442,7 +442,9 @@ class MacOSWindowBackend:
                 return workspace if isinstance(workspace, str) else None
         return None
 
-    def _activate_application(self, window: WindowInfo) -> bool:
+    def _activate_application(
+        self, window: WindowInfo, *, before_activate: Callable[[], object] | None = None
+    ) -> bool:
         windows = [
             candidate
             for candidate in self.list_calibration_windows()
@@ -460,7 +462,11 @@ class MacOSWindowBackend:
             application = NSRunningApplication.runningApplicationWithProcessIdentifier_(
                 window.process_id
             )
-            return application is not None and bool(
+            if application is None:
+                return False
+            if before_activate is not None:
+                before_activate()
+            return bool(
                 application.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
             )
         except ImportError, AttributeError, RuntimeError:
@@ -532,25 +538,7 @@ class MacOSWindowBackend:
                 )
             return current
 
-        current_window()
-        revealed = False
-        executable = self._aerospace_executable()
-        if executable and (workspace := self._aerospace_workspace(executable, window)):
-            current_window()
-            if (
-                self._run_aerospace(executable, "workspace", "--", workspace)
-                is not None
-            ):
-                current_window()
-                revealed = (
-                    self._run_aerospace(
-                        executable, "focus", "--window-id", str(window.handle)
-                    )
-                    is not None
-                )
-        if not revealed:
-            current_window()
-            revealed = self._activate_application(window)
+        revealed = self._reveal_window(window, lambda _switched: current_window())
         deadline = monotonic() + 0.8
         waiter = Event()
         while not self._window_is_on_display(current_window()):
@@ -559,6 +547,60 @@ class MacOSWindowBackend:
                     "Move the entire game window onto the screen and retry calibration."
                 )
             waiter.wait(0.05)
+
+    def _reveal_window(
+        self, window: WindowInfo, check_current: Callable[[bool], object]
+    ) -> bool:
+        check_current(False)
+        revealed = False
+        switched_workspace = False
+        executable = self._aerospace_executable()
+        if executable and (workspace := self._aerospace_workspace(executable, window)):
+            check_current(False)
+            if (
+                self._run_aerospace(executable, "workspace", "--", workspace)
+                is not None
+            ):
+                switched_workspace = True
+                check_current(True)
+                revealed = (
+                    self._run_aerospace(
+                        executable, "focus", "--window-id", str(window.handle)
+                    )
+                    is not None
+                )
+        if not revealed:
+            check_current(switched_workspace)
+            revealed = self._activate_application(
+                window, before_activate=lambda: check_current(switched_workspace)
+            )
+        return revealed
+
+    def reveal_for_reading(
+        self, window: WindowInfo, *, cancel: Callable[[], bool]
+    ) -> bool:
+        """Hand off an explicit Start from this app to the exact selected window."""
+        source_pid = os.getpid()
+
+        def current_window(switched_workspace: bool) -> None:
+            if cancel():
+                raise CaptureError("Capture cancelled", code="cancelled")
+            current = self.get_window(window.handle)
+            if current is None or current.identity != window.identity:
+                raise WindowNotFoundError(
+                    "Selected game window changed or closed; select its window again"
+                )
+            foreground = self.get_foreground_process_id()
+            allowed = (
+                {source_pid, window.process_id} if switched_workspace else {source_pid}
+            )
+            if foreground not in allowed:
+                raise CaptureError("Focus handoff cancelled", code="cancelled")
+
+        try:
+            return self._reveal_window(window, current_window)
+        except CaptureError:
+            return False
 
 
 class LinuxX11WindowBackend:
@@ -961,6 +1003,29 @@ class WindowCaptureTarget(DisplayCaptureTarget):
         if interrupted():
             raise CaptureError("Capture cancelled", code="cancelled")
         self._check_process_identity(self._resolve_window())
+
+    def reveal_for_reading(self) -> bool:
+        reveal = getattr(type(self.backend), "reveal_for_reading", None)
+        window = self._selected_window or self.last_window
+        if (
+            reveal is None
+            or window is None
+            or window.title.strip().casefold() != self.window_title.casefold()
+        ):
+            return False
+        with self._source_lock:
+            cancelled = self._capture_cancelled
+
+        def interrupted() -> bool:
+            if (
+                cancelled.is_set()
+                or (self._selected_window or self.last_window) != window
+            ):
+                return True
+            self._check_process_identity(window)
+            return False
+
+        return bool(reveal(self.backend, window, cancel=interrupted))
 
     def _visible_window(self) -> WindowInfo:
         window = self._resolve_window()

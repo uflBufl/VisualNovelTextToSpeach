@@ -4100,6 +4100,121 @@ class TrayApplicationTest(unittest.TestCase):
         controller.read_once.assert_not_called()
         tray_application.shutdown()
 
+    def test_explicit_start_handoff_requires_opt_in_and_hotkey_ignores_it(self):
+        for checked, explicit in ((False, True), (True, True), (True, False)):
+            with self.subTest(checked=checked, explicit=explicit):
+                settings = AppSettings(
+                    onboarding_completed=True,
+                    capture_mode="window",
+                    game_window_title="Game",
+                )
+                target = WindowCaptureTarget("Game", Mock())
+                controller = Mock(
+                    is_live_running=False, settings=settings, capture_target=target
+                )
+                controller.unresolved_live_speakers.return_value = ()
+                controller.toggle_live.return_value = True
+                tray = TrayApplication(
+                    self.application,
+                    settings,
+                    controller_factory=Mock(return_value=controller),
+                )
+                self.addCleanup(tray.shutdown)
+                tray.set_ready(True)
+                tray.dashboard.focus_game_on_start.setChecked(checked)
+                with (
+                    patch("vntts.app.sys.platform", "darwin"),
+                    patch.object(
+                        target, "reveal_for_reading", return_value=True
+                    ) as reveal,
+                ):
+                    if explicit:
+                        tray._toggle_presented_reading()
+                    else:
+                        tray.toggle_live()
+                if checked and explicit:
+                    reveal.assert_called_once_with()
+                else:
+                    reveal.assert_not_called()
+                controller.toggle_live.assert_called_once_with()
+
+    def test_explicit_start_handoff_failure_keeps_normal_focus_wait(self):
+        settings = AppSettings(
+            onboarding_completed=True, capture_mode="window", game_window_title="Game"
+        )
+        target = WindowCaptureTarget("Game", Mock())
+        controller = Mock(
+            is_live_running=False, settings=settings, capture_target=target
+        )
+        controller.unresolved_live_speakers.return_value = None
+        controller.live_scope_identification_failure = "focus-wait"
+        controller._is_game_focused.return_value = False
+        tray = TrayApplication(
+            self.application, settings, controller_factory=Mock(return_value=controller)
+        )
+        self.addCleanup(tray.shutdown)
+        tray.set_ready(True)
+        tray.live_scope_runner = Mock(active=False)
+        tray.dashboard.focus_game_on_start.setChecked(True)
+        with (
+            patch("vntts.app.sys.platform", "darwin"),
+            patch.object(
+                target, "reveal_for_reading", side_effect=OSError("unavailable")
+            ) as reveal,
+        ):
+            tray._toggle_presented_reading()
+            tray._live_scope_finished(False, None)
+            tray._retry_live_scope_when_focused()
+        reveal.assert_called_once_with()
+        self.assertTrue(tray.live_scope_focus_timer.isActive())
+        controller.toggle_live.assert_not_called()
+
+    def test_cold_explicit_start_hands_off_before_loading_and_never_again(self):
+        with TemporaryDirectory() as directory:
+            tray, _controller, _preparation, _wav = self._prepared_pack_reading_tray(
+                Path(directory), loaded=False
+            )
+            self.addCleanup(tray.shutdown)
+            calls = []
+            with (
+                patch.object(
+                    tray,
+                    "_reveal_reading_window",
+                    side_effect=lambda _settings: calls.append("focus"),
+                ) as reveal,
+                patch.object(
+                    tray.initial_start_runner,
+                    "start",
+                    side_effect=lambda *_args: calls.append("load"),
+                ),
+                patch.object(tray, "schedule_hotkeys"),
+                patch.object(tray, "toggle_live") as start,
+            ):
+                tray.prepare_reading(start_live=True, reveal_game=True)
+                self.assertEqual(calls, ["focus", "load"])
+                tray._initial_start_finished(True, None)
+            reveal.assert_called_once()
+            start.assert_called_once_with(window_checked=True)
+            tray.pregeneration_dialog = None
+
+    def test_reading_handoff_skips_other_platforms_and_screen_capture(self):
+        controller = Mock(is_live_running=False)
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=controller),
+        )
+        self.addCleanup(tray.shutdown)
+        target = WindowCaptureTarget("Game", Mock())
+        controller.capture_target = target
+        with patch.object(target, "reveal_for_reading") as reveal:
+            for platform, mode in (("linux", "window"), ("darwin", "screen")):
+                with patch("vntts.app.sys.platform", platform):
+                    tray._reveal_reading_window(
+                        AppSettings(capture_mode=mode, game_window_title="Game")
+                    )
+        reveal.assert_not_called()
+
     def test_dashboard_start_waits_for_game_then_retries_without_a_second_start(self):
         controller = Mock(is_live_running=False)
         controller.unresolved_live_speakers.side_effect = [None, ()]

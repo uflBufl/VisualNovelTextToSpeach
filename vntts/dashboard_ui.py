@@ -498,6 +498,11 @@ class ControlDashboard(QMainWindow):
         set_action_icon(self.sequence_resync_button, "locate-fixed")
         self.sequence_expected_button = QPushButton("Use expected next line")
         set_action_icon(self.sequence_expected_button, "skip-forward")
+        self.focus_game_on_start = QCheckBox("Focus game when I press Start reading")
+        self.focus_game_on_start.setToolTip(
+            "Switch to the selected game only for Start reading from VNTTS. "
+            "Does not affect shortcuts or resume."
+        )
         self.auto_advance_check = QCheckBox()
         self.auto_advance_check.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
@@ -760,6 +765,7 @@ class ControlDashboard(QMainWindow):
         transport.addStretch()
         transport.addWidget(self.history_button)
         layout.addLayout(transport)
+        layout.addWidget(self.focus_game_on_start)
         layout.addWidget(self.auto_advance_check)
         layout.addWidget(self.auto_advance_reason)
         self.content_scroll.viewport().installEventFilter(self)
@@ -1089,6 +1095,9 @@ class ControlDashboard(QMainWindow):
         self.prepare_reading_button.setText(self._reading_setup_action())
         if not self._ready:
             self._set_action_reason(self._reading_setup_reason())
+        self.focus_game_on_start.setVisible(
+            sys.platform == "darwin" and settings.capture_mode == "window"
+        )
         self.keep_running_on_close = settings.keep_running_on_close
         self.set_speech_identity(settings)
         self._report["Audio policy"] = reading_policy_label(settings)
@@ -1706,6 +1715,9 @@ class ControlDashboard(QMainWindow):
         )
         needs_setup = not loading and not (
             state.ready or state.can_initialize or state.active or state.transition
+        )
+        self.focus_game_on_start.setEnabled(
+            not state.active and not state.transition and not loading
         )
         self.prepare_reading_button.setVisible(needs_setup)
         self.prepare_reading_button.setText(self._reading_setup_action())

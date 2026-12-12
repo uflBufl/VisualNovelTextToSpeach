@@ -2507,7 +2507,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.pause_requested.connect(self.toggle_speech_pause)
         self.dashboard.auto_advance_requested.connect(self.toggle_auto_advance)
         self.dashboard.reading_setup_requested.connect(
-            partial(self.prepare_reading, start_live=True)
+            lambda: self.prepare_reading(
+                start_live=True,
+                reveal_game=self.dashboard.focus_game_on_start.isChecked(),
+            )
         )
         self.dashboard.sequence_resync_requested.connect(self.choose_sequence_position)
         self.dashboard.sequence_expected_requested.connect(
@@ -3131,6 +3134,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         start_live: bool = False,
         require_preparation: bool = False,
         reading_settings: AppSettings | None = None,
+        reveal_game: bool = False,
     ) -> None:
         if self._controller_busy or self._shutting_down:
             self._set_reading_status(
@@ -3208,6 +3212,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 "Choose an installed live reading model in Settings. Manage downloads under Models."
             )
             return
+        if start_live and reveal_game:
+            self._reveal_reading_window(reading)
         if (
             runtime_settings is not None
             and isinstance(self.controller.settings, AppSettings)
@@ -3472,7 +3478,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self._presented_runtime_state.active:
             self._request_stop_reading()
             return False
-        return self.toggle_live()
+        return self.toggle_live(
+            reveal_game=self.dashboard.focus_game_on_start.isChecked()
+        )
 
     def toggle_speech_pause(self) -> None:
         presented = self._presented_runtime_state
@@ -3489,7 +3497,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.set_speech_paused(self.controller.toggle_speech_pause())
 
     def toggle_live(
-        self, *, window_checked: bool = False, from_ocr: bool = False
+        self,
+        *,
+        window_checked: bool = False,
+        from_ocr: bool = False,
+        reveal_game: bool = False,
     ) -> bool:
         if self._shutting_down:
             return False
@@ -3515,7 +3527,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if state.can_initialize and not (
             self._controller_ready and pending == self.controller.settings
         ):
-            self.prepare_reading(start_live=True, reading_settings=pending)
+            self.prepare_reading(
+                start_live=True, reading_settings=pending, reveal_game=reveal_game
+            )
             return False
         if not self._audio_runtime_available():
             return False
@@ -3523,9 +3537,32 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.controller.settings
         ):
             return False
+        if reveal_game:
+            self._reveal_reading_window(self.controller.settings)
         if from_ocr:
             return self._start_live_from_ocr()
         return self._start_live_with_available_scope()
+
+    def _reveal_reading_window(self, settings: AppSettings) -> None:
+        if sys.platform != "darwin" or settings.capture_mode != "window":
+            return
+        target = self.controller.capture_target
+        if not isinstance(target, WindowCaptureTarget) or (
+            target.window_title.casefold()
+            != (settings.game_window_title or "").strip().casefold()
+        ):
+            target = self.controller.window_capture_target(settings.game_window_title)
+        if not isinstance(target, WindowCaptureTarget):
+            return
+        try:
+            revealed = target.reveal_for_reading()
+        except WindowCaptureError, OSError, RuntimeError:
+            revealed = False
+        record_diagnostic_event(
+            "runtime",
+            "reading-focus-handoff",
+            outcome="requested" if revealed else "skipped",
+        )
 
     def choose_sequence_position(self) -> bool:
         options = self.controller.live_sequence_anchor_options()
@@ -5242,7 +5279,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.set_configuration(candidate)
 
     def _read_prepared_story(self, require_preparation: bool) -> None:
-        self.prepare_reading(start_live=True, require_preparation=require_preparation)
+        self.prepare_reading(
+            start_live=True,
+            require_preparation=require_preparation,
+            reveal_game=self.dashboard.focus_game_on_start.isChecked(),
+        )
 
     def _restore_prepared_narration(
         self, preparation: OfflineAudioPreparationDialog

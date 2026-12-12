@@ -178,6 +178,18 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
         return controller
 
+    def test_only_the_separate_name_route_trims_silence(self):
+        controller = self.announcement_controller()
+        dialogue = PreparedPlayback(object(), None, None, None, "generated")
+        route, _ = controller._prepare_speaker_announcement(
+            SpeechChunk(1, "Ada", "Hello.", ordinal=1), dialogue
+        )
+        self.assertTrue(route.prepared.speaker_announcement)
+        self.assertFalse(dialogue.speaker_announcement)
+        self.assertFalse(
+            controller.speech_backend.live_backend.prepare_playback.return_value.speaker_announcement
+        )
+
     def test_configuration_failure_preserves_dialogue_and_does_not_mark_spoken(self):
         logs = self.enterContext(self.assertLogs("vntts.controller", level="WARNING"))
         controller = self.announcement_controller()

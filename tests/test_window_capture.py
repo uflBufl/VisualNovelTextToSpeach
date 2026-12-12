@@ -722,6 +722,180 @@ class MacOSWindowBackendTest(unittest.TestCase):
         )
         activate.assert_not_called()
 
+    def test_reading_handoff_reveals_exact_window_from_vntts(self):
+        selected = self.window(10, "Game", onscreen=False)
+        other = self.window(20, "Game")
+        other["pid"] = selected["pid"]
+        backend = MacOSWindowBackend(FakeQuartz([selected, other]))
+        target = WindowCaptureTarget("Game", backend)
+        target.bind_window(backend.get_window(10))
+        listing = json.dumps(
+            [{"window-id": 10, "app-pid": selected["pid"], "workspace": "game"}]
+        )
+        with (
+            patch.object(target, "_check_process_identity"),
+            patch.object(
+                backend,
+                "get_foreground_process_id",
+                side_effect=[999, 999, selected["pid"]],
+            ),
+            patch("vntts.window_capture.os.getpid", return_value=999),
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(
+                backend, "_run_aerospace", side_effect=[listing, "", ""]
+            ) as run,
+            patch.object(backend, "_activate_application") as activate,
+        ):
+            self.assertTrue(target.reveal_for_reading())
+        self.assertEqual(
+            [call.args[1:] for call in run.call_args_list[1:]],
+            [("workspace", "--", "game"), ("focus", "--window-id", "10")],
+        )
+        activate.assert_not_called()
+
+    def test_reading_handoff_never_steals_from_another_application(self):
+        for foreground in ([0], [777], [999, 777], [999, 999, 777]):
+            with self.subTest(foreground=foreground):
+                selected = self.window(10, "Game")
+                backend = MacOSWindowBackend(FakeQuartz([selected]))
+                listing = json.dumps(
+                    [{"window-id": 10, "app-pid": selected["pid"], "workspace": "game"}]
+                )
+                with (
+                    patch("vntts.window_capture.os.getpid", return_value=999),
+                    patch.object(
+                        backend, "get_foreground_process_id", side_effect=foreground
+                    ),
+                    patch.object(
+                        backend, "_aerospace_executable", return_value="aerospace"
+                    ),
+                    patch.object(
+                        backend, "_run_aerospace", side_effect=[listing, ""]
+                    ) as run,
+                    patch.object(backend, "_activate_application") as activate,
+                ):
+                    self.assertFalse(
+                        backend.reveal_for_reading(
+                            backend.get_window(10), cancel=lambda: False
+                        )
+                    )
+                self.assertNotIn("focus", [call.args[1] for call in run.call_args_list])
+                if len(foreground) < 3:
+                    self.assertNotIn(
+                        "workspace", [call.args[1] for call in run.call_args_list]
+                    )
+                activate.assert_not_called()
+
+    def test_reading_handoff_can_activate_the_only_window_without_aerospace(self):
+        backend = MacOSWindowBackend(FakeQuartz([self.window(10, "Game")]))
+        application = Mock()
+        application.activateWithOptions_.return_value = True
+        appkit = SimpleNamespace(
+            NSApplicationActivateIgnoringOtherApps=2,
+            NSRunningApplication=SimpleNamespace(
+                runningApplicationWithProcessIdentifier_=lambda _pid: application,
+            ),
+        )
+        with (
+            patch.dict("sys.modules", {"AppKit": appkit}),
+            patch("vntts.window_capture.os.getpid", return_value=999),
+            patch.object(backend, "get_foreground_process_id", return_value=999),
+            patch.object(backend, "_aerospace_executable", return_value=None),
+        ):
+            self.assertTrue(
+                backend.reveal_for_reading(backend.get_window(10), cancel=lambda: False)
+            )
+        application.activateWithOptions_.assert_called_once_with(2)
+
+    def test_reading_handoff_rechecks_focus_before_appkit_activation(self):
+        backend = MacOSWindowBackend(FakeQuartz([self.window(10, "Game")]))
+        application = Mock()
+        appkit = SimpleNamespace(
+            NSApplicationActivateIgnoringOtherApps=2,
+            NSRunningApplication=SimpleNamespace(
+                runningApplicationWithProcessIdentifier_=lambda _pid: application,
+            ),
+        )
+        with (
+            patch.dict("sys.modules", {"AppKit": appkit}),
+            patch("vntts.window_capture.os.getpid", return_value=999),
+            patch.object(
+                backend, "get_foreground_process_id", side_effect=[999, 999, 777]
+            ),
+            patch.object(backend, "_aerospace_executable", return_value=None),
+        ):
+            self.assertFalse(
+                backend.reveal_for_reading(backend.get_window(10), cancel=lambda: False)
+            )
+        application.activateWithOptions_.assert_not_called()
+
+    def test_reading_handoff_does_not_activate_ambiguous_same_process(self):
+        selected = self.window(10, "Game")
+        other = self.window(20, "Other")
+        other["pid"] = selected["pid"]
+        backend = MacOSWindowBackend(FakeQuartz([selected, other]))
+        with (
+            patch("vntts.window_capture.os.getpid", return_value=999),
+            patch.object(backend, "get_foreground_process_id", return_value=999),
+            patch.object(backend, "_aerospace_executable", return_value=None),
+        ):
+            self.assertFalse(
+                backend.reveal_for_reading(backend.get_window(10), cancel=lambda: False)
+            )
+
+    def test_reading_handoff_aborts_when_target_changes_during_workspace_switch(self):
+        selected = self.window(10, "Game")
+        quartz = FakeQuartz([selected])
+        backend = MacOSWindowBackend(quartz)
+        target = WindowCaptureTarget("Game", backend)
+        target.bind_window(backend.get_window(10))
+        listing = json.dumps(
+            [{"window-id": 10, "app-pid": selected["pid"], "workspace": "game"}]
+        )
+
+        def run(_executable, command, *args):
+            if command == "list-windows":
+                return listing
+            target.close()
+            return ""
+
+        with (
+            patch.object(target, "_check_process_identity"),
+            patch("vntts.window_capture.os.getpid", return_value=999),
+            patch.object(backend, "get_foreground_process_id", return_value=999),
+            patch.object(backend, "_aerospace_executable", return_value="aerospace"),
+            patch.object(backend, "_run_aerospace", side_effect=run) as command,
+        ):
+            self.assertFalse(target.reveal_for_reading())
+        self.assertEqual(
+            [call.args[1] for call in command.call_args_list],
+            ["list-windows", "workspace"],
+        )
+
+    def test_reading_handoff_refuses_replaced_window_identity(self):
+        selected = self.window(10, "Game")
+        quartz = FakeQuartz([selected])
+        backend = MacOSWindowBackend(quartz)
+        target = WindowCaptureTarget("Game", backend)
+        target.bind_window(backend.get_window(10))
+        selected["pid"] += 1
+        with (
+            patch.object(target, "_check_process_identity"),
+            patch.object(backend, "_aerospace_executable") as aerospace,
+            self.assertRaises(WindowNotFoundError),
+        ):
+            target.reveal_for_reading()
+        aerospace.assert_not_called()
+
+    def test_reading_handoff_requires_a_previously_resolved_exact_title(self):
+        backend = MacOSWindowBackend(FakeQuartz([self.window(10, "Game Launcher")]))
+        target = WindowCaptureTarget("Game", backend)
+        with patch.object(backend, "reveal_for_reading") as reveal:
+            self.assertFalse(target.reveal_for_reading())
+            target.get_geometry()
+            self.assertFalse(target.reveal_for_reading())
+        reveal.assert_not_called()
+
     def test_calibration_prefers_parked_exact_title_over_visible_launcher(self):
         game = self.window(10, "Game", onscreen=False)
         launcher = self.window(20, "Game Launcher")

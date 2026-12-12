@@ -6,6 +6,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import replace
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -3281,6 +3282,55 @@ print("worker-import-ready")
 
         self.assertEqual(backend.generation_profile, "stable")
         self.assertEqual(backend.model_name, "moss-tts")
+
+    def test_announcement_trims_playback_without_modifying_render_or_dialogue(self):
+        output = MagicMock()
+        stream = output.OutputStream.return_value.__enter__.return_value
+        stream.write.return_value = False
+        with (
+            patch.object(IsolatedSpeechBackend, "_start_worker"),
+            patch(
+                "vntts.speech_worker._runtime_paths",
+                return_value=SYNTHETIC_RUNTIME_PATHS,
+            ),
+        ):
+            backend = IsolatedSpeechBackend(
+                "moss-tts", CharacterVoiceRegistry(), audio_output=output
+            )
+        pcm = np.zeros((24000, 1), np.float32)
+        pcm[9600:14400] = 0.1
+        original = pcm.copy()
+
+        def render(request):
+            result = FakeWorkerBackend(backend.registry).render(request).collect()
+
+            def chunks():
+                for index, part in enumerate(np.split(pcm, 5)):
+                    yield SynthesisChunk(part, result.sample_rate, index, 0)
+                return replace(result, pcm=pcm)
+
+            return SynthesisChunkStream(chunks())
+
+        prepared = backend.prepare_playback("Narrator", "Ada.")
+        with patch.object(backend, "render", side_effect=render):
+            for announce, expected in ((True, original[7920:17280]), (False, original)):
+                stream.write.reset_mock()
+                outcome = backend.play_prepared(
+                    replace(prepared, speaker_announcement=announce)
+                )
+                self.assertTrue(outcome.successful)
+                played = np.concatenate(
+                    [call.args[0] for call in stream.write.call_args_list]
+                )
+                np.testing.assert_array_equal(played, expected)
+            stream.write.reset_mock()
+            outcome = backend.play_prepared(
+                replace(prepared, speaker_announcement=True),
+                playback_guard=lambda: not stream.write.called,
+            )
+            self.assertEqual(outcome.status.value, "interrupted")
+            stream.write.assert_called_once()
+        np.testing.assert_array_equal(pcm, original)
 
     def test_stream_keeps_writing_after_an_underrun(self):
         output = MagicMock()

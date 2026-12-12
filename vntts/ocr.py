@@ -206,6 +206,12 @@ class OCRRegions:
         return {"speaker": self.speaker.to_json(), "dialogue": self.dialogue.to_json()}
 
 
+def has_dialogue_pixels(grayscale: Image.Image) -> bool:
+    """Allow a tiny anti-aliased ellipsis, but exclude mostly bright popups."""
+    bright_pixels = sum(grayscale.histogram()[160:])
+    return 3 <= bright_pixels <= round(grayscale.width * grayscale.height * 0.25)
+
+
 def resolve_ocr_regions(
     image: Image.Image, configured: OCRRegions | None = None
 ) -> OCRRegions | None:

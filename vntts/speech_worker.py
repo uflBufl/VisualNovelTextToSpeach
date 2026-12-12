@@ -57,6 +57,7 @@ from vntts.playback import (
     PlaybackStatus,
     PreparedPlayback,
     ReplayAudioCapture,
+    announcement_chunks,
     outcome_for_prepared,
 )
 from vntts.playback_observer import playback_preparation_context
@@ -2397,7 +2398,12 @@ class IsolatedSpeechBackend:
             replay: ReplayAudioCapture | None = None
             try:
                 try:
-                    first = next(rendered)
+                    chunks = (
+                        announcement_chunks(rendered)
+                        if prepared.speaker_announcement
+                        else rendered
+                    )
+                    first = next(chunks)
                 except StopIteration:
                     result = rendered.result
                     return outcome_for_prepared(
@@ -2416,7 +2422,7 @@ class IsolatedSpeechBackend:
                     latency=self.playback_latency,
                 ) as stream:
                     self._active_stream = stream
-                    for chunk in chain((first,), rendered):
+                    for chunk in chain((first,), chunks):
                         if playback_cancelled(self._stop_requested, playback_guard):
                             interrupted = True
                             self._terminate_unfinished_request(self.process)

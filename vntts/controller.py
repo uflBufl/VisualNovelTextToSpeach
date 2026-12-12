@@ -6215,6 +6215,7 @@ class AppController:
             prepared = prepare(*arguments)
             if not isinstance(prepared, PreparedPlayback):
                 raise TypeError("Live backend returned an untyped speaker announcement")
+            prepared = replace(prepared, speaker_announcement=True)
         payload = prepared.payload
         trace = AudioRouteTrace(
             chunk.generation,

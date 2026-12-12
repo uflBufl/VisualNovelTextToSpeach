@@ -176,6 +176,74 @@ class ScreenTextDetectorTest(unittest.TestCase):
             )
             detector._recognizer.assert_not_called()
 
+    def test_large_frame_checks_dialogue_body_before_downscaling_the_window(self):
+        detector = self.detector([[[8, 8], [48, 8], [48, 24], [8, 24]]])
+        image = Image.new("RGB", (1280, 960), (10, 20, 30))
+        image.paste("white", (150, 796, 175, 810))
+        dialogue = DialogRegion(0.1, 0.8, 0.8, 0.15)
+        result = detector.detect(
+            image,
+            allowed_region=DialogRegion(0, 0.1, 1, 0.9),
+            covered_region=DialogRegion(0.1, 0.7, 0.8, 0.25),
+            dialogue_region=dialogue,
+        )
+        self.assertEqual(result, ScreenTextDetection((), True))
+        detector._detector.assert_called_once()
+        # Only the dialogue body is inspected; the speaker and artwork stay out.
+        self.assertEqual(detector._detector.call_args.args[0].shape, (90, 640, 3))
+        detector._crop_line.assert_not_called()
+        detector._recognizer.assert_not_called()
+
+    def test_blank_transition_goes_directly_to_full_caption_discovery(self):
+        detector = self.detector([[[64, 96], [320, 96], [320, 120], [64, 120]]])
+        result = detector.detect(
+            Image.new("RGB", (1280, 960)),
+            dialogue_region=DialogRegion(0.1, 0.8, 0.8, 0.15),
+        )
+        self.assertEqual(result.lines[0].text, "Text")
+        detector._detector.assert_called_once()
+        self.assertEqual(detector._detector.call_args.args[0].shape, (480, 640, 3))
+
+    def test_missed_body_probe_still_discovers_caption_at_original_window_coordinates(
+        self,
+    ):
+        caption = [[[64, 96], [320, 96], [320, 120], [64, 120]]]
+        detector = self.detector(caption, texts=("Centered story caption",))
+        detector._detector.side_effect = (
+            SimpleNamespace(boxes=[]),
+            SimpleNamespace(boxes=caption),
+        )
+        image = Image.new("RGB", (1280, 960))
+        image.paste("white", (150, 796, 175, 810))
+        result = detector.detect(
+            image,
+            allowed_region=DialogRegion(0, 0.1, 1, 0.9),
+            covered_region=DialogRegion(0.1, 0.7, 0.8, 0.25),
+            dialogue_region=DialogRegion(0.1, 0.8, 0.8, 0.15),
+        )
+        self.assertFalse(result.dialogue_text_present)
+        self.assertEqual(result.lines[0].text, "Centered story caption")
+        self.assertAlmostEqual(result.lines[0].box.left, 0.1)
+        self.assertAlmostEqual(result.lines[0].box.top, 0.2)
+        self.assertAlmostEqual(result.lines[0].box.width, 0.4)
+        self.assertAlmostEqual(result.lines[0].box.height, 0.05)
+        self.assertEqual(detector._detector.call_count, 2)
+        detector._recognizer.assert_called_once()
+        np.testing.assert_allclose(detector._crop_line.call_args.args[1][0], [128, 192])
+
+    def test_unpermitted_dialogue_body_does_not_get_a_crop_probe(self):
+        detector = self.detector([])
+        image = Image.new("RGB", (1280, 960))
+        image.paste("white", (150, 796, 175, 810))
+        result = detector.detect(
+            image,
+            allowed_region=DialogRegion(0, 0, 1, 0.75),
+            dialogue_region=DialogRegion(0.1, 0.7, 0.8, 0.25),
+        )
+        self.assertEqual(result, ScreenTextDetection(()))
+        detector._detector.assert_called_once()
+        self.assertEqual(detector._detector.call_args.args[0].shape, (480, 640, 3))
+
     def test_covered_dialogue_lines_skip_crops_and_recognition(self):
         detector = self.detector(
             [

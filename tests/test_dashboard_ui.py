@@ -37,6 +37,27 @@ from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
 class ControlDashboardTest(unittest.TestCase):
+    def test_focus_game_on_start_is_local_opt_in_for_macos_window_capture(self):
+        with patch("vntts.dashboard_ui.sys.platform", "darwin"):
+            dashboard = ControlDashboard(AppSettings(capture_mode="window"))
+            self.assertFalse(dashboard.focus_game_on_start.isChecked())
+            self.assertFalse(dashboard.focus_game_on_start.isHidden())
+            dashboard.focus_game_on_start.setChecked(True)
+            dashboard.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+            self.assertFalse(dashboard.focus_game_on_start.isEnabled())
+            dashboard.set_runtime_controls(RuntimeControlState(ready=True))
+            self.assertTrue(dashboard.focus_game_on_start.isEnabled())
+            dashboard.set_configuration(AppSettings(capture_mode="screen"))
+            self.assertTrue(dashboard.focus_game_on_start.isHidden())
+            dashboard.close()
+            fresh = ControlDashboard(AppSettings(capture_mode="window"))
+            self.assertFalse(fresh.focus_game_on_start.isChecked())
+            fresh.close()
+        with patch("vntts.dashboard_ui.sys.platform", "linux"):
+            dashboard = ControlDashboard(AppSettings(capture_mode="window"))
+            self.assertTrue(dashboard.focus_game_on_start.isHidden())
+            dashboard.close()
+
     def test_reading_notice_survives_status_updates_and_clears_with_runtime_state(self):
         dashboard = ControlDashboard(AppSettings())
         dashboard.show_reading()

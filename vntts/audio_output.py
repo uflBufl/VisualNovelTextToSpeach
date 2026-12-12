@@ -18,6 +18,7 @@ from vntts.playback import (
     PlaybackStatus,
     PreparedPlayback,
     ReplayAudioCapture,
+    announcement_pcm,
     outcome_for_prepared,
 )
 from vntts.playback_observer import playback_started_context
@@ -717,8 +718,11 @@ class SynchronousPcmPlaybackMixin:
             first_audio_ms = None
             first_audio_at = None
             replay = ReplayAudioCapture(self.sample_rate)
-            if isinstance(prepared.payload, np.ndarray):
-                replay.append(prepared.payload)
+            payload = prepared.payload
+            if isinstance(payload, np.ndarray):
+                if prepared.speaker_announcement:
+                    payload = announcement_pcm(payload, self.sample_rate)
+                replay.append(payload)
 
             def first_write() -> None:
                 nonlocal first_audio_ms, first_audio_at
@@ -738,7 +742,7 @@ class SynchronousPcmPlaybackMixin:
                 audio_output = self._resolve_audio_output()
                 audio, playback_sample_rate = match_output_sample_rate(
                     audio_output,
-                    self._prepare_audio(prepared.payload),
+                    self._prepare_audio(payload),
                     self.sample_rate,
                 )
                 with prepared_output_stream(

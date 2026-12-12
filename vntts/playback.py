@@ -1,8 +1,8 @@
 """Typed preparation and playback results shared by live speech backends."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Protocol, runtime_checkable
 
@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from vntts.authoring.audio_events import fish_audio_event_text, spoken_text_for_tts
 from vntts.dialog import is_symbol_only_text
 from vntts.synthesis import (
+    SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,
     SynthesisRequest,
@@ -47,6 +48,67 @@ class PreparedPlayback:
     audio_source: str
     generation_completed: bool = True
     voice_label: str | None = None
+    speaker_announcement: bool = False
+
+
+def _announcement_activity(
+    pcm: NDArray[np.float32], sample_rate: int
+) -> tuple[int, int] | None:
+    """Find speech above -60 dBFS in 10 ms windows, including partial windows."""
+    width = max(1, sample_rate // 100)
+    starts = np.arange(0, len(pcm), width)
+    power = np.square(pcm.reshape(len(pcm), -1)).mean(axis=1)
+    energy = np.add.reduceat(power, starts)
+    active = np.flatnonzero(energy > 1e-6 * np.minimum(width, len(pcm) - starts))
+    if not active.size:
+        return None
+    return int(starts[active[0]]), min(len(pcm), int(starts[active[-1]]) + width)
+
+
+def announcement_pcm(pcm: NDArray[np.float32], sample_rate: int) -> NDArray[np.float32]:
+    """Apply the same edge policy to a single non-streaming announcement."""
+    if not len(pcm):
+        return pcm
+    chunk = SynthesisChunk(pcm, sample_rate, 0, 0.0)
+    return next(announcement_chunks(iter((chunk,)))).pcm
+
+
+def announcement_chunks(chunks: Iterator[SynthesisChunk]) -> Iterator[SynthesisChunk]:
+    """Skip only edge padding. Never wait for the full name or edit cached PCM."""
+    pending: list[SynthesisChunk] = []
+    speaking = False
+    tail = 0
+    for chunk in chunks:
+        pcm, rate = chunk.pcm, chunk.sample_rate
+        if not len(pcm):
+            continue
+        activity = _announcement_activity(pcm, rate)
+        if activity is None:
+            if speaking and tail:
+                yield replace(chunk, pcm=pcm[:tail])
+                pcm = pcm[tail:]
+                tail -= min(tail, len(chunk.pcm))
+            if len(pcm):
+                pending.append(replace(chunk, pcm=pcm))
+            continue
+
+        first, last = activity
+        if pending:
+            # A later syllable makes an apparent tail an internal pause.
+            pcm = np.concatenate([part.pcm for part in pending] + [pcm])
+            first += len(pcm) - len(chunk.pcm)
+            last += len(pcm) - len(chunk.pcm)
+            pending.clear()
+        start = 0 if speaking else max(0, first - rate * 70 // 1000)
+        speaking = True
+        end = last + rate * 120 // 1000
+        yield replace(chunk, pcm=pcm[start:end])
+        tail = max(0, end - len(pcm))
+        if end < len(pcm):
+            pending.append(replace(chunk, pcm=pcm[end:]))
+    if not speaking:
+        # A uniformly quiet voice is indistinguishable from background noise.
+        yield from pending
 
 
 def prepare_silent_playback(text: str) -> PreparedPlayback | None:
