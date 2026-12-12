@@ -371,13 +371,11 @@ class _LibrarySearch(QLineEdit):
             event.accept()
 
 
-class _StoryTree(QTreeWidget):
-    """Address selectable rows separately from category and story headings."""
+class _StoryStatusTree(QTreeWidget):
+    """Shared chapter disclosure and audio status icons for Stories."""
 
     def __init__(self) -> None:
         super().__init__()
-        self._stories: list[QTreeWidgetItem] = []
-        self._center_on_show = False
         self._status_icons: dict[str, QIcon] = {}
         self.setExpandsOnDoubleClick(False)
         self.itemPressed.connect(self._toggle_heading)
@@ -400,7 +398,28 @@ class _StoryTree(QTreeWidget):
             self._status_icons[status] = (
                 action_icon(name, self.palette()) if name else QIcon()
             )
+        item.setData(0, Qt.ItemDataRole.UserRole + 2, status)
         item.setIcon(1, self._status_icons[status])
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self._status_icons.clear()
+            with QSignalBlocker(self):
+                for item in self.findItems(
+                    "", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive
+                ):
+                    if status := item.data(0, Qt.ItemDataRole.UserRole + 2):
+                        self.set_status_icon(item, status)
+
+
+class _StoryTree(_StoryStatusTree):
+    """Address selectable rows separately from category and story headings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stories: list[QTreeWidgetItem] = []
+        self._center_on_show = False
 
     def update_minimum_height(self) -> None:
         row_height = max(self.sizeHintForRow(0), self.fontMetrics().height() + 4)
@@ -418,13 +437,6 @@ class _StoryTree(QTreeWidget):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self.update_minimum_height()
-        if event.type() == QEvent.Type.PaletteChange:
-            self._status_icons.clear()
-            with QSignalBlocker(self):
-                for item in self._stories:
-                    self.set_status_icon(
-                        item, item.data(0, Qt.ItemDataRole.UserRole + 2)
-                    )
 
     def clear(self) -> None:
         self._center_on_show = False
@@ -1124,13 +1136,10 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _build_progress_panel(self) -> None:
         self.progress_panel = QWidget()
-        self.progress_panel.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Maximum,
-        )
         self.progress_phase = QLabel()
         self.progress_phase.setTextFormat(Qt.TextFormat.PlainText)
         self.progress_phase.setWordWrap(True)
+        self.progress_phase.setProperty("heading", True)
         self.progress_phase.setAccessibleName("Story generation stage")
         phase_font = self.progress_phase.font()
         phase_font.setBold(True)
@@ -1138,12 +1147,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_phase.setFont(phase_font)
         self.progress_game_title = QLabel(wordWrap=True)
         self.progress_game_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_game_title.setStyleSheet("font-weight: 600;")
+        self.progress_game_title.setProperty("heading", True)
         self.progress_scope = QWidget()
         scope_layout = QHBoxLayout(self.progress_scope)
         scope_layout.setContentsMargins(0, 0, 0, 0)
         scope_layout.setSpacing(12)
-        scope_layout.addWidget(QLabel("Selected"))
+        scope_layout.addWidget(self.progress_game_title)
         self.progress_selected_stories = QLabel()
         self.progress_selected_chapters = QLabel()
         for label, name in (
@@ -1152,7 +1161,6 @@ class OfflineAudioPreparationDialog(QDialog):
         ):
             label.setAccessibleName(name)
             scope_layout.addWidget(label)
-        scope_layout.addStretch()
         self.progress_configuration = QLabel()
         self.progress_configuration.setWordWrap(True)
         self.progress_configuration.setAccessibleName("Locked generation configuration")
@@ -1168,11 +1176,15 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_counts = QLabel()
         self.progress_counts.setAccessibleName("Processed lines")
         self.progress_counts.setWordWrap(True)
-        self.progress_counts.setStyleSheet("font-weight: 600;")
+        self.progress_counts.setProperty("roleCaption", True)
         self.progress_timing = QLabel()
         self.progress_timing.setTextFormat(Qt.TextFormat.PlainText)
         self.progress_timing.setWordWrap(True)
         self.progress_timing.setAccessibleName("Progress freshness and remaining time")
+        self.progress_timing.setProperty("step", True)
+        self.progress_timing.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.progress_runtime = QLabel()
         self.progress_runtime.setWordWrap(True)
         self.progress_runtime.setTextFormat(Qt.TextFormat.PlainText)
@@ -1185,14 +1197,15 @@ class OfflineAudioPreparationDialog(QDialog):
         self.results_summary = StoryGenerationSummary()
         self._build_progress_story_readiness()
         self.play_ready_button = QPushButton("Read")
+        self.play_ready_button.setProperty("mainAction", True)
         set_action_icon(self.play_ready_button, "play")
-        self.play_ready_button.setAccessibleName("Start reading selected story")
-        self.play_ready_button.setAccessibleDescription(
-            "Start reading while audio is generated in the background"
-        )
-        self.play_ready_button.setToolTip("Start reading the selected story.")
-        self.play_ready_button.clicked.connect(lambda: self.readingRequested.emit(True))
+        self.play_ready_button.clicked.connect(self._request_progress_reading)
         self._layout_progress_panel()
+
+    def _request_progress_reading(self) -> None:
+        # Only in-progress audio needs a temporary connection to this job.
+        # Normal Reading discovers saved audio, including reopened results.
+        self.readingRequested.emit(self._pack_result is None)
 
     def set_reading_status(self, message: str) -> None:
         self.reading_status.setText(message)
@@ -1208,14 +1221,19 @@ class OfflineAudioPreparationDialog(QDialog):
             self._refresh_voice_confirmation()
 
     def _build_progress_story_readiness(self) -> None:
-        self.progress_story_readiness_label = QLabel("Ready to read")
+        self.progress_story_readiness_label = QLabel("Reading availability")
         self.progress_story_readiness_label.setToolTip(
             "Includes original game audio and prepared speech. Read without waiting "
             "shows how many lines can be read in a row from the start or current "
             "position before more audio is needed."
         )
-        self.progress_story_readiness_label.setStyleSheet("font-weight: 600;")
-        self.progress_story_readiness = QTreeWidget()
+        self.progress_story_readiness_label.setProperty("roleCaption", True)
+        self.progress_read_hint = QLabel(wordWrap=True)
+        self.progress_read_hint.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.progress_read_hint.hide()
+        self.progress_story_readiness = _StoryStatusTree()
         self.progress_story_readiness.setColumnCount(3)
         self.progress_story_readiness.setHeaderLabels(
             ["Story", "Ready lines", "Read without waiting"]
@@ -1225,8 +1243,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_story_readiness.setIndentation(18)
         self._progress_story_selections: tuple[StorySelection, ...] = ()
         self._progress_story_items: dict[str, QTreeWidgetItem] = {}
-        self._progress_story_groups: dict[tuple[str, str], QTreeWidgetItem] = {}
+        self._progress_story_groups: list[tuple[QTreeWidgetItem, tuple[str, ...]]] = []
         self.progress_story_readiness.setAlternatingRowColors(True)
+        self.progress_story_readiness.header().setStretchLastSection(False)
         self.progress_story_readiness.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch
         )
@@ -1244,28 +1263,36 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.progress_story_readiness.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.progress_story_readiness.setWordWrap(True)
-        self.progress_story_readiness.setMinimumHeight(180)
+        self.progress_story_readiness.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored
+        )
+        self.progress_story_readiness.setMinimumHeight(134)
 
     def _layout_progress_panel(self) -> None:
         progress_layout = QVBoxLayout(self.progress_panel)
-        progress_layout.setContentsMargins(8, 8, 8, 8)
-        progress_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        progress_layout.addWidget(self.progress_game_title)
-        progress_layout.addWidget(self.progress_scope)
-        progress_layout.addWidget(self.progress_phase)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        title = QHBoxLayout()
+        title.addWidget(self.progress_phase, 1)
+        title.addWidget(self.progress_scope)
+        progress_layout.addLayout(title)
         progress_layout.addWidget(self.resume_status)
         progress_layout.addWidget(self.progress_bar)
-        progress_layout.addWidget(self.progress_counts)
+        line = QHBoxLayout()
+        line.addWidget(self.progress_counts, 2)
+        line.addWidget(self.progress_timing, 3)
+        progress_layout.addLayout(line)
         progress_layout.addWidget(self.results_summary)
-        progress_layout.addWidget(self.progress_timing)
         self.failures_panel = PreparationFailuresPanel(
             self, thread_pool=self.progress_runner.thread_pool
         )
         self.failures_panel.recordingAccepted.connect(self._use_reviewed_recording)
         self._failure_counts: tuple[int, int] | None = None
         progress_layout.addWidget(self.failures_panel)
-        progress_layout.addWidget(self.progress_story_readiness_label)
-        progress_layout.addWidget(self.progress_story_readiness)
+        readiness = QHBoxLayout()
+        readiness.addWidget(self.progress_story_readiness_label)
+        readiness.addWidget(self.progress_read_hint, 1)
+        progress_layout.addLayout(readiness)
+        progress_layout.addWidget(self.progress_story_readiness, 1)
         self.progress_change_selection = QPushButton("Change stories or voices...")
         set_action_icon(self.progress_change_selection, "pencil")
         self.progress_change_selection.clicked.connect(self._return_to_story_selection)
@@ -1653,12 +1680,11 @@ class OfflineAudioPreparationDialog(QDialog):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.setSpacing(4)
-        layout.addWidget(self.discovery_panel)
-        layout.addWidget(self.progress_panel)
-        layout.addStretch()
+        layout.addWidget(self.discovery_panel, alignment=Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.progress_panel, 1)
         self.content_scroll = QScrollArea()
+        self.content_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.content_scroll.setWidgetResizable(True)
         self.content_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -1692,9 +1718,12 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _configure_text_accessibility(self) -> None:
         make_text_copyable(self)
-        self.story_filter_status.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
-        )
+        # These labels share a row with a stretching sibling. Keep their text
+        # width when make_text_copyable relaxes the width of wrapping labels.
+        for label in (self.story_filter_status, self.progress_game_title):
+            policy = label.sizePolicy()
+            policy.setHorizontalPolicy(QSizePolicy.Policy.Preferred)
+            label.setSizePolicy(policy)
         self.setTabOrder(self.story_search, self.story_filter)
         self.setTabOrder(self.story_filter, self.expand_stories_button)
         self.setTabOrder(
@@ -3913,6 +3942,7 @@ class OfflineAudioPreparationDialog(QDialog):
         return self._pack_result
 
     def _set_progress_visible(self, visible: bool) -> None:
+        self.step.setVisible(not visible)
         self.progress_panel.setVisible(visible)
         self.progress_cancel_consequence.setVisible(
             visible and bool(self.progress_cancel_consequence.text())
@@ -4162,7 +4192,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._show_phase(
             "Generating offline audio",
             "",
-            "Finished lines are saved. Reopen this window to continue only unfinished lines.",
+            "Finished audio stays saved. Resume later to generate only unfinished lines.",
         )
         cancel_detail = "Stop generation and close this window after the worker stops. Finished lines are saved; reopen to continue."
         self.cancel_button.setToolTip(cancel_detail)
@@ -4179,6 +4209,13 @@ class OfflineAudioPreparationDialog(QDialog):
                     live_fallbacks=changes.live_fallbacks,
                 )
             )
+        self.play_ready_button.setAccessibleName("Start reading selected story")
+        self.play_ready_button.setAccessibleDescription(
+            "Start reading while audio is generated in the background"
+        )
+        self.play_ready_button.setToolTip(
+            "Read while generation continues. Playback may pause for unfinished lines."
+        )
         self.play_ready_button.show()
         self.play_ready_button.setEnabled(False)
         self._poll_generation_progress()
@@ -4254,6 +4291,9 @@ class OfflineAudioPreparationDialog(QDialog):
                 self._progress_baseline = (now, progress.completed)
             if progress.available:
                 self._render_generation_progress(progress)
+            else:
+                self.play_ready_button.setEnabled(False)
+                self._render_progress_story_readiness()
         self._refresh_progress_timing()
 
     def _refresh_progress_timing(self) -> None:
@@ -4303,6 +4343,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._last_confirmed_runtime_status = None
         self.progress_timer.stop()
         self.progress_runner.cancel()
+        self.progress_read_hint.hide()
         self.progress_timing.clear()
         self.progress_timing.hide()
         self._set_progress_runtime("")
@@ -4335,14 +4376,14 @@ class OfflineAudioPreparationDialog(QDialog):
         ready = set(progress.ready_line_ids)
         selected = set(self._job.selected_story_ids) if self._job is not None else set()
         content = self.current_content()
-        ready_count = sum(
+        has_audio = any(
             line_id in ready
             for selection in (content.selections if content is not None else ())
             if not selected or selection.selection_id in selected
             for line_id in selection.line_ids
         )
         self.play_ready_button.setEnabled(
-            ready_count > 0 and self.runtime_playback_settings() is not None
+            has_audio and self.runtime_playback_settings() is not None
         )
         self._refresh_story_statuses()
         self._emit_task_progress()
@@ -4390,7 +4431,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_progress_runtime("")
         self.progress_timing.clear()
         self.progress_timing.hide()
-        self.play_ready_button.hide()
         self._show_phase("Audio saved", "", "")
         self.progress_bar.hide()
         self._render_progress_story_readiness()
@@ -4405,6 +4445,12 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.failures_panel.set_review_allowed(True)
         self.continue_button.hide()
+        self.play_ready_button.setVisible(self._pack_result is not None)
+        self.play_ready_button.setEnabled(True)
+        self.play_ready_button.setAccessibleName("Start reading")
+        description = "Start Reading with your current settings."
+        self.play_ready_button.setAccessibleDescription(description)
+        self.play_ready_button.setToolTip(description)
         self.cancel_button.setText("Close")
         self.cancel_button.setEnabled(True)
         self.cancel_button.setDefault(True)
@@ -4680,13 +4726,20 @@ class OfflineAudioPreparationDialog(QDialog):
         if playback_warning and counts:
             self.story_audio_status.setToolTip(counts)
 
-    def _story_readiness_counts(self, line_ids: Sequence[str]) -> tuple[int, int, int]:
+    def _ready_line_ids(self) -> set[str]:
         ready = set(
             self._pack_result.ready_line_ids
             if self._pack_result is not None
             else getattr(self._progress_snapshot, "ready_line_ids", ())
         )
         ready.update(self._accepted_result_lines)
+        return ready
+
+    def _story_readiness_counts(
+        self, line_ids: Sequence[str], ready: set[str] | None = None
+    ) -> tuple[int, int, int]:
+        if ready is None:
+            ready = self._ready_line_ids()
         ready_count = sum(line_id in ready for line_id in line_ids)
         ready_prefix = 0
         start = (
@@ -4700,13 +4753,13 @@ class OfflineAudioPreparationDialog(QDialog):
             ready_prefix += 1
         return ready_count, ready_prefix, start
 
-    def _preparation_story_status(self, selection: StorySelection) -> tuple[str, str]:
-        ready_count, ready_prefix, start = self._story_readiness_counts(
-            selection.line_ids
-        )
+    def _preparation_story_status(
+        self, selection: StorySelection, counts: tuple[int, int, int]
+    ) -> tuple[str, str]:
+        ready_count, ready_prefix, start = counts
         remaining = selection.line_count - start
-        if ready_prefix == selection.line_count:
-            return "ready", "all lines are playable while other selections prepare"
+        if ready_count == selection.line_count:
+            return "ready", "All lines are playable."
         if start and ready_prefix == remaining:
             return "preparing", "all remaining lines are playable from the current line"
         if ready_count:
@@ -4729,6 +4782,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if content is None:
             return
         selections = {value.selection_id: value for value in content.selections}
+        ready = self._ready_line_ids()
         with QSignalBlocker(self.stories):
             for row in range(self.stories.count()):
                 item = self.stories.item(row)
@@ -4748,7 +4802,10 @@ class OfflineAudioPreparationDialog(QDialog):
                     and selection_id in self._job.selected_story_ids
                     and self.has_pending_work()
                 ):
-                    status, detail = self._preparation_story_status(selection)
+                    status, detail = self._preparation_story_status(
+                        selection,
+                        self._story_readiness_counts(selection.line_ids, ready),
+                    )
                 label = {
                     "not_started": "Audio needed",
                     "unchecked": "Not checked",
@@ -4769,101 +4826,103 @@ class OfflineAudioPreparationDialog(QDialog):
                 self.stories.set_status_icon(item, status)
                 item.setToolTip(0, _story_title(selection))
                 item.setToolTip(1, detail)
-                item.setData(0, Qt.ItemDataRole.UserRole + 2, status)
                 item.setData(0, Qt.ItemDataRole.UserRole + 4, detail)
                 item.setData(0, Qt.ItemDataRole.UserRole + 5, selection.line_count)
         self._filter_stories()
-        self._render_progress_story_readiness()
+        self._render_progress_story_readiness(ready)
 
-    def _render_progress_story_readiness(self) -> None:
+    def _render_progress_story_readiness(self, ready: set[str] | None = None) -> None:
         content = self.current_content()
-        if content is None:
-            self._set_story_readiness_rows([])
-            return
         selected = (
             set(self._job.selected_story_ids)
-            if self._job is not None
+            if content is not None
+            and self._job is not None
             and self._job.catalog_story_index_sha256
             == content.catalog_story_index_sha256
             else set(self.selected_story_ids())
         )
-        rows = []
-        for selection in content.selections:
-            if selection.selection_id not in selected:
-                continue
-            if self._pack_result is not None or self._progress_snapshot is not None:
-                _status, detail = self._preparation_story_status(selection)
-                ready, consecutive, start = self._story_readiness_counts(
-                    selection.line_ids
-                )
-                continuity = _readiness_continuity(
-                    ready, selection.line_count, consecutive, start
-                )
-                rows.append(
-                    (
-                        selection,
-                        f"{ready}/{selection.line_count}",
-                        continuity,
-                        detail,
-                    )
-                )
-            else:
-                item = next(
-                    (
-                        self.stories.item(row)
-                        for row in range(self.stories.count())
-                        if self.stories.item(row).data(0, Qt.ItemDataRole.UserRole)
-                        == selection.selection_id
-                    ),
-                    None,
-                )
-                if item is not None:
-                    rows.append(
-                        (
-                            selection,
-                            "-",
-                            "",
-                            "Readiness has not been reported yet. "
-                            + str(item.data(0, Qt.ItemDataRole.UserRole + 4)),
-                        )
-                    )
-        self._set_story_readiness_rows(rows)
-
-    def _set_story_readiness_rows(
-        self,
-        rows: list[tuple[StorySelection, str, str, str]],
-    ) -> None:
-        selections = tuple(row[0] for row in rows)
+        selections = tuple(
+            selection
+            for selection in (content.selections if content else ())
+            if selection.selection_id in selected
+        )
         if selections != self._progress_story_selections:
             self._build_readiness_story_rows(selections)
-        groups: dict[tuple[str, str], list[StorySelection]] = {}
-        for selection, ready, continuity, detail in rows:
+        self.progress_story_readiness_label.setVisible(bool(selections))
+        self.progress_story_readiness.setVisible(bool(selections))
+        reported = self._pack_result is not None or (
+            self._progress_snapshot is not None and self._progress_snapshot.available
+        )
+        self.progress_read_hint.setVisible(
+            bool(selections)
+            and reported
+            and (self.generating or self.recovering)
+            and not self._close_after_voice_cancel
+        )
+        if not selections:
+            return
+
+        if ready is None:
+            ready = self._ready_line_ids()
+        complete = 0
+        for selection in selections:
             item = self._progress_story_items[selection.selection_id]
-            if (
-                selection.parent_story_id is not None
-                and selection.parent_story_title is not None
-            ):
-                groups.setdefault(
-                    (selection.kind, selection.parent_story_id), []
-                ).append(selection)
+            counts = (
+                self._story_readiness_counts(selection.line_ids, ready)
+                if reported
+                else None
+            )
+            detail = (
+                self._preparation_story_status(selection, counts)[1] if counts else ""
+            )
+            self._set_readiness_item(item, selection.line_count, counts, detail)
+            if counts and counts[0] == selection.line_count:
+                complete += 1
+        for parent, line_ids in self._progress_story_groups:
             self._set_readiness_item(
-                item, _story_title(selection, grouped=True), ready, continuity, detail
+                parent,
+                len(line_ids),
+                self._story_readiness_counts(line_ids, ready) if reported else None,
+                "Readiness covers only the selected chapters. Expand to inspect each chapter.",
             )
-            item.setToolTip(0, _story_title(selection))
-        for key, chapters in groups.items():
-            self._update_readiness_story_group(
-                self._progress_story_groups[key], chapters
+        heading = "Reading availability"
+        if reported:
+            chapters = sum(
+                selection.parent_story_id is not None for selection in selections
             )
-        visible = bool(rows)
-        self.progress_story_readiness_label.setVisible(visible)
-        self.progress_story_readiness.setVisible(visible)
+            total = len(selections)
+            if chapters == total:
+                unit = "chapter" if total == 1 else "chapters"
+            elif not chapters:
+                unit = "story" if total == 1 else "stories"
+            else:
+                unit = "selections"
+            heading = f"{complete} of {total} {unit} ready"
+        self.progress_story_readiness_label.setText(heading)
+        if self.progress_read_hint.isHidden():
+            return
+        if not self.play_ready_button.isEnabled():
+            hint = "Preparing playback…" if complete else "Waiting for playable audio."
+        elif self.playback_settings.audio_source_policy == "live-tts-only":
+            hint = "Reading is set to live speech only."
+        elif self._reading_line_id is not None:
+            hint = (
+                "Reading in progress."
+                if self._reading_line_id in ready
+                else "Waiting for the current line."
+            )
+        elif not complete:
+            hint = "You can read now. Playback may pause for unfinished lines."
+        else:
+            hint = "You can read while generation continues."
+        self.progress_read_hint.setText(hint)
 
     def _build_readiness_story_rows(
         self, selections: tuple[StorySelection, ...]
     ) -> None:
         self.progress_story_readiness.clear()
         self._progress_story_items.clear()
-        self._progress_story_groups.clear()
+        groups: dict[tuple[str, str], tuple[QTreeWidgetItem, list[str]]] = {}
         for selection in selections:
             parent = None
             if (
@@ -4871,50 +4930,60 @@ class OfflineAudioPreparationDialog(QDialog):
                 and selection.parent_story_title is not None
             ):
                 key = (selection.kind, selection.parent_story_id)
-                parent = self._progress_story_groups.get(key)
-                if parent is None:
+                if key not in groups:
                     parent = QTreeWidgetItem(self.progress_story_readiness)
                     parent.setText(0, selection.parent_story_title)
+                    parent.setToolTip(0, selection.parent_story_title)
                     font = parent.font(0)
                     font.setBold(True)
                     parent.setFont(0, font)
-                    self._progress_story_groups[key] = parent
+                    groups[key] = (parent, [])
+                parent, lines = groups[key]
+                lines.extend(selection.line_ids)
             item = QTreeWidgetItem(
                 parent if parent is not None else self.progress_story_readiness
             )
+            item.setText(0, _story_title(selection, grouped=True))
+            item.setToolTip(0, _story_title(selection))
             self._progress_story_items[selection.selection_id] = item
         self._progress_story_selections = selections
-        self.progress_story_readiness.setRootIsDecorated(
-            bool(self._progress_story_groups)
-        )
+        self._progress_story_groups = [
+            (parent, tuple(dict.fromkeys(lines))) for parent, lines in groups.values()
+        ]
+        self.progress_story_readiness.setRootIsDecorated(bool(groups))
+        if groups and self.progress_story_readiness.topLevelItemCount() == 1:
+            only_story, _lines = self._progress_story_groups[0]
+            only_story.setExpanded(True)
 
-    def _update_readiness_story_group(
-        self, item: QTreeWidgetItem, chapters: list[StorySelection]
-    ) -> None:
-        line_ids = tuple(
-            dict.fromkeys(
-                line_id for chapter in chapters for line_id in chapter.line_ids
-            )
-        )
-        detail = "Readiness covers only the selected chapters. Expand to inspect each chapter."
-        if self._pack_result is not None or self._progress_snapshot is not None:
-            ready, consecutive, start = self._story_readiness_counts(line_ids)
-            count = f"{ready}/{len(line_ids)}"
-            continuity = _readiness_continuity(
-                ready, len(line_ids), consecutive, start, grouped=True
-            )
-        else:
-            count, continuity = "-", ""
-            detail += " Readiness has not been reported yet."
-        self._set_readiness_item(item, item.text(0), count, continuity, detail)
-
-    @staticmethod
     def _set_readiness_item(
-        item: QTreeWidgetItem, title: str, ready: str, continuity: str, detail: str
+        self,
+        item: QTreeWidgetItem,
+        total: int,
+        counts: tuple[int, int, int] | None,
+        detail: str,
     ) -> None:
-        for column, value in enumerate((title, ready, continuity)):
-            item.setText(column, value)
-            item.setToolTip(column, title if column == 0 else detail)
+        if counts is None:
+            count, continuity, status = "-", "", "unchecked"
+            detail = "Readiness has not been reported yet. " + detail
+        else:
+            ready, consecutive, start = counts
+            count = f"{ready}/{total}"
+            continuity = _readiness_continuity(
+                ready, total, consecutive, start, grouped=bool(item.childCount())
+            )
+            status = (
+                "ready"
+                if ready == total
+                else "in_progress"
+                if consecutive
+                else "preparing"
+            )
+        self.progress_story_readiness.set_status_icon(item, status)
+        item.setText(1, count)
+        item.setText(2, continuity)
+        for column in range(3):
+            if column:
+                item.setToolTip(column, detail)
             item.setData(column, Qt.ItemDataRole.AccessibleDescriptionRole, detail)
 
     def _saved_story_status(

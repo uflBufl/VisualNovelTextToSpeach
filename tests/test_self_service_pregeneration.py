@@ -1858,6 +1858,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(reopened.pack_result().identity, pack.identity)
             self.assertIsNone(reopened.job())
             self.assertIsNone(reopened.voice_plan())
+            self.assertIsNone(reopened.generation_input())
+            self.assertTrue(reopened.play_ready_button.isVisibleTo(reopened))
+            read_saved = Mock()
+            reopened.readingRequested.connect(read_saved)
+            reopened.play_ready_button.click()
+            read_saved.assert_called_once_with(False)
             planner.create.assert_not_called()
             generator.generate.assert_not_called()
 

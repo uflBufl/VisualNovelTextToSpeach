@@ -7,8 +7,10 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWi
 class StoryGenerationSummary(QWidget):
     def __init__(self) -> None:
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setProperty("storyDetails", True)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
         self.total = QLabel()
         self.total.setStyleSheet("font-weight: 600")
@@ -88,7 +90,11 @@ class StoryGenerationSummary(QWidget):
                 strict=True,
             )
         ):
-            visible = index < 4 or (generating and (count > 0 or caption == "Queued"))
+            visible = (
+                count > 0 or caption in {"Generated audio", "Queued"}
+                if generating
+                else index < 4
+            )
             self.legend.setColumnStretch(index, int(visible))
             caption_label.setVisible(visible)
             number.setVisible(visible)

@@ -4285,6 +4285,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(parent.child(0).text(1), "-")
             self.assertEqual(parent.child(0).text(2), "")
             self.assertIn("not been reported", parent.toolTip(1))
+            self.assertEqual(
+                dialog.progress_story_readiness_label.text(), "Reading availability"
+            )
+            self.assertTrue(dialog.progress_read_hint.isHidden())
             dialog.generating = False
             dialog.close()
 
@@ -4313,13 +4317,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(parent.child(0).text(0), "Episode 1: The Storm")
             self.assertEqual(parent.child(0).text(1), "1/2")
             self.assertEqual(parent.child(1).text(1), "1/1")
-            self.assertFalse(parent.isExpanded())
+            self.assertTrue(parent.isExpanded())
+            self.assertEqual(
+                dialog.progress_story_readiness_label.text(), "1 of 2 chapters ready"
+            )
             self.assertEqual(dialog.progress_game_title.text(), content.display_name)
             self.assertEqual(dialog.progress_selected_stories.text(), "1 story")
             self.assertEqual(dialog.progress_selected_chapters.text(), "2 chapters")
             dialog.show()
             tree.setFocus()
             tree.setCurrentItem(parent)
+            QTest.keyClick(tree, Qt.Key.Key_Left)
+            dialog._render_progress_story_readiness()
+            self.assertFalse(parent.isExpanded())
             QTest.keyClick(tree, Qt.Key.Key_Right)
             self.assertTrue(parent.isExpanded())
             child = parent.child(1)
@@ -4352,6 +4362,67 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.generating = False
             dialog.close()
 
+    def test_read_during_generation_uses_the_whole_story_even_with_partial_chapters(
+        self,
+    ):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content, dialog = self._nested_stage_dialog(
+            root, thread_pool=ManualThreadPool()
+        )
+        first, second = content.selections
+        parent = dialog.stories.topLevelItem(0).child(0)
+        parent.setCheckState(0, Qt.CheckState.Checked)
+        selected = dialog.selected_story_ids()
+        dialog._job = dialog.job_store.create_or_resume(content, selected)
+        _job, prepared, _generated, _items = fixture(root / "runtime")
+        dialog._generation_input = replace(
+            prepared,
+            story_index=content.story_index,
+            story_index_sha256=content.story_index_sha256,
+        )
+        dialog.generating = True
+        dialog._start_generation_progress()
+        dialog.progress_timer.stop()
+        reading = Mock()
+        dialog.readingRequested.connect(reading)
+        dialog._progress_finished(
+            OfflineGenerationProgress(generated=2, ready_line_ids=first.line_ids[1:]),
+            None,
+        )
+        tree = dialog.progress_story_readiness
+        story = tree.topLevelItem(0)
+        self.assertEqual(
+            dialog.progress_story_readiness_label.text(), "0 of 2 chapters ready"
+        )
+        self.assertEqual(story.child(0).text(2), "Waiting at start")
+        self.assertIn("may pause", dialog.progress_read_hint.text())
+        self.assertTrue(dialog.play_ready_button.isEnabled())
+        dialog._progress_finished(
+            OfflineGenerationProgress(generated=2, ready_line_ids=second.line_ids), None
+        )
+        self.assertEqual(
+            dialog.progress_story_readiness_label.text(), "1 of 2 chapters ready"
+        )
+        self.assertIn("generation continues", dialog.progress_read_hint.text())
+        self.assertEqual(story.text(2), "Waiting at selected start")
+        self.assertEqual(story.child(1).text(2), "All lines")
+        self.assertFalse(story.child(1).icon(1).isNull())
+        tree.setCurrentItem(story.child(1))
+        dialog.play_ready_button.click()
+        reading.assert_called_once_with(True)
+        self.assertTrue(dialog.generating)
+        self.assertEqual(dialog.job().selected_story_ids, selected)
+        dialog.readingLineObserved.emit(second.line_ids[0], "digest")
+        self.application.processEvents()
+        self.assertEqual(story.text(2), "1 from current line")
+        self.assertIn("Reading in progress", dialog.progress_read_hint.text())
+        dialog._progress_finished(OfflineGenerationProgress(available=False), None)
+        self.assertEqual(story.text(1), "-")
+        self.assertFalse(dialog.play_ready_button.isEnabled())
+        self.assertTrue(dialog.progress_read_hint.isHidden())
+        dialog.generating = False
+        dialog._stop_generation_progress()
+
     def test_completed_readiness_uses_published_routes_not_the_last_progress_poll(self):
         for live in (1, 0):
             with self.subTest(live=live), TemporaryDirectory() as directory:
@@ -4379,6 +4450,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     ready_line_ids=ready,
                 )
 
+                reading = Mock()
+                dialog.readingRequested.connect(reading)
                 dialog._show_generation_results(
                     original=0,
                     approved=len(ready),
@@ -4388,7 +4461,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 )
 
                 parent = dialog.progress_story_readiness.topLevelItem(0)
+                reading.assert_not_called()
+                self.assertTrue(dialog.play_ready_button.isVisibleTo(dialog))
+                self.assertNotIn(
+                    "generation continues", dialog.play_ready_button.toolTip()
+                )
+                dialog.play_ready_button.click()
+                reading.assert_called_once_with(False)
                 self.assertEqual(parent.text(1), f"{len(ready)}/3")
+                self.assertEqual(
+                    dialog.progress_story_readiness_label.text(),
+                    f"{2 - live} of 2 chapters ready",
+                )
+                self.assertTrue(dialog.progress_read_hint.isHidden())
                 self.assertEqual(
                     parent.text(2),
                     "1 from selected start" if live else "All selected lines",
@@ -5294,9 +5379,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.play_ready_button.accessibleName(),
                 "Start reading selected story",
             )
-            self.assertEqual(
-                dialog.play_ready_button.toolTip(), "Start reading the selected story."
-            )
+            self.assertIn("generation continues", dialog.play_ready_button.toolTip())
+            self.assertIn("may pause", dialog.play_ready_button.toolTip())
             self.assertTrue(dialog.play_ready_button.isEnabled())
             dialog.play_ready_button.click()
             reading.assert_called_once_with(True)
@@ -5507,6 +5591,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.show()
             self.application.processEvents()
             self.assertEqual(dialog.progress_story_readiness.topLevelItemCount(), 8)
+            self.assertGreater(dialog.progress_counts.width(), 0)
+            self.assertGreater(dialog.progress_game_title.width(), 0)
+            self.assertTrue(
+                dialog.results_summary.values["Fallback to live TTS"].isHidden()
+            )
             self.assertTrue(dialog.progress_bar.isHidden())
             self.assertEqual(
                 plain_label_text(dialog.progress_counts).count("12 of 80"), 1
