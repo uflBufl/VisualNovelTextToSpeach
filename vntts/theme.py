@@ -228,13 +228,15 @@ def _stylesheet(c: _Colors) -> str:
         padding: 3px 8px; border-radius: 6px;
     }}
     QLabel[storyTotals="true"] {{ color: {c.text}; font-weight: 600; }}
-    QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"] {{
+    QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"],
+    QListWidget[voiceRoutes="true"] {{
         border: 1px solid {c.divider}; border-radius: 8px; background: {c.field};
     }}
     QListWidget[voiceRoles="true"] {{ padding: 5px; }}
     QListWidget[voiceRoles="true"]::item {{ border-radius: 8px; padding: 5px 6px; }}
     QTableView[voiceReferences="true"]::item {{ padding-left: 4px; border: none; }}
-    QListWidget[voiceRoles="true"]::item:selected, QTableView[voiceReferences="true"]::item:selected {{
+    QListWidget[voiceRoles="true"]::item:selected, QListWidget[voiceRoutes="true"]::item:selected,
+    QTableView[voiceReferences="true"]::item:selected {{
         background: {c.selection}; color: {c.on_selection};
     }}
     QMenu {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; }}

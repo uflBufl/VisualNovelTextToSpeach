@@ -10,7 +10,7 @@ from tests.pocket_model_fixtures import installed_speech_models, pocket_model_re
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QKeySequence  # noqa: E402
+from PySide6.QtGui import QKeySequence, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -26,6 +26,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
+from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
 from vntts.pregeneration_pack import OfflinePreparationChanges  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
@@ -649,6 +650,46 @@ class VoicePlanOverviewTest(unittest.TestCase):
             QTest.keyClick(button, Qt.Key.Key_Space)
             preview.assert_called_once_with(second.group_id)
 
+    def assert_voice_columns_aligned(self):
+        routes = self.dialog.voice_routes
+        header = self.dialog.voice_routes_header
+        for row in range(routes.count()):
+            card = routes.itemWidget(routes.item(row))
+            for column in range(5):
+                caption = header.layout().itemAtPosition(0, column).widget()
+                cell = card.layout().itemAtPosition(0, column).widget()
+                self.assertEqual(
+                    caption.mapTo(self.dialog, caption.rect().center()).x(),
+                    cell.mapTo(self.dialog, cell.rect().center()).x(),
+                    (row, caption.text()),
+                )
+
+    def test_voice_columns_stay_aligned_with_narrow_and_missing_portraits(self):
+        groups = []
+        for width in (24, 64, 40):
+            portrait = self.root / f"{width}.png"
+            picture = QPixmap(width, 64)
+            picture.fill()
+            self.assertTrue(picture.save(str(portrait)))
+            groups.append(
+                self.saved_group(
+                    group_id=str(width),
+                    character=f"Role {width}",
+                    routing_role=f"Role {width}",
+                    portrait_image=str(portrait),
+                    portrait_image_sha256=sha256_file(portrait),
+                )
+            )
+        portrait.unlink()
+        self.show_plan(groups)
+        self.dialog.show()
+        self.addCleanup(self.dialog.close)
+        for _ in range(3):
+            self.application.processEvents()
+        routes = self.dialog.voice_routes
+        self.assertEqual(sum(not routes.item(i).icon().isNull() for i in range(3)), 2)
+        self.assert_voice_columns_aligned()
+
     def test_compact_confirmation_keeps_list_and_actions_reachable(self):
         self.dialog._preparation_changes = OfflinePreparationChanges(
             85,
@@ -698,6 +739,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 for _ in range(3):
                     self.application.processEvents()
                 self.assertGreaterEqual(routes.viewport().height(), 4 * ordinary_height)
+                self.assert_voice_columns_aligned()
                 self.assertTrue(self.dialog.content_scroll.isHidden())
                 for widget in (
                     routes,
@@ -977,7 +1019,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
             label.text()
             for label in self.dialog.voice_routes_header.findChildren(QLabel)
         ]
-        self.assertEqual(headers, ["Character", "Voice", "Selected by", "Lines"])
+        self.assertEqual(
+            headers, ["Character", "Voice", "Preview", "Selected by", "Lines"]
+        )
 
     def test_rematching_requires_confirmation_before_replanning(self):
         job, _prepared, _result, _items = fixture(self.root / "rematch")

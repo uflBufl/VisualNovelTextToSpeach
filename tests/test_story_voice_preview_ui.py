@@ -587,6 +587,8 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_row_stop_cancels_queued_result_without_playback(self):
         self.row_button(self.group).click()
         cancellation = self.dialog.summary_voice_preview.cancellation
+        self.assertEqual(self.row_button(self.group).text(), "Stop")
+        self.assertEqual(self.row_button(self.other).text(), "Play")
         self.assertEqual(
             self.row_button(self.group).property("playbackState"), "preparing"
         )

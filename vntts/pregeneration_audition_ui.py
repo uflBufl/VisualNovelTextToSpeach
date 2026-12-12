@@ -85,7 +85,11 @@ from vntts.pregeneration_voices import (
 )
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.reference_quality import duration_rejection_reason
-from vntts.voices import default_voice_choice_id, voice_source_label
+from vntts.voices import (
+    built_in_speaker_label,
+    default_voice_choice_id,
+    voice_source_label,
+)
 
 
 class _PreviewAudio(Protocol):
@@ -244,6 +248,8 @@ def _read_original(
 
 
 def _candidate_name(candidate: VoiceCandidate) -> str:
+    if candidate.source_id.startswith("preset:"):
+        return built_in_speaker_label(candidate.source_id.removeprefix("preset:"))
     return (
         voice_source_label(candidate.source_character)
         or candidate.source_speaker.strip()
@@ -402,6 +408,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.retry_save_button.setVisible(False)
         self.outcome_actions = QHBoxLayout()
         self.preview_progress = voice_preview_progress_label()
+        self.preview_progress.hide()
         self.outcome_actions.addWidget(self.preview_progress, 1)
         self.outcome_actions.addWidget(self.retry_save_button)
         self.outcome_actions.addWidget(self.a_use)
@@ -435,11 +442,8 @@ class VoiceAuditionPanel(QGroupBox):
         layout.addWidget(self.portrait_image)
         layout.addWidget(self.phrase_box)
         layout.addWidget(self.reference_browser)
-        actions = QHBoxLayout()
-        actions.addWidget(self.candidate_voice_label, 1)
-        actions.addWidget(self.a_original, alignment=Qt.AlignmentFlag.AlignTop)
-        actions.addWidget(self.a_play, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(actions)
+        layout.addWidget(self.candidate_voice_label)
+        layout.addLayout(self._listen_actions(self.a_original, self.a_play))
         self.a_original.setFont(self.current_original.font())
         self.a_play.setFont(self.current_play.font())
         layout.addWidget(self.a_box)
@@ -563,6 +567,13 @@ class VoiceAuditionPanel(QGroupBox):
         )
         phrase_layout.addLayout(phrase_row)
 
+    @staticmethod
+    def _listen_actions(original: QPushButton, preview: QPushButton) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(original, 1)
+        row.addWidget(preview, 1)
+        return row
+
     def _build_current_voice(self) -> QGroupBox:
         box = QGroupBox("Current voice")
         box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -588,11 +599,8 @@ class VoiceAuditionPanel(QGroupBox):
         set_action_icon(self.current_play, "play")
         self.current_play.setAccessibleName("Play current voice preview")
         self.current_play.clicked.connect(self.play_current)
-        row = QHBoxLayout()
-        row.addWidget(self.current_voice_label, 1)
-        row.addWidget(self.current_original, alignment=Qt.AlignmentFlag.AlignTop)
-        row.addWidget(self.current_play, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(row)
+        layout.addWidget(self.current_voice_label)
+        layout.addLayout(self._listen_actions(self.current_original, self.current_play))
         layout.addWidget(self.current_reason)
         box.hide()
         return box
@@ -900,7 +908,11 @@ class VoiceAuditionPanel(QGroupBox):
     def _preview_progress_changed(self, message: str) -> None:
         request = self._preview_request
         if request is not None and not request.cancellation.is_set():
-            self.preview_progress.setText(message)
+            self._set_preview_progress(message)
+
+    def _set_preview_progress(self, message: str) -> None:
+        self.preview_progress.setText(message)
+        self.preview_progress.setVisible(bool(message))
 
     @property
     def active(self) -> bool:
@@ -1164,11 +1176,11 @@ class VoiceAuditionPanel(QGroupBox):
         self._show_portrait(group)
         self.a_use.show()
         self.phrase_box.show()
-        self.reference_browser.setVisible(self._policy_choice is None)
         self.a_original.setVisible(self._policy_choice is None)
         self.a_play.setVisible(self._policy_choice is None)
         if self._policy_choice is not None:
             self._candidate_entries = ()
+            self.reference_browser.hide()
             self.reference_model.removeRows(0, self.reference_model.rowCount())
             self.a_box.hide()
             _choice, label = self._policy_choice
@@ -1212,8 +1224,8 @@ class VoiceAuditionPanel(QGroupBox):
             and self._sample_text in self._game_phrases
         ):
             self._sample_text = None
-        self.reference_browser.setVisible(bool(self._candidate_entries))
         self._populate_reference_choices()
+        self.update_reference_browser_visibility()
         self._show_preview_text(group)
         if not self._candidate_entries:
             for widget in (
@@ -1242,6 +1254,18 @@ class VoiceAuditionPanel(QGroupBox):
             dict.fromkeys(
                 _candidate_name(candidate)
                 for candidate, _choice, _narrator in self._candidate_entries
+            )
+        )
+
+    def update_reference_browser_visibility(self) -> None:
+        # A single preset has no recording to inspect. Multiple choices still
+        # need the browser, as does a recording awaiting deferred decoding.
+        self.reference_browser.setVisible(
+            not self.isHidden()
+            and bool(self._candidate_entries)
+            and (
+                len(self._candidate_entries) > 1
+                or self._candidate_has_reference(self._current_entry()[0])
             )
         )
 
@@ -1363,7 +1387,14 @@ class VoiceAuditionPanel(QGroupBox):
             )
         )
         self.current_voice_box.setVisible(not same_preview)
-        self.setTitle("Selected reference" if same_preview else "New voice")
+        title = "New voice"
+        if same_preview:
+            title = (
+                "Selected reference"
+                if self._candidate_has_reference(self._current_entry()[0])
+                else "Selected voice"
+            )
+        self.setTitle(title)
 
     def _show_preview_text(self, group: VoiceGroup) -> None:
         phrases: list[str | None] = []
@@ -1662,7 +1693,7 @@ class VoiceAuditionPanel(QGroupBox):
     def _preview_finished(
         self, preview: _PreviewAudio | None, error: Exception | None
     ) -> None:
-        self.preview_progress.clear()
+        self._set_preview_progress("")
         if self._shutdown_requested:
             if not self.active:
                 self.preview_service.close()
@@ -1814,7 +1845,7 @@ class VoiceAuditionPanel(QGroupBox):
             )
 
     def _cancel_preview_request(self) -> None:
-        self.preview_progress.clear()
+        self._set_preview_progress("")
         pending = [
             request
             for request in (self._preview_request, self._queued_preview_request)
@@ -2423,7 +2454,7 @@ class VoiceAuditionPanel(QGroupBox):
                 )
 
     def _stop_player(self) -> None:
-        self.preview_progress.clear()
+        self._set_preview_progress("")
         self._playback_request_serial += 1
         self._pending_playback_source = None
         self._original_cancel.set()

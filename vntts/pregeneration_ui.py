@@ -431,9 +431,41 @@ class _StoryTree(QTreeWidget):
 class _VoiceRouteList(QListWidget):
     def __init__(self) -> None:
         super().__init__()
+        self.setProperty("voiceRoutes", True)
+        self.header = QWidget()
+        self._columns = self.column_layout(self.header)
+        for column, title in enumerate(
+            ("Character", "Voice", "Preview", "Selected by", "Lines")
+        ):
+            label = QLabel(title)
+            font = label.font()
+            font.setBold(True)
+            label.setFont(font)
+            if column == 2:
+                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self._preview_heading = label
+            elif column == 4:
+                label.setAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                self._lines_heading = label
+            else:
+                label.setWordWrap(True)
+                label.setSizePolicy(
+                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+                )
+            self._columns.addWidget(label, 0, column)
         self._row_resize_timer = QTimer(self)
         self._row_resize_timer.setSingleShot(True)
         self._row_resize_timer.timeout.connect(self.resize_rows)
+
+    @staticmethod
+    def column_layout(parent: QWidget) -> QGridLayout:
+        layout = QGridLayout(parent)
+        layout.setHorizontalSpacing(12)
+        for column, stretch in enumerate((3, 3, 0, 2, 1)):
+            layout.setColumnStretch(column, stretch)
+        return layout
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.LayoutRequest:
@@ -466,29 +498,61 @@ class _VoiceRouteList(QListWidget):
 
     def resize_rows(self) -> None:
         self._row_resize_timer.stop()
-        width = self.viewport().width()
-        ordinary_height = self.fontMetrics().height()
+        if not self.count() or (first := self.itemWidget(self.item(0))) is None:
+            return
+        viewport = self.viewport().geometry()
+        # Qt starts each item widget just after its own portrait. Reserve the
+        # widest inset even for narrow portraits and missing image files.
+        padding = self.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin) + 1
+        insets = []
         for row in range(self.count()):
+            icon = self.item(row).icon()
+            inset = (
+                0
+                if icon.isNull()
+                else icon.actualSize(self.iconSize()).width() + 2 * padding
+            )
+            insets.append(inset)
+        portrait = max(insets)
+        horizontal, vertical = 10, 6
+        self._columns.setContentsMargins(
+            viewport.left() + portrait + horizontal,
+            0,
+            self.width() - viewport.right() - 1 + horizontal,
+            0,
+        )
+        button = first.findChild(QPushButton, "voice_preview_button")
+        assert button is not None
+        metrics = button.fontMetrics()
+        text_width = max(metrics.horizontalAdvance(text) for text in ("Play", "Stop"))
+        preview_width = max(
+            self._preview_heading.sizeHint().width(),
+            button.sizeHint().width()
+            - metrics.horizontalAdvance(button.text())
+            + text_width,
+        )
+        lines_width = self._lines_heading.sizeHint().width()
+        self._columns.setColumnMinimumWidth(2, preview_width)
+        row_floor = max(self.fontMetrics().height(), button.sizeHint().height())
+        if portrait:
+            row_floor = max(row_floor, self.iconSize().height())
+        ordinary_height = row_floor + 2 * vertical
+        for row, inset in enumerate(insets):
             item = self.item(row)
             card = self.itemWidget(item)
             if card is not None and (layout := card.layout()) is not None:
-                margins = layout.contentsMargins()
-                button = card.findChild(QPushButton, "voice_preview_button")
-                row_floor = max(
-                    self.fontMetrics().height(),
-                    button.sizeHint().height() if button is not None else 0,
+                grid = cast(QGridLayout, layout)
+                grid.setContentsMargins(
+                    horizontal + portrait - inset, vertical, horizontal, vertical
                 )
-                height = layout.totalHeightForWidth(width)
-                if not item.icon().isNull():
-                    row_floor = max(row_floor, self.iconSize().height())
-                    height = max(
-                        height,
-                        self.iconSize().height() + margins.top() + margins.bottom(),
-                    )
-                ordinary_height = max(
-                    ordinary_height, row_floor + margins.top() + margins.bottom()
+                for column, minimum in ((2, preview_width), (4, lines_width)):
+                    if grid.columnMinimumWidth(column) != minimum:
+                        grid.setColumnMinimumWidth(column, minimum)
+                height = max(
+                    layout.totalHeightForWidth(viewport.width() - inset),
+                    ordinary_height,
                 )
-                hint = QSize(width, height)
+                hint = QSize(viewport.width(), height)
                 if hint != item.sizeHint():
                     item.setSizeHint(hint)
         self.setMinimumHeight(4 * ordinary_height + 2 * self.frameWidth())
@@ -1253,7 +1317,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voice_routes.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
-        self._build_voice_route_header()
+        self.voice_routes_header = self.voice_routes.header
         self.voice_routes.itemDoubleClicked.connect(
             lambda _item: self._choose_character_voice()
         )
@@ -1300,32 +1364,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.back_to_story_selection.setAccessibleName("Back to stories")
         self.back_to_story_selection.setToolTip("Back to story selection.")
         self.back_to_story_selection.clicked.connect(self._return_to_story_selection)
-
-    def _build_voice_route_header(self) -> None:
-        self.voice_routes_header = QWidget()
-        header = QGridLayout(self.voice_routes_header)
-        self.voice_routes_header_layout = header
-        header.setContentsMargins(8, 0, 8, 0)
-        for column, title in enumerate(("Character", "Voice", "Selected by", "Lines")):
-            label = QLabel(title)
-            font = label.font()
-            font.setBold(True)
-            label.setFont(font)
-            label.setWordWrap(True)
-            policy = label.sizePolicy()
-            policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
-            label.setSizePolicy(policy)
-            if column == 3:
-                label.setWordWrap(False)
-                label.setSizePolicy(
-                    QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred
-                )
-                label.setAlignment(
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-                )
-            header.addWidget(label, 0, column)
-        for column, stretch in enumerate((3, 3, 2, 1)):
-            header.setColumnStretch(column, stretch)
 
     def _build_more_voice_actions(self) -> None:
         self.more_voice_actions_toggle = SectionButton("More actions")
@@ -1659,6 +1697,9 @@ class OfflineAudioPreparationDialog(QDialog):
             if not self.play_summary_narrator.isEnabled()
             else None
         )
+        self.play_summary_narrator.setText(
+            "Stop" if active and self._summary_preview_target == "narrator" else "Play"
+        )
         set_playback_button_state(
             self.play_summary_narrator,
             state if self._summary_preview_target == "narrator" else "idle",
@@ -1668,6 +1709,11 @@ class OfflineAudioPreparationDialog(QDialog):
         if unavailable is not None:
             self.play_summary_narrator.setToolTip(unavailable)
         for group_id, button in self._summary_preview_rows.items():
+            button.setText(
+                "Stop"
+                if active and group_id == self._summary_preview_target
+                else "Play"
+            )
             set_playback_button_state(
                 button,
                 state if group_id == self._summary_preview_target else "idle",
@@ -2470,12 +2516,6 @@ class OfflineAudioPreparationDialog(QDialog):
         show_portraits = bool(groups) and all(
             group.portrait_image and group.portrait_image_sha256 for group in groups
         )
-        self.voice_routes_header_layout.setContentsMargins(
-            8 + (self.voice_routes.iconSize().width() + 6 if show_portraits else 0),
-            0,
-            8,
-            0,
-        )
         labels = self._voice_selection_labels(groups, library=library)
         for group in sorted(
             groups,
@@ -2702,16 +2742,15 @@ class OfflineAudioPreparationDialog(QDialog):
         group_id = item.data(int(Qt.ItemDataRole.UserRole) + 1)
         card.setProperty("voice_group_id", group_id)
         card.installEventFilter(self.voice_routes)
-        layout = QGridLayout(card)
-        layout.setContentsMargins(8, 6, 8, 6)
-        for column, value in enumerate((role, voice, status, coverage)):
+        layout = self.voice_routes.column_layout(card)
+        for column, value in ((0, role), (1, voice), (3, status), (4, coverage)):
             label = QLabel(value)
             label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setWordWrap(True)
+            label.setWordWrap(column != 4)
             policy = label.sizePolicy()
             policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
             label.setSizePolicy(policy)
-            if column == 3:
+            if column == 4:
                 label.setAlignment(
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
@@ -2721,38 +2760,21 @@ class OfflineAudioPreparationDialog(QDialog):
                 label.setFont(font)
             label.setProperty("voice_group_id", group_id)
             label.installEventFilter(self.voice_routes)
-            cell = (
-                self._voice_route_preview(item, role, label) if column == 1 else label
-            )
-            layout.addWidget(cell, 0, column)
-        for column, stretch in enumerate((3, 3, 2, 1)):
-            layout.setColumnStretch(column, stretch)
-        item.setSizeHint(card.sizeHint())
-        summary = item.text()
-        item.setData(Qt.ItemDataRole.AccessibleTextRole, summary)
-        item.setToolTip(summary)
-        item.setText("")
-        self.voice_routes.setItemWidget(item, card)
-
-    def _voice_route_preview(
-        self, item: QListWidgetItem, role: str, voice: QLabel
-    ) -> QWidget:
-        group_id = item.data(int(Qt.ItemDataRole.UserRole) + 1)
-        controls = QWidget()
-        controls.setProperty("voice_group_id", group_id)
-        controls.installEventFilter(self.voice_routes)
-        layout = QHBoxLayout(controls)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(voice, 1)
+            layout.addWidget(label, 0, column)
         button = QPushButton("Play")
         button.setObjectName("voice_preview_button")
         button.setProperty("voice_group_id", group_id)
         button.setProperty("voice_role", role)
         set_playback_button_state(button, "idle", label=f"voice for {role}")
         button.clicked.connect(lambda: self._play_voice_route(item, group_id))
-        layout.addWidget(button)
+        layout.addWidget(button, 0, 2)
         self._summary_preview_rows[group_id] = button
-        return controls
+        item.setSizeHint(card.sizeHint())
+        summary = item.text()
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, summary)
+        item.setToolTip(summary)
+        item.setText("")
+        self.voice_routes.setItemWidget(item, card)
 
     def _play_voice_route(self, item: QListWidgetItem, group_id: str) -> None:
         self.voice_routes.setCurrentItem(item)
@@ -5793,8 +5815,8 @@ class OfflineAudioPreparationDialog(QDialog):
             self,
             "Rematch character voices?",
             "Reset saved character voice choices for the selected stories and match them again. "
-            "This keeps the narrator and existing recordings. Shared characters may get "
-            "a new default for future generation in other stories.",
+            "The narrator and saved recordings are kept. Reading skips recordings made "
+            "with a different voice. Changes to shared characters also apply in other stories.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

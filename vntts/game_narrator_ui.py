@@ -293,7 +293,7 @@ class GameNarratorDialog(QDialog):
         panel_layout.removeWidget(self.voice_panel.reference_browser)
         self.reference_splitter.addWidget(self.voice_panel.reference_browser)
         self.reference_splitter.addWidget(self.content_scroll)
-        self.reference_splitter.setSizes([360, 260])
+        self.reference_splitter.setSizes([360, 280])
         self.reference_splitter.setStretchFactor(0, 1)
         self.reference_splitter.setStretchFactor(1, 0)
         self.voice_panel.installEventFilter(self)
@@ -410,6 +410,9 @@ class GameNarratorDialog(QDialog):
         self.role.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         self.role.setMinimumHeight(200)
         self.role.setMinimumWidth(150)
+        self.role.setWordWrap(True)
+        self.role.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.role.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.role.setAccessibleName("Narrator or character role")
         role_layout.addWidget(self.role, 1)
 
@@ -432,6 +435,8 @@ class GameNarratorDialog(QDialog):
         self._build_role_navigation()
         self.portrait = QLabel()
         self.role_heading = QLabel()
+        self.role_heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.role_heading.setWordWrap(True)
         self.role_heading.setProperty("heading", True)
         heading_font = self.role_heading.font()
         heading_font.setPointSizeF(heading_font.pointSizeF() * 1.2)
@@ -492,10 +497,7 @@ class GameNarratorDialog(QDialog):
             QEvent.Type.Show,
             QEvent.Type.Hide,
         ):
-            self.voice_panel.reference_browser.setVisible(
-                not self.voice_panel.isHidden()
-                and self.voice_panel.reference_model.rowCount() > 0
-            )
+            self.voice_panel.update_reference_browser_visibility()
             if self.voice_panel.isHidden():
                 self.voice_panel.status.clear()
                 self.voice_panel.current_voice_box.show()
@@ -506,12 +508,24 @@ class GameNarratorDialog(QDialog):
         set_action_icon(self.cancel_button, "x")
         self.cancel_button.clicked.connect(self.reject)
         actions = QHBoxLayout()
+        scope = QVBoxLayout()
+        scope.setSpacing(2)
+        self.save_scope = QLabel(wordWrap=True)
+        self.save_scope.setTextFormat(Qt.TextFormat.PlainText)
+        self.save_scope.setProperty("step", True)
+        self.save_hint = QLabel(
+            "Saved clips stay on disk. Reading skips audio generated with a different voice.",
+            wordWrap=True,
+        )
+        scope.addWidget(self.save_scope)
+        scope.addWidget(self.save_hint)
+        actions.addLayout(scope, 1)
         self.voice_panel.outcome_actions.removeWidget(
             self.voice_panel.retry_save_button
         )
         actions.addWidget(self.voice_panel.retry_save_button)
         self.voice_panel.outcome_actions.removeWidget(self.voice_panel.preview_progress)
-        actions.addWidget(self.voice_panel.preview_progress, 1)
+        content.addWidget(self.voice_panel.preview_progress)
         actions.addWidget(self.cancel_button)
         self.voice_panel.a_use.setText("Save")
         self.voice_panel.outcome_actions.removeWidget(self.voice_panel.a_use)
@@ -521,9 +535,6 @@ class GameNarratorDialog(QDialog):
         panel_layout.removeWidget(self.voice_panel.messages)
         content.addWidget(self.voice_panel.messages)
         panel_layout.removeItem(self.voice_panel.outcome_actions)
-        self.save_scope = QLabel(wordWrap=True)
-        self.save_scope.hide()
-        content.addWidget(self.save_scope)
         content.addLayout(actions)
 
     @property
@@ -545,10 +556,6 @@ class GameNarratorDialog(QDialog):
 
     def show_story_editor_scope(self) -> None:
         self.role_caption.setText("Voices for selected stories")
-        self.save_scope.setText(
-            "Save updates this role for future reading and preparation."
-        )
-        self.save_scope.show()
 
     def _set_status(self, text: str) -> None:
         self.status.setText(text)
@@ -748,7 +755,11 @@ class GameNarratorDialog(QDialog):
         self.portrait.clear()
         self.portrait.hide()
         self._show_role_plan(role)
-        self._show_story_titles()
+        self.save_scope.setText(f"{role} · Voice for future reading and preparation")
+        self.voice_panel.a_use.setAccessibleName(f"Save voice for {role}")
+        scope = f"{self.save_scope.text()}\n{self.save_hint.text()}"
+        self.role_heading.setToolTip("\n".join((scope, *self._story_titles)))
+        self.role_heading.setAccessibleDescription(scope)
 
     def _show_role_plan(self, role: str) -> None:
         if self._voice_context is None:
@@ -795,14 +806,6 @@ class GameNarratorDialog(QDialog):
             self.portrait.show()
         except OSError:
             return
-
-    def _show_story_titles(self) -> None:
-        scope = (
-            "Saving changes future speech and preparation for this role. "
-            "Existing recordings keep priority."
-        )
-        self.role_heading.setToolTip("\n".join((scope, *self._story_titles)))
-        self.role_heading.setAccessibleDescription(scope)
 
     def _select_role_source(self, narrator: bool, selected: str | None) -> None:
         binding, _saved = self._saved_role_voice(self.selected_role, narrator)
@@ -1101,10 +1104,7 @@ class GameNarratorDialog(QDialog):
                 )
 
     def _selection_changed(self) -> None:
-        self.voice_panel.reference_browser.setVisible(
-            not self.voice_panel.isHidden()
-            and self.voice_panel.reference_model.rowCount() > 0
-        )
+        self.voice_panel.update_reference_browser_visibility()
         if (
             self.source.currentData() == "saved"
             and self._saved_voice_binding is not None
@@ -1918,6 +1918,8 @@ class GameNarratorDialog(QDialog):
         }.get(mode)
         if self.runner.active and self._operation_context == self._source_context():
             text = "Loading references..."
+        elif mode == "preset" and names:
+            text = f"Built-in voice: {', '.join(names)}"
         elif names:
             group = self.voice_panel.current_group()
             fallback_only = group.narrator_candidate is not None and not (

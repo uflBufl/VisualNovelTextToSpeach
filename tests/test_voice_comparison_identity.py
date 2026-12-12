@@ -53,8 +53,11 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         plan = plan_for(candidate)
         self.panel.start(plan, group_id=self.group.group_id)
         self.assertEqual(self.panel.current_voice_box.isHidden(), not different)
+        selected_title = (
+            "Selected reference" if candidate.reference_sha256s else "Selected voice"
+        )
         self.assertEqual(
-            self.panel.title(), "New voice" if different else "Selected reference"
+            self.panel.title(), "New voice" if different else selected_title
         )
         item = self.panel.reference_model.item(0, 0)
         self.assertEqual(item.icon().isNull(), different)

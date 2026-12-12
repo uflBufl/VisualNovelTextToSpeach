@@ -601,6 +601,9 @@ class GameNarratorTest(unittest.TestCase):
         panel.preview_text.setPlainText(phrase)
         self.select(dialog, "preset", source="preset:alba")
         self.assertEqual(panel.preview_text.toPlainText(), phrase)
+        self.assertTrue(panel.reference_browser.isHidden())
+        self.assertFalse(panel.a_original.isEnabled())
+        self.assertTrue(panel.a_play.isEnabled())
         with patch.object(
             self.service, "generate", wraps=self.service.generate
         ) as generate:
@@ -618,6 +621,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "catalog", source="character:centurion")
         dialog.show()
         self.application.processEvents()
+        self.assertTrue(panel.reference_browser.isVisible())
         self.assertLess(panel.phrase_box.geometry().bottom(), panel.geometry().top())
         self.assertLess(
             panel.current_voice_box.geometry().right(), panel.geometry().left()
@@ -677,6 +681,11 @@ class GameNarratorTest(unittest.TestCase):
         before = self.library.bindings()
         dialog.role_search.setText("reg")
         self.assertEqual(dialog.selected_role, "Sonetto")
+        self.assertIn("Sonetto", dialog.save_scope.text())
+        self.assertEqual(
+            dialog.voice_panel.a_use.accessibleName(), "Save voice for Sonetto"
+        )
+        self.assertIn(dialog.save_hint.text(), dialog.role_heading.toolTip())
         visible = [
             dialog.role.item(i).text()
             for i in range(dialog.role.count())
@@ -690,6 +699,11 @@ class GameNarratorTest(unittest.TestCase):
         dialog.select_role("Narrator")
         self.drain()
         self.assertEqual(dialog.role_search.text(), "")
+        self.assertIn("Narrator", dialog.save_scope.text())
+        self.assertNotIn("Sonetto", dialog.save_scope.text())
+        self.assertEqual(
+            dialog.voice_panel.a_use.accessibleName(), "Save voice for Narrator"
+        )
         self.assertTrue(dialog.source_toggle.isHidden())
         self.assertFalse(dialog.source_controls.isHidden())
 
