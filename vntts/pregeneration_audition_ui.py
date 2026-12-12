@@ -74,6 +74,7 @@ from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
     VoiceAuditionPreviewService,
     VoiceAuditionReference,
+    preview_settings,
 )
 from vntts.pregeneration_voices import (
     UNLINKED_BANK_LABEL,
@@ -1530,26 +1531,13 @@ class VoiceAuditionPanel(QGroupBox):
             same_voice
             and self._plan is not None
             and self._current_voice is not None
-            and all(
-                getattr(self._plan, field) == getattr(self._current_voice[0], field)
-                for field in (
-                    "synthesis_backend",
-                    "synthesis_model",
-                    "synthesis_language",
-                    "synthesis_profile",
-                    "pocket_voice_cloning",
-                )
-            )
+            and preview_settings(self._plan) == preview_settings(self._current_voice[0])
         )
         self.current_voice_box.setVisible(not same_preview)
-        title = "New voice"
-        if same_preview:
-            title = (
-                "Selected reference"
-                if self._candidate_has_reference(self._current_entry()[0])
-                else "Selected voice"
-            )
-        self.setTitle(title)
+        self.setTitle("Current voice" if same_preview else "New voice")
+        self.candidate_voice_label.setAccessibleName(
+            "Current voice" if same_preview else "New voice for comparison"
+        )
 
     def _show_preview_text(self, group: VoiceGroup) -> None:
         phrases: list[str | None] = []

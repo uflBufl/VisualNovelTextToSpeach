@@ -204,6 +204,34 @@ class _BackendFactory(Protocol):
 NativePreviewContext: TypeAlias = dict[str, object]
 
 
+def _normalized_model_settings(
+    backend: str,
+    model: str | None,
+    language: str | None,
+    profile: str,
+) -> tuple[str | None, str | None, str]:
+    """Normalize synthesis settings without inspecting installed model files."""
+    return (
+        fish_model_source(model) if backend == "fish-s2-pro" else model,
+        speech_model_language(backend, language),
+        speech_model_profile(backend, profile) if backend == "fish-s2-pro" else profile,
+    )
+
+
+def preview_settings(plan: VoicePlan) -> tuple[str, str | None, str | None, str, bool]:
+    """Compare planned previews without looking up the currently installed model."""
+    return (
+        plan.synthesis_backend,
+        *_normalized_model_settings(
+            plan.synthesis_backend,
+            plan.synthesis_model,
+            plan.synthesis_language,
+            plan.synthesis_profile,
+        ),
+        plan.pocket_voice_cloning,
+    )
+
+
 class BackendConfig(NamedTuple):
     backend: str
     model: str | None
@@ -224,11 +252,7 @@ class BackendConfig(NamedTuple):
     ) -> BackendConfig:
         return cls(
             backend,
-            fish_model_source(model) if backend == "fish-s2-pro" else model,
-            speech_model_language(backend, language),
-            speech_model_profile(backend, profile)
-            if backend == "fish-s2-pro"
-            else profile,
+            *_normalized_model_settings(backend, model, language, profile),
             # Pocket presets and clones share the currently installed model.
             pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(model),
             xtts_terms_accepted=backend == "coqui-xtts" and xtts_terms_accepted,
@@ -386,6 +410,10 @@ class VoiceAuditionPreviewService:
                 settings.effective_tts_profile,
                 xtts_terms_accepted=settings.xtts_terms_accepted,
             )
+            # Opening Voices can warm the live model while Stories is using
+            # another one. Only an actual preview should evict that model.
+            if self._backend_config is not None and self._backend_config != config:
+                return
             from vntts.moss_cpp_backend import moss_cpp_requested
 
             if (
@@ -1628,4 +1656,5 @@ __all__ = [
     "VoiceAuditionPreview",
     "VoiceAuditionPreviewService",
     "preview_identity",
+    "preview_settings",
 ]

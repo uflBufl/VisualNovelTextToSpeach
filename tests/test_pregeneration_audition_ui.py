@@ -791,7 +791,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.set_current_voice(replace(plan, groups=(saved_group,)), "Saved voice")
             panel.start(plan, group_id=group.group_id)
             self.assertTrue(panel.current_voice_box.isHidden())
-            self.assertEqual(panel.title(), "Selected reference")
+            self.assertEqual(panel.title(), "Current voice")
             for field, value in (
                 ("synthesis_backend", "other-backend"),
                 ("synthesis_model", "other-model"),
@@ -808,7 +808,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     self.assertFalse(panel.reference_model.item(0, 0).icon().isNull())
             panel.start(plan, group_id=group.group_id)
             self.assertTrue(panel.current_voice_box.isHidden())
-            self.assertEqual(panel.title(), "Selected reference")
+            self.assertEqual(panel.title(), "Current voice")
 
     def test_empty_reference_transcript_does_not_change_the_selected_voice(self):
         with TemporaryDirectory() as directory:

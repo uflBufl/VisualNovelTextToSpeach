@@ -42,13 +42,13 @@ class StoryVoicePreview(QObject):
         super().__init__(parent)
         self.service = service
         self.session: _VoiceAuditionPreviewer | None = None
+        self._session_cleanup: QMetaObject.Connection | None = None
         self.player = player
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._finished)
         self.preparation_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.preparation_session: _PrefetchVoiceAuditionPreviewer | None = None
         self.preparation_cancellation = Event()
-        self._preparation_cleanup: tuple[QMetaObject.Connection, ...] = ()
+        self._preparation_cleanup: QMetaObject.Connection | None = None
         self.cancellation = Event()
         self.active = False
         self.state: PlaybackState = "idle"
@@ -67,6 +67,19 @@ class StoryVoicePreview(QObject):
             self.cancel_preparation()
         return super().eventFilter(watched, event)
 
+    def _preview_session(self) -> _VoiceAuditionPreviewer:
+        # A click can join the same render that automatic preparation started.
+        # Hiding Stories only detaches its waiters. Cancelling an in-flight
+        # isolated render would also kill the model shared with Voices.
+        if self.session is None:
+            if getattr(self.service, "supports_prefetch", False) is True:
+                service = cast(_PrefetchVoiceAuditionPreviewer, self.service)
+                self.session = service.new_session()
+                self._session_cleanup = self.destroyed.connect(self.session.close)
+            else:
+                self.session = self.service
+        return self.session
+
     def prepare(
         self, requests: Sequence[tuple[VoicePlan, VoiceGroup, str, str]]
     ) -> None:
@@ -76,18 +89,13 @@ class StoryVoicePreview(QObject):
             or getattr(self.service, "supports_prefetch", False) is not True
         ):
             return
-        session = cast(
-            _PrefetchVoiceAuditionPreviewer, getattr(self.service, "new_session")()
-        )
-        self.preparation_session = session
         self.preparation_cancellation = Event()
-        self._preparation_cleanup = (
-            self.destroyed.connect(self.preparation_cancellation.set),
-            self.destroyed.connect(session.close),
+        self._preparation_cleanup = self.destroyed.connect(
+            self.preparation_cancellation.set
         )
         self.preparation_runner.start(
             self._prepare_requests,
-            session,
+            self._preview_session(),
             requests,
             self.preparation_cancellation,
         )
@@ -118,21 +126,13 @@ class StoryVoicePreview(QObject):
     def cancel_preparation(self) -> None:
         self.preparation_cancellation.set()
         self.preparation_runner.cancel()
-        for connection in self._preparation_cleanup:
-            QObject.disconnect(connection)
-        self._preparation_cleanup = ()
-        if self.preparation_session is not None:
-            self.preparation_session.close()
-            self.preparation_session = None
+        if self._preparation_cleanup is not None:
+            QObject.disconnect(self._preparation_cleanup)
+            self._preparation_cleanup = None
 
     def play(self, plan: VoicePlan, group: VoiceGroup, source: str, text: str) -> None:
         self.stop()
-        if self.session is None:
-            self.session = (
-                getattr(self.service, "new_session")()
-                if getattr(self.service, "supports_prefetch", False) is True
-                else self.service
-            )
+        session = self._preview_session()
         self.cancellation = Event()
         self.active = True
         self._set_state("preparing")
@@ -145,19 +145,15 @@ class StoryVoicePreview(QObject):
             check_available = getattr(self.player, "check_available", None)
             if callable(check_available):
                 check_available()
-            peek = getattr(self.session, "peek", None)
+            peek = getattr(session, "peek", None)
             ready = (
                 peek(plan, group, source, text=text, revalidate=False)
-                if getattr(self.session, "supports_prefetch", False) is True
+                if getattr(session, "supports_prefetch", False) is True
                 and callable(peek)
                 else None
             )
-            if ready is None and self.session is not self.service:
+            if ready is None and session is not self.service:
                 ready = getattr(self.service, "peek")(
-                    plan, group, source, text=text, revalidate=False
-                )
-            if ready is None and self.preparation_session is not None:
-                ready = getattr(self.preparation_session, "peek")(
                     plan, group, source, text=text, revalidate=False
                 )
         except (OSError, ValueError, VoiceAuditionError, PcmPlaybackError) as error:
@@ -169,7 +165,7 @@ class StoryVoicePreview(QObject):
             self._finished(ready, None)
             return
         self.runner.start_with_progress(
-            self.session.generate,
+            session.generate,
             plan,
             group,
             source,
@@ -232,8 +228,6 @@ class StoryVoicePreview(QObject):
         self._set_state("idle")
         self.cancellation.set()
         self.runner.cancel()
-        if self.session is not None and self.session is not self.service:
-            self.session.cancel()
         if self.player is not None:
             self.player.stop()
         if was_active:
@@ -242,6 +236,9 @@ class StoryVoicePreview(QObject):
     def close(self) -> None:
         self.stop()
         self.cancel_preparation()
+        if self._session_cleanup is not None:
+            QObject.disconnect(self._session_cleanup)
+            self._session_cleanup = None
         if self.session is not None and self.session is not self.service:
             self.session.close()
         self.session = None

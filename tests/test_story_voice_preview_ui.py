@@ -1,9 +1,11 @@
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -454,25 +456,25 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_background_ready_preview_plays_without_another_worker(self):
         preparing = Mock(supports_prefetch=True)
         preparing.peek.return_value = self.preview
-        foreground = Mock(supports_prefetch=True)
-        foreground.peek.return_value = None
         self.service.supports_prefetch = True
         self.service.peek.return_value = None
-        self.service.new_session.side_effect = [preparing, foreground]
+        self.service.new_session.return_value = preparing
         self.dialog._prepare_summary_previews(self.plan)
         self.run_tasks()
+        preparing.generate.reset_mock()
         self.select(self.group)
 
         self.row_button(self.group).click()
 
         self.assertEqual(self.pool.tasks, [])
-        foreground.generate.assert_not_called()
+        self.service.new_session.assert_called_once_with()
+        preparing.generate.assert_not_called()
         self.player.play_bytes.assert_called_once_with(
             self.preview.path.read_bytes(), source=str(self.preview.path)
         )
 
     def test_stale_ready_preview_is_validated_in_worker_and_reused(self):
-        for ready_owner in ("foreground", "service", "preparation"):
+        for ready_owner in ("summary", "service"):
             with self.subTest(ready_owner=ready_owner):
                 root = self.root / ready_owner
                 plan, group, _manifest = ambiguous_fixture(root)
@@ -484,10 +486,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
                 )
                 owner = VoiceAuditionCoordinator(service)
                 self.addCleanup(owner.close)
-                sessions = {
-                    name: owner.session()
-                    for name in ("foreground", "service", "preparation")
-                }
+                sessions = {name: owner.session() for name in ("summary", "service")}
                 ready = sessions[ready_owner].generate(
                     plan, group, source, text=COMPARISON_PREVIEW_TEXT
                 )
@@ -504,8 +503,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
                     thread_pool=self.pool,
                 )
                 self.addCleanup(preview.close)
-                preview.session = sessions["foreground"]
-                preview.preparation_session = sessions["preparation"]
+                preview.session = sessions["summary"]
 
                 with (
                     patch.object(service, "lookup", wraps=service.lookup) as lookup,
@@ -545,9 +543,59 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.run_tasks()
 
         self.assertTrue(cancellation.is_set())
-        session.close.assert_called_once()
+        session.close.assert_not_called()
         session.generate.assert_not_called()
         self.player.play_bytes.assert_not_called()
+        self.dialog.summary_voice_preview.close()
+        session.close.assert_called_once()
+
+    def test_opening_voices_during_fish_synthesis_keeps_the_worker_warm(self):
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                started, release = Event(), Event()
+
+                def render():
+                    started.set()
+                    self.assertTrue(release.wait(5))
+
+                backend = FakeBackend("fish-s2-pro", on_render=render)
+                factory = Mock(return_value=backend)
+                service = VoiceAuditionPreviewService(
+                    self.root / f"previews-{automatic}", backend_factory=factory
+                )
+                owner = VoiceAuditionCoordinator(service)
+                self.addCleanup(owner.close)
+                preview = self.dialog.summary_voice_preview
+                preview.service = owner.session()
+                plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+                source = self.group.candidates[0].source_id
+                request = (plan, self.group, source, "First line.")
+                if automatic:
+                    preview.prepare((request, (plan, self.group, source, "Queued.")))
+                else:
+                    preview.play(*request)
+                with ThreadPoolExecutor() as pool:
+                    task = pool.submit(self.pool.run_next)
+                    try:
+                        self.assertTrue(started.wait(5))
+                        self.application.sendEvent(
+                            self.dialog.voice_confirmation, QEvent(QEvent.Type.Hide)
+                        )
+                        self.assertFalse(backend.requests[0].cancellation_requested())
+                    finally:
+                        release.set()
+                    task.result(timeout=5)
+
+                editor = owner.session()
+                editor.generate(plan, self.group, source, text="Different line.")
+                factory.assert_called_once()
+                self.assertEqual(
+                    [item.text for item in backend.requests],
+                    ["First line.", "Different line."],
+                )
+                self.application.processEvents()
+                self.player.play_bytes.assert_not_called()
+                preview.close()
 
     def test_background_failure_does_not_skip_later_roles_or_block_navigation(self):
         session = Mock(supports_prefetch=True)

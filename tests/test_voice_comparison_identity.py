@@ -16,6 +16,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.fish_model import MODEL_IDENTITY, MODEL_REPO  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 
 
@@ -54,11 +55,8 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         plan = plan_for(candidate)
         self.panel.start(plan, group_id=self.group.group_id)
         self.assertEqual(self.panel.current_voice_box.isHidden(), not different)
-        selected_title = (
-            "Selected reference" if candidate.reference_sha256s else "Selected voice"
-        )
         self.assertEqual(
-            self.panel.title(), "New voice" if different else selected_title
+            self.panel.title(), "New voice" if different else "Current voice"
         )
         item = self.panel.reference_model.item(0, 0)
         self.assertEqual(item.icon().isNull(), different)
@@ -109,7 +107,13 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
             source_speaker="Voicelibrary1234",
             source_excerpts=("Saved excerpt.",),
         )
-        for backend in ("moss-tts", "pocket-tts", "chatterbox-nano", "qwen-tts"):
+        for backend in (
+            "moss-tts",
+            "pocket-tts",
+            "chatterbox-nano",
+            "qwen-tts",
+            "fish-s2-pro",
+        ):
             with self.subTest(backend=backend):
                 self.assert_comparison(
                     saved, self.candidate, backend=backend, different=False
@@ -183,6 +187,34 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
                     saved, selected, backend=backend, different=False
                 )
 
+    def test_fish_preview_configuration_uses_effective_model_and_profile(self):
+        group = replace(
+            self.group,
+            source_id=self.candidate.source_id,
+            candidates=(self.candidate,),
+            candidate_inventory=(self.candidate,),
+            narrator_candidate=None,
+        )
+        plan = replace(
+            self.plan,
+            groups=(group,),
+            synthesis_backend="fish-s2-pro",
+            synthesis_model=MODEL_IDENTITY,
+            synthesis_profile="stable",
+        )
+        self.panel.set_current_voice(plan, "Current story voice")
+        for model in (None, MODEL_REPO, MODEL_IDENTITY, "local-fish-model"):
+            with self.subTest(model=model):
+                self.panel.start(
+                    replace(plan, synthesis_model=model, synthesis_profile="default"),
+                    group_id=group.group_id,
+                )
+                different = model == "local-fish-model"
+                self.assertEqual(self.panel.current_voice_box.isHidden(), not different)
+                self.assertEqual(
+                    self.panel.title(), "New voice" if different else "Current voice"
+                )
+
     def test_different_recording_or_reference_order_keeps_comparison(self):
         original = self.candidate.reference_sha256s[0]
         other = sha256(clean_wav_bytes(amplitude=0.2)).hexdigest()
@@ -226,16 +258,17 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
             self.candidate, selected, backend="coqui-xtts", different=True
         )
 
-    def test_qwen_preserves_meaningful_reference_transcript_changes(self):
+    def test_transcript_conditioning_preserves_meaningful_changes(self):
         saved = replace(self.candidate, reference_transcript="Original words.")
-        for transcript in ("Different words.", None, ""):
-            with self.subTest(transcript=transcript):
-                self.assert_comparison(
-                    saved,
-                    replace(self.candidate, reference_transcript=transcript),
-                    backend="qwen-tts",
-                    different=True,
-                )
+        for backend in ("qwen-tts", "fish-s2-pro"):
+            for transcript in ("Different words.", None, ""):
+                with self.subTest(backend=backend, transcript=transcript):
+                    self.assert_comparison(
+                        saved,
+                        replace(self.candidate, reference_transcript=transcript),
+                        backend=backend,
+                        different=True,
+                    )
 
     def test_qwen_normalizes_empty_and_surrounding_transcript_whitespace(self):
         for saved_text, selected_text in (

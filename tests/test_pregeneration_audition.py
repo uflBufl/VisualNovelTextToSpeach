@@ -24,6 +24,7 @@ from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.audio_store import SharedAudioStore
 from vntts.document_identity import sha256_file
+from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -450,6 +451,40 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             self.assertEqual(
                 backend.registry.resolve_source(candidate.source_id).speaker, "alba"
             )
+
+    def test_voices_warmup_keeps_story_model_until_a_different_preview_is_requested(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _ = ambiguous_fixture(root)
+            fish = FakeBackend("fish-s2-pro")
+            pocket = FakeBackend("pocket-tts")
+            factory = Mock(side_effect=[fish, pocket])
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=factory
+            )
+            self.addCleanup(service.close)
+            story = replace(plan, synthesis_backend="fish-s2-pro")
+            service.generate(story, group, group.candidates[0].source_id)
+            with (
+                patch.object(audition_module, "pocket_model_ready", return_value=False),
+                patch.object(
+                    audition_module,
+                    "pocket_public_assets_status",
+                    return_value=SimpleNamespace(ready=True),
+                ),
+            ):
+                settings = AppSettings(speech_backend="pocket-tts")
+                service.warmup(settings, cancel_event=Event())
+                self.assertIs(service.backend, fish)
+                self.assertEqual(fish.shutdown_count, 0)
+                factory.assert_called_once()
+
+                live = narrator_preview_plan(settings, None, "preset:alba", "Hello.")
+                service.generate(live, live.groups[0], "preset:alba")
+            self.assertIs(service.backend, pocket)
+            self.assertEqual(fish.shutdown_count, 1)
 
     def test_pocket_warmup_skips_missing_assets_without_starting_backend(self):
         factory = Mock()

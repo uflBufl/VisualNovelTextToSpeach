@@ -32,6 +32,7 @@ from tests.voice_manifest_fixtures import (
     write_manifest,
     write_player_candidate_manifest,
 )
+from vntts.fish_model import MODEL_IDENTITY, MODEL_REPO
 from vntts.game_narrator import (
     bind_voice_library_selection,
     game_character_preview_plan,
@@ -2032,7 +2033,7 @@ class GameNarratorTest(unittest.TestCase):
         panel = dialog.voice_panel
         self.assertEqual(panel.current_selection[2], source_id)
         self.assertTrue(panel.current_voice_box.isHidden())
-        self.assertEqual(panel.title(), "Selected reference")
+        self.assertEqual(panel.title(), "Current voice")
         self.assertFalse(panel.a_use.isEnabled())
         status = panel.reference_table.currentIndex().siblingAtColumn(
             ReferenceColumn.STATUS
@@ -2307,6 +2308,67 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.voice_panel.current_selection[0], plan)
         self.importer.open_game_voice_references.assert_not_called()
         self.assertEqual(dialog._candidate_manifest, plan.voice_manifest)
+
+    def test_fish_story_current_voice_survives_editor_model_aliases(self):
+        settings = self.settings.updated(speech_backend="fish-s2-pro")
+        plan, group, manifest = ambiguous_fixture(self.root / "fish-story")
+        candidate = group.candidate_inventory[0]
+        second = (
+            narrator_preview_plan(
+                settings, manifest, "character:centurion", group.sample_text
+            )
+            .groups[0]
+            .candidates[0]
+        )
+        group = replace(
+            group,
+            route="voice",
+            source_id=candidate.source_id,
+            candidates=(candidate,),
+            candidate_inventory=(candidate, second),
+            narrator_candidate=None,
+        )
+        plan = replace(
+            plan,
+            groups=(group,),
+            synthesis_backend="fish-s2-pro",
+            synthesis_model=MODEL_IDENTITY,
+            synthesis_language=settings.effective_tts_language,
+            synthesis_profile=settings.effective_tts_profile,
+        )
+        for saved in (False, True):
+            with self.subTest(saved=saved):
+                if saved:
+                    settings = bind_voice_library_selection(
+                        settings,
+                        manifest,
+                        candidate.source_id,
+                        group.character,
+                        root=self.library.root,
+                        target_character=group.character,
+                    )
+                dialog = self.editor(settings=settings, wait_for_initial_role=False)
+                dialog.set_voice_context(plan, character=group.character)
+                self.drain()
+                panel = dialog.voice_panel
+                self.assertEqual(panel.title(), "Current voice")
+                self.assertTrue(panel.current_voice_box.isHidden())
+                self.assertEqual(panel.a_use.isEnabled(), not saved)
+                panel.reference_table.setCurrentIndex(
+                    panel.reference_proxy.mapFromSource(
+                        panel.reference_model.index(1, 0)
+                    )
+                )
+                self.assertEqual(panel.title(), "New voice")
+                self.assertFalse(panel.current_voice_box.isHidden())
+                self.assertTrue(panel.a_use.isEnabled())
+                for model in (None, MODEL_REPO, MODEL_IDENTITY):
+                    panel.start(
+                        replace(plan, synthesis_model=model), group_id=group.group_id
+                    )
+                    self.assertEqual(panel.title(), "Current voice")
+                    self.assertTrue(panel.current_voice_box.isHidden())
+                    self.assertEqual(panel.a_use.isEnabled(), not saved)
 
     def test_existing_binding_story_hydration_does_not_start_fresh_import(self):
         plan, group, _manifest = ambiguous_fixture(self.root / "bound-story")
