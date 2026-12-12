@@ -2060,7 +2060,6 @@ def _render_fish_batch(
         return None
     for item, following, result in zip(items[1:], requests[1:], rest, strict=True):
         batch.ready[item.queue_id] = (following, result)
-    _prefetch_fish_batch(run, batch)
     return first
 
 
@@ -2120,7 +2119,7 @@ def _validate_generation_wav(
     attempt: _GenerationAttempt,
     saved: Path | None,
     *,
-    check_content: bool,
+    fish_batch: _FishGenerationBatch | None,
 ) -> tuple[AudioQuality, SpeechQuality, str]:
     assert attempt.rendered is not None
     with measure_generation_phase("wav-quality"):
@@ -2150,7 +2149,15 @@ def _validate_generation_wav(
             text=plan.synthesis_text,
         )
         file_sha256 = hashlib.sha256(payload).hexdigest()
-    if check_content and run.transcribe_fish_batch is not None:
+    # Give a failed first lane the worker for its retry. Once its WAV passes,
+    # overlap the next batch with Whisper and the remaining lanes as usual.
+    if fish_batch is not None and fish_batch.ready and fish_batch.upcoming:
+        _prefetch_fish_batch(run, fish_batch)
+        fish_batch.upcoming = ()
+    if run.transcribe_fish_batch is not None and (
+        fish_batch is not None
+        or normalized_failure_record(plan.existing).get("kind") == "speech_content"
+    ):
         expected = _speech_check_text(plan.item.text)
         if expected is not None:
             with measure_generation_phase("speech-content"):
@@ -2230,14 +2237,7 @@ def _render_and_publish_generation_attempt(
         plan,
         attempt,
         saved,
-        check_content=(
-            run.transcribe_fish_batch is not None
-            and (
-                fish_batch is not None
-                or normalized_failure_record(plan.existing).get("kind")
-                == "speech_content"
-            )
-        ),
+        fish_batch=fish_batch,
     )
     _write_active_phase(
         run.state_path,

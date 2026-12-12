@@ -5350,27 +5350,51 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     state["items"][key]["failure"]["kind"], "speech_content"
                 )
 
-    def test_fish_retry_waits_for_prefetch_before_asking_worker_for_cache_key(self):
+    def test_fish_retries_first_lane_before_prefetch_but_joins_it_for_later_lanes(self):
+        for failure in ("first-limited", "first-silence", "second-limited"):
+            with self.subTest(failure=failure):
+                self._check_fish_retry_order(failure)
+
+    def _check_fish_retry_order(self, failure):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             items = [queue_item(str(i)) for i in range(4)]
             queue = write_queue(root / "queue.jsonl", items)
             ids = tuple(item["queue_id"] for item in items)
             prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[2:])
+            outcomes = {
+                "first-limited": [SynthesisCompletion.LIMITED],
+                "first-silence": [SynthesisCompletion.COMPLETE],
+                "second-limited": [
+                    SynthesisCompletion.COMPLETE,
+                    SynthesisCompletion.LIMITED,
+                ],
+            }
             renderer = SyntheticRenderer(
-                [SynthesisCompletion.LIMITED], diagnostics_backend="fish-s2-pro"
+                outcomes[failure], diagnostics_backend="fish-s2-pro"
             )
             renderer.name = "fish-s2-pro"
-            renderer.render_batch = Mock(
-                side_effect=lambda requests: [
-                    renderer.render(request).collect() for request in requests
-                ]
-            )
+
+            def batch(requests):
+                results = []
+                for request in requests:
+                    if failure == "first-silence" and request.text == items[0]["text"]:
+                        tone = audio_samples()
+                        renderer.pcm = np.concatenate(
+                            (tone, np.zeros(32_000, dtype=np.float32), tone)
+                        )
+                    results.append(renderer.render(request).collect())
+                    renderer.pcm = None
+                return results
+
+            renderer.render_batch = Mock(side_effect=batch)
             retry_lookups = []
 
             def synthesis_key(request):
                 if request.seed == 1:
-                    retry_lookups.append(prefetch.ready is not None)
+                    retry_lookups.append(
+                        (prefetch.ready is not None, renderer.render_batch.call_count)
+                    )
                 return None
 
             renderer.synthesis_key = synthesis_key
@@ -5385,7 +5409,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 queue, root / "fish", renderer, include_queue_ids=ids[:2], **options
             )
             self.assertEqual(first.generated, 2)
-            self.assertEqual(retry_lookups, [True])
+            expected = (True, 2) if failure == "second-limited" else (False, 1)
+            self.assertEqual(retry_lookups, [expected])
+            self.assertIsNotNone(prefetch.ready)
             prefetch.next_queue_ids = ()
             second = run_bulk_generation(
                 queue, root / "fish", renderer, include_queue_ids=ids[2:], **options
