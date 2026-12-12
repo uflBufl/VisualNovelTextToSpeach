@@ -1964,6 +1964,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ready = Mock()
         paths = (Path("runtime"), Path("runtime/python"), Path("runtime/site-packages"))
         with (
+            patch.dict(os.environ, {"VNTTS_POCKET_TTS_RUNTIME": "runtime"}),
             patch(
                 "vntts.model_download_ui.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
@@ -1994,6 +1995,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "cannot replace this Pocket TTS runtime", setup.state().detail
             )
             self.assertIn("VNTTS_POCKET_TTS_RUNTIME", setup.state().detail)
+            self.assertNotIn("scripts/build.py", setup.state().detail)
             ready.assert_not_called()
             prepare.assert_not_called()
             probe.side_effect = None

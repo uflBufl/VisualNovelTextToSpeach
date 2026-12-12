@@ -11,6 +11,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from scripts import sync_speech_runtimes
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.runtime_installation import (
@@ -122,6 +123,38 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
         ):
             return ensure_speech_runtime("pocket-tts")
+
+    def test_source_update_replaces_only_a_previously_installed_managed_runtime(self):
+        with (
+            patch("vntts.runtime_layout.sys.platform", "win32"),
+            patch("vntts.runtime_installation.platform.machine", return_value="AMD64"),
+            patch(
+                "vntts.runtime_installation.run_runtime_command",
+                side_effect=self.install,
+            ) as sync,
+            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+        ):
+            sync_speech_runtimes.sync_installed_runtimes()
+            sync.assert_not_called()
+            previous = ensure_speech_runtime("pocket-tts")[0]
+            sync.reset_mock()
+            (self.project / "uv.lock").write_text("version = 2\n", encoding="utf-8")
+            self.assertIsNone(find_managed_speech_runtime("pocket-tts"))
+            sync_speech_runtimes.sync_installed_runtimes()
+            current = find_managed_speech_runtime("pocket-tts")
+            self.assertIsNotNone(current)
+            self.assertNotEqual(current, previous)
+            self.assertTrue(previous.is_dir())
+            sync_speech_runtimes.sync_installed_runtimes()
+            sync.assert_called_once()
+
+    def test_incomplete_managed_installation_does_not_opt_in_on_source_update(self):
+        runtime = self.prepared_runtime()[0]
+        (runtime.parent / "owner.json").unlink()
+        (self.project / "uv.lock").write_text("version = 2\n", encoding="utf-8")
+        with patch.object(sync_speech_runtimes, "ensure_speech_runtime") as install:
+            sync_speech_runtimes.sync_installed_runtimes()
+        install.assert_not_called()
 
     def test_active_runtime_and_unconfirmed_child_are_preserved_until_shutdown(self):
         old = self.prepared_runtime()

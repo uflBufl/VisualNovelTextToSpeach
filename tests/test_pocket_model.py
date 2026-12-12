@@ -27,6 +27,7 @@ from vntts.pocket_model import (
     prepare_pocket_model,
     prepare_pocket_public_assets,
     public_model_assets,
+    repair_pocket_runtime,
     verify_pocket_runtime_version,
 )
 from vntts.pocket_model_worker import (
@@ -35,6 +36,7 @@ from vntts.pocket_model_worker import (
     _progress_bar,
     main,
 )
+from vntts.services.tts_engine import TTSConfigurationError
 
 
 class PocketModelTests(unittest.TestCase):
@@ -48,6 +50,36 @@ class PocketModelTests(unittest.TestCase):
         self.enterContext(
             patch("vntts.pocket_model.PINNED_ASSET_SIZES", self.fixture_asset_sizes)
         )
+
+    def test_source_repair_shows_the_update_command_only_for_local_environments(self):
+        (self.root / ".venv").mkdir()
+        with (
+            patch.dict(os.environ, {"VNTTS_POCKET_TTS_RUNTIME": ""}),
+            patch(
+                "vntts.runtime_installation.ensure_speech_runtime",
+                side_effect=TTSConfigurationError("old package"),
+            ),
+            patch(
+                "vntts.runtime_installation.runtime_installation_available",
+                return_value=False,
+            ),
+            patch("vntts.runtime_paths.source_runtime_project", return_value=self.root),
+        ):
+            for linked in (False, True):
+                with (
+                    self.subTest(linked=linked),
+                    patch(
+                        "vntts.runtime_paths.source_runtime_is_linked",
+                        return_value=linked,
+                    ),
+                    self.assertRaises(TTSConfigurationError) as raised,
+                ):
+                    repair_pocket_runtime(cancelled=Event(), progress=Mock())
+                self.assertEqual(
+                    "uv run --no-project python scripts/build.py --run"
+                    in str(raised.exception),
+                    not linked,
+                )
 
     def config(self):
         return {

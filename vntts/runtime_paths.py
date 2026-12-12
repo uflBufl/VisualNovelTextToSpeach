@@ -10,6 +10,7 @@ from vntts.runtime_layout import (
     generation_environment,
     runtime_storage_location,
     valid_generation_name,
+    valid_recipe_directory,
 )
 from vntts.runtime_platform import (
     RUNTIME_ENVIRONMENT_VARIABLES as RUNTIME_ENVIRONMENT_VARIABLES,
@@ -36,10 +37,21 @@ def source_runtime_project(backend: str) -> Path | None:
     )
 
 
-def managed_runtime_location(backend: str) -> Path | None:
-    """Bind app-owned environments to the shipped dependency recipe and host."""
+def source_runtime_is_linked(project: Path) -> bool:
+    return any(
+        path.is_symlink() or path.is_junction()
+        for path in (project.parent, project, project / ".venv")
+    )
+
+
+def _managed_runtime_root(backend: str) -> Path:
     from vntts.application_directories import get_local_data_directory
 
+    return get_local_data_directory() / "speech-runtimes" / backend
+
+
+def managed_runtime_location(backend: str) -> Path | None:
+    """Bind app-owned environments to the shipped dependency recipe and host."""
     project = source_runtime_project(backend)
     if project is None:
         return None
@@ -50,7 +62,7 @@ def managed_runtime_location(backend: str) -> Path | None:
     digest.update(
         f"{runtime_python_version(backend)}:{sys.platform}:{platform.machine()}".encode()
     )
-    return get_local_data_directory() / "speech-runtimes" / backend / digest.hexdigest()
+    return _managed_runtime_root(backend) / digest.hexdigest()
 
 
 def find_managed_speech_runtime(backend: str) -> Path | None:
@@ -64,10 +76,38 @@ def find_managed_speech_runtime(backend: str) -> Path | None:
     return runtime
 
 
-def _verified_runtime(backend: str, location: Path, digest: str) -> Path | None:
+def managed_runtime_needs_update(backend: str) -> bool:
+    """Look for a previous installation without selecting it for playback."""
+    root = _managed_runtime_root(backend)
+    if not root.is_dir() or find_managed_speech_runtime(backend) is not None:
+        return False
+    for location in root.iterdir():
+        if (
+            valid_recipe_directory(location.name)
+            and not location.is_symlink()
+            and not location.is_junction()
+        ):
+            previous = _verified_runtime(backend, location, None)
+            if previous is not None and previous.is_dir():
+                return True
+    return False
+
+
+def _verified_runtime(backend: str, location: Path, digest: str | None) -> Path | None:
     from vntts.runtime_ownership import owned_generation, read_record
 
     report = read_record(location / "verified.json")
+    if digest is None:
+        # Windows can store a full recipe digest in a shortened directory.
+        recorded = report.get("recipe")
+        if (
+            not isinstance(recorded, str)
+            or len(recorded) != 64
+            or not valid_recipe_directory(recorded)
+            or not recorded.startswith(location.name)
+        ):
+            return None
+        digest = recorded
     if (
         report.get("schema")
         in {

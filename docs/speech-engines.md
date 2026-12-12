@@ -68,10 +68,12 @@ executable or `-NarratorReference` to benchmark generation.
 - **MOSS Delay** is an offline comparison backend. See
   [Offline model comparison](offline-model-comparison.md) for its test harness.
 
-Source setup can create application-owned locked environments below local app
-data. It verifies a replacement before switching and keeps explicitly
-configured environments and existing `backends/*/.venv` directories intact.
-For available per-backend overrides, see [runtime paths](../vntts/runtime_paths.py).
+The [source build](development.md#source-build) updates existing
+`backends/*/.venv` directories for the current platform. If the app manages
+an installed engine in local app data, it verifies a replacement before
+switching when dependencies change. Update linked environments and those
+selected by [environment variables](../vntts/runtime_platform.py) separately.
+
 A packaged app with a missing bundled runtime requires a complete compatible
 bundle.
 

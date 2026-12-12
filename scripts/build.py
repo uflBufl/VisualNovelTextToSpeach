@@ -44,6 +44,7 @@ def build() -> None:
     audio = ROOT / "native" / "audio-worker"
     host = _host_target()
     _run(["uv", "sync", "--frozen"])
+    _run(["uv", "run", "--no-sync", "python", "-m", "scripts.sync_speech_runtimes"])
     _run(["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"])
     _run(
         [
@@ -76,11 +77,14 @@ def build() -> None:
                 str(ROOT / "scripts" / "build-windows-capture.ps1"),
             ]
         )
-    print("Source build complete. Start the application with: uv run vntts-app")
 
 
 def main() -> int:
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run", action="store_true", help="Start VNTTS after a successful build."
+    )
+    args = parser.parse_args()
     try:
         build()
     except subprocess.CalledProcessError as error:
@@ -89,7 +93,15 @@ def main() -> int:
     except (OSError, RuntimeError) as error:
         print(f"Source build failed: {error}", file=sys.stderr)
         return 1
-    return 0
+    if not args.run:
+        print("Source build complete. Start the application with: uv run vntts-app")
+        return 0
+    print("Source build complete. Starting VNTTS...", flush=True)
+    try:
+        return run_process(["uv", "run", "--no-sync", "vntts-app"], cwd=ROOT).returncode
+    except OSError as error:
+        print(f"Failed to start VNTTS: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

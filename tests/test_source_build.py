@@ -47,15 +47,23 @@ class SourceBuildTest(unittest.TestCase):
                 build.build()
                 commands = [entry.args[0] for entry in run.call_args_list]
                 self.assertEqual(
-                    commands[:3],
+                    commands[:4],
                     [
                         ["rustc", "-vV"],
                         ["uv", "sync", "--frozen"],
+                        [
+                            "uv",
+                            "run",
+                            "--no-sync",
+                            "python",
+                            "-m",
+                            "scripts.sync_speech_runtimes",
+                        ],
                         ["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"],
                     ],
                 )
                 self.assertEqual(
-                    commands[3],
+                    commands[4],
                     [
                         "cargo",
                         "build",
@@ -71,12 +79,12 @@ class SourceBuildTest(unittest.TestCase):
                 )
                 if platform == "darwin":
                     self.assertEqual(
-                        commands[4],
+                        commands[5],
                         ["bash", str(self.root / "scripts/build-macos-capture.sh")],
                     )
                 elif platform == "win32":
                     self.assertEqual(
-                        commands[4],
+                        commands[5],
                         [
                             "powershell",
                             "-NoProfile",
@@ -85,7 +93,7 @@ class SourceBuildTest(unittest.TestCase):
                         ],
                     )
                 else:
-                    self.assertEqual(len(commands), 4)
+                    self.assertEqual(len(commands), 5)
                 for entry in run.call_args_list:
                     self.assertEqual(entry.kwargs["cwd"], self.root)
                     self.assertTrue(entry.kwargs["check"])
@@ -96,6 +104,38 @@ class SourceBuildTest(unittest.TestCase):
                     ).read_bytes(),
                     b"fresh host binary",
                 )
+
+    def test_run_launches_after_capture_build_and_returns_app_status(self):
+        def run(command, **kwargs):
+            if command[-1] == "vntts-app":
+                return subprocess.CompletedProcess(command, 5)
+            return self.run_command(command, **kwargs)
+
+        with (
+            patch.object(build.sys, "platform", "win32"),
+            patch.object(build.sys, "argv", ["build.py", "--run"]),
+            patch.object(build, "run_process", side_effect=run) as commands,
+        ):
+            self.assertEqual(build.main(), 5)
+        self.assertEqual(commands.call_args_list[-2].args[0][0], "powershell")
+        commands.assert_called_with(
+            ["uv", "run", "--no-sync", "vntts-app"], cwd=self.root
+        )
+        self.assertNotIn("Source build failed", self.errors.getvalue())
+
+    def test_runtime_update_failure_prevents_launch(self):
+        def fail_update(command, **kwargs):
+            if "scripts.sync_speech_runtimes" in command:
+                raise subprocess.CalledProcessError(9, command)
+            return self.run_command(command, **kwargs)
+
+        with (
+            patch.object(build.sys, "argv", ["build.py", "--run"]),
+            patch.object(build, "run_process", side_effect=fail_update) as commands,
+        ):
+            self.assertEqual(build.main(), 9)
+        self.assertIn("scripts.sync_speech_runtimes", commands.call_args.args[0])
+        self.assertNotIn("Source build complete", self.output.getvalue())
 
     def test_missing_tool_or_unsupported_host_fails_before_installing_dependencies(
         self,

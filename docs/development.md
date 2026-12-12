@@ -16,18 +16,21 @@ eSpeak-NG. Playback needs an audio output device.
   Tools and a Windows SDK. Put the Tesseract executable in `PATH` and install
   its DLL and language data. See the [Windows Rust prerequisites](https://rust-lang.github.io/rustup/installation/windows-msvc.html).
 
-Run from the repository root:
+For the first build and after updating the checkout or changing native code,
+close VNTTS and run this command from the repository root.
 
 ```sh
-uv run --no-project python scripts/build.py
-uv run vntts-app
+uv run --no-project python scripts/build.py --run
 ```
 
-The driver synchronizes the locked app dependencies, builds the Rust audio
-worker and builds native capture on macOS and Windows. Linux X11 capture uses
-python-xlib. Repeat the build after changing native code or updating the
-checkout. The command requires installed system tools. The application prepares
-[speech runtimes and models](speech-engines.md) separately.
+The script synchronizes the app and installed speech environments with their
+lockfiles, prepares OCR assets and builds the Rust audio worker. It also builds
+native capture on macOS and Windows. Linux X11 capture uses python-xlib.
+VNTTS starts only after all steps succeed. Omit `--run` to build without
+launching. Use `uv run vntts-app` when the checkout is unchanged.
+
+Choose new [speech engines and models](speech-engines.md) in the app.
+The build leaves external speech environments and model weights alone.
 
 The live OCR service keeps Tesseract language models loaded in a persistent
 worker. If library discovery fails, set `VNTTS_TESSERACT_LIBRARY` to the full

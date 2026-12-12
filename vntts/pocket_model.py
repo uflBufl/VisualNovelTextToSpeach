@@ -313,11 +313,31 @@ def repair_pocket_runtime(
     except (OSError, TTSConfigurationError, EOFError) as error:
         if runtime_installation_available("pocket-tts"):
             raise
+        from vntts.runtime_paths import (
+            get_bundle_root,
+            source_runtime_is_linked,
+            source_runtime_project,
+        )
+
+        project = source_runtime_project("pocket-tts")
+        if os.environ.get("VNTTS_POCKET_TTS_RUNTIME"):
+            remedy = "Update the environment selected by VNTTS_POCKET_TTS_RUNTIME."
+        elif get_bundle_root() is not None:
+            remedy = "Reinstall the application from a complete release package."
+        elif (
+            project is not None
+            and (project / ".venv").exists()
+            and not source_runtime_is_linked(project)
+        ):
+            remedy = (
+                "Close VNTTS and run `uv run --no-project python scripts/build.py --run` "
+                "from the repository root."
+            )
+        else:
+            remedy = "Update the Pocket TTS environment manually."
         raise TTSConfigurationError(
             f"{error} The application cannot replace this Pocket TTS runtime. "
-            "Repair the runtime selected by VNTTS_POCKET_TTS_RUNTIME or the source "
-            "runtime environment; for a bundled runtime, reinstall the application. "
-            "Then retry Repair Pocket TTS in Models."
+            f"{remedy} Then retry Repair Pocket TTS in Models."
         ) from error
     check_runtime_cancelled(cancelled)
     progress(AssetProgress("ready", "Pocket TTS runtime verified"))

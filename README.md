@@ -24,13 +24,17 @@ Reverse: 1999 stories, open **Stories** and follow
 
 ## Developer setup
 
-Install the [source build requirements](docs/development.md#source-build), then
-run from the repository root:
+Install the [source build requirements](docs/development.md#source-build).
+On first launch and after pulling changes, close VNTTS and run this command
+from the repository root.
 
 ```sh
-uv run --no-project python scripts/build.py
-uv run vntts-app
+uv run --no-project python scripts/build.py --run
 ```
+
+It updates the app and installed speech engines to the versions pinned in the
+checkout, rebuilds native workers and starts VNTTS. For later launches without
+code changes, use `uv run vntts-app`.
 
 ### Test selection
 
