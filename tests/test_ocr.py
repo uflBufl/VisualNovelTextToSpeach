@@ -89,6 +89,26 @@ class OCRPreprocessingTest(unittest.TestCase):
                     self.assertLess(glyphs.getextrema()[0], background[0] - 100)
                     self.assertGreater(len(glyphs.getcolors()), 2)
 
+    def test_preserves_standalone_pronoun_and_literal_pipe_after_recognition(self):
+        regions = OCRRegions(DialogRegion(0, 0, 1, 0.2), DialogRegion(0, 0.2, 1, 0.8))
+        for initial in ("I", "|"):
+            text = f"{initial} remember this station from the summer we met."
+            words = text.split()
+            data = {"text": words, "conf": [92] * len(words)}
+            for layout in (None, regions):
+                with self.subTest(initial=initial, layout=layout):
+                    result = recognize_dialog_image_result(
+                        self._short_dialogue(text),
+                        recognize_text=Mock(return_value=text),
+                        recognize_data=Mock(
+                            side_effect=[{"text": [], "conf": []}, data]
+                            if layout
+                            else [data]
+                        ),
+                        ocr_regions=layout,
+                    )
+                    self.assertEqual(result.text, text)
+
     @requires_native_tesseract
     def test_real_ocr_reads_sparse_interjection_over_bright_scenery(self):
         worker = PersistentOCR()

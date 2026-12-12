@@ -2,7 +2,7 @@
 
 ## Live Reading check
 
-- [ ] Investigate English OCR reading an initial `I` as `|` in “I remember this station from the summer we met.” Reproduce with white 30 px Helvetica or Arial on a dark background at 2x scale. Check recognition and speech against a literal leading pipe before changing normalization.
+- [ ] Distinguish an initial `I` from a literal `|` during English OCR. Verify both versions of “I remember this station from the summer we met.” in white 30 px Helvetica and Arial on a dark background at 2x scale. Require both characters to reach speech intact in automatic and explicit dialogue areas. A text-only replacement would corrupt genuine pipes.
 
 ## Reader-first desktop experience
 

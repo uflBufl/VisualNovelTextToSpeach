@@ -162,7 +162,12 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.assertEqual(self.source.close.call_count, 2)
 
     def test_one_time_read_keeps_capture_and_diagnostics_in_memory(self):
-        for text in ("Hello.", ""):
+        for text in (
+            "Hello.",
+            "",
+            "I remember this station from the summer we met.",
+            "| remember this station from the summer we met.",
+        ):
             with self.subTest(text=text), TemporaryDirectory() as directory:
                 blocked = Path(directory) / "not-a-directory"
                 blocked.write_text("existing file")
