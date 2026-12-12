@@ -1736,6 +1736,53 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         self.assertIsNotNone(dialog.pack_result())
         return content, jobs, dialog, generator, visible_text
 
+    def test_audio_cleanup_keeps_inputs_and_cast_for_the_next_generation(self):
+        from vntts.storage import (
+            apply_pending_cleanup,
+            inspect_storage,
+            schedule_cleanup,
+        )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "data"
+            self.enterContext(
+                patch(
+                    "vntts.application_directories.default_data_directory",
+                    return_value=root,
+                )
+            )
+            content, jobs, dialog, *_ = self._prepared_synthetic_live_fallback_pack(
+                root / "pregeneration"
+            )
+            job = dialog.job()
+            source = dialog.failures_panel.generation_input
+            dialog.reject()
+            self.addCleanup(dialog.deleteLater)
+            report = inspect_storage(root)
+            item = next(i for i in report.items if i.key == job.job_id)
+            self.assertIn("Main Story 1 · The Storm", item.contents)
+            self.assertIn("Rhiannon · The Wandering Child", item.contents)
+            saved_files = {
+                p: p.read_bytes()
+                for p in (source.voice_manifest, source.queue, source.story_index)
+            }
+            schedule_cleanup(report, {job.job_id})
+            self.assertTrue(jobs.published_packs(job))
+            self.assertTrue(jobs.prepared_story_ids(content))
+            apply_pending_cleanup()
+            self.assertFalse(source.output_directory.exists())
+            self.assertFalse(jobs.published_packs(job))
+            self.assertFalse(jobs.prepared_story_ids(content))
+            self.assertEqual({p: p.read_bytes() for p in saved_files}, saved_files)
+            _, _, reopened, *_ = self._prepared_synthetic_live_fallback_pack(
+                root / "pregeneration"
+            )
+            self.addCleanup(reopened.deleteLater)
+            self.assertEqual(reopened.job().job_id, job.job_id)
+            self.assertTrue(jobs.published_packs(job))
+            self.assertTrue(jobs.prepared_story_ids(content))
+            reopened.reject()
+
     def test_restored_evidence_final_coverage_uses_prepared_input_not_job_estimate(
         self,
     ):

@@ -7679,10 +7679,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
 
-def _move_data_at_startup() -> None:
-    if not data_folder_move_needed():
-        return
-    progress = QProgressDialog("Moving application data...", "", 0, 0)
+def _startup_storage_task(label: str, action: Callable[[], None]) -> Exception | None:
+    progress = QProgressDialog(label, "", 0, 0)
     progress.setCancelButton(None)
     progress.setWindowTitle("Data folder")
     progress.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -7698,9 +7696,18 @@ def _move_data_at_startup() -> None:
 
     runner.finished.connect(finished)
     progress.show()
-    runner.start(apply_pending_data_folder_move)
+    runner.start(action)
     loop.exec()
     progress.close()
+    return failure
+
+
+def _move_data_at_startup() -> None:
+    if not data_folder_move_needed():
+        return
+    failure = _startup_storage_task(
+        "Moving application data...", apply_pending_data_folder_move
+    )
     if failure is not None:
         try:
             cancel_data_folder_move()
@@ -7722,6 +7729,14 @@ def _run_desktop(
             "Reconnect the drive containing the VNTTS data folder and reopen the app.",
         )
         return 1
+    from vntts.storage import apply_pending_cleanup, cleanup_pending
+
+    if cleanup_pending():
+        failure = _startup_storage_task(
+            "Removing saved audio...", apply_pending_cleanup
+        )
+        if failure is not None:
+            QMessageBox.warning(None, "Audio cleanup could not finish", str(failure))
     configure_application_error_log(get_local_data_directory() / "errors.log")
     from vntts.system_audio import initialize_audio_device_monitor
 

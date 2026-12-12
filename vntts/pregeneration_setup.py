@@ -1196,6 +1196,9 @@ class PregenerationJobStore:
                     game_id=content.game_id or job.game_id,
                 )
                 self._catalog_call(self.catalog.save_job, job.to_document())
+            if job.status == "cleared":
+                job = replace(job, status="planned")
+                self._catalog_call(self.catalog.save_job, job.to_document())
             return job
         timestamp = self.clock().astimezone(timezone.utc).isoformat()
         job = PregenerationJob(
@@ -1341,6 +1344,8 @@ class PregenerationJobStore:
     def story_statuses(self, content: GameContent) -> dict[str, str]:
         statuses: dict[str, str] = {}
         for job in self.jobs_for_content(content):
+            if job.status == "cleared":
+                continue
             prepared = job.status == "prepared" or self._has_published_pack(job)
             for selection_id in job.selected_story_ids:
                 if prepared:

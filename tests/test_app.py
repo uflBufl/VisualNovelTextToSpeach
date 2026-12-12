@@ -6905,6 +6905,43 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(saved.live_sequence_mode, "shadow")
             delete_dialog(dialog)
 
+    def test_desktop_cleans_selected_audio_before_opening_reading_services(self):
+        from vntts.app import _run_desktop
+        from vntts.data_folder import desktop_storage_lock
+        from vntts.storage import inspect_storage, schedule_cleanup
+
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory).resolve() / "data"
+            cache = root / "audio-cache"
+            cache.mkdir(parents=True)
+            (cache / "saved.wav").write_bytes(b"speech")
+            with (
+                patch(
+                    "vntts.application_directories.default_data_directory",
+                    return_value=root,
+                ),
+                patch("vntts.data_folder.default_data_directory", return_value=root),
+                patch("vntts.app.configure_application_error_log"),
+                patch("vntts.system_audio.initialize_audio_device_monitor"),
+                patch("vntts.app.QMessageBox.warning") as warning,
+                patch("vntts.app.TrayApplication") as tray,
+                desktop_storage_lock(),
+            ):
+                schedule_cleanup(inspect_storage(root), {"live"})
+                tray.return_value.start.side_effect = lambda: self.assertFalse(
+                    cache.exists()
+                )
+                _run_desktop(
+                    Mock(), SimpleNamespace(timeline_journal=None), started_at=0
+                )
+                tray.return_value.start.assert_called_once()
+                warning.assert_not_called()
+                with patch("vntts.storage.inspect_storage") as scan:
+                    _run_desktop(
+                        Mock(), SimpleNamespace(timeline_journal=None), started_at=0
+                    )
+                    scan.assert_not_called()
+
     def test_settings_show_read_only_data_folder_with_move_action(self):
         with TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)

@@ -234,7 +234,7 @@ class PreparationCatalog:
 
     @contextmanager
     def _connection(
-        self, *, write: bool = False
+        self, *, write: bool = False, cleanup: bool = False
     ) -> Iterator[sqlite3.Connection | None]:
         connection = None
         try:
@@ -250,6 +250,15 @@ class PreparationCatalog:
                     raise PreparationCatalogError(
                         "Preparation catalog must not be a link"
                     )
+                if (
+                    cleanup
+                    and path != self.path.parent
+                    and path.exists()
+                    and path.stat().st_nlink != 1
+                ):
+                    raise PreparationCatalogError(
+                        "Preparation catalog must not have other hard links"
+                    )
             existed = self.path.exists()
             if not existed and not write:
                 self._check_missing_catalog()
@@ -257,7 +266,7 @@ class PreparationCatalog:
             if not write and not existed:
                 yield None
                 return
-            if write:
+            if write and not cleanup:
                 self._ensure_initialized()
             mode = "rw" if write else "ro"
             connection = sqlite3.connect(
@@ -304,6 +313,42 @@ class PreparationCatalog:
                 () if checksum is None else (checksum,),
             ).fetchall()
             return tuple(self._job_document(connection, row) for row in rows)
+
+    def audio_storage_jobs(self) -> list[tuple[str, str, str, tuple[str, ...]]]:
+        """Resolve managed output names without loading jobs' line lists."""
+        with self._connection() as connection:
+            if connection is None:
+                return []
+            inputs: dict[str, list[str]] = {}
+            for job_id, identity in connection.execute(
+                "SELECT job_id, identity FROM generation_inputs"
+            ):
+                inputs.setdefault(job_id, []).append(identity)
+            return [
+                (
+                    job_id,
+                    f"{game} {version or ''}".strip(),
+                    updated[:10],
+                    tuple(inputs.get(job_id, ())),
+                )
+                for job_id, game, version, updated in connection.execute(
+                    "SELECT job_id, game, game_version, updated_at FROM jobs ORDER BY updated_at DESC"
+                )
+            ]
+
+    def mark_audio_cleared(self, job_ids: set[str]) -> None:
+        """Retain the selected chapters, original inputs and saved cast."""
+        if job_ids:
+            with self._connection(write=True, cleanup=True) as connection:
+                assert connection is not None
+                cleared = connection.executemany(
+                    "UPDATE jobs SET status='cleared' WHERE job_id=?",
+                    ((key,) for key in job_ids),
+                )
+                if cleared.rowcount != len(job_ids):
+                    raise PreparationCatalogError(
+                        "Story selection changed during cleanup"
+                    )
 
     def playback_jobs(self) -> tuple[dict[str, object], ...]:
         """Read discovery identities without materializing every selected line."""

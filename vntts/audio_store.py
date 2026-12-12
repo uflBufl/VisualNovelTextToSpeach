@@ -173,7 +173,7 @@ class SharedAudioStore:
                 f"Saved audio object {digest} is unavailable; restore its verified WAV before generating: {error}"
             ) from error
 
-    def _check_catalog_paths(self, path: Path) -> None:
+    def _check_catalog_paths(self, path: Path, *, exclusive: bool = False) -> None:
         if self.directory.is_symlink():
             raise AudioCatalogError(f"Audio store is a symbolic link: {self.directory}")
         for candidate in (
@@ -184,9 +184,13 @@ class SharedAudioStore:
                 info = candidate.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            if not stat.S_ISREG(info.st_mode):
+            if candidate.is_junction() or not stat.S_ISREG(info.st_mode):
                 raise AudioCatalogError(
                     f"Audio catalog must be a regular file: {candidate}"
+                )
+            if exclusive and info.st_nlink != 1:
+                raise AudioCatalogError(
+                    f"Audio catalog must not have other hard links: {candidate}"
                 )
 
     def _initialize_catalog(self) -> None:
@@ -297,6 +301,76 @@ class SharedAudioStore:
                     ):
                         raise AudioCatalogError("Invalid audio object digest")
                     yield key, digest
+
+    def discard_unlinked(self, digests: frozenset[str]) -> int:
+        """Discard selected objects after their job links are removed under the app lock.
+
+        Commit key removal before unlinking files: interruption can leave an
+        unbound object, but must never leave a durable key pointing at lost audio.
+        """
+        if not digests:
+            return 0
+        if any(
+            not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+            for digest in digests
+        ):
+            raise AudioCatalogError("Invalid audio object digest")
+        objects = self._directory("objects")
+        if self.directory.is_junction() or objects.is_junction():
+            raise SharedAudioStoreError("Audio store must not be a junction")
+        candidates = []
+        for digest in sorted(digests):
+            path = objects / f"{digest}.wav"
+            try:
+                info = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if path.is_junction() or not stat.S_ISREG(info.st_mode):
+                raise SharedAudioStoreError(f"Audio must be a regular file: {path}")
+            if info.st_nlink == 1:
+                candidates.append((digest, path, info))
+        if not candidates:
+            return 0
+        self._check_catalog_paths(self.catalog_path, exclusive=True)
+        with self._catalog() as connection:
+            assert connection is not None
+            connection.execute("BEGIN IMMEDIATE")
+            # Bindings are indexed by synthesis key. Filter the catalog once
+            # per table, rather than rescanning it for every WAV in a story.
+            connection.execute("CREATE TEMP TABLE discarded (digest TEXT PRIMARY KEY)")
+            connection.executemany(
+                "INSERT INTO discarded VALUES (?)",
+                ((digest,) for digest, _, _ in candidates),
+            )
+            connection.execute(
+                "DELETE FROM unavailable_keys WHERE synthesis_key IN "
+                "(SELECT synthesis_key FROM bindings WHERE audio_sha256 IN discarded)"
+            )
+            connection.execute("DELETE FROM bindings WHERE audio_sha256 IN discarded")
+            connection.commit()
+        removed = 0
+        changed = False
+        try:
+            for _, path, original in candidates:
+                try:
+                    current = path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if (
+                    path.is_junction()
+                    or not stat.S_ISREG(current.st_mode)
+                    or (current.st_dev, current.st_ino)
+                    != (original.st_dev, original.st_ino)
+                ):
+                    raise SharedAudioStoreError(f"Audio object changed: {path}")
+                if current.st_nlink == 1:
+                    path.unlink()
+                    changed = True
+                    removed += current.st_size
+        finally:
+            if changed:
+                _sync_directory(objects)
+        return removed
 
     def has_saved_entries(self) -> bool:
         """Detect durable recordings and keys whose original work is unavailable."""
