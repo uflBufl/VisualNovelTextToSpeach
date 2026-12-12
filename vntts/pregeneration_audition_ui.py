@@ -242,6 +242,7 @@ def _read_original(
         plan, group = plan.deferred_reference(
             plan, group, source_id, for_cloning=False, cancel_event=cancel_event
         )
+        source_id = group.source_id
         if cancel_event.is_set():
             raise VoiceAuditionCancelled("Original reference request was cancelled")
     return service.reference_audio(plan, group, source_id)
@@ -670,9 +671,10 @@ class VoiceAuditionPanel(QGroupBox):
                 or (
                     "Transcript unavailable. Use Original to listen to the recording."
                     if candidate.reference_sha256s
-                    else "No original reference."
+                    else ""
                 )
             )
+        self.current_reason.setVisible(bool(self.current_reason.text()))
         self._refresh_saved_reference()
         if self._candidate_entries:
             self._refresh_reference_state()
@@ -686,10 +688,11 @@ class VoiceAuditionPanel(QGroupBox):
             or self.decision_runner.active
         )
         self.current_play.setEnabled(enabled and bool(self._sample_text))
-        self.current_original.setEnabled(
-            enabled
-            and bool(self._current_voice and self._current_voice[2].reference_sha256s)
+        has_reference = bool(
+            self._current_voice and self._current_voice[2].reference_sha256s
         )
+        self.current_original.setVisible(has_reference)
+        self.current_original.setEnabled(enabled and has_reference)
 
     def _set_playback_status(
         self, message: str, *, current_voice: bool = False, error: bool = False
@@ -1123,7 +1126,7 @@ class VoiceAuditionPanel(QGroupBox):
                 return service.generate(
                     plan,
                     group,
-                    source_id,
+                    group.source_id,
                     text=text,
                     cancel_event=cancel_event,
                     progress=progress,
@@ -1358,7 +1361,6 @@ class VoiceAuditionPanel(QGroupBox):
                 source = _candidate_name(candidate)
                 if narrator:
                     source = f"Narrator fallback - {source}"
-                text = _reference_text(candidate, identify_source=False)
                 duration = (
                     f"{candidate.reference_duration_seconds:.1f} s"
                     if candidate.reference_duration_seconds is not None
@@ -1369,7 +1371,7 @@ class VoiceAuditionPanel(QGroupBox):
                         QStandardItem(),
                         QStandardItem(str(index + 1)),
                         QStandardItem(source),
-                        QStandardItem(text or "No transcript"),
+                        QStandardItem(),
                         QStandardItem(duration),
                     ]
                 )
@@ -1573,11 +1575,7 @@ class VoiceAuditionPanel(QGroupBox):
         with QSignalBlocker(self.preview_text):
             self.preview_text.setPlainText(self._sample_text)
         self._refresh_current_actions()
-        self.game_phrase_button.setToolTip(
-            "Insert the next available game phrase"
-            if self._game_phrases
-            else "No game text is available for this voice"
-        )
+        self.game_phrase_button.setVisible(bool(self._game_phrases))
 
     def _insert_game_phrase(self) -> None:
         if self.decision_runner.active or not self._game_phrases:
@@ -1696,10 +1694,8 @@ class VoiceAuditionPanel(QGroupBox):
             )
         else:
             text = _reference_text(candidate, identify_source=True)
-        if not text and not show_editor:
-            if not self._candidate_has_reference(candidate):
-                text = "No original reference."
-            elif not self.add_reference_transcript.isHidden():
+        if not text and not show_editor and self._candidate_has_reference(candidate):
+            if not self.add_reference_transcript.isHidden():
                 text = (
                     "An exact transcript can improve voice cloning. "
                     "Whisper can draft one locally for English speech."
@@ -1795,6 +1791,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_transcript_label.setVisible(show_editor)
         self._refresh_reference_text()
         self.a_play.setEnabled(bool(self._sample_text))
+        self.a_original.setVisible(has_reference)
         self.a_original.setEnabled(has_reference)
         self._set_playing_source(None)
         self.a_original.setToolTip(
@@ -2066,7 +2063,9 @@ class VoiceAuditionPanel(QGroupBox):
                     status or current, Qt.ItemDataRole.AccessibleTextRole
                 )
                 origin = (
-                    UNLINKED_BANK_LABEL
+                    "Saved copy"
+                    if candidate.candidate_origin == "saved"
+                    else UNLINKED_BANK_LABEL
                     if candidate.candidate_origin == UNLINKED_BANK_MEDIA
                     else "Playable line"
                     if is_playable_main_voice_source(
@@ -2096,7 +2095,13 @@ class VoiceAuditionPanel(QGroupBox):
                     _REFERENCE_SEARCH_ROLE,
                 )
                 transcript_item = self.reference_model.item(index, ReferenceColumn.TEXT)
-                transcript_item.setText(text or "No transcript")
+                label = text or "No transcript"
+                if (
+                    candidate.candidate_origin == "saved"
+                    and len(self._candidate_entries) > 1
+                ):
+                    label = f"{origin} · {label}"
+                transcript_item.setText(label)
                 transcript_item.setToolTip(text)
                 transcript_item.setData(text.casefold(), Qt.ItemDataRole.UserRole + 1)
                 for column in range(self.reference_model.columnCount()):

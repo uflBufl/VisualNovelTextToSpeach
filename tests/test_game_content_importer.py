@@ -90,6 +90,13 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         override.start()
         self.addCleanup(override.stop)
 
+    def test_browsing_local_voices_does_not_start_a_game_import(self):
+        with TemporaryDirectory() as directory:
+            importer = Reverse1999GameImporter(output_root=Path(directory))
+            with patch.object(importer, "import_installed") as install:
+                self.assertEqual(importer.narrator_characters(cached_only=True), ())
+                install.assert_not_called()
+
     def test_narrator_list_reopening_reuses_admitted_source_checksums(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

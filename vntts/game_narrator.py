@@ -118,16 +118,16 @@ def narrator_preview_plan(
     voice = registry.resolve_source(source_id)
     if voice is None or (not preset and not voice.references):
         raise ValueError("The selected game reference is unavailable")
+    duration = (
+        _reference_duration_seconds(voice.references[0]) if voice.references else None
+    )
     candidate = VoiceCandidate(
         source_id=source_id,
         source_character=voice.source_character or voice.character,
         source_speaker=voice.speaker,
         reference_sha256s=tuple(file_sha256(path) for path in voice.references),
-        first_reference_duration_seconds=(
-            _reference_duration_seconds(voice.references[0])
-            if settings.speech_backend == "chatterbox-nano" and voice.references
-            else None
-        ),
+        reference_duration_seconds=duration if len(voice.references) == 1 else None,
+        first_reference_duration_seconds=duration,
         reference_transcript=(
             reference_transcript
             if reference_transcript is not None
@@ -316,6 +316,121 @@ def game_character_inventory_plan(
             text,
             _default_audition_reference(candidates),
             candidates,
+        ),
+        deferred_reference=resolve,
+    )
+
+
+def merge_voice_plans(primary: VoicePlan, *others: VoicePlan) -> VoicePlan:
+    """Combine one donor's audition recordings without opening their manifests.
+
+    Candidate ids belong to the combined inventory; resolving a selection returns
+    its original manifest and source id for playback, synthesis and persistence.
+    """
+    plans = (primary, *others)
+    reserved_ids = {
+        candidate.source_id
+        for plan in plans
+        for candidate in (
+            *plan.groups[0].candidates,
+            *plan.groups[0].candidate_inventory,
+        )
+    }
+    candidates: list[VoiceCandidate] = []
+    origins: dict[str, tuple[VoicePlan, VoiceGroup, str]] = {}
+    transcripts: dict[str, set[str]] = {}
+
+    for plan_index, plan in enumerate(plans):
+        group = plan.groups[0]
+        for candidate in group.candidates_by_source.values():
+            transcript = " ".join((candidate.reference_transcript or "").split())
+            duplicate = None
+            for existing in candidates if plan_index else ():
+                previous_plan, _group, original_id = origins[existing.source_id]
+                known_transcripts = transcripts[existing.source_id]
+                if (
+                    transcript
+                    and known_transcripts
+                    and transcript not in known_transcripts
+                ):
+                    continue
+                same_origin = (
+                    previous_plan is plan and original_id == candidate.source_id
+                )
+                same_audio = bool(candidate.reference_sha256s) and (
+                    existing.reference_sha256s == candidate.reference_sha256s
+                )
+                same_game_reference = (
+                    (
+                        previous_plan.deferred_reference is not None
+                        or plan.deferred_reference is not None
+                    )
+                    and not (existing.reference_sha256s and candidate.reference_sha256s)
+                    and bool(candidate.source_bank)
+                    and candidate.source_bank == existing.source_bank
+                    and bool(candidate.source_line_ids)
+                    and sorted(candidate.source_line_ids)
+                    == sorted(existing.source_line_ids)
+                )
+                if same_origin or same_audio or same_game_reference:
+                    duplicate = existing.source_id
+                    break
+            if duplicate is not None:
+                if transcript:
+                    transcripts[duplicate].add(transcript)
+                continue
+            source_id = candidate.source_id
+            if source_id in origins:
+                suffix = len(candidates)
+                source_id = f"merged:{suffix}:{candidate.source_id}"
+                while source_id in reserved_ids:
+                    suffix += 1
+                    source_id = f"merged:{suffix}:{candidate.source_id}"
+            reserved_ids.add(source_id)
+            origins[source_id] = plan, group, candidate.source_id
+            transcripts[source_id] = {transcript} if transcript else set()
+            candidates.append(replace(candidate, source_id=source_id))
+
+    if len(candidates) == len(primary.groups[0].candidates_by_source):
+        return primary
+
+    def resolve(
+        plan: VoicePlan,
+        group: VoiceGroup,
+        source_id: str,
+        *,
+        for_cloning: bool,
+        cancel_event: Cancellation | None = None,
+    ) -> tuple[VoicePlan, VoiceGroup]:
+        original_plan, original_group, original_id = origins[source_id]
+        selected = replace(group.candidates_by_source[source_id], source_id=original_id)
+        selected_group = replace(
+            original_group,
+            sample_text=group.sample_text,
+            source_id=original_id,
+            source_character=selected.source_character,
+            source_speaker=selected.source_speaker,
+            reference_sha256s=selected.reference_sha256s,
+            candidates=(selected,),
+            candidate_inventory=(),
+        )
+        if original_plan.deferred_reference is not None:
+            return original_plan.deferred_reference(
+                original_plan,
+                selected_group,
+                original_id,
+                for_cloning=for_cloning,
+                cancel_event=cancel_event,
+            )
+        return replace(original_plan, groups=(selected_group,)), selected_group
+
+    inventory = tuple(candidates)
+    return replace(
+        primary,
+        groups=(
+            replace(
+                primary.groups[0], candidates=inventory, candidate_inventory=inventory
+            ),
         ),
         deferred_reference=resolve,
     )

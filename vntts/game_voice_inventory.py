@@ -391,6 +391,42 @@ class GameVoiceReferenceSession:
         self._validate_inputs()
 
     @cached_property
+    def previous_recording_ids(self) -> dict[tuple[str, str], str]:
+        """Match saved game WAVs across index revisions without decoding audio."""
+        routes = {
+            (
+                ref.source_bank,
+                ref.line_ids,
+                self._lines[ref.source_id][0].source_media_ids[0],
+            ): ref.source_id
+            for ref in self.references
+        }
+        matches = {}
+        for folder in self._output.glob("*"):
+            try:
+                manifest = contained_regular_file(
+                    self._output, folder.name + "/manifest.json", "Cached game voice"
+                )
+                voice = json.loads(read_regular_bytes(manifest))["voices"][0]
+                if voice["vntts.source_character"] != self.character:
+                    continue
+                evidence = voice["vntts.game_reference"]
+                checksum = evidence.pop("reference_sha256")
+                if _identity(evidence) != folder.name:
+                    continue
+                key = (
+                    evidence["source_bank"],
+                    tuple(evidence["line_ids"]),
+                    evidence["media_id"],
+                )
+                if key in routes:
+                    matches[evidence["source_id"], checksum] = routes[key]
+            except OSError, ValueError, KeyError, TypeError, IndexError, AttributeError:
+                # The optional decode cache can disappear or be incomplete.
+                continue
+        return matches
+
+    @cached_property
     def _index(self) -> dict[str, Any]:
         return _read_bank_index(self._bank_index)
 

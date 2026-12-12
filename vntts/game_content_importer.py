@@ -1282,8 +1282,10 @@ class Reverse1999GameImporter:
         self,
         cancel_event: Cancellation | None = None,
         installation_root: PathInput | None = None,
+        *,
+        cached_only: bool = False,
     ) -> tuple[str, ...]:
-        """List voiced characters without decoding the whole audio catalog."""
+        """List character voices, optionally without starting a game import."""
         story_index = self.output_root / "reverse1999" / "narrator-index.jsonl"
         bank_index = story_index.parent / "english-bank-index.json"
         narrator_banks = story_index.parent / "narrator-banks.json"
@@ -1304,6 +1306,8 @@ class Reverse1999GameImporter:
             or not narrator_banks.is_file()
             or self._bank_index_is_stale(bank_index)
         ):
+            if cached_only:
+                return ()
             self.import_installed(cancel_event, installation_root)
         else:
             self._index_reference_durations(story_index.parent, cancel_event)

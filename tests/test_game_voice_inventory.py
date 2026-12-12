@@ -249,6 +249,35 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             session.prepare(reference.source_id, decoder=self.decoder)
             self.assertEqual(decode.call_count, 2)
 
+    def test_cached_game_route_matches_the_saved_audio_across_catalog_revisions(self):
+        session = self.session()
+        original = session.references[0].source_id
+        with (
+            patch(
+                "vntts.game_voice_inventory.snapshot_bank", return_value=self.snapshot
+            ),
+            patch(
+                "vntts.game_voice_inventory.decode_reference_data",
+                side_effect=self.decode,
+            ),
+        ):
+            manifest = session.prepare(original, decoder=self.decoder)
+        digest = hashlib.sha256(
+            (manifest.parent / "reference.wav").read_bytes()
+        ).hexdigest()
+        self.rows.append(self.line("playable-voice:1:main:2", 2, 22))
+        self.write_inputs()
+        reopened = self.session()
+        current = next(
+            ref.source_id
+            for ref in reopened.references
+            if ref.line_ids == (self.rows[0]["line_id"],)
+        )
+        self.assertNotEqual(original, current)
+        self.assertEqual(reopened.previous_recording_ids, {(original, digest): current})
+        manifest.write_text("invalid")
+        self.assertFalse(self.session().previous_recording_ids)
+
     def test_short_recording_is_listenable_but_cannot_be_cloned(self):
         session = self.session()
         source_id = session.references[0].source_id

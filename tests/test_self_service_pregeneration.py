@@ -678,7 +678,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     tray.open_pregeneration()
                     tray.open_voice_previews()
                     self.assertIs(tray.narrator_dialog, narrator)
-                    narrator.source.setCurrentIndex(narrator.source.findData("preset"))
+                    narrator.voice_tabs.setCurrentIndex(1)
+                    narrator.presets.setCurrentIndex(
+                        narrator.presets.findData("preset:alba")
+                    )
                     narrator.voice_panel.a_play.click()
                     self.assertTrue(narrator.voice_panel.active)
                     tray.dashboard.show_reading()

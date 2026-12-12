@@ -1333,20 +1333,20 @@ def _voice_audition_story(
         character=dialog._voice_plan.groups[0].character,
         story_titles=("Chapter 7", "Chapter 8"),
     )
-    editor.source.setCurrentIndex(editor.source.findData("game"))
-    editor._source_changed()
-    assert editor.source.currentData() == "game", editor.status.text()
     editor.setFont(dialog.font())
     editor.resize(dialog.size())
     dialog.deleteLater()
     editor.show()
     QApplication.processEvents()
     panel = editor.voice_panel
-    assert editor.source.currentData() == "game", editor.status.text()
     if editor.selected_role == "Narrator":
+        editor.voice_tabs.setCurrentIndex(0)
         assert editor.characters.count() and editor.characters.currentIndex() == -1
-        assert panel.isHidden()
+        assert editor.characters.isVisible() and not editor.source_controls.isHidden()
+        assert editor._mode == "preset" and panel.current_selection is not None
+        assert not panel.a_use.isEnabled()
         return editor
+    assert editor._mode == "story", editor.status.text()
     assert panel.current_selection is not None, editor.status.text()
     assert panel._candidate_entries, editor.status.text()
     alternate_phrase = panel.current_group().alternate_sample_text
@@ -3105,7 +3105,7 @@ def _render_stories(
         if role == "Selone":
             editor.set_recovery_context(role, resume_live=resume_live)
         if narrator_fallback:
-            editor.source.setCurrentIndex(editor.source.findData("narrator"))
+            editor.use_narrator.click()
             editor.resize(940, 620)
             return editor
         dashboard = ControlDashboard(settings)
