@@ -27,6 +27,7 @@ def open_asset(
 ) -> Iterator[Path]:
     from mlx_audio.utils import _is_local_path
 
+    from vntts.huggingface_auth import hub_download_token
     from vntts.speech_catalog import cached_remote_model
 
     directory = Path(source).expanduser()
@@ -38,7 +39,11 @@ def open_asset(
         if not directory.exists() and not _is_local_path(source):
             directory = Path(
                 download_snapshot(
-                    source, asset=label, report=report, allow_patterns=patterns
+                    source,
+                    asset=label,
+                    report=report,
+                    allow_patterns=patterns,
+                    token=hub_download_token(),
                 )
             ).resolve()
             asset = f"{asset} from {directory}"

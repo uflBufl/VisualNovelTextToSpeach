@@ -17,6 +17,15 @@ from time import monotonic, perf_counter
 if getattr(sys, "frozen", False):
     freeze_support()
 
+if __name__ == "__main__" and sys.argv[1:] == ["--huggingface-sign-in"]:
+    from vntts.worker_stdio import restore_worker_stdio
+
+    restore_worker_stdio(include_stdin=True)
+    from vntts.pocket_model_worker import main as hub_setup_main
+
+    hub_setup_main()
+    raise SystemExit(0)
+
 if __name__ == "__main__" and sys.argv[1:] == ["--x11-capture-worker"]:
     from vntts.x11_capture_worker import main as x11_capture_worker_main
 
@@ -7782,8 +7791,11 @@ def _run_desktop(
             "Reconnect the drive containing the VNTTS data folder and reopen the app.",
         )
         return 1
+    from vntts.model_assets import ModelAssetManager
     from vntts.storage import apply_pending_cleanup, cleanup_pending
 
+    # The Hub SDK captures HF_HOME at first import, including its OAuth refresh files.
+    ModelAssetManager().configure_huggingface_environment()
     if cleanup_pending():
         failure = _startup_storage_task(
             "Removing saved audio...", apply_pending_cleanup

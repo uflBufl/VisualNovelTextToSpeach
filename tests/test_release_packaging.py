@@ -38,6 +38,22 @@ class ReleasePackagingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing runtime metadata"):
                 dependency_collection.collect_packaged_dependencies([], [], [])
 
+    def test_bundled_hub_sign_in_restores_pipes_before_starting_the_worker(self):
+        worker = ModuleType("vntts.pocket_model_worker")
+        worker.main = Mock()
+        with (
+            patch.dict(sys.modules, {"vntts.pocket_model_worker": worker}),
+            patch("vntts.worker_stdio.restore_worker_stdio") as restore,
+            patch.object(
+                sys, "argv", ["VisualNovelTextToSpeech", "--huggingface-sign-in"]
+            ),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(str(PROJECT_ROOT / "vntts/app.py"), run_name="__main__")
+        self.assertEqual(stopped.exception.code, 0)
+        restore.assert_called_once_with(include_stdin=True)
+        worker.main.assert_called_once_with()
+
     def test_bundled_x11_worker_dispatches_before_desktop_imports(self):
         worker = ModuleType("vntts.x11_capture_worker")
         worker.main = Mock(return_value=0)

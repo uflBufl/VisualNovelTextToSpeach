@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
-import queue
 import stat
-import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from subprocess import Popen as launch_process
 
 from vntts.huggingface_assets import (
     AssetProgress,
@@ -23,7 +18,6 @@ from vntts.huggingface_assets import (
 )
 from vntts.release_backends import POCKET_18M_MODEL, POCKET_DEFAULT_MODEL
 from vntts.runtime_preparation import check_runtime_cancelled
-from vntts.subprocess_utils import terminate_running_process
 
 MODEL_REPO = "kyutai/pocket-tts"
 RUNTIME_VERSION = "4.0.1"
@@ -258,7 +252,9 @@ def estimate_pocket_public_assets_download_size(
     model_name: str | None = None, *, timeout: float = 5.0
 ) -> SnapshotSize:
     from vntts.huggingface_assets import inspect_snapshot
+    from vntts.huggingface_auth import hub_download_token
 
+    token = hub_download_token()
     snapshots = [
         inspect_snapshot(
             repo,
@@ -266,7 +262,7 @@ def estimate_pocket_public_assets_download_size(
             allow_patterns=files,
             cache_dir=cache_roots()[0],
             timeout=timeout,
-            token=False,
+            token=token,
         )
         for repo, revision, files in _public_asset_groups(model_name)
     ]
@@ -333,7 +329,7 @@ def prepare_pocket_public_assets(
     progress: Callable[[AssetProgress], None],
     model_name: str | None = None,
 ) -> None:
-    """Prepare public preset speech without credentials or the cloning repository."""
+    """Prepare public preset speech without requiring sign-in or cloning access."""
     from vntts.model_download_worker import download_model_snapshot
     from vntts.runtime_installation import ensure_speech_runtime
     from vntts.services.tts_engine import TTSConfigurationError
@@ -518,110 +514,6 @@ def pocket_model_ready(model_name: str | None = None) -> bool:
     return _existing_cloning_cache(model_name) is not None
 
 
-def _setup_environment() -> dict[str, str]:
-    from vntts.model_assets import ModelAssetManager
-    from vntts.path_safety import read_regular_text
-
-    environment = ModelAssetManager().huggingface_environment()
-    standard_home = (
-        Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "huggingface"
-    )
-    if (
-        not environment.get("HF_TOKEN_PATH")
-        and not environment.get("HF_TOKEN")
-        and not environment.get("HUGGING_FACE_HUB_TOKEN")
-        and not (Path(environment["HF_HOME"]) / "token").is_file()
-        and (standard_home / "token").is_file()
-    ):
-        # Reuse the old login without replacing its token during app authorization.
-        environment["HF_TOKEN"] = read_regular_text(standard_home / "token").strip()
-    environment.pop("HF_HUB_OFFLINE", None)
-    environment.pop("HF_HUB_DISABLE_IMPLICIT_TOKEN", None)
-    environment["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
-    environment["HF_ENDPOINT"] = "https://huggingface.co"
-    return environment
-
-
-def _consume_setup_events(
-    process: subprocess.Popen[str],
-    events: queue.Queue[str | None],
-    cancel_event: threading.Event,
-    continue_event: threading.Event,
-    progress: Callable[[AssetProgress], None],
-    authorize: Callable[[str, str, int], None],
-) -> bool:
-    from vntts.services.tts_engine import TTSConfigurationError
-
-    completed = False
-    while True:
-        check_runtime_cancelled(cancel_event)
-        try:
-            line = events.get(timeout=0.1)
-        except queue.Empty:
-            continue
-        if line is None:
-            break
-        event = json.loads(line)
-        kind = event["kind"]
-        if kind == "progress":
-            progress(AssetProgress("resolving", event["message"]))
-        elif kind == "authorization_pending":
-            progress(AssetProgress("authorization", event["message"]))
-        elif kind == "download":
-            downloaded, total = event["downloaded"], event["total"]
-            if (
-                type(downloaded) is not int
-                or type(total) is not int
-                or not (0 <= downloaded <= total and total > 0)
-            ):
-                raise TTSConfigurationError("Invalid Pocket download progress")
-            progress(
-                AssetProgress(
-                    "downloading",
-                    "Pocket TTS voice cloning",
-                    model_bytes=(downloaded, total),
-                )
-            )
-        elif kind == "authorize":
-            authorize(event["url"], event["code"], event["expires_in"])
-        elif kind == "terms":
-            continue_event.clear()
-            authorize(MODEL_URL, "", 0)
-            while not continue_event.wait(0.1):
-                check_runtime_cancelled(cancel_event)
-            check_runtime_cancelled(cancel_event)
-            assert process.stdin is not None
-            process.stdin.write("continue\n")
-            process.stdin.flush()
-        elif kind == "error":
-            raise TTSConfigurationError(event["message"])
-        elif kind == "ready":
-            completed = True
-    return completed
-
-
-def _setup_event_reader(
-    process: subprocess.Popen[str],
-) -> tuple[queue.Queue[str | None], threading.Thread]:
-    events: queue.Queue[str | None] = queue.Queue()
-
-    def read_events() -> None:
-        try:
-            assert process.stdout is not None
-            for line in process.stdout:
-                events.put(line)
-        except OSError, ValueError:
-            pass
-        finally:
-            events.put(None)
-
-    reader = threading.Thread(
-        target=read_events, daemon=True, name="pocket-model-setup"
-    )
-    reader.start()
-    return events, reader
-
-
 def prepare_pocket_model(
     *,
     cancel_event: threading.Event,
@@ -631,9 +523,8 @@ def prepare_pocket_model(
     model_name: str | None = None,
 ) -> None:
     """Run the pinned runtime's HF client without changing the application's environment."""
+    from vntts.huggingface_auth import run_hub_setup
     from vntts.runtime_installation import ensure_speech_runtime
-    from vntts.runtime_ownership import claim_runtime
-    from vntts.runtime_paths import get_bundle_root
     from vntts.services.tts_engine import TTSConfigurationError
 
     model_name = normalize_pocket_model_name(model_name)
@@ -647,74 +538,26 @@ def prepare_pocket_model(
         cancellation=cancel_event,
         progress=lambda message: progress(AssetProgress("runtime", message)),
     )
-    environment = _setup_environment()
-    bundle = get_bundle_root()
-    source = bundle or Path(__file__).resolve().parents[1]
-    bootstrap = "import sys;sys.path.insert(0,sys.argv.pop(1));from vntts.pocket_model_worker import main;main()"
-    runtime_use = claim_runtime("pocket-tts", _root)
-    if runtime_use is not None:
-        runtime_use.begin_launch()
-    try:
-        process = launch_process(
-            [str(interpreter), "-I", "-B", "-u", "-c", bootstrap, str(source)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=environment,
-            text=True,
-            encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if sys.platform == "win32"
-            else 0,
+    run_hub_setup(
+        {
+            "roots": [str(path) for path in cache_roots()],
+            "assets": [
+                (*asset, PINNED_ASSET_SIZES[asset])
+                for asset in model_assets(model_name)
+            ],
+            "model_url": MODEL_URL,
+        },
+        runtime=(_root, interpreter),
+        cancel_event=cancel_event,
+        continue_event=continue_event,
+        progress=progress,
+        authorize=authorize,
+    )
+    pocket_model_cache.cache_clear()
+    if not pocket_model_ready(model_name):
+        raise TTSConfigurationError(
+            "Pocket model files are unavailable. Retry model setup."
         )
-    except BaseException:
-        if runtime_use is not None:
-            runtime_use.launched(None)
-            runtime_use.close()
-        raise
-    events, reader = _setup_event_reader(process)
-    completed = False
-    try:
-        if runtime_use is not None:
-            runtime_use.launched(process)
-        assert process.stdin is not None
-        process.stdin.write(
-            json.dumps(
-                {
-                    "roots": [str(path) for path in cache_roots()],
-                    "assets": [
-                        (*asset, PINNED_ASSET_SIZES[asset])
-                        for asset in model_assets(model_name)
-                    ],
-                    "model_url": MODEL_URL,
-                }
-            )
-            + "\n"
-        )
-        process.stdin.flush()
-        completed = _consume_setup_events(
-            process, events, cancel_event, continue_event, progress, authorize
-        )
-        process.wait(timeout=5)
-        if process.returncode or not completed:
-            raise TTSConfigurationError(
-                "Pocket setup did not finish. Retry model setup."
-            )
-        check_runtime_cancelled(cancel_event)
-        pocket_model_cache.cache_clear()
-        if not pocket_model_ready(model_name):
-            raise TTSConfigurationError(
-                "Pocket model files are unavailable. Retry model setup."
-            )
-    finally:
-        terminate_running_process(process)
-        if process.stdin is not None:
-            process.stdin.close()
-        if process.stdout is not None:
-            process.stdout.close()
-        reader.join(timeout=1)
-        if runtime_use is not None:
-            runtime_use.close()
 
 
 def configure_pocket_playback_environment(

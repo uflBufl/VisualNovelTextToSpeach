@@ -32,6 +32,51 @@ def archive_bytes(entries):
 
 
 class MossCppInstallationTest(unittest.TestCase):
+    def test_model_download_uses_optional_auth_and_runtime_stays_anonymous(self):
+        data = b"model"
+        for url, token, expected in (
+            (
+                "https://huggingface.co/ilintar/moss-tts-local-gguf/resolve/main/model.gguf",
+                "test-credential",
+                "Bearer test-credential",
+            ),
+            (
+                "https://huggingface.co/ilintar/moss-tts-local-gguf/resolve/main/model.gguf",
+                False,
+                None,
+            ),
+            (
+                "https://github.com/example/runtime/releases/download/main/runtime.zip",
+                "test-credential",
+                None,
+            ),
+        ):
+            with (
+                self.subTest(url=url, authenticated=bool(token)),
+                TemporaryDirectory() as directory,
+                patch(
+                    "vntts.huggingface_auth.hub_download_token", return_value=token
+                ) as credential,
+                patch.object(setup, "urlopen", return_value=Response(data)) as opened,
+            ):
+                output = Path(directory) / "model.gguf"
+                setup._download(
+                    url,
+                    hashlib.sha256(data).hexdigest(),
+                    len(data),
+                    output,
+                    lambda _: None,
+                    None,
+                    allow_download=True,
+                )
+                request = opened.call_args.args[0]
+                self.assertEqual(request.get_header("Authorization"), expected)
+                if expected:
+                    self.assertNotIn("Authorization", request.headers)
+                if "github.com" in url:
+                    credential.assert_not_called()
+                self.assertEqual(output.read_bytes(), data)
+
     @unittest.skipUnless(
         hasattr(setup.os, "mkfifo") and hasattr(setup.os, "O_NONBLOCK"), "POSIX FIFO"
     )

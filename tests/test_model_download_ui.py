@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QComboBox,
     QDialog,
     QLabel,
+    QPushButton,
     QScrollArea,
 )
 
@@ -54,6 +55,14 @@ class ModelDownloadUITest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.hub_account = self.enterContext(
+            patch(
+                "vntts.model_download_ui.hub_account_status", return_value="anonymous"
+            )
+        )
+        self.hub_token = self.enterContext(
+            patch("vntts.model_download_ui.hub_download_token", return_value=False)
+        )
         self.enterContext(
             patch(
                 "vntts.model_download_ui.packaged_speech_backend_available",
@@ -67,6 +76,215 @@ class ModelDownloadUITest(unittest.TestCase):
             )
         )
         self.enterContext(patch("vntts.model_download_ui.ensure_qwen_runtime"))
+
+    def test_catalogue_hugging_face_status_is_local_and_controls_owned_login(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.assertIn("not signed in", panel.hub_status.text())
+            self.assertIn("Optional", panel.hub_hint.text())
+            self.assertIn("request limits", panel.hub_hint.text())
+            self.hub_token.assert_not_called()
+            self.hub_account.return_value = "signed-in"
+            setup.hub_account_changed.emit()
+            self.assertEqual(panel.hub_button.text(), "Sign out")
+            self.assertTrue(panel.hub_hint.isHidden())
+            sign_out.side_effect = lambda: setattr(
+                self.hub_account, "return_value", "anonymous"
+            )
+            panel.hub_button.click()
+            sign_out.assert_called_once_with()
+            self.assertIn("not signed in", panel.hub_status.text())
+            for state in ("external", "disabled"):
+                self.hub_account.return_value = state
+                setup.hub_account_changed.emit()
+                self.assertIn(state, panel.hub_status.text())
+                self.assertTrue(panel.hub_button.isHidden())
+            self.hub_token.assert_not_called()
+
+    def test_catalogue_refreshes_pocket_login_and_blocks_sign_out_during_download(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            self.hub_account.return_value = "signed-in"
+            setup._cloning_settled(False)
+            self.assertEqual(panel.hub_button.text(), "Sign out")
+            setup._operation = "download"
+            setup.changed.emit()
+            self.assertFalse(panel.hub_button.isEnabled())
+            panel._hub_account_action()
+            sign_out.assert_not_called()
+            setup._operation = None
+            setup.changed.emit()
+            self.assertTrue(panel.hub_button.isEnabled())
+
+    def test_hugging_face_sign_in_updates_catalogue_and_close_action(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        pool = ManualThreadPool()
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
+            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+        ):
+            catalog = ModelCatalogPanel(setup, owner)
+            catalog.hub_button.click()
+            dialog = setup._hub_sign_in_dialog
+            self.assertFalse(catalog.hub_button.isEnabled())
+            sign_in.side_effect = lambda **_: setattr(
+                self.hub_account, "return_value", "signed-in"
+            )
+            pool.run_next()
+            self.assertIn("signed in", catalog.hub_status.text())
+            close = next(
+                button
+                for button in dialog.findChildren(QPushButton)
+                if button.text() == "Close"
+            )
+            close.click()
+            self.assertTrue(catalog.hub_button.isEnabled())
+            self.assertEqual(catalog.hub_button.text(), "Sign out")
+            self.assertIsNone(setup._hub_sign_in_dialog)
+
+    def test_sign_in_dialog_fits_the_device_code_and_wrapped_instructions(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        pool = ManualThreadPool()
+        with (
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
+            patch("vntts.pocket_setup_ui.sign_in_to_hub"),
+            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl", return_value=True),
+            patch("vntts.pocket_setup_ui.copy_text"),
+        ):
+            setup.open_hub_sign_in(owner)
+            dialog = setup._hub_sign_in_dialog
+            panel = setup._hub_sign_in_panel
+            self.app.processEvents()
+            panel._signals.authorize.emit(
+                "https://huggingface.co/device", "TEST-CODE", 600
+            )
+            panel._signals.progress.emit(
+                AssetProgress(
+                    "authorization",
+                    "Waiting for Hugging Face to confirm sign-in. If the browser says "
+                    "this code is already being used, click Get new code.",
+                )
+            )
+            self.app.processEvents()
+            self.assertGreaterEqual(
+                panel.status.height(), panel.status.heightForWidth(panel.status.width())
+            )
+            for control in (
+                panel.code,
+                panel.countdown,
+                panel.browser_button,
+                panel.retry_button,
+            ):
+                self.assertTrue(control.isVisible())
+                self.assertTrue(panel.rect().contains(control.geometry()))
+            self.assertTrue(dialog.rect().contains(panel.geometry()))
+            dialog.reject()
+            pool.run_next()
+
+    def test_catalogue_hugging_face_sign_out_failure_keeps_retry_available(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        self.hub_account.return_value = "signed-in"
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch(
+                "vntts.model_download_ui.sign_out_of_hub",
+                side_effect=OSError("secret path"),
+            ),
+        ):
+            panel = ModelCatalogPanel(setup, owner)
+            panel.hub_button.click()
+            self.assertIn("Try again", panel.hub_status.text())
+            self.assertNotIn("secret path", panel.hub_status.text())
+            self.assertTrue(panel.hub_button.isEnabled())
+
+    def test_hugging_face_dialog_cancels_and_retains_worker_until_settlement(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        pool = ManualThreadPool()
+        with (
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
+            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+            patch.object(setup, "request_ready") as request,
+        ):
+            setup.open_hub_sign_in(owner)
+            dialog = setup._hub_sign_in_dialog
+            panel = setup._hub_sign_in_panel
+            self.assertIs(dialog.parentWidget(), owner)
+            self.assertTrue(panel.active)
+            setup.open_hub_sign_in(owner)
+            self.assertIs(setup._hub_sign_in_dialog, dialog)
+            self.assertEqual(len(pool.tasks), 1)
+            setup.open_pocket_cloning(owner, Mock())
+            request.assert_not_called()
+            close = next(
+                button
+                for button in dialog.findChildren(QPushButton)
+                if button.text() == "Cancel"
+            )
+            close.click()
+            self.assertTrue(panel.cancel_event.is_set())
+            self.assertIs(setup._hub_sign_in_dialog, dialog)
+            self.assertTrue(panel.active)
+            pool.run_next()
+            self.assertIsNone(setup._hub_sign_in_dialog)
+            self.assertIsNone(setup._hub_sign_in_panel)
+            sign_in.assert_called_once()
+            self.assertNotIn("continue_event", sign_in.call_args.kwargs)
+            self.assertNotIn("model_name", sign_in.call_args.kwargs)
+
+    def test_hugging_face_sign_in_is_blocked_until_failed_pocket_flow_closes(self):
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        pool = ManualThreadPool()
+        with (
+            pocket_model_readiness(False),
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
+            patch("vntts.pocket_setup_ui.prepare_pocket_model"),
+        ):
+            catalog = ModelCatalogPanel(setup, owner)
+            setup.open_pocket_cloning(owner, Mock())
+            pool.run_next()
+            self.assertFalse(catalog.hub_button.isEnabled())
+            setup.open_hub_sign_in(owner)
+            self.assertIsNone(setup._hub_sign_in_dialog)
+            setup._dialog.close()
+            self.assertTrue(catalog.hub_button.isEnabled())
+
+    def test_qwen_inspection_uses_explicit_hugging_face_download_identity(self):
+        setup = self.make_setup()
+        self.hub_token.return_value = "test-hub-token"
+        with patch("vntts.model_download_ui.inspect_snapshot") as inspect:
+            setup._inspect(QWEN_BACKEND)
+            self.assertEqual(inspect.call_args.kwargs["token"], "test-hub-token")
+        with (
+            patch("vntts.model_download_ui.download_model_snapshot"),
+            patch("vntts.model_download_ui.inspect_snapshot") as inspect,
+        ):
+            setup.backend = QWEN_BACKEND
+            setup._download(Event())
+            self.assertEqual(inspect.call_args.kwargs["token"], "test-hub-token")
 
     def test_automatic_dialog_is_nonmodal_and_stays_closed_for_activity(self):
         setup = ModelSetup()

@@ -150,7 +150,7 @@ def _download_asset(
                 cache_dir=target,
                 tqdm_class=progress_bar,
                 force_download=force_download,
-                token=None if repo == "kyutai/pocket-tts" else False,
+                token=None,
             )
             break
         except DeviceCodeError:
@@ -176,7 +176,7 @@ def _download_asset(
                 confirmed = True
 
 
-def _authorize() -> None:
+def _authorize(*, sign_in_only: bool = False) -> None:
     from huggingface_hub._login import _save_oauth_token
     from huggingface_hub.utils._oauth_device import (
         poll_device_token,
@@ -200,12 +200,19 @@ def _authorize() -> None:
     # The new browser login supersedes an expired inherited token in this child.
     os.environ.pop("HF_TOKEN", None)
     os.environ.pop("HUGGING_FACE_HUB_TOKEN", None)
-    _event("progress", message="Preparing Pocket model files...")
+    if not sign_in_only:
+        _event("progress", message="Preparing Pocket model files...")
 
 
 def main() -> None:
+    sign_in_only = False
     try:
-        _download_originals(json.loads(sys.stdin.readline()))
+        request = json.loads(sys.stdin.readline())
+        sign_in_only = request.get("sign_in_only", False)
+        if sign_in_only:
+            _authorize(sign_in_only=True)
+        else:
+            _download_originals(request)
     except Exception as error:
         # SDK exceptions can contain authentication response data; never export it.
         from huggingface_hub.errors import (
@@ -214,14 +221,7 @@ def main() -> None:
             HfHubHTTPError,
         )
 
-        if isinstance(error, GatedRepoError):
-            message = "Access to the original Pocket model is not available. Confirm its terms in Hugging Face, then retry setup."
-        elif isinstance(error, HfHubHTTPError):
-            status = (
-                error.response.status_code if error.response is not None else "unknown"
-            )
-            message = f"Pocket model download failed (HTTP {status}). Check the connection and model access, then retry."
-        elif isinstance(error, DeviceCodeError):
+        if isinstance(error, DeviceCodeError):
             reason = getattr(error, "error_code", None)
             if reason == "access_denied":
                 message = "Hugging Face sign-in was declined. Click Retry when ready."
@@ -229,6 +229,15 @@ def main() -> None:
                 message = "The Hugging Face sign-in code expired. Click Retry to get a new code."
             else:
                 message = "Unable to complete Hugging Face sign-in. Check your connection and retry browser authorization."
+        elif sign_in_only:
+            message = "Unable to complete Hugging Face sign-in. Check your connection and file permissions, then retry."
+        elif isinstance(error, GatedRepoError):
+            message = "Access to the original Pocket model is not available. Confirm its terms in Hugging Face, then retry setup."
+        elif isinstance(error, HfHubHTTPError):
+            status = (
+                error.response.status_code if error.response is not None else "unknown"
+            )
+            message = f"Pocket model download failed (HTTP {status}). Check the connection and model access, then retry."
         elif isinstance(error, OSError):
             message = f"Unable to store Pocket model files (OS error {error.errno}). Check free disk space and file permissions, then retry."
         else:

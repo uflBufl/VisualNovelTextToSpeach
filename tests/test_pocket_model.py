@@ -203,7 +203,7 @@ class PocketModelTests(unittest.TestCase):
         )
         self.assertEqual(presets["alba"], asset_path(self.root, assets[2]))
 
-    def test_public_download_never_uses_credentials_or_requests_authorization(self):
+    def test_public_download_can_use_the_current_login_but_never_prompts(self):
         config = self.config()
         config["assets"][0][0] = "kyutai/pocket-tts-without-voice-cloning"
         with (
@@ -215,7 +215,7 @@ class PocketModelTests(unittest.TestCase):
             self.assertRaises(GatedRepoError),
         ):
             _download_originals(config)
-        self.assertIs(download.call_args.kwargs["token"], False)
+        self.assertIsNone(download.call_args.kwargs["token"])
         authorize.assert_not_called()
 
     def test_invalid_selection_fails_before_preparing_a_runtime(self):
@@ -239,13 +239,16 @@ class PocketModelTests(unittest.TestCase):
         from vntts.pocket_model import estimate_pocket_public_assets_download_size
 
         def inspect(repo, *, revision, allow_patterns, **kwargs):
-            self.assertIs(kwargs["token"], False)
+            self.assertEqual(kwargs["token"], "shared-grant")
             self.assertEqual(repo, "kyutai/pocket-tts-without-voice-cloning")
             total = sum(PINNED_ASSET_SIZES[(repo, revision, f)] for f in allow_patterns)
             return SnapshotSize(revision, total, 0, total, len(allow_patterns), 0)
 
         with (
             patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
+            patch(
+                "vntts.huggingface_auth.hub_download_token", return_value="shared-grant"
+            ),
             patch("vntts.huggingface_assets.inspect_snapshot", side_effect=inspect),
         ):
             snapshot = estimate_pocket_public_assets_download_size(POCKET_18M_MODEL)
@@ -922,7 +925,9 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.enterContext(
-            patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "cache")})
+            patch.dict(
+                os.environ, {"XDG_CACHE_HOME": str(self.root / "cache")}, clear=True
+            )
         )
         self.cancel = Event()
         self.continue_event = Event()
@@ -935,6 +940,9 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.enterContext(
             patch("vntts.runtime_ownership.claim_runtime", return_value=None)
         )
+        self.enterContext(
+            patch("vntts.huggingface_auth._app_home", return_value=self.root)
+        )
         manager = self.enterContext(patch("vntts.model_assets.ModelAssetManager"))
         manager.return_value.huggingface_environment.return_value = {
             "HF_HOME": str(self.root)
@@ -943,7 +951,7 @@ class PocketSetupProcessTests(unittest.TestCase):
             patch("vntts.pocket_model.cache_roots", return_value=(self.root,))
         )
         self.terminate = self.enterContext(
-            patch("vntts.pocket_model.terminate_running_process")
+            patch("vntts.huggingface_auth.terminate_running_process")
         )
 
     def process(self, events):
@@ -960,7 +968,7 @@ class PocketSetupProcessTests(unittest.TestCase):
             patch(
                 "vntts.pocket_model.pocket_model_ready", side_effect=[False, True]
             ) as ready,
-            patch("vntts.pocket_model.launch_process", return_value=process),
+            patch("vntts.huggingface_auth.launch_process", return_value=process),
         ):
             prepare_pocket_model(
                 cancel_event=self.cancel,
@@ -1007,7 +1015,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         with (
             patch("vntts.pocket_model.pocket_model_ready", side_effect=[False, True]),
             patch(
-                "vntts.pocket_model.launch_process", return_value=process
+                "vntts.huggingface_auth.launch_process", return_value=process
             ) as launched,
         ):
             prepare_pocket_model(
@@ -1043,7 +1051,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         process = self.process([{"kind": "terms"}])
         with (
             patch("vntts.pocket_model.pocket_model_ready", return_value=False),
-            patch("vntts.pocket_model.launch_process", return_value=process),
+            patch("vntts.huggingface_auth.launch_process", return_value=process),
             self.assertRaises(RuntimePreparationCancelled),
         ):
             prepare_pocket_model(
@@ -1066,7 +1074,7 @@ class PocketSetupProcessTests(unittest.TestCase):
 
         with (
             patch("vntts.pocket_model.pocket_model_ready", return_value=False),
-            patch("vntts.pocket_model.launch_process", return_value=process),
+            patch("vntts.huggingface_auth.launch_process", return_value=process),
             self.assertRaises(RuntimePreparationCancelled),
         ):
             prepare_pocket_model(
@@ -1103,7 +1111,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         progress = Mock()
         with (
             patch("vntts.pocket_model.pocket_model_ready", return_value=False),
-            patch("vntts.pocket_model.launch_process", return_value=process),
+            patch("vntts.huggingface_auth.launch_process", return_value=process),
             self.assertRaises(RuntimePreparationCancelled),
         ):
             prepare_pocket_model(
@@ -1118,7 +1126,7 @@ class PocketSetupProcessTests(unittest.TestCase):
     def test_existing_local_model_does_not_start_setup_process(self):
         with (
             patch("vntts.pocket_model.pocket_model_ready", return_value=True),
-            patch("vntts.pocket_model.launch_process") as launched,
+            patch("vntts.huggingface_auth.launch_process") as launched,
         ):
             prepare_pocket_model(
                 cancel_event=self.cancel,
@@ -1136,7 +1144,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         with (
             patch("vntts.pocket_model.pocket_model_ready", side_effect=[False, True]),
             patch(
-                "vntts.pocket_model.launch_process", return_value=process
+                "vntts.huggingface_auth.launch_process", return_value=process
             ) as launched,
         ):
             prepare_pocket_model(

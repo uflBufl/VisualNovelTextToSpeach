@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler
 
 import vntts.asset_integrity as asset_integrity
 import vntts.assets as assets
@@ -122,6 +123,69 @@ class CoquiCatalogTest(unittest.TestCase):
 
 
 class ModelAssetManagerTest(unittest.TestCase):
+    def test_huggingface_file_requests_use_optional_auth_for_head_and_get(self):
+        url = "https://huggingface.co/example/model/resolve/main/model.pth"
+        for token in (False, "test-credential"):
+            with (
+                self.subTest(authenticated=bool(token)),
+                TemporaryDirectory() as directory,
+                patch("vntts.huggingface_auth.hub_download_token", return_value=token),
+            ):
+                opener = MemoryOpener({url: b"model"})
+                manager = ModelAssetManager(directory, opener=opener)
+                asset = ModelAsset("example/model", (url,))
+                path = manager.download(asset.name, asset=asset)
+                self.assertEqual((path / "model.pth").read_bytes(), b"model")
+                self.assertEqual(
+                    [request.get_method() for request in opener.requests],
+                    ["HEAD", "GET"],
+                )
+                for request in opener.requests:
+                    self.assertEqual(
+                        request.get_header("Authorization"),
+                        f"Bearer {token}" if token else None,
+                    )
+
+    def test_other_download_urls_never_consult_huggingface_credentials(self):
+        for url in (
+            "https://example.test/example/model/resolve/main/model.pth",
+            "https://huggingface.co.example.test/example/model/resolve/main/model.pth",
+            "https://huggingface.co@elsewhere.test/example/model/resolve/main/model.pth",
+            "https://user@huggingface.co/example/model/resolve/main/model.pth",
+            "https://huggingface.co:444/example/model/resolve/main/model.pth",
+            "http://huggingface.co/example/model/resolve/main/model.pth",
+            "https://huggingface.co/api/models/example/model",
+        ):
+            with (
+                self.subTest(url=url),
+                patch("vntts.huggingface_auth.hub_download_token") as token,
+            ):
+                request = model_assets.model_download_request(url, headers={})
+                self.assertFalse(request.has_header("Authorization"))
+                token.assert_not_called()
+
+    def test_huggingface_credentials_are_not_forwarded_on_redirect(self):
+        with patch(
+            "vntts.huggingface_auth.hub_download_token",
+            return_value="test-credential",
+        ):
+            request = model_assets.model_download_request(
+                "https://huggingface.co/example/model/resolve/main/model.pth",
+                headers={"Range": "bytes=12-"},
+            )
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-credential")
+        for target in (
+            "https://cdn.example.test/model.pth?signature=example",
+            "http://huggingface.co/example/model/resolve/main/model.pth",
+            "https://huggingface.co/api/resolve-cache/example/model.pth",
+        ):
+            with self.subTest(target=target):
+                redirected = HTTPRedirectHandler().redirect_request(
+                    request, None, 302, "Found", {}, target
+                )
+                self.assertFalse(redirected.has_header("Authorization"))
+                self.assertEqual(redirected.get_header("Range"), "bytes=12-")
+
     def test_publisher_sha256_rejects_bad_download_and_retry_replaces_it(self):
         url = "https://models.invalid/model.onnx"
         good = b"good model"

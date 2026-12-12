@@ -10,6 +10,7 @@ from time import monotonic
 
 from vntts.cleanup import cleanup_on_exit
 from vntts.huggingface_assets import AssetProgress, download_snapshot
+from vntts.huggingface_auth import hub_download_token
 from vntts.model_assets import ModelDownloadCancelled
 
 _STALL_TIMEOUT = 60.0
@@ -33,19 +34,24 @@ def _download(
                 raise
 
     with sender:
+        token: str | bool = False
         try:
+            token = hub_download_token()
             download_snapshot(
                 source,
                 revision=revision,
                 cache_dir=cache_dir,
-                token=False,
+                token=token,
                 asset=asset,
                 allow_patterns=allow_patterns,
                 progress=report,
                 force_download=force_download,
             )
         except Exception as error:
-            sender.send((type(error).__name__, str(error)))
+            message = str(error)
+            if isinstance(token, str):
+                message = message.replace(token, "<redacted>")
+            sender.send((type(error).__name__, message))
         else:
             sender.send(None)
 

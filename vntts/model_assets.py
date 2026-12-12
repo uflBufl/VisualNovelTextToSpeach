@@ -24,6 +24,26 @@ from vntts.path_safety import open_regular_binary, read_regular_text
 _ASSET_MANIFEST_READ_LIMIT = 64 * 1024
 
 
+def model_download_request(
+    url: str, *, headers: Mapping[str, str], method: str | None = None
+) -> Request:
+    """Authorize official Hub model file requests without forwarding credentials."""
+    request = Request(url, headers=dict(headers), method=method)
+    parsed = urlparse(url)
+    if (
+        parsed.scheme == "https"
+        and parsed.netloc.lower() in {"huggingface.co", "huggingface.co:443"}
+        and re.fullmatch(r"/[^/]+/[^/]+/resolve/[^/]+/.+", parsed.path)
+    ):
+        from vntts.huggingface_auth import hub_download_token
+
+        if token := hub_download_token():
+            # Hub file URLs redirect to signed storage URLs. Never forward the
+            # account credential with those redirects, including relative ones.
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
 class _ModelResponse(Protocol):
     @property
     def headers(self) -> Mapping[str, str]: ...
@@ -381,7 +401,7 @@ class ModelAssetManager:
         headers = {"User-Agent": "VisualNovelTextToSpeech/0.1"}
         if existing_bytes:
             headers["Range"] = f"bytes={existing_bytes}-"
-        request = Request(url, headers=headers)
+        request = model_download_request(url, headers=headers)
         self._check_cancelled(cancel_event)
         try:
             response_context = self.opener(request, timeout=60)
@@ -484,7 +504,7 @@ class ModelAssetManager:
         return size
 
     def _content_length(self, url: str) -> int | None:
-        request = Request(
+        request = model_download_request(
             url,
             method="HEAD",
             headers={"User-Agent": "VisualNovelTextToSpeech/0.1"},

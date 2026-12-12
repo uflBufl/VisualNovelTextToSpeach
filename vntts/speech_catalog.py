@@ -640,9 +640,11 @@ def _prepare_remote(
 ) -> Path:
     from huggingface_hub import HfApi
 
+    from vntts.huggingface_auth import hub_download_token
     from vntts.model_download_worker import download_model_snapshot
 
-    revision = _revision(source) or HfApi(token=False).model_info(source).sha
+    token = hub_download_token()
+    revision = _revision(source) or HfApi(token=token).model_info(source).sha
     if not revision:
         raise TTSConfigurationError("The model revision could not be resolved.")
     patterns = (
@@ -657,7 +659,7 @@ def _prepare_remote(
         revision=revision,
         cache_dir=hub_cache(),
         allow_patterns=patterns,
-        token=False,
+        token=token,
     )
 
     def report(event: AssetProgress) -> None:

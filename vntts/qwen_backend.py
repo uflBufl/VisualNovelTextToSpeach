@@ -199,6 +199,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         resolved_model_factory: _QwenTTSModelFactory
         if model_factory is None:
             from vntts.huggingface_assets import download_snapshot
+            from vntts.huggingface_auth import hub_download_token
 
             if sys.platform == "darwin":
                 import mlx.core as mx
@@ -212,7 +213,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 model_path = download_snapshot(
                     QWEN_MODEL,
                     revision=QWEN_REVISION,
-                    token=False,
+                    token=hub_download_token(),
                     asset="Qwen3-TTS model",
                     report=asset_progress,
                     progress=model_progress,
@@ -228,7 +229,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 model_path = download_snapshot(
                     QWEN_CUDA_MODEL,
                     revision=QWEN_CUDA_REVISION,
-                    token=False,
+                    token=hub_download_token(),
                     asset="Qwen3-TTS model",
                     report=asset_progress,
                     progress=model_progress,

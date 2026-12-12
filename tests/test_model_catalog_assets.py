@@ -61,7 +61,7 @@ class ModelCatalogAssetsTest(unittest.TestCase):
     def test_display_eligibility_never_scans_the_hub_cache(self):
         self.snapshot()
         with patch(
-            "vntts.model_catalog_assets.scan_cache_dir",
+            "huggingface_hub.scan_cache_dir",
             side_effect=AssertionError("Display must not scan"),
         ):
             self.assertTrue(managed_model_removable("qwen-tts", self.cache))
@@ -124,7 +124,7 @@ class ModelCatalogAssetsTest(unittest.TestCase):
                 external.parent.mkdir(parents=True, exist_ok=True)
                 external.write_bytes(b"user model")
                 with patch(
-                    "vntts.model_catalog_assets.scan_cache_dir",
+                    "huggingface_hub.scan_cache_dir",
                     side_effect=AssertionError("Display must not scan"),
                 ):
                     self.assertTrue(

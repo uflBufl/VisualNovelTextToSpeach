@@ -35,6 +35,23 @@ class ModelDownloadWorkerTest(unittest.TestCase):
                 self._download("error", Event(), lambda _: None)
         self._assert_worker_stopped()
 
+    def test_child_resolves_current_login_locally_and_redacts_transfer_errors(self):
+        receiver, sender = Pipe(duplex=False)
+        with (
+            receiver,
+            patch(
+                "vntts.model_download_worker.hub_download_token",
+                return_value="private-token",
+            ),
+            patch(
+                "vntts.model_download_worker.download_snapshot",
+                side_effect=RuntimeError("failed private-token"),
+            ) as download,
+        ):
+            _download(sender, "owner/model", "a" * 40, Path("."), None, "Model")
+            self.assertEqual(download.call_args.kwargs["token"], "private-token")
+            self.assertEqual(receiver.recv(), ("RuntimeError", "failed <redacted>"))
+
     def test_child_sends_exception_message_to_the_manager(self):
         receiver, sender = Pipe(duplex=False)
         with receiver:

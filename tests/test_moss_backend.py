@@ -251,7 +251,8 @@ class MossTTSBackendTest(unittest.TestCase):
             for required_bytes in (0, 128):
                 with self.subTest(required_bytes=required_bytes):
 
-                    def snapshot(repo, *, allow_patterns, tqdm_class):
+                    def snapshot(repo, *, allow_patterns, tqdm_class, token):
+                        self.assertEqual(token, "shared-login")
                         tqdm_class(unit="files", total=1).refresh()
                         transfer = tqdm_class(unit="B", total=required_bytes)
                         transfer.refresh()
@@ -267,6 +268,10 @@ class MossTTSBackendTest(unittest.TestCase):
                                     _is_local_path=lambda _: False
                                 ),
                             },
+                        ),
+                        patch(
+                            "vntts.huggingface_auth.hub_download_token",
+                            return_value="shared-login",
                         ),
                         patch("huggingface_hub.snapshot_download", snapshot),
                         patch("huggingface_hub.utils.tqdm.tqdm", Progress),

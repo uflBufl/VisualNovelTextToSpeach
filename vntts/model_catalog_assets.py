@@ -3,9 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-
-from huggingface_hub import scan_cache_dir
-from huggingface_hub.utils import CacheNotFound, DeleteCacheStrategy
+from typing import TYPE_CHECKING
 
 from vntts.application_directories import get_local_data_directory
 from vntts.pocket_model import (
@@ -20,6 +18,9 @@ from vntts.qwen_backend import (
     QWEN_MODEL,
     QWEN_REVISION,
 )
+
+if TYPE_CHECKING:
+    from huggingface_hub.utils import DeleteCacheStrategy
 
 
 def _eligible_snapshots(
@@ -127,6 +128,9 @@ def managed_snapshot_removal(
     model_name: str | None = None,
 ) -> DeleteCacheStrategy | None:
     """Validate owned revisions and shared blob references only for explicit removal."""
+    from huggingface_hub import scan_cache_dir
+    from huggingface_hub.utils import CacheNotFound
+
     root, snapshots = _eligible_snapshots(backend, cache_dir, snapshots, model_name)
     if not snapshots:
         return None

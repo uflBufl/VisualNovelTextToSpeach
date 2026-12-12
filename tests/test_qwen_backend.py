@@ -57,7 +57,8 @@ class _ConditioningModel:
 
 
 class QwenBackendTest(unittest.TestCase):
-    def test_qwen_reports_hub_acquisition_before_loading_local_weights(self):
+    @patch("vntts.huggingface_auth.hub_download_token", return_value="shared-login")
+    def test_qwen_reports_hub_acquisition_before_loading_local_weights(self, _token):
         class Progress:
             def __init__(self, *, unit, total):
                 self.total = total
@@ -89,7 +90,7 @@ class QwenBackendTest(unittest.TestCase):
                     def snapshot(source, *, revision, token, tqdm_class):
                         self.assertEqual(source, repository)
                         self.assertEqual(revision, expected_revision)
-                        self.assertIs(token, False)
+                        self.assertEqual(token, "shared-login")
                         self.assertEqual(statuses, ["Resolving Qwen3-TTS model..."])
                         tqdm_class(unit="files", total=10).refresh()
                         if byte_total is not None:
@@ -217,6 +218,7 @@ class QwenBackendTest(unittest.TestCase):
         hub = SimpleNamespace(snapshot_download=Mock(return_value="model"))
         with (
             patch("vntts.qwen_backend.sys.platform", "win32"),
+            patch("vntts.huggingface_auth.hub_download_token", return_value=False),
             patch.dict(
                 "sys.modules",
                 {"torch": torch, "qwen_tts": provider, "huggingface_hub": hub},

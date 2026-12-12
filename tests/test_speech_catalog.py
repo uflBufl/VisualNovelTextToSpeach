@@ -387,6 +387,37 @@ class SpeechCatalogTest(unittest.TestCase):
         with patch.object(sys, "platform", "win32"):
             self.assertIsNone(speech_model_throughput("chatterbox-nano", None))
 
+    def test_fish_checks_metadata_with_the_same_login_as_other_hub_models(self):
+        from vntts.speech_catalog import _prepare_remote
+
+        for source in (DEFAULT_FISH, "example/new-model"):
+            with (
+                self.subTest(source=source),
+                patch(
+                    "vntts.huggingface_auth.hub_download_token",
+                    return_value="active-login",
+                ),
+                patch("huggingface_hub.HfApi") as api,
+                patch(
+                    "vntts.speech_catalog.inspect_snapshot",
+                    return_value=SnapshotSize("a" * 40, 8, 0, 8, 1, 0),
+                ) as inspect,
+                patch(
+                    "vntts.model_download_worker.download_model_snapshot"
+                ) as download,
+                patch(
+                    "vntts.speech_catalog.cached_remote_model", return_value=self.local
+                ),
+            ):
+                api.return_value.model_info.return_value.sha = "a" * 40
+                _prepare_remote(source, Event(), Mock())
+                self.assertEqual(inspect.call_args.kwargs["token"], "active-login")
+                self.assertNotIn("token", download.call_args.kwargs)
+                if source == DEFAULT_FISH:
+                    api.assert_not_called()
+                else:
+                    api.assert_called_once_with(token="active-login")
+
     def test_fish_metrics_match_the_same_pinned_weights(self):
         with patch.object(sys, "platform", "darwin"):
             speed = speech_model_throughput("fish-s2-pro", DEFAULT_FISH)
@@ -477,7 +508,7 @@ class SpeechCatalogTest(unittest.TestCase):
                 "vntts.model_catalog_assets.managed_model_removable", return_value=True
             ) as eligible,
             patch(
-                "vntts.model_catalog_assets.scan_cache_dir",
+                "huggingface_hub.scan_cache_dir",
                 side_effect=AssertionError("No display scan"),
             ),
         ):

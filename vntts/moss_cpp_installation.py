@@ -11,12 +11,13 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import TypeAlias
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 from zipfile import ZipFile
 
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.huggingface_assets import AssetProgress
+from vntts.model_assets import model_download_request
 from vntts.path_safety import open_regular_binary
 from vntts.runtime_preparation import (
     Cancellation,
@@ -228,7 +229,7 @@ def _download(
     if received:
         headers["Range"] = f"bytes={received}-"
     report("downloading", received)
-    with urlopen(Request(url, headers=headers), timeout=15) as response:
+    with urlopen(model_download_request(url, headers=headers), timeout=15) as response:
         resume = received > 0 and response.status == 206
         if (
             resume
