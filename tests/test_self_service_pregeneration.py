@@ -36,7 +36,6 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     InProcessPocketGenerator,
     InterruptingPocketGenerator,
     fixture,
-    toggle_shown_stories,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import (
@@ -922,7 +921,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 patch("vntts.app.check_audio_runtime"),
             ):
                 tray.open_pregeneration()
-                toggle_shown_stories(dialog)
+                dialog.story_selection_header.checkbox.click()
                 dialog.continue_button.click()
                 self.assertTrue(dialog.has_pending_work())
                 tray.dashboard.show_reading()
@@ -1040,7 +1039,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.resize(900, 600)
             with patch.object(dialog.game_source_menu, "popup") as popup:
                 dialog.show()
@@ -1095,7 +1094,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.coverage_runner.thread_pool = ManualThreadPool()
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.resize(850, 600)
             dialog.show()
             dialog.stories.expandAll()
@@ -1167,7 +1166,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.assertFalse(dialog.inspect_character_voice.isEnabled())
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             for _ in range(2):
                 pool.tasks.pop(0).run()
@@ -1228,7 +1227,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             dialog, pool, selected = self._shared_voice_replan_dialog(root)
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             stories = dialog.selected_story_ids()
             dialog.continue_button.click()
             self._run_tasks(pool)
@@ -1293,7 +1292,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
             self.assertEqual(settings.speech_backend, "pocket-tts")
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             self.assertIn("Stories:", plain_label_text(dialog.story_context))
             dialog._set_import_controls(False)
             dialog.selection_panel.hide()
@@ -1346,7 +1345,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 discovery=lambda: ContentDiscovery((content,)),
                 job_store=PregenerationJobStore(root / "jobs"),
             )
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog._set_discovery_loading(False)
             self.assertFalse(dialog.continue_button.isEnabled())
             dialog._save_selection()
@@ -1362,7 +1361,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 dialog.story_selection_header.checkbox.checkState()
                 != Qt.CheckState.Checked
             ):
-                toggle_shown_stories(dialog)
+                dialog.story_selection_header.checkbox.click()
             self.assertTrue(dialog.continue_button.isEnabled())
             dialog.reject()
             dialog.deleteLater()
@@ -1435,7 +1434,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1535,7 +1534,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
                 preview_player=player,
             )
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1569,7 +1568,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
                 thread_pool=pool,
             )
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1710,7 +1709,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         )
         visible_text = [dialog.selection_status.text(), dialog.resume_status.text()]
         if dialog.story_selection_header.checkbox.checkState() != Qt.CheckState.Checked:
-            toggle_shown_stories(dialog)
+            dialog.story_selection_header.checkbox.click()
         dialog.continue_button.click()
         for _step in range(12):
             if dialog.pack_result() is not None:
@@ -2047,7 +2046,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            toggle_shown_stories(first)
+            first.story_selection_header.checkbox.click()
             first.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -2136,7 +2135,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            toggle_shown_stories(first)
+            first.story_selection_header.checkbox.click()
             first.continue_button.click()
             for _step in range(8):
                 if first.progress_phase.text() == "Generation paused":

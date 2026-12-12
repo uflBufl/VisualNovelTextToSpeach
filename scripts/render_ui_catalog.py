@@ -2459,6 +2459,7 @@ def _render_stories(
         QCoreApplication,
         QEvent,
         QRunnable,
+        Qt,
         QThreadPool,
         QTimer,
     )
@@ -3187,7 +3188,7 @@ def _render_stories(
 
         if state == "selection":
             dialog.stories.setCurrentRow(1)
-            dialog._choose_one_story(dialog.stories.item(1))
+            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Checked)
             dialog._unsaved_story_selections.clear()
             dialog._story_check_timer.stop()
             saved, active = dialog._inspect_story_audio(content, "chapter-8", None)
