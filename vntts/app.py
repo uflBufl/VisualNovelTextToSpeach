@@ -252,6 +252,7 @@ from vntts.support import (
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.system_audio import system_output_available
+from vntts.theme import install_north_theme
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
@@ -1125,6 +1126,7 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.validate_and_accept)
         buttons.rejected.connect(self.reject)
         self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.save_button.setProperty("mainAction", True)
         set_action_icon(self.save_button, "save")
         set_action_icon(buttons.button(QDialogButtonBox.StandardButton.Cancel), "x")
 
@@ -7503,6 +7505,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             application = QApplication([sys.argv[0], *qt_arguments])
         application.setApplicationName(application_name)
         application.setQuitOnLastWindowClosed(False)
+        install_north_theme(application)
         try:
             with desktop_storage_lock():
                 return _run_desktop(application, arguments, started_at=started_at)

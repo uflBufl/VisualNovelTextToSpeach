@@ -40,11 +40,6 @@ def make_text_copyable(root: QWidget) -> None:
         for row in range(form.rowCount())
         if (item := form.itemAt(row, QFormLayout.ItemRole.LabelRole)) is not None
     }
-    for caption in captions:
-        if isinstance(caption, QLabel):
-            font = caption.font()
-            font.setBold(True)
-            caption.setFont(font)
     for label in root.findChildren(QLabel):
         label.setTextInteractionFlags(
             label.textInteractionFlags()

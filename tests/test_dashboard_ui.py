@@ -11,7 +11,6 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QFont,
     QKeySequence,
-    QPalette,
     QTextCursor,
     QWheelEvent,
 )
@@ -707,7 +706,9 @@ class ControlDashboardTest(unittest.TestCase):
             for row in range(form.rowCount()):
                 item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
                 if item is not None and isinstance(item.widget(), QLabel):
-                    self.assertTrue(item.widget().font().bold())
+                    self.assertEqual(
+                        item.widget().font().bold(), form.parentWidget().font().bold()
+                    )
                     self.assertNotEqual(
                         item.widget().sizePolicy().horizontalPolicy(),
                         QSizePolicy.Policy.Ignored,
@@ -1737,19 +1738,21 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.help_button.isVisibleTo(dashboard))
         tabs = dashboard.sections.tabBar()
         tabs_top = tabs.mapTo(dashboard, tabs.rect().topLeft()).y()
-        header_buttons = (
-            dashboard.copy_status_button,
-            dashboard.settings_button,
-            dashboard.help_button,
+        copy = dashboard.copy_status_button
+        self.assertTrue(copy.isVisibleTo(dashboard))
+        self.assertLess(copy.mapTo(dashboard, copy.rect().bottomRight()).y(), tabs_top)
+        self.assertGreater(
+            dashboard.settings_button.mapTo(dashboard, QPoint()).x(),
+            tabs.mapTo(dashboard, tabs.rect().bottomRight()).x(),
         )
         settings_top = dashboard.settings_button.mapTo(dashboard, QPoint()).y()
-        for button in header_buttons:
+        for button in (dashboard.settings_button, dashboard.help_button):
             self.assertTrue(button.isVisibleTo(dashboard))
             self.assertEqual(button.mapTo(dashboard, QPoint()).y(), settings_top)
             self.assertEqual(button.height(), dashboard.settings_button.height())
             self.assertGreaterEqual(button.height(), button.sizeHint().height())
-            self.assertLess(
-                button.mapTo(dashboard, button.rect().bottomRight()).y(), tabs_top
+            self.assertLessEqual(
+                settings_top, tabs.mapTo(dashboard, tabs.rect().bottomRight()).y()
             )
         self.assertFalse(dashboard.game_setup_button.isVisibleTo(dashboard))
         self.assertFalse(dashboard.ocr_button.isVisibleTo(dashboard))
@@ -2090,12 +2093,7 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(
             controller.dialogue.toPlainText(), "A <literal> line.\nNext line."
         )
-        self.assertEqual(
-            controller.dialogue.palette().color(QPalette.ColorRole.Text),
-            controller.palette().color(
-                QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText
-            ),
-        )
+        self.assertTrue(controller.dialogue.property("previousLine"))
         controller.reset_session()
         self.assertTrue(controller.dialogue.isHidden())
         self.assertEqual(controller.dialogue.toPlainText(), "")

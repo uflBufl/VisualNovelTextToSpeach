@@ -796,7 +796,7 @@ class OnboardingWizardTest(unittest.TestCase):
             ],
         )
         self.assertTrue(page.game_window.isVisibleTo(wizard))
-        self.assertFalse(page.speech_backend.isVisibleTo(wizard))
+        self.assertTrue(page.speech_backend.isVisibleTo(wizard))
         self.assertFalse(page.tts_model.isVisibleTo(wizard))
         self.assertFalse(page.advanced_toggle.isVisibleTo(wizard))
         self.assertIn("Alba", page.speech_summary.text())
@@ -969,7 +969,7 @@ class OnboardingWizardTest(unittest.TestCase):
         page = wizard.configuration_page
         windows.assert_not_called()
 
-        self.assertEqual(page.title(), "Choose capture source")
+        self.assertEqual(page.title(), "Set up reading")
         self.assertFalse(page.game_window.isVisibleTo(wizard))
         self.assertTrue(page.auto_advance.isVisibleTo(wizard))
         self.assertFalse(page.auto_advance.isEnabled())
@@ -1674,9 +1674,10 @@ class OnboardingWizardTest(unittest.TestCase):
         assert_side_by_side()
         resize(wizard.minimumWidth())
         assert_side_by_side()
-        font = QFont(wizard.font())
-        font.setPointSize(24)
-        wizard.setFont(font)
+        font = QFont(wizard.page_title.font())
+        font.setPointSize(30)
+        wizard.page_title.setFont(font)
+        application.processEvents()
         application.processEvents()
         self.assertGreater(
             wizard.step_label.geometry().top(), wizard.page_title.geometry().bottom()

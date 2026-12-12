@@ -1,0 +1,111 @@
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QDir, QFile, QPoint, Qt
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication
+
+from vntts.dashboard_ui import CompactController, ControlDashboard, RuntimeControlState
+from vntts.history import DialogueHistory
+from vntts.settings import AppSettings
+from vntts.theme import apply_north_theme
+
+
+class NorthThemeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(QDir.setSearchPaths, "north", QDir.searchPaths("north"))
+        apply_north_theme(self.app, Qt.ColorScheme.Dark)
+        self.reader = ControlDashboard(AppSettings(capture_mode="window"))
+        self.addCleanup(self.reader.deleteLater)
+        self.addCleanup(self.reader.hide)
+        self.reader.show_reading()
+
+    def test_open_windows_follow_the_palette_without_resetting_reading(self):
+        compact = CompactController()
+        self.addCleanup(compact.deleteLater)
+        self.addCleanup(compact.hide)
+        state = RuntimeControlState(
+            ready=True,
+            live=True,
+            speaking=True,
+            speaking_character="Marcus",
+            speaking_text="The last train leaves at dawn.",
+        )
+        history = DialogueHistory()
+        history.add("Narrator", "She checked the clock.")
+        self.reader.set_recent_dialogue(history.snapshot())
+        self.reader.set_dialogue(state.speaking_character, state.speaking_text)
+        for window in (self.reader, compact):
+            window.set_runtime_controls(state)
+            window.show()
+        self.app.processEvents()
+        self.reader.recent_toggle.click()
+        for scheme in (Qt.ColorScheme.Light, Qt.ColorScheme.Dark):
+            with self.subTest(scheme=scheme):
+                apply_north_theme(self.app, scheme)
+                self.app.processEvents()
+                light = scheme == Qt.ColorScheme.Light
+                palette = self.reader.palette()
+                self.assertEqual(palette.window().color().lightness() > 128, light)
+                self.assertEqual(palette.text().color().lightness() < 128, light)
+                self.assertEqual(
+                    self.reader.live_button.palette().buttonText().color().lightness()
+                    > 128,
+                    light,
+                )
+                self.assertEqual(
+                    compact.dialogue.palette().color(QPalette.ColorRole.Text),
+                    compact.palette().color(QPalette.ColorRole.Text),
+                )
+                compact.set_runtime_controls(RuntimeControlState(ready=True))
+                self.assertEqual(
+                    compact.dialogue.palette().text().color(),
+                    compact.palette().color(
+                        QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText
+                    ),
+                )
+                compact.set_runtime_controls(state)
+                self.assertEqual(
+                    compact.dialogue.palette().text().color(), palette.text().color()
+                )
+                self.assertTrue(self.reader.speaking_icon.isVisible())
+                self.assertFalse(self.reader.speaking_icon.pixmap().isNull())
+                self.assertTrue(self.reader.recent_dialogue.isHidden())
+                self.assertEqual(
+                    self.reader.dialogue.toPlainText(), state.speaking_text
+                )
+        self.reader.set_runtime_controls(RuntimeControlState(ready=True, paused=True))
+        self.assertTrue(self.reader.speaking_icon.isHidden())
+        self.reader.recent_toggle.click()
+        self.assertIn(
+            "She checked the clock.", self.reader.recent_dialogue.toPlainText()
+        )
+
+    def test_narrow_controls_keep_their_positions_and_have_packaged_indicators(self):
+        for icon in ("chevron-down", "chevron-up", "check"):
+            self.assertTrue(QFile.exists(f"north:{icon}.svg"))
+        self.reader.resize(480, 440)
+        self.reader.set_ready(True)
+        self.reader.show()
+        self.app.processEvents()
+        origin = self.reader.game_window.mapTo(self.reader, QPoint())
+        self.reader.set_status("Starting reading")
+        self.reader.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+        self.app.processEvents()
+        self.assertEqual(self.reader.width(), 480)
+        corner = self.reader.sections.cornerWidget()
+        self.assertTrue(self.reader.sections.rect().contains(corner.geometry()))
+        for action in (self.reader.settings_button, self.reader.help_button):
+            self.assertTrue(corner.rect().contains(action.geometry()))
+        self.assertEqual(self.reader.game_window.mapTo(self.reader, QPoint()), origin)
+        self.assertTrue(self.reader.copy_status_button.isVisible())
+        self.assertTrue(self.reader.pause_button.isVisible())
+        self.assertFalse(self.reader.read_button.isVisible())

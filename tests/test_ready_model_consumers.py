@@ -109,6 +109,76 @@ class ReadyModelConsumersTest(unittest.TestCase):
             wizard.next_page()
             capture.assert_called_once_with()
 
+    def test_reading_shares_speech_controls_between_setup_and_test(self):
+        setup = InstalledModels({"pocket-tts": "Pocket TTS"})
+        wizard = OnboardingWizard(
+            AppSettings(capture_mode="screen"),
+            reading_setup=True,
+            model_setup=setup,
+        )
+        self.addCleanup(wizard.deleteLater)
+        wizard.show()
+        self.application.processEvents()
+        page = wizard.configuration_page
+        controls = wizard.test_page.speech_controls
+        self.assertTrue(page.speech_backend.isVisibleTo(wizard))
+        self.assertTrue(page.speech_summary.isVisibleTo(wizard))
+        self.assertNotIn("Narrator:", page.speech_summary.text())
+        self.assertTrue(page.choose_narrator_button.isVisibleTo(wizard))
+        self.assertFalse(wizard.back_button.isVisibleTo(wizard))
+        self.assertEqual(page.speech_slot.indexOf(controls), 0)
+        self.assertEqual(wizard.page_title.text(), "Set up reading")
+
+        wizard.show_page(wizard.pages.index(wizard.test_page))
+        self.application.processEvents()
+        self.assertEqual(page.speech_slot.indexOf(controls), -1)
+        self.assertEqual(wizard.test_page.speech_slot.indexOf(controls), 0)
+        self.assertTrue(page.speech_backend.isVisibleTo(wizard))
+        self.assertTrue(wizard.back_button.isVisibleTo(wizard))
+
+        wizard.show_page(0)
+        self.application.processEvents()
+        self.assertEqual(page.speech_slot.indexOf(controls), 0)
+        self.assertEqual(wizard.test_page.speech_slot.indexOf(controls), -1)
+        setup.models.clear()
+        setup.models_changed.emit()
+        self.assertTrue(page.choose_model_button.isVisibleTo(wizard))
+        self.assertFalse(page.speech_form.isRowVisible(page.narrator_row))
+        self.assertTrue(page.model_picker_row.empty.isVisibleTo(wizard))
+        self.assertGreaterEqual(
+            page.model_picker_row.empty.width(),
+            page.model_picker_row.empty.fontMetrics().horizontalAdvance(
+                page.model_picker_row.empty.text()
+            ),
+        )
+        self.assertFalse(wizard.next_button.isEnabled())
+        self.assertTrue(page.choose_model_button.isDefault())
+
+    def test_compact_picker_keeps_the_hint_after_the_action_and_wraps_models(self):
+        picker, button = InstalledModelPicker(), QPushButton()
+        row = ModelPickerRow(picker, button, compact=True)
+        self.addCleanup(row.close)
+        self.addCleanup(row.deleteLater)
+        row.resize(650, 140)
+        row.show()
+        self.application.processEvents()
+        self.assertGreater(row.empty.geometry().left(), button.geometry().right())
+        self.assertTrue(row.empty.wordWrap())
+        self.assertFalse(picker.isVisibleTo(row))
+
+        font = row.font()
+        font.setPointSize(21)
+        row.setFont(font)
+        picker.set_models({"custom": "MOSS-TTS Local v1.5"}, "custom")
+        row.resize(picker.sizeHint().width() + button.sizeHint().width() + 40, 140)
+        self.application.processEvents()
+        self.assertGreater(button.geometry().left(), picker.geometry().right())
+        self.assertFalse(row.empty.isVisibleTo(row))
+        row.resize(picker.sizeHint().width() + 10, 140)
+        self.application.processEvents()
+        self.assertGreater(button.geometry().top(), picker.geometry().bottom())
+        self.assertLess(button.geometry().right(), row.width())
+
     def test_picker_keeps_the_whole_model_name_and_wraps_the_action(self):
         picker, button = InstalledModelPicker(), QPushButton()
         row = ModelPickerRow(picker, button)

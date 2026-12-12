@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyleOptionComboBox,
     QWidget,
@@ -71,19 +72,39 @@ class ModelPickerRow(QWidget):
         button: QPushButton,
         *,
         parent: QWidget | None = None,
+        compact: bool = False,
     ) -> None:
         super().__init__(parent)
+        self._compact = compact
         self.picker = picker
         self.button = button
         # macOS controls paint beyond the optical rectangle used by form layouts.
         for control in (picker, button):
             control.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
-        self.empty = QLabel("No speech models installed")
+        self.empty = QLabel(
+            "Required to read dialogue aloud."
+            if compact
+            else "No speech models installed"
+        )
+        self.empty.setWordWrap(compact)
         field = QHBoxLayout()
         field.setContentsMargins(0, 0, 0, 0)
-        field.addWidget(picker)
-        field.addWidget(self.empty)
-        form = QFormLayout(self)
+        if compact:
+            field.setSpacing(8)
+            for control in (picker, button):
+                control.setSizePolicy(
+                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+                )
+            field.addWidget(button)
+            self.empty.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+            )
+        else:
+            field.addWidget(picker)
+        field.addWidget(self.empty, 1 if compact else 0)
+        if compact:
+            field.addStretch()
+        form = self._form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setLabelAlignment(
@@ -91,13 +112,22 @@ class ModelPickerRow(QWidget):
         )
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setLayout(0, QFormLayout.ItemRole.LabelRole, field)
-        form.setWidget(0, QFormLayout.ItemRole.FieldRole, button)
+        if compact:
+            form.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+            )
+            form.setWidget(0, QFormLayout.ItemRole.LabelRole, picker)
+            form.setLayout(0, QFormLayout.ItemRole.FieldRole, field)
+        else:
+            form.setLayout(0, QFormLayout.ItemRole.LabelRole, field)
+            form.setWidget(0, QFormLayout.ItemRole.FieldRole, button)
         picker.models_refreshed.connect(self._refresh)
         self._refresh()
 
     def _refresh(self) -> None:
         installed = bool(self.picker.count())
+        if self._compact:
+            self._form.setHorizontalSpacing(8 if installed else 0)
         self.empty.setVisible(not installed)
         self.picker.setVisible(installed)
         self.button.setText("Manage models…" if installed else "Add model…")

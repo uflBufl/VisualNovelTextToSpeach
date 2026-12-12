@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -91,6 +92,7 @@ from vntts.settings import (
 )
 from vntts.speech_backend import default_moss_tts_model
 from vntts.speech_presentation import speech_configuration_rows
+from vntts.theme import set_style_flag
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable, set_labeled_text
 from vntts.voices import application_voice_library, find_default_voice_manifest
@@ -191,7 +193,7 @@ class ConfigurationPage(QWizardPage):
         if settings.game_window_title:
             self.game_window.addItem(settings.game_window_title)
             self.game_window.setCurrentText(settings.game_window_title)
-        self.refresh_button = QPushButton("Refresh...")
+        self.refresh_button = QPushButton("Refresh")
         set_action_icon(self.refresh_button, "refresh-cw")
         self.refresh_button.setAccessibleName("Refresh game windows")
         self.refresh_button.setAccessibleDescription(
@@ -204,6 +206,7 @@ class ConfigurationPage(QWizardPage):
         self.refresh_button.clicked.connect(self.refresh_windows)
         self.window_layout = QHBoxLayout()
         self.window_layout.setContentsMargins(0, 0, 0, 0)
+        self.window_layout.setSpacing(8)
         self.window_layout.addWidget(self.game_window, 1)
         self.window_layout.addWidget(self.refresh_button)
         self._window_discovery_issue = ""
@@ -326,30 +329,44 @@ class ConfigurationPage(QWizardPage):
         recommended_form.setFieldGrowthPolicy(
             QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
         )
+        if self.reading_setup:
+            self._add_section_heading(recommended_form, "Game")
         recommended_form.addRow("Capture source", self.capture_mode)
         self.game_window_row = _add_composite_form_row(
             recommended_form, "Game window", self.game_window, self.window_layout
         )
-        recommended_form.addRow(self.auto_advance)
+        self.speech_slot = QVBoxLayout()
+        self.speech_slot.setContentsMargins(0, 0, 0, 0)
+        if self.reading_setup:
+            self.speech_panel = QWidget()
+            self.speech_panel.setLayout(self.speech_slot)
+            self.speech_divider = self._section_divider()
+            recommended_form.addRow(self.speech_divider)
+            recommended_form.addRow(self.speech_panel)
+            self._add_section_heading(recommended_form, "Reading options", divider=True)
+            recommended_form.addRow("Text language", self.ocr_language)
+            recommended_form.addRow("Auto-advance", self.auto_advance)
+        else:
+            recommended_form.addRow(self.auto_advance)
         recommended_form.addRow(self.auto_advance_reason)
         self.speech_form = QFormLayout() if self.reading_setup else recommended_form
         self.speech_form.setContentsMargins(0, 0, 0, 0)
         self.choose_model_button = QPushButton()
         self.choose_model_button.clicked.connect(self.manage_assets)
         self.model_picker_row = ModelPickerRow(
-            self.speech_backend, self.choose_model_button, parent=self
+            self.speech_backend,
+            self.choose_model_button,
+            parent=self,
+            compact=self.reading_setup,
         )
         if self.reading_setup:
-            speech_label = QLabel("Speech model")
-            speech_label.setBuddy(self.model_picker_row)
-            self.speech_form.addRow(speech_label)
-            self.speech_form.addRow(self.model_picker_row)
+            self._add_section_heading(self.speech_form, "Speech")
+            self.speech_form.addRow("Model", self.model_picker_row)
         else:
             self.speech_form.addRow("Speech model", self.model_picker_row)
         self.speech_summary = QLabel()
         self.speech_summary.setWordWrap(True)
         self.speech_summary.setAccessibleName("Selected narrator")
-        self.speech_form.addRow(self.speech_summary)
         self.choose_narrator_button = QPushButton("Choose game voice...")
         set_action_icon(self.choose_narrator_button, "audio-lines")
         self.choose_narrator_button.setAccessibleName("Choose narrator voice")
@@ -360,8 +377,45 @@ class ConfigurationPage(QWizardPage):
         self.choose_narrator_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        self.speech_form.addRow(self.choose_narrator_button)
+        if self.reading_setup:
+            narrator_layout = QFormLayout()
+            narrator_layout.setContentsMargins(0, 0, 0, 0)
+            narrator_layout.setHorizontalSpacing(8)
+            narrator_layout.setLabelAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            narrator_layout.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint
+            )
+            narrator_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            narrator_layout.addRow(self.speech_summary, self.choose_narrator_button)
+            self.narrator_row = QWidget()
+            self.narrator_row.setLayout(narrator_layout)
+            self.speech_form.addRow("Narrator", self.narrator_row)
+        else:
+            self.speech_form.addRow(self.speech_summary)
+            self.speech_form.addRow(self.choose_narrator_button)
         return recommended_form
+
+    @staticmethod
+    def _section_divider() -> QFrame:
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setProperty("divider", True)
+        return divider
+
+    def _add_section_heading(
+        self, form: QFormLayout, text: str, *, divider: bool = False
+    ) -> None:
+        if divider:
+            form.addRow(self._section_divider())
+        heading = QLabel(text)
+        heading.setProperty("heading", True)
+        font = QFont(QApplication.font())
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        font.setWeight(QFont.Weight.DemiBold)
+        heading.setFont(font)
+        form.addRow(heading)
 
     def _build_advanced_form(
         self, reading_setup: bool, recommended_form: QFormLayout
@@ -383,9 +437,8 @@ class ConfigurationPage(QWizardPage):
         advanced_form.addRow("", self.game_pack_help)
         advanced_form.addRow("Read current line", self.read_hotkey)
         advanced_form.addRow("Start / stop", self.live_hotkey)
-        (recommended_form if reading_setup else advanced_form).addRow(
-            "OCR language", self.ocr_language
-        )
+        if not reading_setup:
+            advanced_form.addRow("OCR language", self.ocr_language)
         advanced_form.addRow("TTS language", self.tts_language)
         _add_composite_form_row(
             advanced_form,
@@ -411,7 +464,7 @@ class ConfigurationPage(QWizardPage):
                 self.speech_form.addRow(widget)
             if sys.platform == "darwin":
                 advanced_form.removeWidget(self.macos_permissions_button)
-                recommended_form.addRow(self.macos_permissions_button)
+                recommended_form.addRow("Permissions", self.macos_permissions_button)
         return advanced_form
 
     def _build_layout(
@@ -426,15 +479,19 @@ class ConfigurationPage(QWizardPage):
         self.advanced_toggle.toggled.connect(self._set_advanced_expanded)
         form_content = QWidget()
         form_layout = QVBoxLayout(form_content)
-        form_layout.setContentsMargins(10, 10, 10, 10)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        form_layout.setSpacing(14)
         form_layout.addWidget(self.validation_notice)
         form_layout.addLayout(recommended_form)
-        self.speech_slot = QVBoxLayout()
-        form_layout.addLayout(self.speech_slot)
+        if not self.reading_setup:
+            form_layout.addLayout(self.speech_slot)
         form_layout.addWidget(self.advanced_toggle)
         form_layout.addWidget(self.advanced_content)
         form_layout.addStretch()
         self.configuration_scroll = QScrollArea()
+        self.configuration_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.configuration_scroll.viewport().setAutoFillBackground(False)
+        form_content.setAutoFillBackground(False)
         self.configuration_scroll.setWidgetResizable(True)
         self.configuration_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -518,9 +575,19 @@ class ConfigurationPage(QWizardPage):
         recommended_form: QFormLayout,
         advanced_form: QFormLayout,
     ) -> None:
-        self.setTitle("Choose the game window")
+        self.setTitle("Set up reading")
         self.setSubTitle("")
-        recommended_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        for form in (recommended_form, self.speech_form):
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setLabelAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            form.setHorizontalSpacing(16)
+            form.setVerticalSpacing(10)
+            for row in range(form.rowCount()):
+                item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                if item is not None and (caption := item.widget()) is not None:
+                    caption.setMinimumWidth(118)
         advanced_form.setRowVisible(self.tts_model, False)
         self.choose_narrator_button.setText("Open Voices...")
         self.choose_narrator_button.setAccessibleName("Change voices in Voices")
@@ -529,9 +596,7 @@ class ConfigurationPage(QWizardPage):
         )
         self._set_advanced_expanded(False)
         self.advanced_toggle.hide()
-        self.macos_permissions_button.setText(
-            "Check capture and Accessibility permissions..."
-        )
+        self.macos_permissions_button.setText("Check macOS permissions...")
         self.macos_permissions_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
@@ -647,9 +712,6 @@ class ConfigurationPage(QWizardPage):
     def update_capture_controls(self) -> None:
         window_capture = self.capture_mode.currentData() == "window"
         if self.reading_setup:
-            self.setTitle(
-                "Choose the game window" if window_capture else "Choose capture source"
-            )
             subtitle = (
                 ""
                 if window_capture
@@ -668,11 +730,13 @@ class ConfigurationPage(QWizardPage):
         self.refresh_button.setEnabled(window_capture)
         self.update_auto_advance_controls()
         if self.reading_setup and sys.platform == "darwin":
-            self.macos_permissions_button.setText(
+            permission_hint = (
                 "Check Screen Recording and Accessibility..."
                 if window_capture
                 else "Check Screen Recording permission..."
             )
+            self.macos_permissions_button.setToolTip(permission_hint)
+            self.macos_permissions_button.setAccessibleDescription(permission_hint)
 
     def update_auto_advance_controls(self) -> None:
         allowed, enabled, reason = auto_advance_control_state(
@@ -885,21 +949,28 @@ class ConfigurationPage(QWizardPage):
     def update_validation_summary(self, *_args: object) -> tuple[ValidationError, ...]:
         selected = self.speech_backend.currentData() is not None
         if selected:
-            set_labeled_text(
-                self.speech_summary,
-                speech_configuration_rows(
-                    self.reading_speech_settings()
-                    if self.reading_setup
-                    else self._base_settings().updated(
-                        narrator_speaker=self.narrator_speaker.text().strip() or None,
-                        tts_speaker_wav=self.narrator_reference.text().strip() or None,
-                    ),
-                )[:1],
+            rows = speech_configuration_rows(
+                self.reading_speech_settings()
+                if self.reading_setup
+                else self._base_settings().updated(
+                    narrator_speaker=self.narrator_speaker.text().strip() or None,
+                    tts_speaker_wav=self.narrator_reference.text().strip() or None,
+                ),
             )
+            if self.reading_setup:
+                self.speech_summary.setTextFormat(Qt.TextFormat.PlainText)
+                self.speech_summary.setText(rows[0][1])
+                self.speech_summary.setMinimumWidth(
+                    self.speech_backend.minimumSizeHint().width()
+                )
+            else:
+                set_labeled_text(self.speech_summary, rows[:1])
         else:
             self.speech_summary.clear()
         self.speech_summary.setVisible(selected)
         self.choose_narrator_button.setVisible(selected)
+        if self.reading_setup:
+            self.speech_form.setRowVisible(self.narrator_row, selected)
         self.speech_summary.setToolTip(
             ""
             if self.reading_setup
@@ -2033,7 +2104,7 @@ class OnboardingWizard(QDialog):
             "Set up Reading" if reading_setup else "Visual Novel Text to Speech setup"
         )
         self.setMinimumSize(520, 420)
-        self.resize(760, 520)
+        self.resize(760, 560 if reading_setup else 520)
         self.draft_settings = settings
         self.completed_settings: AppSettings | None = None
         self.pages: list[QWizardPage] = []
@@ -2128,19 +2199,21 @@ class OnboardingWizard(QDialog):
 
     def _build_navigation(self, reading_setup: bool) -> QHBoxLayout:
         self.step_label = QLabel()
+        self.step_label.setProperty("step", True)
         self.step_label.setAccessibleName("Onboarding progress")
         self.step_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         self.page_title = QLabel()
+        self.page_title.setProperty("heading", True)
         self.page_title.setWordWrap(True)
         self.page_title.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
-        for label in (self.step_label, self.page_title):
-            font = QFont()
-            font.setBold(True)
-            label.setFont(font)
+        font = QFont(QApplication.font())
+        font.setPointSizeF(font.pointSizeF() * 1.55)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.page_title.setFont(font)
         self.page_subtitle = QLabel()
         self.page_subtitle.setWordWrap(True)
         self.back_button = QPushButton("Back")
@@ -2183,6 +2256,8 @@ class OnboardingWizard(QDialog):
         self._heading_layout.addWidget(self.step_label)
         self._heading.installEventFilter(self)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 20)
+        layout.setSpacing(16)
         layout.addWidget(self._heading)
         layout.addWidget(self.page_subtitle)
         layout.addWidget(self.stack, 1)
@@ -2327,16 +2402,19 @@ class OnboardingWizard(QDialog):
             controls = self.test_page.speech_controls
             model_ready = self.speech_model_ready()
             speech_ready = model_ready and self.speech_terms_accepted()
-            if page is self.configuration_page and not model_ready:
-                # The dashboard can advance directly to calibration with a selected
-                # window. Resolve missing speech here before opening the overlay.
-                complete = False
+            if page is self.configuration_page:
+                # Resolve speech configuration before opening the capture overlay.
+                complete = complete and model_ready
                 if self.configuration_page.speech_slot.indexOf(controls) < 0:
                     self.configuration_page.speech_slot.addWidget(controls)
-                    controls.show()
+                controls.setVisible(self.needs_live_speech)
             elif final and self.test_page.speech_slot.indexOf(controls) < 0:
                 self.test_page.speech_slot.addWidget(controls)
-                controls.show()
+                controls.setVisible(self.needs_live_speech)
+            self.configuration_page.speech_panel.setVisible(
+                self.needs_live_speech and page is self.configuration_page
+            )
+            self.configuration_page.speech_divider.setVisible(self.needs_live_speech)
             controls.setEnabled(not test_running)
             self.test_page.instructions.setVisible(speech_ready)
             if not test_running:
@@ -2344,6 +2422,7 @@ class OnboardingWizard(QDialog):
             if final:
                 complete = complete and speech_ready
         self.back_button.setEnabled(self.current_page_index > 0 and not test_running)
+        self.back_button.setVisible(self.current_page_index > 0)
         self.cancel_button.setEnabled(not test_running)
         self.next_button.setVisible(not final)
         self.next_button.setText(
@@ -2400,6 +2479,7 @@ class OnboardingWizard(QDialog):
         ):
             button.setAutoDefault(False)
             button.setDefault(button is primary)
+            set_style_flag(button, "mainAction", button is primary)
 
     def accept(self) -> None:
         if not self.test_page.successful or not self.calibration_page.isComplete():

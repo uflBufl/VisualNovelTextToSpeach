@@ -1,0 +1,256 @@
+"""North, the shared desktop palette and Qt Widgets styling."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QDir, Qt
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
+
+
+@dataclass(frozen=True)
+class _Colors:
+    window: str
+    panel: str
+    field: str
+    button: str
+    divider: str
+    border: str
+    text: str
+    label: str
+    muted: str
+    accent: str
+    on_accent: str
+    selection: str
+    on_selection: str
+    speaking: str
+
+
+_DARK = _Colors(
+    window="#1b2029",
+    panel="#242b37",
+    field="#161b23",
+    button="#2b3341",
+    divider="#394457",
+    border="#505e74",
+    text="#f1f5fb",
+    label="#c3ccdb",
+    muted="#94a3bb",
+    accent="#a5ccff",
+    on_accent="#112339",
+    selection="#314b6d",
+    on_selection="#dceaff",
+    speaking="#9ee3c6",
+)
+_LIGHT = _Colors(
+    window="#f0f4fa",
+    panel="#ffffff",
+    field="#ffffff",
+    button="#ffffff",
+    divider="#d6deea",
+    border="#b9c6d9",
+    text="#192439",
+    label="#43526a",
+    muted="#64748b",
+    accent="#215fb4",
+    on_accent="#ffffff",
+    selection="#d9eaff",
+    on_selection="#163c75",
+    speaking="#12694d",
+)
+
+
+def _palette(c: _Colors) -> QPalette:
+    palette = QPalette()
+    role = QPalette.ColorRole
+    for key, color in (
+        (role.Window, c.window),
+        (role.WindowText, c.label),
+        (role.Base, c.field),
+        (role.AlternateBase, c.panel),
+        (role.Text, c.text),
+        (role.PlaceholderText, c.muted),
+        (role.Button, c.button),
+        (role.ButtonText, c.text),
+        (role.Light, c.panel),
+        (role.Midlight, c.divider),
+        (role.Mid, c.border),
+        (role.Dark, c.divider),
+        (role.Shadow, c.border),
+        (role.Accent, c.accent),
+        (role.Highlight, c.selection),
+        (role.HighlightedText, c.on_selection),
+        (role.Link, c.accent),
+        (role.LinkVisited, c.accent),
+        (role.ToolTipBase, c.panel),
+        (role.ToolTipText, c.text),
+    ):
+        palette.setColor(key, QColor(color))
+    for key in (role.WindowText, role.Text, role.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, key, QColor(c.muted))
+    return palette
+
+
+def _stylesheet(c: _Colors) -> str:
+    return f"""
+    QLabel[heading="true"] {{ color: {c.text}; }}
+    QLabel[step="true"] {{ color: {c.accent}; font-weight: 500; }}
+    QFrame[divider="true"] {{ background: {c.divider}; }}
+    QLabel[speaker="true"] {{ color: {c.accent}; }}
+    QLabel[speaking="true"] {{ color: {c.speaking}; }}
+    QPlainTextEdit[previousLine="true"] {{ color: {c.muted}; }}
+    QPlainTextEdit[reading="true"], QTextEdit[recent="true"] {{
+        background: transparent; border: 1px solid transparent;
+    }}
+    QTextEdit[recent="true"] {{ color: {c.label}; padding: 6px 1px; }}
+
+    QTabWidget::pane {{ border: none; border-top: 1px solid {c.divider}; margin-top: 12px; }}
+    QTabBar::tab {{
+        color: {c.label}; background: {c.button}; border: 1px solid {c.divider};
+        padding: 6px 14px;
+    }}
+    QTabBar[navigation="true"]::tab {{ padding: 6px 21px; min-height: 18px; }}
+    QTabBar::tab:first {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
+    QTabBar::tab:last {{ border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+    QTabBar::tab:hover {{ border-color: {c.accent}; }}
+    QTabBar::tab:selected {{
+        background: {c.accent}; border-color: {c.accent}; color: {c.on_accent};
+        font-weight: 600;
+    }}
+    QTabBar::tab:disabled {{ color: {c.muted}; background: {c.window}; }}
+
+    QPushButton, QComboBox, QLineEdit, QSpinBox {{
+        background: {c.button}; color: {c.text}; border: 1px solid {c.border};
+        border-radius: 8px; padding: 5px 10px; min-height: 18px;
+    }}
+    QPushButton:flat {{
+        color: {c.label}; background: transparent; border-color: transparent;
+        padding: 2px 6px; min-height: 16px;
+    }}
+    QPushButton:has-menu {{ padding-right: 20px; }}
+    QPushButton::menu-indicator {{
+        image: url(north:chevron-down.svg); width: 14px; height: 14px;
+        subcontrol-position: center right; right: 4px;
+    }}
+    QPushButton:hover, QComboBox:hover {{ border-color: {c.accent}; }}
+    QPushButton:pressed, QPushButton:checked:!flat {{ background: {c.selection}; }}
+    QPushButton:default {{ border-color: {c.accent}; }}
+    QPushButton[mainAction="true"] {{
+        background: {c.accent}; border-color: {c.accent}; color: {c.on_accent};
+        font-weight: 600; padding-left: 17px; padding-right: 17px;
+    }}
+    QPushButton[transport="true"] {{ padding-left: 8px; padding-right: 8px; }}
+    QPushButton[iconOnly="true"] {{ padding: 0px; }}
+    QPushButton[mainAction="true"]:hover {{ border-color: {c.text}; }}
+    QPushButton[mainAction="true"]:pressed {{ background: {c.on_selection}; }}
+    QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {{
+        color: {c.muted}; border-color: {c.divider}; background: {c.window};
+    }}
+    QPushButton:flat:disabled {{ border-color: transparent; background: transparent; }}
+    QComboBox {{ padding-right: 26px; }}
+    QComboBox::drop-down {{ width: 26px; border: none; }}
+    QComboBox::down-arrow {{ image: url(north:chevron-down.svg); width: 15px; height: 15px; }}
+    QSpinBox {{ background: {c.field}; padding-right: 26px; }}
+    QSpinBox::up-button, QSpinBox::down-button {{
+        subcontrol-origin: border; width: 24px; border: none;
+    }}
+    QSpinBox::up-button {{ subcontrol-position: top right; }}
+    QSpinBox::down-button {{ subcontrol-position: bottom right; }}
+    QSpinBox::up-arrow {{ image: url(north:chevron-up.svg); width: 14px; height: 14px; }}
+    QSpinBox::down-arrow {{ image: url(north:chevron-down.svg); width: 14px; height: 14px; }}
+    QLineEdit, QComboBox:editable, QPlainTextEdit[readOnly="false"],
+    QTextEdit[readOnly="false"] {{
+        background: {c.field}; border: 1px solid {c.border}; border-radius: 8px;
+    }}
+    QComboBox QLineEdit, QAbstractSpinBox QLineEdit, QAbstractItemView QLineEdit {{
+        background: transparent; border: none; padding: 0px; min-height: 0px;
+    }}
+    QCheckBox {{ spacing: 8px; }}
+    QCheckBox::indicator {{
+        width: 15px; height: 15px; border: 1px solid {c.muted};
+        border-radius: 4px; background: {c.field};
+    }}
+    QCheckBox::indicator:checked {{
+        background: {_DARK.accent}; border-color: {c.accent}; image: url(north:check.svg);
+    }}
+    QCheckBox::indicator:indeterminate {{
+        border-color: {c.accent};
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0.39 {c.field},
+            stop:0.40 {c.accent}, stop:0.60 {c.accent}, stop:0.61 {c.field});
+    }}
+    QCheckBox::indicator:disabled {{ background: {c.border}; border-color: {c.border}; }}
+    QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color: {c.text}; }}
+    QPlainTextEdit[phrase="true"] {{ padding: 3px 5px; }}
+    QGroupBox {{
+        background: {c.panel}; border: 1px solid {c.divider}; border-radius: 12px;
+        margin-top: 0px; padding-top: 1.4em; font-weight: 600;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin; subcontrol-position: top left;
+        left: 12px; top: 8px; color: {c.text};
+    }}
+    QGroupBox[currentLine="true"]::title {{ left: 18px; top: 14px; color: {c.label}; }}
+    QGroupBox[candidate="true"] {{ border-color: {c.accent}; }}
+    QGroupBox[candidate="true"]::title {{ color: {c.accent}; }}
+    QTableView {{ gridline-color: {c.divider}; }}
+    QHeaderView {{ background: {c.panel}; border: none; }}
+    QHeaderView::section {{
+        background: {c.panel}; color: {c.label}; font-weight: 600;
+        padding: 5px 2px; border: none; border-bottom: 1px solid {c.divider};
+    }}
+    QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"] {{
+        border: 1px solid {c.divider}; border-radius: 8px; background: {c.field};
+    }}
+    QListWidget[voiceRoles="true"] {{ padding: 5px; }}
+    QListWidget[voiceRoles="true"]::item {{ border-radius: 8px; padding: 5px 6px; }}
+    QTableView[voiceReferences="true"]::item {{ padding-left: 4px; border: none; }}
+    QListWidget[voiceRoles="true"]::item:selected, QTableView[voiceReferences="true"]::item:selected {{
+        background: {c.selection}; color: {c.on_selection};
+    }}
+    QMenu {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; }}
+    QMenu::item:selected {{ background: {c.selection}; color: {c.on_selection}; }}
+    QMenu::item:disabled {{ color: {c.muted}; }}
+    QToolTip {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; padding: 4px; }}
+    QScrollBar:vertical {{ border: none; background: transparent; width: 12px; margin: 3px; }}
+    QScrollBar::handle:vertical {{ background: {c.border}; border-radius: 3px; min-height: 24px; }}
+    QScrollBar::handle:vertical:hover {{ background: {c.muted}; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+
+    QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QPlainTextEdit:focus,
+    QTextEdit:focus, QListWidget:focus, QTableView:focus {{
+        border-color: {c.accent};
+    }}
+    QPushButton[mainAction="true"]:focus,
+    QTabBar::tab:selected:focus {{ border-color: {c.on_accent}; }}
+    """
+
+
+def set_style_flag(widget: QWidget, name: str, enabled: bool) -> None:
+    """Re-evaluate dynamic selectors only when the displayed state changes."""
+    if bool(widget.property(name)) == enabled:
+        return
+    widget.setProperty(name, enabled)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def apply_north_theme(app: QApplication, scheme: Qt.ColorScheme) -> None:
+    """Apply a specific palette, including to windows that are already open."""
+    colors = _DARK if scheme == Qt.ColorScheme.Dark else _LIGHT
+    QDir.setSearchPaths("north", [str(Path(__file__).parent / "icons" / "lucide")])
+    app.setPalette(_palette(colors))
+    app.setStyleSheet(_stylesheet(colors))
+
+
+def install_north_theme(app: QApplication) -> None:
+    """Follow platform changes after Qt has installed its new system palette."""
+    hints = app.styleHints()
+    app.setStyle("Fusion")
+    apply_north_theme(app, hints.colorScheme())
+    hints.colorSchemeChanged.connect(
+        lambda scheme: apply_north_theme(app, scheme),
+        Qt.ConnectionType.QueuedConnection,
+    )

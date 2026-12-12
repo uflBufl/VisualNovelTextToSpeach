@@ -2,7 +2,15 @@ import logging
 from collections.abc import Callable
 from threading import Event
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QSignalBlocker,
+    Qt,
+    QThreadPool,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -69,6 +77,7 @@ class ReadinessDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._update_remediation)
+        self.table.installEventFilter(self)
 
     def __init__(
         self,
@@ -293,14 +302,25 @@ class ReadinessDialog(QDialog):
         self.cancel_button.setDefault(running)
         self.reading_button.hide()
 
-    def _populate_results_table(self) -> None:
-        self.table.setRowCount(len(self._results))
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.table and event.type() == QEvent.Type.PaletteChange:
+            self._update_status_colors()
+        return super().eventFilter(watched, event)
+
+    def _update_status_colors(self) -> None:
         dark = self.table.palette().color(QPalette.ColorRole.Base).lightness() < 128
         colors = {
             "ok": QColor("#75d894" if dark else "#287a3d"),
             "warning": QColor("#edc66f" if dark else "#9a6400"),
             "error": QColor("#ff929c" if dark else "#b3261e"),
         }
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None:
+                item.setForeground(colors[self._results[row].status])
+
+    def _populate_results_table(self) -> None:
+        self.table.setRowCount(len(self._results))
         for row, result in enumerate(self._results):
             message = result.message
             if message.startswith("Installed at "):
@@ -316,9 +336,8 @@ class ReadinessDialog(QDialog):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(result.message if column == 2 else value)
-                if column == 0:
-                    item.setForeground(colors[result.status])
                 self.table.setItem(row, column, item)
+        self._update_status_colors()
 
     def _checks_finished(self, results: object, error: Exception | None) -> None:
         if self._suspended or self._cancellation.is_set():

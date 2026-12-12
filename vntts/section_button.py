@@ -14,13 +14,6 @@ class FlatButton(QPushButton):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setIconSize(QSize(14, 14))
-        self.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid transparent;"
-            " border-radius: 4px; padding: 3px 6px; }"
-            "QPushButton:hover { background: rgba(128, 128, 128, 30); }"
-            "QPushButton:pressed { background: rgba(128, 128, 128, 55); }"
-            "QPushButton:focus { border-color: palette(highlight); }"
-        )
 
 
 class SectionButton(FlatButton):

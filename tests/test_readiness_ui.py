@@ -282,6 +282,10 @@ class ReadinessDialogTest(unittest.TestCase):
         self.assertGreater(
             dialog.table.item(0, 0).foreground().color().lightness(), 128
         )
+        palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+        dialog.table.setPalette(palette)
+        self.assertLess(dialog.table.item(0, 0).foreground().color().lightness(), 128)
+        self.assertEqual(dialog.selected_details.toPlainText(), expected)
         dialog.close()
         dialog.deleteLater()
 

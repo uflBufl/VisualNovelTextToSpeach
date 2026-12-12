@@ -242,6 +242,7 @@ def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
 
 
 _REFERENCE_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 2
+_REFERENCE_STATUS_ICON_ROLE = Qt.ItemDataRole.UserRole + 3
 
 
 class ReferenceColumn(IntEnum):
@@ -315,6 +316,7 @@ class VoiceAuditionPanel(QGroupBox):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setProperty("candidate", True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.decisions = decisions
         self._owns_preview_service = preview_service is None
@@ -368,6 +370,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.a_box = self._build_original_reference()
         self.current_voice_box = self._build_current_voice()
         self.a_use = QPushButton("Save")
+        self.a_use.setProperty("mainAction", True)
         set_action_icon(self.a_use, "check")
         self.a_use.setAccessibleName("Use selected character voice")
         self.a_use.setAutoDefault(False)
@@ -446,8 +449,8 @@ class VoiceAuditionPanel(QGroupBox):
             box.setFont(title_font)
             box_layout = box.layout()
             assert box_layout is not None
-            box_layout.setContentsMargins(8, 6, 8, 6)
-            box_layout.setSpacing(4)
+            box_layout.setContentsMargins(11, 10, 11, 11)
+            box_layout.setSpacing(8)
         self.a_box.setContentsMargins(0, 0, 0, 0)
         for widget in (
             self.a_play,
@@ -506,6 +509,7 @@ class VoiceAuditionPanel(QGroupBox):
     def _build_preview(self) -> None:
         self._game_phrases: tuple[str, ...] = ()
         self.preview_text = QPlainTextEdit(tabChangesFocus=True)
+        self.preview_text.setProperty("phrase", True)
         self.preview_text.setAccessibleName("Text for the generated voice preview")
         self.preview_text.setPlaceholderText("Type a phrase to hear this voice")
         self.preview_text.setWordWrapMode(
@@ -738,10 +742,6 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_search = QLineEdit()
         self.reference_search.setPlaceholderText("Search references")
         self.reference_search.setAccessibleName("Search voice references")
-        self._reference_status_icons = {
-            name: action_icon(name)
-            for name in ("clock", "refresh-cw", "check", "x", "save")
-        }
         layout.addWidget(self.reference_search)
         self.reference_model = QStandardItemModel(0, len(ReferenceColumn), self)
         self.reference_model.setHorizontalHeaderLabels(
@@ -764,6 +764,7 @@ class VoiceAuditionPanel(QGroupBox):
         )
         self.reference_proxy.setSortRole(Qt.ItemDataRole.UserRole + 1)
         self.reference_table = QTableView()
+        self.reference_table.setProperty("voiceReferences", True)
         self.reference_table.setAccessibleName("Voice references")
         self.reference_table.setModel(self.reference_proxy)
         self.reference_table.setIconSize(QSize(14, 14))
@@ -771,6 +772,9 @@ class VoiceAuditionPanel(QGroupBox):
             _ReferenceTextDelegate(self.reference_table)
         )
         self.reference_table.setMinimumHeight(200)
+        self.reference_table.setShowGrid(False)
+        self.reference_table.setAlternatingRowColors(False)
+        self.reference_table.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
         self.reference_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -807,6 +811,18 @@ class VoiceAuditionPanel(QGroupBox):
         )
         self.reference_search.textChanged.connect(self._filter_references)
         layout.addWidget(self.reference_table)
+        self._refresh_reference_icons()
+        self.reference_table.installEventFilter(self)
+
+    def _refresh_reference_icons(self) -> None:
+        self._reference_status_icons = {
+            name: action_icon(name, self.reference_table.palette())
+            for name in ("clock", "refresh-cw", "check", "x", "save")
+        }
+        for row in range(self.reference_model.rowCount()):
+            item = self.reference_model.item(row, ReferenceColumn.STATUS)
+            name = item.data(_REFERENCE_STATUS_ICON_ROLE)
+            item.setIcon(self._reference_status_icons[name] if name else QIcon())
 
     def _size_transient_controls(self) -> None:
         self.preview_text.setFixedHeight(
@@ -821,6 +837,11 @@ class VoiceAuditionPanel(QGroupBox):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.FontChange:
             self._size_transient_controls()
+        elif (
+            watched is self.reference_table
+            and event.type() == QEvent.Type.PaletteChange
+        ):
+            self._refresh_reference_icons()
         return super().eventFilter(watched, event)
 
     def _initialize_preview_state(self, thread_pool: QThreadPool | None) -> None:
@@ -1795,6 +1816,7 @@ class VoiceAuditionPanel(QGroupBox):
                     availability, ("save", "") if is_current else ("", "")
                 )
                 status_item = self.reference_model.item(index, ReferenceColumn.STATUS)
+                status_item.setData(icon, _REFERENCE_STATUS_ICON_ROLE)
                 status_item.setIcon(
                     self._reference_status_icons[icon] if icon else QIcon()
                 )

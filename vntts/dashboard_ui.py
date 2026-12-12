@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vntts.action_icons import set_action_icon
+from vntts.action_icons import action_icon, set_action_icon
 from vntts.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_label,
@@ -66,6 +66,7 @@ from vntts.speech_presentation import (
     speech_configuration_rows,
     speech_runtime_label,
 )
+from vntts.theme import set_style_flag
 from vntts.ui_text import (
     copy_text_button,
     make_text_copyable,
@@ -377,11 +378,7 @@ class ControlDashboard(QMainWindow):
         self.status = QLabel("Starting...")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(False)
-        status_policy = QSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-        )
-        status_policy.setRetainSizeWhenHidden(True)
-        self.status.setSizePolicy(status_policy)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.status.setStyleSheet("font-weight: 600;")
         self.loading_panel = QFrame()
         self.loading_panel.setFrameShape(QFrame.Shape.StyledPanel)
@@ -405,17 +402,26 @@ class ControlDashboard(QMainWindow):
         self.action_reason.setAccessibleDescription(
             "Explains why reading controls are available or unavailable"
         )
+        self.speaking_icon = QLabel()
+        self.speaking_icon.setFixedSize(18, 18)
+        self.speaking_icon.hide()
         self.reading_state = QLabel("Reading stopped")
         self.reading_state.setAccessibleName("Reading state")
         self.reading_state.setTextFormat(Qt.TextFormat.PlainText)
         self.reading_state.setWordWrap(True)
         self.reading_state.setStyleSheet("font-weight: 600;")
+        self.reading_state.installEventFilter(self)
         self.speaker = QLabel()
+        self.speaker.setProperty("speaker", True)
+        speaker_font = self.speaker.font()
+        speaker_font.setPointSizeF(speaker_font.pointSizeF() * 1.15)
+        self.speaker.setFont(speaker_font)
         self.speaker.setTextFormat(Qt.TextFormat.PlainText)
         self.speaker.setAccessibleName("Current speaker")
         self.speaker.setWordWrap(True)
         self.voice = QLabel()
         self.audio_source = QLabel()
+        self.audio_source.setProperty("heading", True)
         self.audio_engine = QLabel()
         self.audio_model = QLabel()
         for label in (
@@ -432,6 +438,7 @@ class ControlDashboard(QMainWindow):
             tabChangesFocus=True,
         )
         self.dialogue.setAccessibleName("Full text of the line")
+        self.dialogue.setProperty("reading", True)
         self.dialogue.setFrameShape(QFrame.Shape.NoFrame)
         self.dialogue.viewport().setAutoFillBackground(False)
         dialogue_font = self.dialogue.font()
@@ -446,7 +453,27 @@ class ControlDashboard(QMainWindow):
         # Qt treats a line exactly on the viewport boundary as partially visible.
         field.setFixedHeight(line_height * lines + margins + 1)
 
+    def _set_speaking(self, active: bool) -> None:
+        if active == (not self.speaking_icon.isHidden()):
+            return
+        self.speaking_icon.setVisible(active)
+        set_style_flag(self.reading_state, "speaking", active)
+        if active:
+            self._update_speaking_icon()
+
+    def _update_speaking_icon(self) -> None:
+        palette = self.reading_state.palette()
+        palette.setColor(QPalette.ColorRole.ButtonText, palette.windowText().color())
+        icon = action_icon("audio-lines", palette)
+        self.speaking_icon.setPixmap(icon.pixmap(self.speaking_icon.size()))
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.PaletteChange
+            and watched is self.reading_state
+            and not self.speaking_icon.isHidden()
+        ):
+            self._update_speaking_icon()
         if event.type() == QEvent.Type.FontChange:
             if watched is self.dialogue:
                 self._fit_text_height(self.dialogue, 4)
@@ -463,6 +490,7 @@ class ControlDashboard(QMainWindow):
         self.read_button = QPushButton("Read once")
         set_action_icon(self.read_button, "volume-2")
         self.live_button = QPushButton("")
+        self.live_button.setProperty("mainAction", True)
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton("")
         set_action_icon(self.pause_button, "pause")
@@ -499,9 +527,11 @@ class ControlDashboard(QMainWindow):
         set_action_icon(self.history_button, "list")
         self.history_button.setEnabled(False)
         self.prepare_reading_button = QPushButton("Set up and start")
+        self.prepare_reading_button.setProperty("mainAction", True)
         set_action_icon(self.prepare_reading_button, "settings")
         self.prepare_reading_button.clicked.connect(self._request_reading_setup)
         self.prepare_audio_button = QPushButton("Prepare offline audio...")
+        self.prepare_audio_button.setProperty("mainAction", True)
         set_action_icon(self.prepare_audio_button, "audio-lines")
         self.prepare_audio_button.setAccessibleDescription(
             "Choose stories and prepare their voices locally with guided defaults"
@@ -532,22 +562,29 @@ class ControlDashboard(QMainWindow):
         action.enabledChanged.connect(button.setEnabled)
         button.setEnabled(action.isEnabled())
 
-    def _add_navigation_actions(self, layout: QHBoxLayout) -> None:
+    def _navigation_actions(self) -> QWidget:
+        tools = QWidget()
+        layout = QHBoxLayout(tools)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         self.settings_button = QPushButton("Settings")
+        self.settings_button.setFlat(True)
         set_action_icon(self.settings_button, "settings")
         self.settings_button.clicked.connect(self.settings_requested.emit)
         self.loading_blocked_buttons.append(self.settings_button)
         self.help_button, self.help_menu = self._command_menu("Help")
+        self.help_button.setFlat(True)
         set_action_icon(self.help_button, "circle-help")
-        layout.addSpacing(8)
         layout.addWidget(self.settings_button)
         layout.addWidget(self.help_button)
+        return tools
 
     def _build_dialogue_card(self) -> QGroupBox:
         card = QGroupBox("Current line")
+        card.setProperty("currentLine", True)
         self.dialogue_card = card
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 16, 16, 16)
+        card_layout.setContentsMargins(18, 20, 18, 14)
         self.speaker.setStyleSheet("font-weight: 600;")
         card_layout.addStretch(1)
         card_layout.addWidget(self.speaker)
@@ -637,9 +674,11 @@ class ControlDashboard(QMainWindow):
     def _build_reading_page(self, card: QGroupBox) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(4, 17, 4, 6)
+        layout.setSpacing(12)
         layout.addWidget(self._build_capture_row())
+        self._reading_status = QHBoxLayout()
+        layout.addLayout(self._reading_status)
 
         reading_content = QWidget()
         content = QVBoxLayout(reading_content)
@@ -675,6 +714,7 @@ class ControlDashboard(QMainWindow):
         self.recent_toggle.setChecked(True)
         self.recent_toggle.hide()
         self.recent_dialogue = QTextEdit(readOnly=True, tabChangesFocus=True)
+        self.recent_dialogue.setProperty("recent", True)
         self.recent_dialogue.setAccessibleName("Recent dialogue")
         self.recent_dialogue.setFrameShape(QFrame.Shape.NoFrame)
         self.recent_dialogue.viewport().setAutoFillBackground(False)
@@ -689,6 +729,8 @@ class ControlDashboard(QMainWindow):
         content.addLayout(self.line_layout, 1)
 
         status = QHBoxLayout()
+        status.setSpacing(7)
+        status.addWidget(self.speaking_icon)
         status.addWidget(self.reading_state, 1)
         status.addWidget(self.recent_toggle)
         layout.addLayout(status)
@@ -703,6 +745,14 @@ class ControlDashboard(QMainWindow):
         reading_content.setAutoFillBackground(False)
         layout.addWidget(self.content_scroll, 1)
         transport = QHBoxLayout()
+        transport.setSpacing(6)
+        for button in (
+            self.live_button,
+            self.pause_button,
+            self.read_button,
+            self.history_button,
+        ):
+            button.setProperty("transport", True)
         transport.addWidget(self.prepare_reading_button)
         transport.addWidget(self.live_button)
         transport.addWidget(self.pause_button)
@@ -822,6 +872,7 @@ class ControlDashboard(QMainWindow):
             speech_configuration.addRow(title, value)
         voices_layout.addWidget(self.speech_configuration)
         self.narrator_voice_button = QPushButton("Edit voices...")
+        self.narrator_voice_button.setProperty("mainAction", True)
         set_action_icon(self.narrator_voice_button, "audio-lines")
         self.narrator_voice_button.clicked.connect(self.voices_requested.emit)
         self.narrator_voice_button.setDefault(True)
@@ -862,6 +913,8 @@ class ControlDashboard(QMainWindow):
         voices_page: QWidget,
     ) -> None:
         self.sections = QTabWidget()
+        self.sections.tabBar().setProperty("navigation", True)
+        self.sections.setCornerWidget(self._navigation_actions())
         self.sections.setAccessibleName("Main application sections")
         self.stories_stack = QStackedWidget()
         self.stories_stack.addWidget(stories_page)
@@ -872,9 +925,10 @@ class ControlDashboard(QMainWindow):
         self.sections.addTab(reading_page, "Reading")
         shell = QWidget()
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(12, 12, 12, 12)
-        status_row = QHBoxLayout()
-        status_row.addWidget(self.status, 1)
+        shell_layout.setContentsMargins(16, 12, 16, 12)
+        shell_layout.setSpacing(6)
+        self._shell_status = QHBoxLayout()
+        shell_layout.addLayout(self._shell_status)
         self.audio_setup_button = QPushButton("Audio setup")
         self.audio_setup_button.setAccessibleName("Open audio setup instructions")
         self.audio_setup_button.setToolTip(
@@ -882,28 +936,14 @@ class ControlDashboard(QMainWindow):
         )
         self.audio_setup_button.clicked.connect(self.audio_setup_requested.emit)
         self.audio_setup_button.hide()
-        status_row.addWidget(self.audio_setup_button)
         self.copy_status_button = copy_text_button(
             "Copy status", lambda: self.status.toolTip() or self.status.text()
         )
         self.copy_status_button.setAccessibleName("Copy status")
         self.copy_status_button.setToolTip("Copy status")
         self.copy_status_button.setText("")
-        copy_policy = self.copy_status_button.sizePolicy()
-        copy_policy.setRetainSizeWhenHidden(True)
-        self.copy_status_button.setSizePolicy(copy_policy)
-        status_row.addWidget(self.copy_status_button)
-        self._add_navigation_actions(status_row)
-        for button in (
-            self.audio_setup_button,
-            self.copy_status_button,
-            self.settings_button,
-            self.help_button,
-        ):
-            policy = button.sizePolicy()
-            policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
-            button.setSizePolicy(policy)
-        shell_layout.addLayout(status_row)
+        self._place_status(self.sections.currentIndex())
+        self.sections.currentChanged.connect(self._place_status)
         shell_layout.addWidget(self.loading_panel)
         self.voice_edit_status = QPushButton("Voices: unsaved selection - Show")
         set_action_icon(self.voice_edit_status, "audio-lines")
@@ -1377,6 +1417,14 @@ class ControlDashboard(QMainWindow):
         )
         self.sequence_resync_button.setToolTip(guidance)
 
+    def _place_status(self, index: int) -> None:
+        # Keep the capture row stationary when a notification appears in Reading.
+        layout = self._reading_status if index == 2 else self._shell_status
+        if layout.indexOf(self.status) < 0:
+            layout.addWidget(self.status, 1)
+            layout.addWidget(self.audio_setup_button)
+            layout.addWidget(self.copy_status_button)
+
     def _update_status_visibility(self, _index: int = -1) -> None:
         visible = bool(self.status.text()) and not (
             self.sections.currentIndex() == 2 and self._status_reading_detail
@@ -1564,6 +1612,7 @@ class ControlDashboard(QMainWindow):
             button.setEnabled(not loading)
         if loading:
             self.reading_state.setText("Loading speech engine")
+            self._set_speaking(False)
             self._set_action_reason(
                 "Reading controls unlock automatically when the speech engine "
                 "finishes loading."
@@ -1613,6 +1662,9 @@ class ControlDashboard(QMainWindow):
         self._dialogue_current = (state.speaking or state.paused) and not announcing
         self._update_dialogue_title()
         loading = not self.loading_panel.isHidden()
+        self._set_speaking(
+            state.speaking and not (loading or state.paused or state.transition)
+        )
         self.reading_state.setText(
             "Loading speech engine"
             if loading
@@ -1880,6 +1932,7 @@ class CompactController(QWidget):
 
     def _build_buttons(self) -> None:
         self.live_button = QPushButton("Start")
+        self.live_button.setProperty("mainAction", True)
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton()
         set_action_icon(self.pause_button, "pause")
@@ -1903,6 +1956,8 @@ class CompactController(QWidget):
             self.sequence_expected_button,
             self.full_button,
         ):
+            if button in (self.live_button, self.pause_button, self.full_button):
+                button.setProperty("iconOnly", True)
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.read_button.clicked.connect(self.read_requested.emit)
         self.live_button.clicked.connect(self.live_requested.emit)
@@ -2119,17 +2174,7 @@ class CompactController(QWidget):
         if self.dialogue.toPlainText() != self._last_text:
             self.dialogue.setPlainText(self._last_text)
         for field in (self.speaker, self.dialogue):
-            palette = QPalette(field.palette())
-            palette.setColor(
-                QPalette.ColorRole.Text,
-                self.palette().color(
-                    QPalette.ColorGroup.Active
-                    if current
-                    else QPalette.ColorGroup.Disabled,
-                    QPalette.ColorRole.WindowText,
-                ),
-            )
-            field.setPalette(palette)
+            set_style_flag(field, "previousLine", has_line and not current)
         self._update_notice()
         self._fit_content()
 

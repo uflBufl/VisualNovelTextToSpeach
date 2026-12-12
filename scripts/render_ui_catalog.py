@@ -1680,8 +1680,10 @@ def _catalog_surface_ids(catalog: UICatalog, selected_surface: str | None) -> se
 
 
 def _configure_catalog_application() -> QApplication:
-    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
+
+    from vntts.theme import apply_north_theme
 
     app = QApplication.instance()
     if app is None:
@@ -1689,30 +1691,7 @@ def _configure_catalog_application() -> QApplication:
     if not isinstance(app, QApplication):
         raise RuntimeError("UI catalog requires a QApplication instance")
     app.setStyle("Fusion")
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor("#272727"))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor("#f0f0f0"))
-    palette.setColor(QPalette.ColorRole.Base, QColor("#151515"))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#303030"))
-    palette.setColor(QPalette.ColorRole.Text, QColor("#f0f0f0"))
-    palette.setColor(QPalette.ColorRole.Link, QColor("#79b8ff"))
-    palette.setColor(QPalette.ColorRole.LinkVisited, QColor("#d4a5ff"))
-    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#a8a8a8"))
-    palette.setColor(QPalette.ColorRole.Button, QColor("#555555"))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#f0f0f0"))
-    palette.setColor(
-        QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#929292")
-    )
-    palette.setColor(
-        QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor("#929292")
-    )
-    palette.setColor(
-        QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor("#929292")
-    )
-    palette.setColor(QPalette.ColorRole.Highlight, QColor("#148a2b"))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    app.setPalette(palette)
-
+    apply_north_theme(app, Qt.ColorScheme.Dark)
     return app
 
 
