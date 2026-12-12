@@ -395,9 +395,12 @@ class OfflineRecoveryWorker:
             session(self.generator, generation_input, voice_plan)
             if callable(session)
             else nullcontext()
-        ):
+        ) as prefetch:
+            deferred: list[str] = []
+            if prefetch is not None:
+                prefetch.deferred_retries = deferred
             return self._generate_and_recover(
-                generation_input, voice_plan, cancel_event
+                generation_input, voice_plan, cancel_event, deferred
             )
 
     def _generate_and_recover(
@@ -405,6 +408,7 @@ class OfflineRecoveryWorker:
         generation_input: PregenerationInput,
         voice_plan: VoicePlan,
         cancel_event: Event | None,
+        deferred: list[str],
     ) -> OfflineRecoveryResult:
         queue_ids, line_queue_ids, lengths = _ordered_generation_queue_ids(
             generation_input, voice_plan
@@ -443,11 +447,26 @@ class OfflineRecoveryWorker:
             {key: i for i, key in enumerate(queue_ids)} if batch_size > 1 else {}
         )
 
-        def priority_pending() -> bool:
-            # Reading may be waiting for a line already in the current batch.
+        def requested_id() -> str | None:
             with self._priority_lock:
                 identity = self._priority_line
-            return identity is not None and line_queue_ids.get(identity) in pending
+            return line_queue_ids.get(identity) if identity else None
+
+        def priority_pending() -> bool:
+            # Reading may be waiting for a line already in the current batch.
+            return requested_id() in pending
+
+        def ready_batch(priority: str | None) -> tuple[str, ...]:
+            # Preserve the exact lanes for the renderer's provenance and
+            # request checks unless Reading is waiting for a different line.
+            ready = fish.prefetched_fish_queue_ids if fish is not None else ()
+            if (
+                ready
+                and (priority is None or priority == ready[0])
+                and all(key in pending for key in ready)
+            ):
+                return ready
+            return ()
 
         def plan_batch(limit: int, start: int | None) -> tuple[str, ...]:
             following = iter(pending)
@@ -481,21 +500,13 @@ class OfflineRecoveryWorker:
             priority = line_queue_ids.get(requested) if requested else None
             cursor = line_queue_ids.get(observed) if observed else None
             start = positions.get(cursor) if cursor is not None else None
-            prefetched = fish.prefetched_fish_queue_ids if fish is not None else ()
             if priority not in pending:
                 priority = None
-            if (
-                prefetched
-                and (priority is None or priority == prefetched[0])
-                and all(key in pending for key in prefetched)
-            ):
-                # The reader can move during synthesis. Preserve the exact lanes
-                # for the renderer's provenance and request checks.
-                batch = prefetched
-            elif priority is not None:
-                batch = (priority,)
-            else:
-                batch = plan_batch(current_limit, start)
+            batch = ready_batch(priority) or (
+                (priority,)
+                if priority is not None
+                else plan_batch(current_limit, start)
+            )
             queue_id = batch[0]
             for key in batch:
                 del pending[key]
@@ -519,6 +530,45 @@ class OfflineRecoveryWorker:
                     cancel_event,
                     queue_ids=batch,
                 )
+                if deferred:
+                    assert fish is not None
+                    # Admit at most one already rendered group. Do not start
+                    # another prefetch ahead of the outstanding retries.
+                    urgent = requested_id()
+                    ready = ready_batch(
+                        urgent if urgent in pending or urgent in deferred else None
+                    )
+                    if (
+                        not ready
+                        and urgent is not None
+                        and urgent in pending
+                        and urgent not in statuses
+                    ):
+                        # A seek during prefetch can supersede both groups.
+                        ready = (urgent,)
+                    if ready:
+                        for key in ready:
+                            del pending[key]
+                        fish.generate(
+                            generation_input, voice_plan, cancel_event, queue_ids=ready
+                        )
+                        batch += ready
+                    # The bulk selector restores source order. Retry the
+                    # requested line separately if several lanes failed.
+                    urgent = requested_id()
+                    if len(deferred) > 1 and urgent is not None and urgent in deferred:
+                        deferred.remove(urgent)
+                        fish.generate(
+                            generation_input,
+                            voice_plan,
+                            cancel_event,
+                            queue_ids=(urgent,),
+                        )
+                    retry_ids = tuple(deferred)
+                    deferred.clear()
+                    current = fish.generate(
+                        generation_input, voice_plan, cancel_event, queue_ids=retry_ids
+                    )
                 current_limit = batch_size
             if current is None:
                 raise OfflineRecoveryError("Offline generation produced no result")
@@ -699,6 +749,12 @@ def _fish_generation_batch(
     return (first, *(key for key in candidates if key in selected))
 
 
+def _queue_status(item: Mapping[str, object]) -> object:
+    if item.get("status") == "failed" and item.get("fish_retry_pending") is True:
+        return "retrying"
+    return generation_item_status(item)
+
+
 def _generation_queue_statuses(
     generation_result: OfflineGenerationResult,
     generation_input: PregenerationInput,
@@ -722,7 +778,7 @@ def _generation_queue_statuses(
     for queue_id, item in items.items():
         if not isinstance(item, dict):
             continue
-        status = generation_item_status(item)
+        status = _queue_status(item)
         if isinstance(queue_id, str) and isinstance(status, str):
             statuses[queue_id] = status
     return statuses
@@ -749,7 +805,7 @@ def _saved_generation_state(
     statuses: dict[str, str] = {}
     live_fallbacks = 0
     for queue_id, item in items.items():
-        status = generation_item_status(item)
+        status = _queue_status(item)
         if not isinstance(status, str):
             raise OfflineRecoveryError("Saved offline generation status is invalid")
         statuses[queue_id] = status

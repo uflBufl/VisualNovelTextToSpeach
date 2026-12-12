@@ -350,12 +350,17 @@ class OfflineGenerationWorker:
     @contextmanager
     def generation_session(
         self, generation_input: PregenerationInput, voice_plan: VoicePlan
-    ) -> Iterator[None]:
+    ) -> Iterator[FishBatchPrefetch | None]:
         """Keep MLX startup outside the per-line durable recovery boundary."""
         token = self._disk_checked_inputs.set(set())
         try:
             with self._backend_generation_session(generation_input, voice_plan):
-                yield
+                session = self._backend_session
+                yield (
+                    session.fish_prefetch
+                    if session is not None and session.batch_size > 1
+                    else None
+                )
         finally:
             self._disk_checked_inputs.reset(token)
 

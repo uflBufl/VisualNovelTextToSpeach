@@ -377,6 +377,9 @@ class FishBatchPrefetch:
     priority_pending: Callable[[], bool] | None = None
     ready: _PrefetchedFishBatch | None = None
     prepare_transcription: Callable[[], None] | None = None
+    # Only the Stories scheduler can revisit a failed lane after publishing
+    # the next group. Ordinary bulk calls finish all retries in place.
+    deferred_retries: list[str] | None = None
 
     def prepare_speech_check(self, items: Sequence[VoiceGenerationQueueItem]) -> None:
         if self.prepare_transcription is not None and any(
@@ -411,6 +414,16 @@ class _FishGenerationBatch:
     upcoming: Sequence[VoiceGenerationQueueItem]
     attempted: bool = False
     pending: Future[_PrefetchedFishBatch] | None = None
+
+    def retry_queue(self, item_index: int) -> list[str] | None:
+        if self.prefetch is None:
+            return None
+        retries = self.prefetch.deferred_retries
+        # Preserve the immediate first-lane retry before prefetch starts.
+        # During a drain, also let the rest of the prefetched group through.
+        if self.pending is not None or (self.ready and (item_index > 0 or retries)):
+            return retries
+        return None
 
     def render(self, requests: Sequence[SynthesisRequest]) -> list[SynthesisResult]:
         # Keep the planned queue IDs intact if memory pressure rises mid-run.
@@ -679,6 +692,7 @@ class _PreparedGenerationItem:
     provider_attempts: int
     attempt_limit: int
     last_error: str | None
+    resuming_fish_retry: bool
 
 
 def sha256_control_path(path: str | Path) -> str:
@@ -1497,6 +1511,12 @@ def _prepare_generation_item(
         provider_attempts=provider_attempts,
         attempt_limit=attempt_limit,
         last_error=str(existing.get("last_error") or "") or None,
+        resuming_fish_retry=(
+            run.provider == "fish-s2-pro"
+            and run.repair_policy.is_empty
+            and not run.regenerate_existing
+            and existing.get("fish_retry_pending") is True
+        ),
     )
 
 
@@ -1698,6 +1718,7 @@ def _store_failed_generation_attempt(
     request_seed: int | None,
     attempt_repair: JsonDocument | None,
     run_attempts: int,
+    defer_retry: bool = False,
 ) -> _GenerationFailureResult:
     captured_partial: bytes | None = None
     is_cancelled = (
@@ -1762,6 +1783,10 @@ def _store_failed_generation_attempt(
         "synthesis_configuration": run.synthesis_configuration,
         "updated_at": _now(),
     }
+    if defer_retry and not is_cancelled:
+        # No active attempt while the owner publishes other lanes. A restart
+        # must still resume this retry before considering terminal recovery.
+        value["fish_retry_pending"] = True
     if is_cancelled:
         failure = value["failure"]
         assert isinstance(failure, dict)
@@ -1769,7 +1794,7 @@ def _store_failed_generation_attempt(
         _retain_previous_failure(failure, run.items.get(plan.queue_id, plan.existing))
     _retain_failure_plan_metadata(run, plan, value, attempt_repair)
     run.items[plan.queue_id] = value
-    if run_attempts < plan.attempt_limit and not is_cancelled:
+    if run_attempts < plan.attempt_limit and not is_cancelled and not defer_retry:
         _write_active_phase(
             run.state_path,
             run.state,
@@ -2156,7 +2181,11 @@ def _validate_generation_wav(
         fish_batch.upcoming = ()
     if run.transcribe_fish_batch is not None and (
         fish_batch is not None
-        or normalized_failure_record(plan.existing).get("kind") == "speech_content"
+        or plan.resuming_fish_retry
+        # A stopped batch or retry can resume as a singleton. Its interrupted
+        # record replaces the original failure and still needs verification.
+        or normalized_failure_record(plan.existing).get("kind")
+        in {"speech_content", "cancelled", "interrupted"}
     ):
         expected = _speech_check_text(plan.item.text)
         if expected is not None:
@@ -2311,7 +2340,9 @@ def _execute_generation_item(
 ) -> _GenerationItemExecutionResult:
     attempts = plan.attempts
     provider_attempts = plan.provider_attempts
-    run_attempts = 0
+    # Only the first attempt can yield. Its provider count and seed were
+    # committed with the failure, so it also consumes one slot in this run.
+    run_attempts = 1 if plan.resuming_fish_retry and run.retries else 0
     last_error = plan.last_error
     captured_silence_failure: _CapturedSilenceFailure | None = None
 
@@ -2352,6 +2383,13 @@ def _execute_generation_item(
             except BulkGenerationError:
                 attempt.partial.unlink(missing_ok=True)
                 raise
+            defer_to = (
+                fish_batch.retry_queue(item_index)
+                if fish_batch is not None
+                and run_attempts == 1
+                and run_attempts < plan.attempt_limit
+                else None
+            )
             failure = _store_failed_generation_attempt(
                 run,
                 plan,
@@ -2370,6 +2408,7 @@ def _execute_generation_item(
                 request_seed=attempt.request_seed,
                 attempt_repair=attempt.attempt_repair,
                 run_attempts=run_attempts,
+                defer_retry=defer_to is not None,
             )
             last_error = failure.last_error
             if failure.captured_silence_failure is not None:
@@ -2383,6 +2422,9 @@ def _execute_generation_item(
                     captured_silence_failure=captured_silence_failure,
                     prefetched_render=prefetched_render,
                 )
+            if defer_to is not None:
+                defer_to.append(plan.queue_id)
+                break
         else:
             run.lease.assert_owned()
             _notify_progress(run, changed_items=(plan.queue_id,))

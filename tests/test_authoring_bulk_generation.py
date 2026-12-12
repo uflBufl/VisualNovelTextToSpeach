@@ -5419,6 +5419,119 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertEqual(second.generated, 2)
             self.assertEqual(renderer.render_batch.call_count, 2)
 
+    def test_deferred_fish_retry_keeps_attempt_limit_and_content_check(self):
+        for retries in (0, 2):
+            with self.subTest(retries=retries), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item(str(i)) for i in range(5)]
+                queue = write_queue(root / "queue.jsonl", items)
+                ids = tuple(item["queue_id"] for item in items)
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                renderer.name = "fish-s2-pro"
+
+                def batch(requests):
+                    if requests[0].text == items[3]["text"]:
+                        raise RuntimeError("Speculative render unavailable")
+                    return [renderer.render(r).collect() for r in requests]
+
+                renderer.render_batch = Mock(side_effect=batch)
+                pending = []
+                prefetch = bulk_module.FishBatchPrefetch(
+                    next_queue_ids=ids[3:], deferred_retries=pending
+                )
+                check = Mock(
+                    side_effect=["Exact text", "Wrong speech", "Exact text"]
+                    + ["Wrong speech"] * retries
+                )
+                options = dict(
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    batch_render=True,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=check,
+                    approve_validated_audio=True,
+                    retries=retries,
+                )
+                result = run_bulk_generation(
+                    queue, root / "fish", renderer, include_queue_ids=ids[:3], **options
+                )
+                state = load_generation_state(result.state, queue)
+                self.assertIsNone(state.get("active"))
+                self.assertEqual(state["items"][ids[1]]["attempts"], 1)
+                self.assertEqual(state["items"][ids[2]]["status"], "approved")
+                self.assertIsNone(prefetch.ready)
+                self.assertEqual(pending, [ids[1]] if retries else [])
+                if retries:
+                    # The next call can be a new session after interruption.
+                    options["fish_prefetch"] = bulk_module.FishBatchPrefetch()
+                    result = run_bulk_generation(
+                        queue,
+                        root / "fish",
+                        renderer,
+                        include_queue_ids=tuple(pending),
+                        **options,
+                    )
+                state = load_generation_state(result.state, queue)
+                failed = state["items"][ids[1]]
+                self.assertNotIn("fish_retry_pending", failed)
+                self.assertEqual(failed["failure"]["kind"], "speech_content")
+                self.assertEqual(
+                    failed["attempts_by_provider"], {renderer.name: retries + 1}
+                )
+                self.assertEqual(
+                    [r.seed for r in renderer.requests],
+                    [0, 0, 0, *range(1, retries + 1)],
+                )
+                self.assertEqual(check.call_count, 3 + retries)
+                self.assertEqual(set(state["items"]), set(ids[:3]))
+
+    def test_cancelled_deferred_fish_lane_still_requires_whisper_on_resume(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(str(i)) for i in range(3)]
+            queue = write_queue(root / "queue.jsonl", items)
+            renderer = SyntheticRenderer(
+                [
+                    SynthesisCompletion.COMPLETE,
+                    SynthesisCompletion.LIMITED,
+                    SynthesisCompletion.COMPLETE,
+                    SynthesisCompletion.CANCELLED,
+                ],
+                diagnostics_backend="fish-s2-pro",
+            )
+            renderer.name = "fish-s2-pro"
+            renderer.render_batch = lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+            pending = []
+            options = dict(
+                provider=renderer.name,
+                model=renderer.model_name,
+                batch_render=True,
+                approve_validated_audio=True,
+                transcribe_fish_batch=Mock(
+                    side_effect=["Exact text", "Exact text", "Wrong speech"]
+                ),
+            )
+            run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                fish_prefetch=bulk_module.FishBatchPrefetch(deferred_retries=pending),
+                **options,
+            )
+            self.assertEqual(pending, [items[1]["queue_id"]])
+            options["include_queue_ids"] = pending
+            cancelled = run_bulk_generation(queue, root / "fish", renderer, **options)
+            self.assertTrue(cancelled.cancelled)
+            resumed = run_bulk_generation(
+                queue, root / "fish", renderer, retries=0, **options
+            )
+            item = load_generation_state(resumed.state, queue)["items"][pending[0]]
+            self.assertEqual(item["failure"]["kind"], "speech_content")
+            self.assertEqual(item["attempts"], 2)
+            self.assertEqual([r.seed for r in renderer.requests], [0, 0, 0, 1, 1])
+
     def test_fish_prefetch_miss_or_failure_renders_the_actual_group(self):
         for scenario in ("changed-seed", "changed-group", "error"):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:

@@ -32,6 +32,7 @@ from vntts.pregeneration_generation import (
     OfflineGenerationError,
     OfflineGenerationResult,
     OfflineGenerationWorker,
+    runtime_generation_state_path,
 )
 from vntts.pregeneration_queue import PregenerationInput
 from vntts.pregeneration_recovery import (
@@ -47,6 +48,7 @@ from vntts.pregeneration_recovery import (
 )
 from vntts.pregeneration_voices import VoicePlan
 from vntts.support import PerformanceLog
+from vntts.synthesis import SynthesisCompletion
 
 
 def inputs(root):
@@ -566,10 +568,49 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             generator.plan_fish_prefetch.assert_called_once()
             self.assertEqual(generator.plan_fish_prefetch.call_args.args[0], groups[1])
 
+    def _fish_session(self, directory, items, renderer):
+        source, _, plan = inputs(Path(directory))
+        write_queue(source.queue, items)
+        source.voice_manifest.write_text(
+            '{"version": 2, "voices": []}', encoding="utf-8"
+        )
+        source = replace(
+            source,
+            queue_sha256=sha256_file(source.queue),
+            voice_manifest_sha256=sha256_file(source.voice_manifest),
+            queue_items=len(items),
+            ready_items=len(items),
+            narrator_fallback_roles=("Hero",),
+        )
+        renderer.name = "fish-s2-pro"
+
+        class BatchGenerator(OfflineGenerationWorker):
+            def _generate(self, source, _plan, cancel, *, queue_ids):
+                session = self._backend_session
+                run_bulk_generation(
+                    source.queue,
+                    source.output_directory,
+                    renderer,
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    include_queue_ids=queue_ids,
+                    batch_render=True,
+                    fish_prefetch=session.fish_prefetch,
+                    transcribe_fish_batch=session.transcribe_fish_batch,
+                    approve_validated_audio=True,
+                    cancellation=cancel,
+                )
+                return self.inspect(source)
+
+        generator = BatchGenerator(backend_factory=Mock(), retain_isolated_backend=True)
+        return (
+            OfflineRecoveryWorker(generator),
+            source,
+            replace(plan, synthesis_backend=renderer.name),
+        )
+
     def test_fish_opening_prefetch_survives_reading_the_current_then_next_line(self):
         with TemporaryDirectory() as directory:
-            generation_input, _, plan = inputs(Path(directory))
-            plan = replace(plan, synthesis_backend="fish-s2-pro")
             names = "abcdefghijklmnopqr"
             # The last six lines match the length of d better than e and f do.
             sizes = [10] * 3 + [40, 35, 44] + [75] * 6 + [40] * 6
@@ -577,20 +618,10 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 queue_item(key, text="Line " + key * size)
                 for key, size in zip(names, sizes, strict=True)
             ]
-            write_queue(generation_input.queue, items)
-            generation_input.voice_manifest.write_text(
-                '{"version": 2, "voices": []}', encoding="utf-8"
-            )
-            generation_input = replace(
-                generation_input,
-                queue_sha256=sha256_file(generation_input.queue),
-                voice_manifest_sha256=sha256_file(generation_input.voice_manifest),
-                queue_items=len(items),
-                ready_items=len(items),
-                narrator_fallback_roles=("Hero",),
-            )
             renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
-            renderer.name = "fish-s2-pro"
+            worker, generation_input, plan = self._fish_session(
+                directory, items, renderer
+            )
             rendered = []
             render_threads = []
             owner = get_ident()
@@ -605,28 +636,6 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 return [renderer.render(req).collect() for req in requests]
 
             renderer.render_batch = render_batch
-
-            class BatchGenerator(OfflineGenerationWorker):
-                def _generate(self, source, _plan, _cancel, *, queue_ids):
-                    session = self._backend_session
-                    run_bulk_generation(
-                        source.queue,
-                        source.output_directory,
-                        renderer,
-                        provider=renderer.name,
-                        model=renderer.model_name,
-                        include_queue_ids=queue_ids,
-                        batch_render=True,
-                        fish_prefetch=session.fish_prefetch,
-                        transcribe_fish_batch=session.transcribe_fish_batch,
-                        approve_validated_audio=True,
-                    )
-                    return self.inspect(source)
-
-            generator = BatchGenerator(
-                backend_factory=Mock(), retain_isolated_backend=True
-            )
-            worker = OfflineRecoveryWorker(generator)
             with (
                 patch(
                     "vntts.pregeneration_generation.fish_batch_capacity", return_value=6
@@ -645,6 +654,123 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             self.assertEqual(rendered, ["abc", "def", "ghijkl", "mnopqr"])
             self.assertNotEqual(render_threads[1], owner)
             self.assertEqual(len(renderer.requests), len(items))
+
+    @patch("vntts.pregeneration_generation.fish_batch_capacity", return_value=3)
+    def test_fish_publishes_staged_audio_before_retrying_failed_lanes(self, _capacity):
+        for requested, failed, ready_at_retry in (
+            ("d", "b", "acdef"),
+            ("b", "b", "ac"),
+            ("d", "bd", "acef"),
+            ("g", "b", "acg"),
+        ):
+            with (
+                self.subTest(requested=requested, failed=failed),
+                TemporaryDirectory() as directory,
+            ):
+                items = [queue_item(name) for name in "abcdefghi"]
+                renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+                worker, source, plan = self._fish_session(directory, items, renderer)
+                snapshots = []
+
+                def render_batch(requests):
+                    if requests[0].text == items[3]["text"]:
+                        item = items[ord(requested) - ord("a")]
+                        worker.prioritize_line(item["line_id"], item["text_sha256"])
+                    results = []
+                    for request in requests:
+                        result = renderer.render(request).collect()
+                        if request.text[-2] in failed:
+                            result = replace(
+                                result, completion=SynthesisCompletion.LIMITED
+                            )
+                        results.append(result)
+                    return results
+
+                def synthesis_key(request):
+                    if request.seed:
+                        state = generation_state.load_generation_state(
+                            runtime_generation_state_path(source), source.queue
+                        )
+                        approved = sorted(
+                            value["line_id"][-1]
+                            for value in state["items"].values()
+                            if value["status"] == "approved"
+                        )
+                        snapshots.append(
+                            ("".join(approved), state["active"]["attempt"])
+                        )
+                    return None
+
+                renderer.synthesis_key = synthesis_key
+                renderer.render_batch = Mock(side_effect=render_batch)
+                check = Mock(return_value="Exact text")
+                with patch(
+                    "vntts.pregeneration_generation._load_whisper", return_value=check
+                ):
+                    result = worker.generate_and_recover(source, plan)
+
+                self.assertEqual(snapshots[0], (ready_at_retry, 2))
+                self.assertEqual(
+                    [r.text[-2] for r in renderer.requests if r.seed],
+                    sorted(failed, key=lambda name: name != requested),
+                )
+                self.assertEqual(renderer.render_batch.call_count, 3)
+                # An urgent standalone line uses the normal singleton path.
+                self.assertEqual(check.call_count, len(items) - int(requested == "g"))
+                self.assertEqual(result.generation.generated, len(items))
+                self.assertEqual(result.remaining_failed, 0)
+                before = len(renderer.requests)
+                worker.generate_and_recover(source, plan)
+                self.assertEqual(len(renderer.requests), before)
+
+    def test_stopped_fish_session_resumes_only_the_unfinished_retry(self):
+        with TemporaryDirectory() as directory:
+            items = [queue_item(name) for name in "abcdef"]
+            renderer = SyntheticRenderer(
+                [SynthesisCompletion.COMPLETE, SynthesisCompletion.LIMITED],
+                diagnostics_backend="fish-s2-pro",
+            )
+            worker, source, plan = self._fish_session(directory, items, renderer)
+            renderer.render_batch = lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+            real_generate = worker.generator.generate
+
+            def stop_before_retry(*args, queue_ids):
+                if queue_ids == (items[1]["queue_id"],):
+                    raise OfflineGenerationCancelled("Stopped before retry")
+                return real_generate(*args, queue_ids=queue_ids)
+
+            with (
+                patch(
+                    "vntts.pregeneration_generation.fish_batch_capacity", return_value=3
+                ),
+                patch(
+                    "vntts.pregeneration_generation._load_whisper",
+                    return_value=lambda _: "Exact text",
+                ),
+            ):
+                with (
+                    patch.object(
+                        worker.generator, "generate", side_effect=stop_before_retry
+                    ),
+                    self.assertRaises(OfflineGenerationCancelled),
+                ):
+                    worker.generate_and_recover(source, plan)
+                state = generation_state.load_generation_state(
+                    runtime_generation_state_path(source), source.queue
+                )
+                self.assertIsNone(state.get("active"))
+                failed = state["items"][items[1]["queue_id"]]
+                self.assertTrue(failed["fish_retry_pending"])
+                self.assertEqual(failed["attempts"], 1)
+                self.assertEqual(len(renderer.requests), 6)
+                result = worker.generate_and_recover(source, plan)
+                self.assertEqual(result.generation.generated, 6)
+                self.assertEqual(result.attempted_actions, 0)
+                self.assertEqual(len(renderer.requests), 7)
+                self.assertEqual(renderer.requests[-1].seed, 1)
+                self.assertEqual(renderer.requests[-1].text, items[1]["text"])
 
     def test_fish_opening_only_reaches_past_its_end_to_fill_a_base_batch(self):
         lengths = dict.fromkeys("klmnopqrst", 40)
