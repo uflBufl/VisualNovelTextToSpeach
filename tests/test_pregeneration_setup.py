@@ -5788,8 +5788,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 plain_label_text(label).split(), [str(count), *name.split()]
             )
-            self.assertIn(name, label.toolTip())
-            self.assertIn(label.accessibleDescription(), label.toolTip())
+            self.assertTrue(label.toolTip())
+            self.assertEqual(label.toolTip(), label.accessibleDescription())
+            self.assertNotIn(name, label.toolTip())
             self.assertEqual(label.accessibleName(), f"{name}: {count}")
             self.assertTrue(
                 label.textInteractionFlags()

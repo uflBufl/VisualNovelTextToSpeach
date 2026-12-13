@@ -17,7 +17,7 @@ class _AudioCount(QLabel):
         self.setContentsMargins(16, 0, 0, 0)
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setAccessibleDescription(hint)
-        self.setToolTip(f"<b>{caption}</b><br>{hint}")
+        self.setToolTip(hint)
 
     def _markup(self, count: int) -> str:
         return f"<big><b>{count:,}</b></big>&nbsp; {self._caption}"
