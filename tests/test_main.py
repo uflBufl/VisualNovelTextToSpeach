@@ -1838,6 +1838,7 @@ class MainTest(unittest.TestCase):
             "override",
             "speed",
             "live-only",
+            "announcements",
         ):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -1867,6 +1868,9 @@ class MainTest(unittest.TestCase):
                         force_live_narrator=scenario == "override",
                         speech_rate_percent=150 if scenario == "speed" else 100,
                         warm_up_voices=True,
+                        speaker_announcement_mode="all-speakers"
+                        if scenario == "announcements"
+                        else "narrator-fallback-roles",
                     ),
                     tts_factory=Mock(),
                     pocket_backend_factory=runtime,
@@ -1945,6 +1949,11 @@ class MainTest(unittest.TestCase):
                         else:
                             self.assertFalse(finished.is_set())
                             self.assertIsNone(controller.live_reader)
+                            if scenario == "announcements":
+                                self.assertIn(
+                                    "Preparing speaker announcements before reading...",
+                                    statuses,
+                                )
                     finally:
                         self._finish_blocked_startup(
                             controller, runtime, caller, release, instances

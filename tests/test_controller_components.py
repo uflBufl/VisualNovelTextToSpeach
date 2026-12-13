@@ -8,6 +8,7 @@ from unittest.mock import ANY, Mock, patch
 
 from tests.audio_output_fixtures import FakeAudioOutput
 from tests.test_live import AutoAdvanceFakeFrameHarness
+from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.controller_components import (
     LiveSessionComponent,
@@ -379,6 +380,151 @@ class ControllerComponentsTest(unittest.TestCase):
         backend.load_in_background.assert_called_once_with(
             warm_up=False, progress=controller._warmup_progress
         )
+
+    @staticmethod
+    def _prepared_announcement_startup(
+        mode, *, fallback=False, unknown=False, original=False, source_only=False
+    ):
+        from vntts_artifacts.generated_audio import GeneratedAudioRecord
+
+        speaker = "???" if unknown else "Poacher I"
+        document = {
+            "speaker": speaker,
+            "requested_voice_character": "Narrator" if unknown else speaker,
+            "voice_character": "Narrator" if unknown or fallback else speaker,
+        }
+        if fallback:
+            document["synthesis_fallback"] = {
+                "schema_version": 1,
+                "kind": "missing_voice_to_narrator",
+                "policy": {
+                    "schema_version": 1,
+                    "mode": "narrator_roles",
+                    "roles": [speaker],
+                },
+                "source_voice_character": speaker,
+                "synthesis_voice_character": "Narrator",
+                "narrator_character": "Centurion",
+            }
+        entry = GeneratedAudioRecord(
+            "game:1",
+            "a" * 64,
+            Path("line.wav"),
+            "wav-pcm16-mono",
+            "b" * 64,
+            24_000,
+            4,
+            document=document,
+        )
+        line = ChapterDialogue(
+            "game:1",
+            "1",
+            1,
+            speaker,
+            "Hello.",
+            "a" * 64,
+            source_audio_status="available" if original else "unknown",
+            source_audio_authoritative=original,
+            source_audio_completeness="full" if original else "unknown",
+            source_audio_duration_seconds=0.1 if original else None,
+            source_audio_id="cue-1" if original else None,
+        )
+        backend = Mock(deferred_startup=True)
+        routed = Mock(spec=GeneratedAudioFallbackBackend)
+        routed.library = (
+            None
+            if source_only
+            else SimpleNamespace(index=SimpleNamespace(entries=[entry]))
+        )
+        routed.has_generated_line.side_effect = AssertionError("Recording read")
+        routed.will_use_source_audio.return_value = original
+        controller = SimpleNamespace(
+            tts=backend,
+            speech_backend=routed,
+            automatic_prepared_reading=not source_only,
+            settings=AppSettings(speaker_announcement_mode=mode, warm_up_voices=False),
+            chapter_voice_preloader=ChapterVoicePreloader((line,)),
+            _has_manual_voice_override=Mock(return_value=False),
+            _warmup_progress=Mock(),
+            status_handler=Mock(),
+            shutdown_requested=Event(),
+            speaker_announcement_lock=RLock(),
+            unavailable_speaker_announcement_configuration=None,
+            _speaker_announcement_configuration=Mock(return_value=("configuration",)),
+            _report_speaker_announcement_error=Mock(),
+        )
+        return controller, backend
+
+    def test_prepared_start_waits_only_for_applicable_speaker_announcements(self):
+        for mode, options, wait in (
+            ("off", {"fallback": True}, False),
+            ("all-speakers", {}, True),
+            ("narrator-fallback-roles", {"fallback": True}, True),
+            ("narrator-fallback-roles", {"unknown": True}, True),
+            ("narrator-fallback-roles", {}, False),
+            ("all-speakers", {"original": True}, False),
+            ("narrator-fallback-roles", {"fallback": True, "original": True}, False),
+            ("all-speakers", {"original": True, "source_only": True}, False),
+        ):
+            with self.subTest(mode=mode, options=options):
+                controller, backend = self._prepared_announcement_startup(
+                    mode, **options
+                )
+                lifecycle = RuntimeLifecycleComponent(controller)
+                self.assertEqual(lifecycle._start_prepared_audio_fallback(), not wait)
+                if wait:
+                    backend.load.assert_called_once_with()
+                    backend.load_in_background.assert_not_called()
+                    controller.status_handler.assert_called_once_with(
+                        "Preparing speaker announcements before reading..."
+                    )
+                else:
+                    backend.load.assert_not_called()
+                    backend.load_in_background.assert_called_once_with(
+                        warm_up=False, progress=controller._warmup_progress
+                    )
+
+    def test_prepared_announcement_metadata_respects_manual_voice_override(self):
+        for mode, needed in (
+            ("narrator-fallback-roles", False),
+            ("all-speakers", True),
+        ):
+            with self.subTest(mode=mode):
+                controller, _backend = self._prepared_announcement_startup(
+                    mode, fallback=True
+                )
+                controller._has_manual_voice_override.return_value = True
+                lifecycle = RuntimeLifecycleComponent(controller)
+                self.assertEqual(
+                    lifecycle._prepared_speaker_announcements_needed(
+                        controller.speech_backend
+                    ),
+                    needed,
+                )
+
+    def test_prepared_speaker_announcement_loading_failure_keeps_dialogue_optional(
+        self,
+    ):
+        controller, backend = self._prepared_announcement_startup("all-speakers")
+        error = RuntimeError("Fallback speech model failed to load")
+        backend.load.side_effect = error
+        lifecycle = RuntimeLifecycleComponent(controller)
+        self.assertTrue(lifecycle._start_prepared_audio_fallback())
+        controller._report_speaker_announcement_error.assert_called_once_with(error)
+        self.assertEqual(
+            controller.unavailable_speaker_announcement_configuration,
+            controller._speaker_announcement_configuration(),
+        )
+        backend.load_in_background.assert_not_called()
+
+    def test_prepared_speaker_announcement_loading_preserves_shutdown(self):
+        controller, backend = self._prepared_announcement_startup("all-speakers")
+        controller.shutdown_requested.set()
+        backend.load.side_effect = RuntimeError("Startup cancelled")
+        lifecycle = RuntimeLifecycleComponent(controller)
+        with self.assertRaisesRegex(RuntimeError, "Startup cancelled"):
+            lifecycle._start_prepared_audio_fallback()
+        controller._report_speaker_announcement_error.assert_not_called()
 
     def test_history_replay_carries_actual_start_observer_into_speech_executor(self):
         controller = AppController(AppSettings())

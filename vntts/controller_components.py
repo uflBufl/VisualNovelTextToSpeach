@@ -52,6 +52,7 @@ from vntts.generated_audio import (
     LiveSpeechRequired,
     PendingGeneratedAudioRoute,
     RouteDecision,
+    _narrator_fallback_role,
 )
 from vntts.live import IncrementalDialogTracker
 from vntts.live_snapshot import read_live_snapshot
@@ -611,6 +612,24 @@ class RuntimeLifecycleComponent:
                         for line in ready_candidates
                     )
             if ready:
+                assert isinstance(routed, GeneratedAudioFallbackBackend)
+                if self._prepared_speaker_announcements_needed(routed):
+                    controller.status_handler(
+                        "Preparing speaker announcements before reading..."
+                    )
+                    try:
+                        load()
+                    except Exception as error:
+                        if controller.shutdown_requested.is_set():
+                            raise
+                        controller._report_speaker_announcement_error(error)
+                        with controller.speaker_announcement_lock:
+                            configuration = (
+                                controller._speaker_announcement_configuration()
+                            )
+                            controller.unavailable_speaker_announcement_configuration = configuration
+                        return True
+                    return False
                 controller.status_handler(
                     "Prepared audio is ready; loading the fallback speech model in the background..."
                 )
@@ -620,6 +639,31 @@ class RuntimeLifecycleComponent:
                 )
                 return True
             load()
+        return False
+
+    def _prepared_speaker_announcements_needed(
+        self, routed: GeneratedAudioFallbackBackend
+    ) -> bool:
+        controller = self.controller
+        mode = controller.settings.effective_speaker_announcement_mode
+        if mode == "off" or routed.library is None:
+            return False
+        for entry in routed.library.index.entries:
+            if (
+                mode == "narrator-fallback-roles"
+                and _narrator_fallback_role(entry) is None
+            ):
+                continue
+            line = controller.chapter_voice_preloader.line_for_id(entry.line_id)
+            if line is not None and (
+                line.has_original_speech
+                or (
+                    mode == "narrator-fallback-roles"
+                    and controller._has_manual_voice_override(line.speaker)
+                )
+            ):
+                continue
+            return True
         return False
 
     def _configure_sparse_ocr(self, settings: AppSettings | None = None) -> None:
