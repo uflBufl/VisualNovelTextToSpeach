@@ -397,6 +397,17 @@ def read_audio_paths(path: Path) -> tuple[str, ...]:
         return paths
 
 
+def recorded_line_ids(path: Path) -> set[str]:
+    """Project saved takes for an interrupted job without reopening recordings."""
+    with _connection(path) as connection:
+        return {
+            row[0]
+            for row in connection.execute(
+                "SELECT line_id FROM items WHERE status IN ('generated','approved') AND line_id IS NOT NULL"
+            )
+        }
+
+
 def read_progress(path: Path) -> GenerationProgress:
     """Read progress columns without loading completed evidence or controls."""
     with _connection(path) as connection:

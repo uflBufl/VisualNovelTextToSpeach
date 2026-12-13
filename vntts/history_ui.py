@@ -11,12 +11,14 @@ from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QThreadPool, Sig
 from PySide6.QtGui import (
     QCloseEvent,
     QFont,
+    QResizeEvent,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextOption,
 )
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QDialogButtonBox,
     QFileDialog,
     QFrame,
@@ -27,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
@@ -95,6 +98,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self._create_speech_controls()
         self._create_layout()
         self.refresh()
+        self._reflow_speech_actions()
 
     def _create_entry_widgets(self) -> None:
         self.search = QLineEdit()
@@ -106,7 +110,9 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self.search_label.setBuddy(self.search)
         self.entries = QListWidget()
         self.entries.setAccessibleName("History entries")
-        self.entries.setWordWrap(True)
+        self.entries.setWordWrap(False)
+        self.entries.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.entries.setUniformItemSizes(True)
         self.entries.setViewportMargins(6, 6, 6, 6)
         self.entries.setSpacing(6)
         self.entries.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -149,10 +155,17 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self.export_button.clicked.connect(self.export_history)
 
     def _create_layout(self) -> None:
-        actions = QHBoxLayout()
-        actions.addWidget(self.replay_button)
-        actions.addWidget(self.current_voice_button)
-        actions.addStretch()
+        self.speech_controls = QWidget()
+        self.speech_controls.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.speech_actions = QBoxLayout(
+            QBoxLayout.Direction.TopToBottom, self.speech_controls
+        )
+        self.speech_actions.setContentsMargins(0, 0, 0, 0)
+        self.speech_actions.addWidget(self.replay_button)
+        self.speech_actions.addWidget(self.current_voice_button)
+        self.speech_actions.addStretch()
 
         entries_layout = QVBoxLayout()
         entries_layout.addWidget(QLabel("Played this session"))
@@ -160,8 +173,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         details_layout = QVBoxLayout()
         details_layout.addWidget(self.details_label)
         details_layout.addWidget(self.details)
-        details_layout.addLayout(actions)
-        details_layout.addWidget(self.status)
+        details_layout.addWidget(self.speech_controls)
         content = QHBoxLayout()
         content.addLayout(entries_layout, 1)
         content.addLayout(details_layout, 1)
@@ -170,19 +182,41 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         buttons.rejected.connect(self.close)
         footer = QHBoxLayout()
         footer.addWidget(self.export_button)
-        footer.addStretch()
+        footer.addWidget(self.status, 1)
         footer.addWidget(buttons)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
-        layout.addWidget(self.search_label)
-        layout.addWidget(self.search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search_label)
+        search_row.addWidget(self.search, 1)
+        layout.addLayout(search_row)
         layout.addLayout(content)
         layout.addLayout(footer)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._reflow_speech_actions()
+
+    def _reflow_speech_actions(self) -> None:
+        layout = self.layout()
+        assert layout is not None
+        available = (layout.contentsRect().width() - layout.spacing()) // 2
+        buttons = (self.replay_button, self.current_voice_button)
+        needed = sum(
+            button.sizeHint().width() for button in buttons if not button.isHidden()
+        )
+        needed += self.speech_actions.spacing()
+        self.speech_actions.setDirection(
+            QBoxLayout.Direction.LeftToRight
+            if needed <= available
+            else QBoxLayout.Direction.TopToBottom
+        )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.status and event.type() == QEvent.Type.FontChange:
             self.status.setFixedHeight(self.status.fontMetrics().lineSpacing() * 2 + 12)
+            self._reflow_speech_actions()
         return super().eventFilter(watched, event)
 
     def refresh(self) -> None:
@@ -219,9 +253,9 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             self.entries.clear()
             for entry in self.visible_entries:
                 recorded_at = datetime.fromisoformat(entry.recorded_at).astimezone()
-                preview = (
-                    entry.text if len(entry.text) <= 100 else f"{entry.text[:97]}..."
-                )
+                preview = " ".join(entry.text.split())
+                if len(preview) > 100:
+                    preview = f"{preview[:97]}..."
                 self.entries.addItem(
                     f"{recorded_at:%H:%M:%S}  {entry.character}\n{preview}"
                 )
@@ -293,6 +327,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
                 button.setMinimumWidth(0)
                 button.setProperty("playbackState", "idle")
                 set_action_icon(button, "play")
+            self._reflow_speech_actions()
             return
 
         active, other = (

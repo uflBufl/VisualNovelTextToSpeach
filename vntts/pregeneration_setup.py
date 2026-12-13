@@ -1342,20 +1342,20 @@ class PregenerationJobStore:
         )
 
     def story_statuses(self, content: GameContent) -> dict[str, str]:
+        checksum = content.catalog_story_index_sha256
         statuses: dict[str, str] = {}
-        for job in self.jobs_for_content(content):
+        for job in self._catalog_call(self.catalog.story_jobs, checksum):
             if job.status == "cleared":
                 continue
-            prepared = job.status == "prepared" or self._has_published_pack(job)
             for selection_id in job.selected_story_ids:
-                if prepared:
+                if job.status == "prepared":
                     statuses[selection_id] = "ready"
-                elif statuses.get(selection_id) != "ready":
-                    statuses[selection_id] = "in_progress"
+                else:
+                    statuses.setdefault(selection_id, "in_progress")
+        for row in self._catalog_call(self.catalog.story_audio, checksum):
+            if row["job_id"] and row["source"] != row["job_id"] and row["missing"] == 0:
+                statuses[row["story_id"]] = "ready"
         return statuses
-
-    def _has_published_pack(self, job: PregenerationJob) -> bool:
-        return bool(self.published_packs(job))
 
     def published_packs(self, job: PregenerationJob) -> tuple[Path, ...]:
         job_directory = self.directory_for(job.job_id)

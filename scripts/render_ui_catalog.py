@@ -3190,15 +3190,6 @@ def _render_stories(
             dialog.stories.setCurrentRow(1)
             dialog.stories.item(1).setCheckState(0, Qt.CheckState.Checked)
             dialog._unsaved_story_selections.clear()
-            dialog._story_check_timer.stop()
-            saved, active = dialog._inspect_story_audio(content, "chapter-8", None)
-            dialog._story_audio_checks[dialog._story_audio_key("chapter-8")] = (
-                saved,
-                active,
-                None,
-            )
-            dialog._refresh_story_statuses()
-            dialog._selection_changed()
             dialog.continue_button.setFocus()
             return dialog
 

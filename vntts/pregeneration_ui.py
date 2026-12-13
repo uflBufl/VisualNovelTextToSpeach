@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from time import monotonic, process_time
-from typing import TypeAlias, TypeGuard, cast
+from typing import TypeGuard, cast
 
 from PySide6.QtCore import (
     QEvent,
@@ -105,7 +105,6 @@ from vntts.pregeneration_pack import (
     OfflinePreparationChanges,
     StoryAudioCoverage,
     StoryAudioInspector,
-    inspect_story_audio,
     load_saved_pack,
 )
 from vntts.pregeneration_queue import (
@@ -165,6 +164,12 @@ from vntts.speech_presentation import (
     speech_configuration_rows,
     speech_model_label,
 )
+from vntts.story_audio_index import (
+    StoryAudioIndex,
+    StoryAudioState,
+    record_interruption,
+    record_publication,
+)
 from vntts.story_voice_preview_ui import StoryVoicePreview
 from vntts.support import record_background_operation, record_game_import
 from vntts.theme import set_style_flag
@@ -198,18 +203,6 @@ from vntts.voices import (
     voice_binding_source_id,
     voice_source_label,
 )
-
-StoryAudioKey: TypeAlias = tuple[str | None, str, str | None]
-StoryAudioCheck: TypeAlias = tuple[
-    StoryAudioCoverage | None,
-    StoryAudioCoverage | None,
-    Exception | str | None,
-]
-
-
-@dataclass(frozen=True)
-class _StoryAudioBatch:
-    results: tuple[tuple[StoryAudioKey, object, Exception | None], ...]
 
 
 @dataclass(frozen=True)
@@ -736,13 +729,10 @@ class OfflineAudioPreparationDialog(QDialog):
     ) -> None:
         self.discovery_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.discovery_runner.finished.connect(self._discovery_finished)
-        self.coverage_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.coverage_runner.finished.connect(self._story_audio_finished)
-        self._story_check_timer = QTimer(self)
-        self._story_check_timer.setSingleShot(True)
-        self._story_check_timer.timeout.connect(self._queue_story_checks)
-        self._story_audio_cancel_event = Event()
-        self._checking_story_ids: tuple[str, ...] = ()
+        self.audio_index_runner = LatestTaskRunner(self, thread_pool=thread_pool)
+        self.audio_index_runner.finished.connect(self._audio_index_finished)
+        self._index_cancel = Event()
+        self._audio_index = StoryAudioIndex()
         self.saved_pack_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.saved_pack_runner.finished.connect(self._saved_pack_finished)
         self.import_runner = LatestTaskRunner(self, thread_pool=thread_pool)
@@ -849,9 +839,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._unsaved_story_selections: dict[
             str, tuple[GameContent, tuple[str, ...]]
         ] = {}
-        self._story_audio_checks: dict[StoryAudioKey, StoryAudioCheck] = {}
-        self._checking_story: StoryAudioKey | None = None
-        self._story_job_statuses: dict[str, str] = {}
+        self._stories_with_jobs: set[str] = set()
         self._preparation_catalog_error: Exception | None = None
         self._job: PregenerationJob | None = None
         self._selection_error = ""
@@ -1061,12 +1049,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_search.textChanged.connect(self._filter_stories)
         self.story_search.returnPressed.connect(self._open_story_match)
         self.story_filter = QComboBox()
-        self.story_filter.setAccessibleName("Filter stories by audio status")
+        self.story_filter.setAccessibleName("Filter stories")
         for label, status in (
             ("All stories", None),
             ("Audio needed", "not_started"),
             ("Preparing", "preparing"),
-            ("Not checked", "unchecked"),
+            ("Selected", "selected"),
             ("Some audio saved", "in_progress"),
             ("Ready", "ready"),
             ("Needs attention", "attention"),
@@ -1095,9 +1083,9 @@ class OfflineAudioPreparationDialog(QDialog):
         empty.addWidget(self.clear_story_filters, 0, Qt.AlignmentFlag.AlignHCenter)
         self.no_matching_stories.hide()
         self.clear_story_filters.hide()
-        self.hidden_story_notice = QLabel()
-        self.hidden_story_notice.setTextFormat(Qt.TextFormat.PlainText)
-        self.hidden_story_notice.setWordWrap(True)
+        self.hidden_story_notice = QPushButton()
+        self.hidden_story_notice.setFlat(True)
+        self.hidden_story_notice.clicked.connect(self._show_selected_stories)
         self.hidden_story_notice.hide()
         return story_filters
 
@@ -1820,8 +1808,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._story_action("refresh")
         self._refresh_focus = self.focusWidget()
         self.discovery_message.setText("Finding local stories...")
-        self._cancel_story_audio_check()
-        self._story_audio_checks.clear()
+        self._cancel_audio_index()
+        self._audio_index = StoryAudioIndex()
         self._prepared_voice_manifest = None
         self._prepared_voice_job = None
         self._story_audio_changed()
@@ -2307,9 +2295,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self._playback_settings = settings
         if settings == previous:
             return
-        if settings.game_pack != previous.game_pack:
-            self._cancel_story_audio_check()
-            self._story_audio_checks.clear()
+        content = self.current_content()
+        if settings.game_pack != previous.game_pack and content is not None:
+            try:
+                self._load_audio_index(content)
+            except (OSError, ValueError, PregenerationSetupError) as error:
+                self._preparation_catalog_error = error
         self._refresh_story_statuses()
         if not self.has_pending_work() and not self.selection_panel.isHidden():
             self._selection_changed()
@@ -2338,7 +2329,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.settings = settings
         self.clear_reading_position()
         self._refresh_engine_choices()
-        self._cancel_story_audio_check()
         self._voice_plan = None
         self._generation_configuration = None
         self._prepared_voice_manifest = None
@@ -4116,6 +4106,12 @@ class OfflineAudioPreparationDialog(QDialog):
             self.cancel_button.setText("Close")
             self.cancel_button.setToolTip("")
             self.cancel_button.setAccessibleDescription("")
+        content = self.current_content()
+        if content is not None and self._generation_input is not None:
+            try:
+                self._load_audio_index(content)
+            except (OSError, ValueError, PregenerationSetupError) as failure:
+                self._preparation_catalog_error = failure
         self._refresh_story_statuses()
         self._selection_changed()
         if self._generation_configuration is not None and not self.has_pending_work():
@@ -4574,6 +4570,21 @@ class OfflineAudioPreparationDialog(QDialog):
         if pack is None:
             return
         self._accepted_result_lines |= line_ids & pack.fallback_line_ids
+        content = self.current_content()
+        source = self.failures_panel.generation_input
+        if content is not None and source is not None and self._accepted_result_lines:
+            record_publication(
+                self.job_store,
+                content,
+                source.directory.parent.name,
+                pack,
+                reviewed=self._accepted_result_lines,
+            )
+            try:
+                self._load_audio_index(content)
+            except (OSError, ValueError, PregenerationSetupError) as failure:
+                self._preparation_catalog_error = failure
+            self._refresh_story_statuses()
         reviewed = len(self._accepted_result_lines)
         self.results_summary.update_counts(
             total=pack.story_lines,
@@ -4589,7 +4600,6 @@ class OfflineAudioPreparationDialog(QDialog):
     ) -> None:
         if not refresh and content is self._displayed_content:
             return
-        self._cancel_story_audio_check()
         self.step.setText("Story library")
         restoring_selection = (
             content is not None
@@ -4645,78 +4655,62 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._preparation_catalog_error is not None:
             return
         selection_id = item.data(0, Qt.ItemDataRole.UserRole)
-        checked = self._story_audio_checks.get(self._story_audio_key(selection_id))
+        checked = self._audio_index.entries.get(selection_id)
         if checked is not None:
-            self._render_story_audio_check(*checked)
-        elif selection_id in self._checking_story_ids:
-            self.story_audio_status.setText("Checking saved audio…")
+            self._render_story_audio(*checked)
+        elif item.checkState(0) == Qt.CheckState.Checked:
+            self.story_audio_status.setText(item.toolTip(1))
             self.story_audio_status.show()
 
-    def _story_audio_key(self, selection_id: str) -> StoryAudioKey:
-        content = self.current_content()
-        return (
-            content.story_index_sha256 if content is not None else None,
-            selection_id,
-            self.playback_settings.game_pack,
-        )
+    def _cancel_audio_index(self) -> None:
+        self._index_cancel.set()
+        self.audio_index_runner.cancel()
 
-    def _cancel_story_audio_check(self) -> None:
-        self._story_check_timer.stop()
-        self._story_audio_cancel_event.set()
-        self.coverage_runner.cancel()
-        self._checking_story = None
-        self._checking_story_ids = ()
-        self._story_audio_changed()
-
-    def _inspect_story_audio(
+    def _load_audio_index(
         self,
         content: GameContent,
-        selection_id: str,
-        active_manifest: Path | None,
-        cancel_event: Event | None = None,
-        inspector: StoryAudioInspector | None = None,
-    ) -> tuple[StoryAudioCoverage | None, StoryAudioCoverage | None]:
-        def inspect(manifest: Path | None = None) -> StoryAudioCoverage:
-            if inspector is not None:
-                return inspector.inspect(selection_id, manifest=manifest)
-            return inspect_story_audio(
-                content,
-                selection_id,
-                self.job_store,
-                manifest=manifest,
-                cancel_event=cancel_event,
+        *,
+        migration_errors: dict[str, Exception] | None = None,
+    ) -> tuple[str, ...]:
+        self._cancel_audio_index()
+        jobs = self.job_store.catalog.story_jobs(content.catalog_story_index_sha256)
+        self._stories_with_jobs = {
+            key
+            for job in jobs
+            if job.status != "cleared"
+            for key in job.selected_story_ids
+        }
+        index = StoryAudioIndex.read(
+            content, self.job_store, jobs, self.playback_settings.game_pack
+        )
+        self._audio_index = index
+        if migration_errors:
+            for key, error in migration_errors.items():
+                index.entries.setdefault(key, (None, None, error))
+        if migration_errors is None and (index.pending_jobs or index.pending_active):
+            self._index_cancel = Event()
+            self.audio_index_runner.start(
+                index.migrate, content, self.job_store, self._index_cancel
             )
+        return jobs[-1].selected_story_ids if jobs else ()
 
-        active = inspect(active_manifest) if active_manifest else None
-        saved = active if active is not None and not active.missing else inspect()
-        return saved, active
-
-    def _inspect_story_audio_batch(
-        self,
-        content: GameContent,
-        keys: tuple[StoryAudioKey, ...],
-        active_manifest: Path | None,
-        cancel_event: Event,
-    ) -> _StoryAudioBatch:
-        inspector = StoryAudioInspector(
-            content,
-            self.job_store,
-            cancel_event=cancel_event,
-            selection_ids=(key[1] for key in keys),
-        )
-        results: list[tuple[StoryAudioKey, object, Exception | None]] = []
-        for key in keys:
-            if cancel_event.is_set():
-                raise OfflineGenerationCancelled("Saved audio check was cancelled")
-            try:
-                result = self._inspect_story_audio(
-                    content, key[1], active_manifest, cancel_event, inspector
-                )
-            except Exception as error:
-                results.append((key, None, error))
-            else:
-                results.append((key, result, None))
-        return _StoryAudioBatch(tuple(results))
+    def _audio_index_finished(self, result: object, error: Exception | None) -> None:
+        content = self.current_content()
+        if content is None:
+            return
+        if error is not None:
+            logging.getLogger(__name__).warning(
+                "Unable to import saved audio: %s", error
+            )
+            self._set_selection_status(f"Unable to load saved audio: {error}")
+        try:
+            self._load_audio_index(
+                content, migration_errors=result if isinstance(result, dict) else {}
+            )
+        except (OSError, ValueError, PregenerationSetupError) as failure:
+            self._preparation_catalog_error = failure
+        self._refresh_story_statuses()
+        self._selection_changed()
 
     def _reading_override_reason(self, coverage: StoryAudioCoverage) -> str:
         settings = self.playback_settings
@@ -4736,66 +4730,7 @@ class OfflineAudioPreparationDialog(QDialog):
             and coverage.has_prepared_narrator
         )
 
-    def _queue_story_checks(self) -> None:
-        if (
-            self._preparation_catalog_error is not None
-            or self.coverage_runner.active
-            or self.has_pending_work()
-            or self._awaiting_voice_confirmation
-            or self._pack_result is not None
-            or self.selection_panel.isHidden()
-        ):
-            return
-        content = self.current_content()
-        if content is None:
-            return
-        keys = tuple(
-            self._story_audio_key(selection_id)
-            for selection_id in self.selected_story_ids()
-            if self._story_audio_key(selection_id) not in self._story_audio_checks
-        )
-        if not keys:
-            return
-        self._story_audio_cancel_event = Event()
-        self._checking_story = keys[0]
-        self._checking_story_ids = tuple(key[1] for key in keys)
-        self._story_audio_changed()
-        self.coverage_runner.start(
-            self._inspect_story_audio
-            if len(keys) == 1
-            else self._inspect_story_audio_batch,
-            content,
-            keys[0][1] if len(keys) == 1 else keys,
-            self.playback_settings.game_pack,
-            self._story_audio_cancel_event,
-        )
-
-    def _story_audio_finished(self, result: object, error: Exception | None) -> None:
-        if self._checking_story is None:
-            return
-        results = (
-            result.results
-            if isinstance(result, _StoryAudioBatch) and error is None
-            else ((self._checking_story, result, error),)
-        )
-        for key, result, error in results:
-            if error is None and not _is_story_audio_result(result):
-                error = TypeError("Story audio check returned an invalid result")
-            if error is None:
-                assert _is_story_audio_result(result)
-                saved, active = result
-            else:
-                logging.getLogger(__name__).error(
-                    "Story audio check failed for %s", key[1], exc_info=error
-                )
-                saved, active = None, None
-            self._story_audio_checks[key] = (saved, active, error)
-        self._checking_story = None
-        self._checking_story_ids = ()
-        self._refresh_story_statuses()
-        self._selection_changed()
-
-    def _render_story_audio_check(
+    def _render_story_audio(
         self,
         coverage: StoryAudioCoverage | None,
         active: StoryAudioCoverage | None,
@@ -4900,13 +4835,8 @@ class OfflineAudioPreparationDialog(QDialog):
                 item = self.stories.item(row)
                 selection_id = item.data(0, Qt.ItemDataRole.UserRole)
                 selection = selections[selection_id]
-                saved_status = self._story_job_statuses.get(selection_id)
-                checked = self._story_audio_checks.get(
-                    self._story_audio_key(selection_id)
-                )
-                status, detail, coverage = self._saved_story_status(
-                    selection_id, selection, saved_status, checked
-                )
+                checked = self._audio_index.entries.get(selection_id)
+                status, detail, coverage = self._saved_story_status(selection, checked)
                 if (
                     self._job is not None
                     and self._job.catalog_story_index_sha256
@@ -4920,7 +4850,6 @@ class OfflineAudioPreparationDialog(QDialog):
                     )
                 label = {
                     "not_started": "Audio needed",
-                    "unchecked": "Not checked",
                     "preparing": "Preparing",
                     "in_progress": "Some audio saved",
                     "ready": "Ready",
@@ -5100,28 +5029,26 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _saved_story_status(
         self,
-        selection_id: str,
         selection: StorySelection,
-        saved_status: str | None,
-        checked: StoryAudioCheck | None,
+        checked: StoryAudioState | None,
     ) -> tuple[str, str, StoryAudioCoverage | None]:
         if self._preparation_catalog_error is not None:
             return "attention", str(self._preparation_catalog_error), None
-        status = "unchecked" if saved_status else "not_started"
-        detail = (
-            "Saved audio check pending"
-            if saved_status
-            else f"{selection.generation_lines} lines need speech"
-        )
         if checked is None:
-            return status, detail, None
+            return (
+                "not_started",
+                f"{selection.generation_lines} lines need speech",
+                None,
+            )
         coverage, active, error = checked
         if error is not None:
             return "attention", str(error), coverage
         if active is not None and not active.missing:
             coverage = active
         assert coverage is not None
-        status = "in_progress" if coverage.missing else "ready"
+        status = (
+            "in_progress" if coverage.missing or coverage.manifest is None else "ready"
+        )
         if coverage.missing and not coverage.generated:
             status = "not_started"
         detail = ", ".join(
@@ -5149,31 +5076,34 @@ class OfflineAudioPreparationDialog(QDialog):
             and not checked[1].missing
             and not self._reading_override_reason(checked[1])
             for selection_id in selected
-            for checked in (
-                self._story_audio_checks.get(self._story_audio_key(selection_id)),
-            )
+            for checked in (self._audio_index.entries.get(selection_id),)
         )
 
     def _saved_manifest_for_selection(self) -> Path | None:
-        manifests = set()
+        # Overlapping publications may give each chapter a different latest
+        # pack, while an earlier cumulative pack still covers the full selection.
+        common: list[Path] | None = None
         for selection_id in self.selected_story_ids():
-            checked = self._story_audio_checks.get(self._story_audio_key(selection_id))
-            if (
-                checked is None
-                or checked[2] is not None
-                or checked[0] is None
-                or checked[0].missing
-                or checked[0].manifest is None
-            ):
+            checked = self._audio_index.entries.get(selection_id)
+            if not checked or checked[2] is not None:
                 return None
-            manifests.add(checked[0].manifest)
-        return next(iter(manifests)) if len(manifests) == 1 else None
+            saved, active, _ = checked
+            paths = list(self._audio_index.manifests.get(selection_id, ()))
+            for coverage in (saved, active):
+                if coverage and not coverage.missing and coverage.manifest:
+                    paths.append(coverage.manifest)
+            common = (
+                paths if common is None else [path for path in common if path in paths]
+            )
+            if not common:
+                return None
+        return common[-1] if common else None
 
     def _load_saved_selection(
         self, content: GameContent, selected: tuple[str, ...], manifest: Path
     ) -> _SavedGenerationResults:
         result = load_saved_pack(manifest)
-        inspector = StoryAudioInspector(content, self.job_store)
+        inspector = StoryAudioInspector(content, self.job_store, selection_ids=selected)
         for selection_id in selected:
             coverage = inspector.inspect(selection_id, imported_pack=result.imported)
             if coverage.missing:
@@ -5220,7 +5150,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_import_controls(True)
         if error is not None or not isinstance(result, _SavedGenerationResults):
             for selection_id in self.selected_story_ids():
-                self._story_audio_checks[self._story_audio_key(selection_id)] = (
+                self._audio_index.entries[selection_id] = (
                     None,
                     None,
                     error or OfflinePackError("Invalid saved pack"),
@@ -5258,8 +5188,7 @@ class OfflineAudioPreparationDialog(QDialog):
             group.setFont(0, group_font)
             group.setToolTip(
                 0,
-                "Check to select all stories in this group, "
-                "including those hidden by filters.",
+                "Select or clear matching items in this category. Filters limit this selection.",
             )
             group.setExpanded(
                 self._story_group_expansion.get(
@@ -5270,6 +5199,9 @@ class OfflineAudioPreparationDialog(QDialog):
         return group
 
     def _populate_stories(self, content: GameContent | None) -> None:
+        self._cancel_audio_index()
+        self._audio_index = StoryAudioIndex()
+        self._stories_with_jobs.clear()
         self._displayed_content = content
         self._story_audio_changed()
         self.stories.blockSignals(True)
@@ -5286,12 +5218,10 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self._preparation_catalog_error = None
         if content is not None:
-            resumed = None
+            resumed: tuple[str, ...] = ()
             saved = None
-            story_statuses = {}
             try:
-                resumed = self.job_store.latest_for_content(content)
-                story_statuses = self.job_store.story_statuses(content)
+                resumed = self._load_audio_index(content)
                 saved = (
                     self.job_store.selection_for_content(content)
                     if content.story_index_sha256 not in self._story_selection_drafts
@@ -5306,13 +5236,12 @@ class OfflineAudioPreparationDialog(QDialog):
                 self._story_selection_drafts[content.story_index_sha256] = set(saved)
             selected_ids = self._story_selection_drafts.get(
                 content.story_index_sha256,
-                set(resumed.selected_story_ids) if resumed else set(),
+                set(resumed),
             )
             if self._preparation_catalog_error is None:
                 self._story_selection_drafts[content.story_index_sha256] = set(
                     selected_ids
                 )
-            self._story_job_statuses = story_statuses
             for selection in ordered_selections:
                 group = self._story_type_group(content, selection)
                 parent = group
@@ -5407,7 +5336,9 @@ class OfflineAudioPreparationDialog(QDialog):
             )
             with QSignalBlocker(self.stories):
                 for child in self.stories.story_descendants(item):
-                    child.setCheckState(0, state)
+                    # Only an explicit whole-story check includes filtered episodes.
+                    if item.parent() is not None or not child.isHidden():
+                        child.setCheckState(0, state)
         self._selection_changed()
 
     def _story_group_expansion_changed(self, item: QTreeWidgetItem) -> None:
@@ -5478,6 +5409,13 @@ class OfflineAudioPreparationDialog(QDialog):
                     item.setCheckState(0, state)
         self._selection_changed()
 
+    def _show_selected_stories(self) -> None:
+        with QSignalBlocker(self.story_search), QSignalBlocker(self.story_filter):
+            self.story_search.clear()
+            self.story_filter.setCurrentIndex(self.story_filter.findData("selected"))
+        self._filter_stories()
+        self.stories.setFocus()
+
     def _clear_story_filters(self) -> None:
         with QSignalBlocker(self.story_search), QSignalBlocker(self.story_filter):
             self.story_search.clear()
@@ -5494,7 +5432,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if filter_key != self._story_filter_key:
             self._filtered_story_group_expansion.clear()
             self._story_filter_key = filter_key
-        shown = selected = hidden_selected = 0
+        shown = selected = hidden_selected = selected_episodes = 0
         episode_count = 0
 
         def update_group(
@@ -5503,12 +5441,14 @@ class OfflineAudioPreparationDialog(QDialog):
             expansion_key: str,
             unit: str,
         ) -> int:
-            matches = sum(not leaf.isHidden() for leaf in leaves)
+            visible = [leaf for leaf in leaves if not leaf.isHidden()]
+            matches = len(visible)
+            scope = visible if item.parent() is None else leaves
             checked_count = sum(
-                leaf.checkState(0) == Qt.CheckState.Checked for leaf in leaves
+                leaf.checkState(0) == Qt.CheckState.Checked for leaf in scope
             )
             ready = sum(
-                leaf.data(0, Qt.ItemDataRole.UserRole + 2) == "ready" for leaf in leaves
+                leaf.data(0, Qt.ItemDataRole.UserRole + 2) == "ready" for leaf in scope
             )
             item.setHidden(matches == 0)
             expanded = (
@@ -5526,15 +5466,15 @@ class OfflineAudioPreparationDialog(QDialog):
             item.setCheckState(
                 0,
                 Qt.CheckState.Checked
-                if checked_count == len(leaves)
+                if scope and checked_count == len(scope)
                 else Qt.CheckState.PartiallyChecked
                 if checked_count
                 else Qt.CheckState.Unchecked,
             )
-            item.setText(1, f"{ready}/{len(leaves)} ready")
+            item.setText(1, f"{ready}/{len(scope)} ready")
             item.setToolTip(
                 1,
-                f"{ready} of {len(leaves)} {unit} ready; {checked_count} selected"
+                f"{ready} of {len(scope)} {unit} ready; {checked_count} selected"
                 + (f"; {matches} match filters" if filtered else ""),
             )
             return checked_count
@@ -5542,14 +5482,18 @@ class OfflineAudioPreparationDialog(QDialog):
         with QSignalBlocker(self.stories):
             for row in range(self.stories.count()):
                 item = self.stories.item(row)
+                checked = item.checkState(0) == Qt.CheckState.Checked
                 visible = query in item.data(0, Qt.ItemDataRole.UserRole + 1) and (
                     status is None
+                    or (status == "selected" and checked)
                     or status == item.data(0, Qt.ItemDataRole.UserRole + 2)
                 )
                 item.setHidden(not visible)
-                checked = item.checkState(0) == Qt.CheckState.Checked
                 shown += visible
                 selected += checked
+                parent = item.parent()
+                if checked and parent is not None and parent.parent() is not None:
+                    selected_episodes += 1
                 hidden_selected += checked and not visible
             for kind, group in self._story_groups.items():
                 for row in range(group.childCount()):
@@ -5580,23 +5524,31 @@ class OfflineAudioPreparationDialog(QDialog):
                 self.stories.setCurrentIndex(QModelIndex())
         self._story_audio_changed()
         no_matches = not shown and bool(self.stories.count())
+        loading = self.audio_index_runner.active
+        self.no_matching_stories.setText(
+            "Loading saved audio..." if loading else "No matching stories"
+        )
         self.no_matching_stories.setVisible(no_matches)
-        self.clear_story_filters.setVisible(no_matches)
+        self.clear_story_filters.setVisible(no_matches and not loading)
         if not selected:
             summary = "Check a story to select all its episodes, or check individual episodes."
         elif episode_count > 1:
             summary = f"{selected} of {episode_count} episodes selected"
+        elif selected_episodes:
+            summary = f"{selected} {'episodes' if selected_episodes == selected else 'items'} selected"
         else:
             summary = f"{selected} selected"
         self.story_filter_status.setText(
             (f"{shown}/{self.stories.count()} shown · " if filtered else "") + summary
         )
-        if episode_count:
+        if selected_episodes and selected_episodes == selected:
             hidden_unit = "episode is" if hidden_selected == 1 else "episodes are"
+        elif selected_episodes:
+            hidden_unit = "item is" if hidden_selected == 1 else "items are"
         else:
             hidden_unit = "story is" if hidden_selected == 1 else "stories are"
         self.hidden_story_notice.setText(
-            f"{hidden_selected} selected {hidden_unit} hidden by filters."
+            f"{hidden_selected} selected {hidden_unit} hidden by filters. Show selected"
         )
         self.hidden_story_notice.setVisible(bool(hidden_selected))
         shown_selected = selected - hidden_selected
@@ -5627,32 +5579,25 @@ class OfflineAudioPreparationDialog(QDialog):
             self.continue_button.setEnabled(False)
             self.edit_story_voices.setEnabled(False)
             self.edit_story_voices.hide()
-            self._story_check_timer.stop()
             return
         content = self.current_content()
         selected = self.selected_story_ids()
-        previously_selected = (
-            self._story_selection_drafts.get(content.story_index_sha256, set())
-            if content is not None
-            else set()
-        )
         if content is not None:
             self._remember_story_selection(content, selected)
-        if self._checking_story is not None and any(
-            value in previously_selected and value not in selected
-            for value in self._checking_story_ids
-        ):
-            self._cancel_story_audio_check()
-        self._story_check_timer.start(0)
+        if self.audio_index_runner.active:
+            self.continue_button.setText("Loading saved audio...")
+            self.continue_button.setEnabled(False)
+            self.edit_story_voices.hide()
+            if content is not None:
+                self._show_selection_context(content, selected)
+            return
         can_read = self._can_start_reading()
         saved_manifest = self._saved_manifest_for_selection()
         has_story_progress = any(
-            selection_id in self._story_job_statuses
+            selection_id in self._stories_with_jobs
             or bool(checked and checked[0] and checked[0].generated)
             for selection_id in selected
-            for checked in (
-                self._story_audio_checks.get(self._story_audio_key(selection_id)),
-            )
+            for checked in (self._audio_index.entries.get(selection_id),)
         )
         self.edit_story_voices.setVisible(
             content is not None
@@ -5739,9 +5684,7 @@ class OfflineAudioPreparationDialog(QDialog):
             )
         if not detail:
             for selection_id in selected:
-                checked = self._story_audio_checks.get(
-                    self._story_audio_key(selection_id)
-                )
+                checked = self._audio_index.entries.get(selection_id)
                 if checked is not None and checked[2] is not None:
                     detail = f"{checked[2]}. Generate audio for this story again."
                     error = True
@@ -5798,7 +5741,8 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         if self.has_pending_work():
             return
-        self._cancel_story_audio_check()
+        if self.audio_index_runner.active:
+            return
         if self._pack_result is None and self._can_start_reading():
             self.readingRequested.emit(False)
             return
@@ -5851,7 +5795,6 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self._reuse_voice_confirmation = reuse_confirmation
         self._stale_job_retry_attempted = False
-        self._cancel_story_audio_check()
         content = self.current_content()
         if content is None:
             return
@@ -5872,9 +5815,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self.preparationRequested.emit()
         self._generation_configuration = None
-        self._story_job_statuses = self.job_store.story_statuses(content)
-        for selection_id in self._job.selected_story_ids:
-            self._story_audio_checks.pop(self._story_audio_key(selection_id), None)
+        self._stories_with_jobs.update(self._job.selected_story_ids)
         self.planning_voices = True
         self._semantic_preparation_enabled = (
             content.provider_id == self.importer.provider_id
@@ -6401,6 +6342,8 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         try:
             self.input_store.confirm(self._generation_input)
+            assert self._job is not None
+            self.job_store.catalog.invalidate_job_progress(self._job.job_id)
         except (OSError, ValueError, PregenerationQueueError) as error:
             logging.getLogger(__name__).exception("Unable to save voice confirmation")
             assert self._voice_plan is not None
@@ -6417,12 +6360,26 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setText("Cancel generation")
         self.cancel_button.setEnabled(True)
         self._start_generation_progress()
-        self.generation_runner.start(
-            self.recovery.generate_and_recover,
+        job, content = self._job, self.current_content()
+        assert content is not None and self._voice_plan is not None
+        source, plan, cancel = (
             self._generation_input,
             self._voice_plan,
             self.voice_cancel_event,
         )
+        recovery, store = self.recovery, self.job_store
+
+        def generate() -> OfflineRecoveryResult:
+            try:
+                result = recovery.generate_and_recover(source, plan, cancel)
+            except Exception:
+                record_interruption(store, content, job)
+                raise
+            if isinstance(result, OfflineRecoveryResult) and result.remaining_failed:
+                record_interruption(store, content, job)
+            return result
+
+        self.generation_runner.start(generate)
 
     def _start_prepared_sequence(self, generation_input: PregenerationInput) -> None:
         """Best-effort plan preparation never delays audio generation."""
@@ -6576,15 +6533,32 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel stops the final save and closes this window. Prepared lines stay "
             "saved. Reopen and choose Resume generation to retry saving.",
         )
-        self.publication_runner.start(
-            self.publisher.publish,
-            self._job,
-            self._generation_input,
-            generation_result,
+        job, source, content = self._job, self._generation_input, self.current_content()
+        assert job is not None and source is not None and content is not None
+        publisher, store, cancel = (
+            self.publisher,
+            self.job_store,
             self.voice_cancel_event,
-            sequence.plan,
-            sequence.reason,
         )
+
+        def publish() -> OfflinePackResult:
+            try:
+                result = publisher.publish(
+                    job,
+                    source,
+                    generation_result,
+                    cancel,
+                    sequence.plan,
+                    sequence.reason,
+                )
+            except Exception:
+                record_interruption(store, content, job)
+                raise
+            if isinstance(result, OfflinePackResult):
+                record_publication(store, content, job.job_id, result)
+            return result
+
+        self.publication_runner.start(publish)
 
     def _publication_finished(self, result: object, error: Exception | None) -> None:
         self.publishing_pack = False
@@ -6787,7 +6761,7 @@ class OfflineAudioPreparationDialog(QDialog):
             event.ignore()
             return
         self.import_runner.cancel()
-        self._cancel_story_audio_check()
+        self._cancel_audio_index()
         self.saved_pack_runner.cancel()
         self.discovery_runner.cancel()
         self.voice_runner.cancel()
@@ -6815,7 +6789,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self._stop_generation_progress()
         self.discovery_runner.cancel()
-        self._cancel_story_audio_check()
+        self._cancel_audio_index()
         self.saved_pack_runner.cancel()
         self.progress_timer.stop()
         self.audition_service.close()
@@ -6915,17 +6889,6 @@ def _story_index_was_replaced(error: Exception) -> bool:
 
 
 __all__ = ["OfflineAudioPreparationDialog"]
-
-
-def _is_story_audio_result(
-    value: object,
-) -> TypeGuard[tuple[StoryAudioCoverage | None, StoryAudioCoverage | None]]:
-    return (
-        isinstance(value, tuple)
-        and len(value) == 2
-        and any(isinstance(item, StoryAudioCoverage) for item in value)
-        and all(item is None or isinstance(item, StoryAudioCoverage) for item in value)
-    )
 
 
 def _is_generation_input_result(

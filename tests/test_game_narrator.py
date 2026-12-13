@@ -604,8 +604,10 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", source="character:centurion")
         panel = dialog.voice_panel
         self.assertIs(panel.phrase_box.parentWidget(), dialog.controls)
-        self.assertIs(panel.current_voice_box.parentWidget(), dialog.controls)
-        self.assertIs(panel.parentWidget(), dialog.controls)
+        self.assertIs(
+            panel.current_voice_box.parentWidget(), dialog.listening_comparison
+        )
+        self.assertIs(panel.parentWidget(), dialog.listening_comparison)
         self.assertIs(panel.reference_browser.parentWidget(), dialog.reference_splitter)
         self.assertEqual(panel.a_use.text(), "Save")
         phrase = "A shared comparison phrase."
@@ -633,13 +635,70 @@ class GameNarratorTest(unittest.TestCase):
         dialog.show()
         self.application.processEvents()
         self.assertTrue(panel.reference_browser.isVisible())
-        self.assertLess(panel.phrase_box.geometry().bottom(), panel.geometry().top())
+        self.assertLess(
+            panel.mapTo(dialog, panel.rect().bottomLeft()).y(),
+            panel.phrase_box.mapTo(dialog, QPoint()).y(),
+        )
         self.assertLess(
             panel.current_voice_box.geometry().right(), panel.geometry().left()
         )
         self.assertLess(
             panel.reference_browser.geometry().bottom(), dialog.content_scroll.y()
         )
+
+    def test_embedded_listening_controls_remain_visible_while_details_scroll(self):
+        from vntts.dashboard_ui import ControlDashboard
+        from vntts.theme import apply_north_theme
+
+        self.bind_narrator()
+        dialog = self.editor()
+        self.select(dialog, "donor", source="character:centurion")
+        panel = dialog.voice_panel
+        panel.a_reason.setText("Long candidate transcript. " * 100)
+        panel.current_reason.setText("Long saved transcript. " * 100)
+        with patch(
+            "vntts.voice_roles.application_voice_library", return_value=self.library
+        ):
+            dashboard = ControlDashboard(self.settings, window_provider=lambda: ())
+        dashboard.embed_narrator(dialog)
+        previous_style = self.application.styleSheet()
+        previous_palette = self.application.palette()
+        try:
+            dashboard.show()
+            for scheme in (Qt.ColorScheme.Dark, Qt.ColorScheme.Light):
+                apply_north_theme(self.application, scheme)
+                for width, height in ((860, 560), (620, 500), (1100, 800)):
+                    with self.subTest(scheme=scheme, width=width, height=height):
+                        dashboard.resize(width, height)
+                        self.application.processEvents()
+                        self.assertEqual(dashboard.size().toTuple(), (width, height))
+                        label = panel.current_voice_label
+                        self.assertGreaterEqual(
+                            label.width(),
+                            label.fontMetrics().horizontalAdvance(label.text()),
+                        )
+                        scroll = dialog.content_scroll.verticalScrollBar()
+                        for position in (0, scroll.maximum()):
+                            scroll.setValue(position)
+                            self.application.processEvents()
+                            for button in (
+                                panel.current_original,
+                                panel.current_play,
+                                panel.a_original,
+                                panel.a_play,
+                            ):
+                                self.assertEqual(
+                                    button.visibleRegion(), QRegion(button.rect())
+                                )
+        finally:
+            dashboard.hide()
+            dashboard.remove_narrator(dialog)
+            dialog.setParent(None)
+            dashboard._quitting = True
+            dashboard.close()
+            dashboard.deleteLater()
+            self.application.setStyleSheet(previous_style)
+            self.application.setPalette(previous_palette)
 
     def test_short_reference_list_fits_above_scrollable_details(self):
         self.bind_narrator()
@@ -679,15 +738,16 @@ class GameNarratorTest(unittest.TestCase):
             for button in (dialog.cancel_button, panel.a_use):
                 self.assertTrue(dialog.rect().contains(button.geometry()))
         self.assertGreater(dialog.content_scroll.verticalScrollBar().maximum(), 0)
-        for button in (
-            panel.current_original,
-            panel.current_play,
-            panel.a_original,
-            panel.a_play,
-        ):
-            dialog.content_scroll.ensureWidgetVisible(button)
+        for position in (0, dialog.content_scroll.verticalScrollBar().maximum()):
+            dialog.content_scroll.verticalScrollBar().setValue(position)
             self.application.processEvents()
-            self.assertTrue(button.isVisible())
+            for button in (
+                panel.current_original,
+                panel.current_play,
+                panel.a_original,
+                panel.a_play,
+            ):
+                self.assertEqual(button.visibleRegion(), QRegion(button.rect()))
 
     def test_role_portrait_and_line_scope_follow_the_recipient(self):
         plan, group, manifest = ambiguous_fixture(self.root / "portraits")

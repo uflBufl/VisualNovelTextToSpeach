@@ -1,5 +1,7 @@
 import os
+import sqlite3
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -288,7 +290,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             pool = ManualThreadPool()
             dialog = OfflineAudioPreparationDialog(
                 AppSettings(),
-                discovery=lambda: ContentDiscovery(()),
+                discovery=lambda: ContentDiscovery(
+                    (inspect_story_index(inputs.story_index),)
+                ),
                 job_store=PregenerationJobStore(root / "jobs"),
                 thread_pool=pool,
             )
@@ -300,14 +304,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.has_pending_work())
             with patch.object(dialog.publication_runner, "start") as start:
                 dialog._start_publication(generated)
-            arguments = start.call_args.args[1:]
-            self.assertIsNone(arguments[-2])
-            self.assertIs(arguments[-1], SequenceUnavailableReason.NOT_READY)
+            publish = start.call_args.args[0]
             self._run_tasks(pool, 1)
             self.assertIsNone(dialog.runtime_sequence_unavailable_reason())
             self.assertEqual(dialog._sequence_handoff_result().plan, plan)
 
-            pack = dialog.publisher.publish(*arguments)
+            pack = publish()
             self.assertIs(
                 reason_from_extension(
                     pack.imported.pack.extensions["vntts.self-service"]
@@ -1099,7 +1101,6 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.coverage_runner.thread_pool = ManualThreadPool()
             dialog.story_selection_header.checkbox.click()
             dialog.resize(850, 600)
             dialog.show()
@@ -1865,6 +1866,84 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             controller.start.assert_not_called()
             tray.shutdown()
 
+    def test_legacy_pack_is_indexed_once_before_any_selection_and_survives_restart(
+        self,
+    ):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content, jobs, prepared, *_ = self._prepared_synthetic_live_fallback_pack(root)
+        pack = prepared.pack_result()
+        prepared.reject()
+        self.addCleanup(prepared.deleteLater)
+        jobs.save_selection(content, ())
+        # Reopen through the lazy story catalogue used for large games.
+        with (
+            patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+            patch(
+                "vntts.pregeneration_setup._story_catalog_path",
+                return_value=root / "catalog.sqlite3",
+            ),
+        ):
+            inspect_story_index(content.story_index)
+            content = inspect_story_index(content.story_index)
+        with closing(sqlite3.connect(jobs.catalog.path)) as db:
+            db.execute("DROP TABLE story_audio")
+            db.execute("DROP TABLE story_audio_sources")
+            db.execute("PRAGMA user_version=4")
+            db.commit()
+        pool = ManualThreadPool()
+        settings = AppSettings(
+            game_pack=str(pack.manifest), audio_source_policy="prefer-game-audio"
+        )
+
+        def open_stories():
+            dialog = OfflineAudioPreparationDialog(
+                settings,
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(jobs.root),
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("ready"))
+            return dialog
+
+        first = open_stories()
+        self.assertEqual(first.selected_story_ids(), ())
+        self.assertFalse(first.continue_button.isEnabled())
+        with patch(
+            "vntts.story_catalog.LazyLineIds._load",
+            side_effect=AssertionError("per-episode query"),
+        ):
+            self._run_tasks(pool, 1)
+        self.assertFalse(first.stories.item(0).isHidden())
+        self.assertFalse(first.stories.item(1).isHidden())
+        first.reject()
+        with (
+            patch(
+                "vntts.story_audio_index.load_saved_pack",
+                side_effect=AssertionError("reread pack"),
+            ),
+            patch.object(
+                PregenerationJobStore,
+                "published_packs",
+                side_effect=AssertionError("scanned folder"),
+            ),
+            patch.object(
+                PregenerationJobStore,
+                "jobs_for_content",
+                side_effect=AssertionError("read line lists"),
+            ),
+        ):
+            reopened = open_stories()
+            self.assertEqual(reopened.selected_story_ids(), ())
+            self.assertFalse(reopened.stories.item(0).isHidden())
+            self.assertFalse(reopened.stories.item(1).isHidden())
+            reopened.story_selection_header.checkbox.click()
+            self.assertEqual(reopened.continue_button.text(), "Start reading")
+            reopened.apply_playback_settings(settings.updated(game_pack=None))
+            self.assertEqual(reopened.continue_button.text(), "View results")
+            self.application.processEvents()
+            self.assertEqual(pool.tasks, [])
+
     def test_saved_pack_reopens_results_without_generation(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1888,11 +1967,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            QTest.qWait(1)
-            while pool.tasks:
-                pool.tasks.pop(0).run()
-                QTest.qWait(1)
-
+            self.assertEqual(pool.tasks, [])
             self.assertEqual(reopened.continue_button.text(), "View results")
             self.assertIsNone(reopened.job())
             self.assertIsNone(reopened.voice_plan())
@@ -1933,11 +2008,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             reading_requested = Mock()
             active.readingRequested.connect(reading_requested)
-            QTest.qWait(1)
-            while active_pool.tasks:
-                active_pool.tasks.pop(0).run()
-                QTest.qWait(1)
-
+            self.assertEqual(active_pool.tasks, [])
             self.assertEqual(active.continue_button.text(), "Start reading")
             active.continue_button.click()
             reading_requested.assert_called_once_with(False)
@@ -2053,6 +2124,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             dialog.close()
             reopened = reopen()
+            self.assertTrue(
+                all(
+                    reopened.stories.item(row).text(1) == "Ready"
+                    for row in range(reopened.stories.count())
+                )
+            )
             self.assertEqual(
                 reopened.results_summary.values["Fallback to live TTS"].text(), "0"
             )
@@ -2465,6 +2542,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 recovery=OfflineRecoveryWorker(resumed),
                 thread_pool=pool,
             )
+            self.assertEqual(second.continue_button.text(), "Resume generation")
+            self.assertTrue(
+                any(
+                    second.stories.item(row).text(1) == "Some audio saved"
+                    for row in range(second.stories.count())
+                )
+            )
+            self.assertFalse(second.audio_index_runner.active)
             with (
                 patch.object(resumed, "generate", wraps=resumed.generate) as generate,
                 patch.object(

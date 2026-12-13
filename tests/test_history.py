@@ -264,6 +264,48 @@ class DialogueHistoryDialogTest(unittest.TestCase):
         self.assertEqual(dialog.status.toPlainText(), "")
         self.assertFalse(dialog.export_button.isEnabled())
 
+    def test_compact_history_preserves_list_width_and_short_previews(self):
+        history = DialogueHistory()
+        for _ in range(10):
+            entry = history.add("Marcus", "The suitcase is ready.\n" * 20)
+            history.retain_audio(
+                entry.id,
+                None,
+                ReplayAudio(np.ones(3, np.float32), 24000, complete=False),
+            )
+        dialog = self.create_dialog(history, Mock(), play_recording=Mock())
+        for font_size, width, height in (
+            (12, 480, 440),
+            (16, 600, 420),
+            (12, 820, 480),
+        ):
+            with self.subTest(font_size=font_size, width=width):
+                font = dialog.font()
+                font.setPointSize(font_size)
+                dialog.setFont(font)
+                dialog.resize(width, height)
+                dialog.show()
+                self.application.processEvents()
+                self.assertEqual(dialog.width(), width)
+                self.assertGreaterEqual(dialog.entries.width(), (width - 48) * 0.45)
+                self.assertLessEqual(
+                    dialog.entries.visualItemRect(dialog.entries.item(0)).height(),
+                    dialog.entries.fontMetrics().lineSpacing() * 3,
+                )
+                for widget in (
+                    dialog.search,
+                    dialog.replay_button,
+                    dialog.current_voice_button,
+                    dialog.export_button,
+                    dialog.status,
+                ):
+                    self.assertFalse(widget.visibleRegion().isEmpty())
+                self.assertEqual(dialog.details.horizontalScrollBar().maximum(), 0)
+                self.assertGreaterEqual(
+                    dialog.details.viewport().height(),
+                    4 * dialog.details.fontMetrics().lineSpacing(),
+                )
+
     def test_long_speaker_wraps_above_the_recorded_time_in_compact_history(self):
         speaker = "A long speaker name " + "WithoutSpaces" * 18
         history = DialogueHistory()

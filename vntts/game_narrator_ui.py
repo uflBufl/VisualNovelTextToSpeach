@@ -135,12 +135,13 @@ class GameNarratorDialog(QDialog):
     decoderSetupRequested = Signal(object)
     settingsChanged = Signal(bool)
     busyChanged = Signal(bool)
+    listening_comparison: QWidget
 
     def _build_editor_layout(self) -> None:
         self.editor_body = QWidget()
         editor_layout = QVBoxLayout(self.editor_body)
         editor_layout.setContentsMargins(0, 0, 0, 0)
-        editor_layout.setSpacing(7)
+        editor_layout.setSpacing(5)
         heading = QHBoxLayout()
         heading.setSpacing(10)
         heading.addWidget(self.portrait)
@@ -152,6 +153,7 @@ class GameNarratorDialog(QDialog):
         heading.addWidget(self.source_toggle)
         editor_layout.addLayout(heading)
         editor_layout.addWidget(self.source_controls)
+        editor_layout.addWidget(self.listening_comparison)
         editor_layout.addWidget(self.reference_splitter, 1)
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.setChildrenCollapsible(False)
@@ -160,6 +162,7 @@ class GameNarratorDialog(QDialog):
         self.editor_splitter.addWidget(self.editor_body)
         self.editor_splitter.setSizes([218, 830])
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(9, 4, 9, 4)
         layout.setSpacing(10)
         self.story_context_warning = InlineNotice()
         layout.addWidget(self.story_context_warning)
@@ -174,11 +177,34 @@ class GameNarratorDialog(QDialog):
         panel_layout.removeWidget(self.voice_panel.current_voice_box)
         panel_layout.removeWidget(self.voice_panel.phrase_box)
         content.addWidget(self.voice_panel.phrase_box)
-        comparison = QHBoxLayout()
+        # Keep listening actions outside the scrolling phrase and transcript editor.
+        self.listening_comparison = QWidget()
+        comparison = QHBoxLayout(self.listening_comparison)
+        comparison.setContentsMargins(0, 0, 0, 0)
+        comparison.setSpacing(3)
         comparison.setAlignment(Qt.AlignmentFlag.AlignTop)
         comparison.addWidget(self.voice_panel.current_voice_box, 1)
         comparison.addWidget(self.voice_panel, 1)
-        content.addLayout(comparison)
+        panel_layout.removeWidget(self.voice_panel.a_box)
+        current_layout = self.voice_panel.current_voice_box.layout()
+        assert current_layout is not None
+        for layout in (current_layout, panel_layout):
+            layout.setContentsMargins(3, 10, 3, 11)
+        current_layout.removeWidget(self.voice_panel.current_reason)
+        self.current_reference_details = QWidget()
+        current_details = QVBoxLayout(self.current_reference_details)
+        current_details.setContentsMargins(0, 0, 0, 0)
+        current_details.addWidget(self.voice_panel.current_reason)
+        self.candidate_reference_details = QWidget()
+        candidate_details = QVBoxLayout(self.candidate_reference_details)
+        candidate_details.setContentsMargins(0, 0, 0, 0)
+        candidate_details.addWidget(self.voice_panel.a_box)
+        reference_details = QHBoxLayout()
+        reference_details.setAlignment(Qt.AlignmentFlag.AlignTop)
+        reference_details.addWidget(self.current_reference_details, 1)
+        reference_details.addWidget(self.candidate_reference_details, 1)
+        content.addLayout(reference_details)
+        self.voice_panel.current_voice_box.installEventFilter(self)
         self.tts_model_label = QLabel()
         model_font = self.font()
         model_font.setBold(False)
@@ -289,7 +315,7 @@ class GameNarratorDialog(QDialog):
         self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content_scroll.setWidgetResizable(True)
         self.content_scroll.setWidget(self.controls)
-        self.content_scroll.setMinimumHeight(160)
+        self.content_scroll.setMinimumHeight(60)
         self.reference_splitter = QSplitter(Qt.Orientation.Vertical)
         self.reference_splitter.setChildrenCollapsible(False)
         self.reference_splitter.setHandleWidth(10)
@@ -571,6 +597,15 @@ class GameNarratorDialog(QDialog):
         self.no_roles.setVisible(not found)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            if watched is self.voice_panel:
+                self.candidate_reference_details.setVisible(
+                    not self.voice_panel.isHidden()
+                )
+            elif watched is self.voice_panel.current_voice_box:
+                self.current_reference_details.setVisible(
+                    not self.voice_panel.current_voice_box.isHidden()
+                )
         if watched is self.voice_panel and event.type() in (
             QEvent.Type.Show,
             QEvent.Type.Hide,
@@ -853,7 +888,7 @@ class GameNarratorDialog(QDialog):
             scope += " · Includes roles using the narrator"
         self.save_scope.setText(scope)
         self.save_hint.setText(
-            "Reading skips clips in the old voice. Generate audio again to update them."
+            "Reading skips old voice clips until you regenerate them."
         )
         self.voice_panel.a_use.setAccessibleName(f"Save voice for {role}")
         description = f"{scope}\n{self.save_hint.text()}"

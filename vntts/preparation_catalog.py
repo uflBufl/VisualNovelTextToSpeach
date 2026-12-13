@@ -7,8 +7,10 @@ import os
 import sqlite3
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
+from itertools import groupby
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 
 from vntts.audio_store import (
     SharedAudioStore,
@@ -18,7 +20,7 @@ from vntts.audio_store import (
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 
 _APPLICATION_ID = 0x564E5043
-_VERSION = 4
+_VERSION = 5
 _JOB_FIELDS = (
     "job_id",
     "created_at",
@@ -111,7 +113,28 @@ _PENDING_SCHEMA = (
 )
 _SCHEMA_V3 = (*_SCHEMA, _PENDING_SCHEMA)
 _STORY_SOURCES_SCHEMA = "CREATE TABLE story_sources (path TEXT PRIMARY KEY) STRICT"
-_SCHEMA = (*_SCHEMA_V3, _STORY_SOURCES_SCHEMA)
+_SCHEMA_V4 = (*_SCHEMA_V3, _STORY_SOURCES_SCHEMA)
+_AUDIO_SCHEMA = (
+    "CREATE TABLE story_audio_sources (id INTEGER PRIMARY KEY, checksum TEXT NOT NULL, "
+    "source TEXT NOT NULL, job_id TEXT REFERENCES jobs(job_id) ON DELETE CASCADE, "
+    "UNIQUE(checksum, source)) STRICT",
+    "CREATE INDEX story_audio_jobs ON story_audio_sources(job_id)",
+    "CREATE TABLE story_audio (source_id INTEGER NOT NULL REFERENCES "
+    "story_audio_sources(id) ON DELETE CASCADE, story_id TEXT NOT NULL, "
+    "original INTEGER NOT NULL, generated INTEGER NOT NULL, live INTEGER NOT NULL, "
+    "omitted INTEGER NOT NULL, non_spoken INTEGER NOT NULL, missing INTEGER NOT NULL, "
+    "prepared_narrator INTEGER NOT NULL, PRIMARY KEY(source_id, story_id)) STRICT",
+)
+_SCHEMA = (*_SCHEMA_V4, *_AUDIO_SCHEMA)
+
+
+class StoryJob(NamedTuple):
+    job_id: str
+    status: str
+    selected_story_ids: tuple[str, ...]
+
+
+type StoryAudioRow = tuple[str, int, int, int, int, int, int, bool]
 
 
 class PreparationCatalogError(ValueError):
@@ -126,14 +149,14 @@ def _verify_catalog(connection: sqlite3.Connection) -> None:
     ).fetchall()
     if application != _APPLICATION_ID:
         raise PreparationCatalogError("Not a VNTTS preparation catalog")
-    if version not in (3, _VERSION):
+    if version not in (3, 4, _VERSION):
         raise PreparationCatalogError(
             f"Unsupported preparation catalog schema {version} (expected {_VERSION}). "
             "Existing recordings have not been changed. Open it with a compatible "
             "version, or back up the complete preparation directory, including "
             "generated audio, before starting with an empty directory."
         )
-    schema = _SCHEMA_V3 if version == 3 else _SCHEMA
+    schema = {3: _SCHEMA_V3, 4: _SCHEMA_V4, _VERSION: _SCHEMA}[version]
     if {row["sql"] for row in objects} != set(schema):
         raise PreparationCatalogError("Preparation catalog schema changed")
 
@@ -276,6 +299,14 @@ class PreparationCatalog:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             _verify_catalog(connection)
+            if write:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version == 3:
+                    connection.execute(_STORY_SOURCES_SCHEMA)
+                if version < _VERSION:
+                    for statement in _AUDIO_SCHEMA:
+                        connection.execute(statement)
+                    connection.execute(f"PRAGMA user_version = {_VERSION}")
             yield connection
             if write:
                 connection.commit()
@@ -341,6 +372,10 @@ class PreparationCatalog:
         if job_ids:
             with self._connection(write=True, cleanup=True) as connection:
                 assert connection is not None
+                connection.executemany(
+                    "DELETE FROM story_audio_sources WHERE job_id=?",
+                    ((key,) for key in job_ids),
+                )
                 cleared = connection.executemany(
                     "UPDATE jobs SET status='cleared' WHERE job_id=?",
                     ((key,) for key in job_ids),
@@ -349,6 +384,87 @@ class PreparationCatalog:
                     raise PreparationCatalogError(
                         "Story selection changed during cleanup"
                     )
+
+    def story_jobs(self, checksum: str) -> tuple[StoryJob, ...]:
+        """Only the job header and selected episodes are needed to open Stories."""
+        with self._connection() as db:
+            if db is None:
+                return ()
+            rows = db.execute(
+                "SELECT j.job_id, j.status, s.story_id FROM jobs j "
+                "JOIN job_stories s ON s.job_id=j.job_id "
+                "WHERE j.catalog_story_index_sha256=? ORDER BY j.updated_at, j.job_id, s.ordinal",
+                (checksum,),
+            )
+            return tuple(
+                StoryJob(job_id, status, tuple(row[2] for row in items))
+                for (job_id, status), items in groupby(
+                    rows, key=lambda row: (row[0], row[1])
+                )
+            )
+
+    def story_audio(self, checksum: str) -> list[sqlite3.Row]:
+        """Include empty sources so an already indexed job is never scanned on selection."""
+        with self._connection() as db:
+            if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+                return []
+            return db.execute(
+                "SELECT s.source, s.job_id, a.* FROM story_audio_sources s "
+                "LEFT JOIN story_audio a ON a.source_id=s.id "
+                "WHERE s.checksum=? ORDER BY s.id",
+                (checksum,),
+            ).fetchall()
+
+    def save_story_audio(
+        self,
+        checksum: str,
+        source: str,
+        job_id: str | None,
+        rows: Sequence[StoryAudioRow],
+        *,
+        published: bool = False,
+    ) -> None:
+        with self._connection(write=True) as db:
+            assert db is not None
+            if (
+                job_id is not None
+                and not db.execute(
+                    "SELECT 1 FROM jobs WHERE job_id=? AND catalog_story_index_sha256=? "
+                    "AND status != 'cleared'",
+                    (job_id, checksum),
+                ).fetchone()
+            ):
+                return
+            if published:
+                db.execute(
+                    "DELETE FROM story_audio_sources WHERE job_id=? AND source=?",
+                    (job_id, job_id),
+                )
+                db.execute(
+                    "INSERT INTO story_audio_sources(checksum, source, job_id) VALUES (?,?,?)",
+                    (checksum, job_id, job_id),
+                )
+            db.execute(
+                "DELETE FROM story_audio_sources WHERE checksum=? AND source=?",
+                (checksum, source),
+            )
+            source_id = db.execute(
+                "INSERT INTO story_audio_sources(checksum,source,job_id) VALUES (?,?,?)",
+                (checksum, source, job_id),
+            ).lastrowid
+            db.executemany(
+                "INSERT INTO story_audio VALUES (?,?,?,?,?,?,?,?,?)",
+                ((source_id, *row) for row in rows),
+            )
+
+    def invalidate_job_progress(self, job_id: str) -> None:
+        """A running job can add recordings. Immutable published packs stay available."""
+        with self._connection(write=True) as db:
+            assert db is not None
+            db.execute(
+                "DELETE FROM story_audio_sources WHERE job_id=? AND source=?",
+                (job_id, job_id),
+            )
 
     def playback_jobs(self) -> tuple[dict[str, object], ...]:
         """Read discovery identities without materializing every selected line."""
@@ -421,6 +537,13 @@ class PreparationCatalog:
             )
             if not cursor.rowcount:
                 return
+            if not replace:
+                # A freshly created job has no legacy packs to migrate.
+                connection.execute(
+                    "INSERT INTO story_audio_sources(checksum, source, job_id) "
+                    "SELECT catalog_story_index_sha256, job_id, job_id FROM jobs WHERE job_id=?",
+                    (document["job_id"],),
+                )
             for table, field, source in (
                 ("job_stories", "story_id", "selected_story_ids"),
                 ("job_lines", "line_id", "selected_line_ids"),
@@ -494,9 +617,6 @@ class PreparationCatalog:
     def remember_story_source(self, path: str) -> None:
         with self._connection(write=True) as connection:
             assert connection is not None
-            if connection.execute("PRAGMA user_version").fetchone()[0] == 3:
-                connection.execute(_STORY_SOURCES_SCHEMA)
-                connection.execute(f"PRAGMA user_version = {_VERSION}")
             connection.execute(
                 "INSERT INTO story_sources VALUES (?) ON CONFLICT DO NOTHING", (path,)
             )

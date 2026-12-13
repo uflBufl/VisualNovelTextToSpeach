@@ -148,7 +148,7 @@ class PreparationCatalogTest(unittest.TestCase):
                 }
                 self.assertNotIn("document", columns)
                 self.assertEqual(
-                    connection.execute("PRAGMA user_version").fetchone(), (4,)
+                    connection.execute("PRAGMA user_version").fetchone(), (5,)
                 )
                 self.assertEqual(
                     connection.execute(
@@ -168,6 +168,8 @@ class PreparationCatalogTest(unittest.TestCase):
             job = store.create_or_resume(content, ("main-1",))
             store.save_selection(content, ())
             with closing(sqlite3.connect(store.catalog.path)) as connection:
+                connection.execute("DROP TABLE story_audio")
+                connection.execute("DROP TABLE story_audio_sources")
                 connection.execute("DROP TABLE story_sources")
                 connection.execute("PRAGMA user_version = 3")
                 connection.commit()
@@ -336,7 +338,7 @@ class PreparationCatalogTest(unittest.TestCase):
                         "Unsupported preparation catalog schema",
                     ) as caught:
                         operation()
-                    self.assertIn(f"{version} (expected 4)", str(caught.exception))
+                    self.assertIn(f"{version} (expected 5)", str(caught.exception))
                     self.assertIn(str(catalog.path), str(caught.exception))
                     self.assertIn("including generated audio", str(caught.exception))
                     self.assertEqual(catalog.path.read_bytes(), original)

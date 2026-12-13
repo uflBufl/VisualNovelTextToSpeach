@@ -357,6 +357,26 @@ class StoryCatalog:
             raise StoryCatalogError("Story catalog contains foreign line identities")
         return selections
 
+    def matching_lines(
+        self, story_sha256: str, evidence_sha256: str, line_ids: Sequence[str]
+    ) -> dict[str, list[str]]:
+        """Group an audio pack's lines without materializing every lazy episode."""
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT story_sha256, evidence_sha256 FROM metadata WHERE id=1"
+            ).fetchone()
+            if row is None or tuple(row) != (story_sha256, evidence_sha256):
+                raise StoryCatalogError("Story catalog changed before saving audio")
+            matches: dict[str, list[str]] = {}
+            for key, line_id in db.execute(
+                "SELECT s.selection_id, l.line_id FROM selection_lines l "
+                "JOIN selections s ON s.ordinal=l.selection_ordinal "
+                "WHERE l.line_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(line_ids),),
+            ):
+                matches.setdefault(key, []).append(line_id)
+            return matches
+
     def line_ids(
         self, selection_id: str, count: int, story_sha256: str, evidence_sha256: str
     ) -> tuple[str, ...]:

@@ -582,6 +582,9 @@ class VoiceAuditionPanel(QGroupBox):
     @staticmethod
     def _listen_actions(original: QPushButton, preview: QPushButton) -> QHBoxLayout:
         row = QHBoxLayout()
+        row.setSpacing(2)
+        for button in (original, preview):
+            button.setProperty("transport", True)
         row.addWidget(original, 1)
         row.addWidget(preview, 1)
         return row
@@ -1469,7 +1472,7 @@ class VoiceAuditionPanel(QGroupBox):
             label.clear()
             label.hide()
             return
-        text = f"Ref {row + 1}" if row is not None else "Saved recording"
+        text = f"Ref {row + 1}" if row is not None else "Saved"
         duration = candidate.reference_duration_seconds
         if duration is None and row is not None:
             duration = self._candidate_entries[row][0].reference_duration_seconds

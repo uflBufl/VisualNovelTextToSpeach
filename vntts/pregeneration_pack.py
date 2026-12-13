@@ -146,6 +146,8 @@ class OfflinePackResult:
     ready_line_ids: tuple[str, ...] = ()
     original_audio_lines: int = 0
     fallback_line_ids: frozenset[str] = frozenset()
+    line_routes: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    narrator_line_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -2066,6 +2068,10 @@ def _load_existing(
         ready_line_ids=ready_line_ids,
         original_audio_lines=sum(route == "original" for route in routes.values()),
         fallback_line_ids=fallback_line_ids,
+        line_routes=routes,
+        narrator_line_ids=frozenset(
+            record.line_id for record in story.records if is_narrator(record.speaker)
+        ),
     )
 
 

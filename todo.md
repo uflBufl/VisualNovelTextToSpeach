@@ -1,5 +1,9 @@
 # TODO
 
+## Desktop UX follow-up
+
+- [ ] **Windows — native walkthrough.** Check window opening and focus, display scaling and light/dark layouts in the packaged app. Exercise the same story and voice flows and the history playback check below.
+
 ## Live Reading check
 
 - [ ] Distinguish an initial `I` from a literal `|` during English OCR. Verify both versions of “I remember this station from the summer we met.” in white 30 px Helvetica and Arial on a dark background at 2x scale. Require both characters to reach speech intact in automatic and explicit dialogue areas. A text-only replacement would corrupt genuine pipes.
