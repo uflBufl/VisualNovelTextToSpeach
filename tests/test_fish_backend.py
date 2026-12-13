@@ -10,7 +10,11 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from vntts.fish_backend import FishTTSVoiceRouterBackend, load_fish_cuda
+from vntts.fish_backend import (
+    FishTTSVoiceRouterBackend,
+    _encode_cuda_reference,
+    load_fish_cuda,
+)
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_backend import MossTTSVoiceRouterBackend, TTSSynthesisError
 from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
@@ -50,11 +54,14 @@ class FishBackendTests(unittest.TestCase):
             ) as resolve,
             TemporaryDirectory() as directory,
         ):
+            stages = []
             backend = FishTTSVoiceRouterBackend(
                 CharacterVoiceRegistry(),
                 model_name="local-fish",
+                startup_stage=stages.append,
                 persistent_audio_cache_directory=Path(directory),
             )
+            self.assertEqual(stages, ["verify-weights", "stage-files", "load-model"])
             self.assertEqual(backend.device, "cuda")
             self.assertIs(backend._mlx, mlx)
             prepare.assert_called_once_with()
@@ -118,6 +125,7 @@ class FishBackendTests(unittest.TestCase):
                 ]
             ),
             _generate_stream=MagicMock(),
+            codec=MagicMock(),
         )
         mlx = SimpleNamespace(
             random=SimpleNamespace(seed=MagicMock()), eval=MagicMock()
@@ -162,6 +170,72 @@ class FishBackendTests(unittest.TestCase):
                 persistent_audio_cache_directory=Path(directory) / "cache",
             )
             yield backend, model, mlx
+
+    def test_reference_blocks_preserve_boundary_context_and_pad_only_the_end(self):
+        frame = 2048
+        sizes = []
+
+        def prefix(x):
+            sizes.append(x.shape[-1])
+            # Causal context reaches across a block boundary.
+            return x + np.pad(x, [(0, 0), (0, 0), (938, 0)])[..., :-938]
+
+        def pool(stride):
+            return lambda x: x[..., stride - 1 :: stride]
+
+        attention = MagicMock(side_effect=lambda x: x.cumsum(axis=-1))
+        codec = SimpleNamespace(
+            frame_length=frame,
+            encoder=SimpleNamespace(
+                block=[prefix, pool(2), pool(4), pool(8), attention]
+            ),
+            quantizer=lambda x: SimpleNamespace(codes=x[..., ::32]),
+        )
+        with self.batch_backend() as (_, _, mx):
+            mx.pad, mx.concatenate = np.pad, np.concatenate
+            for samples in (512, frame * 16, frame * 16 + 1, frame * 47 - 19):
+                with self.subTest(samples=samples):
+                    audio = np.arange(samples)
+                    padded = np.pad(
+                        audio[None, None, :], [(0, 0), (0, 0), (0, -samples % frame)]
+                    )
+                    expected = prefix(padded)[..., 63::64].cumsum(axis=-1)[0, :, ::32]
+                    sizes.clear()
+                    attention.reset_mock()
+                    actual = _encode_cuda_reference(codec, audio, None)
+                    np.testing.assert_array_equal(actual, expected)
+                    attention.assert_called_once()
+                    self.assertLessEqual(max(sizes), 17 * frame)
+
+    def test_cancel_during_reference_encoding_does_not_cache_partial_voice(self):
+        with self.batch_backend() as (backend, model, mx):
+            backend.device = "cuda"
+            cancelled = Event()
+            mx.pad, mx.concatenate = np.pad, np.concatenate
+            mx.eval.side_effect = lambda _: cancelled.set()
+            model.codec.frame_length = 2048
+            model.codec.encoder.block = [lambda x: x[..., ::64]] + [lambda x: x] * 3
+            request = SynthesisRequest("Ada", "Try again.", cancellation=cancelled)
+            with patch.object(
+                sys.modules["mlx_audio.utils"],
+                "load_audio",
+                return_value=np.ones(72000),
+            ):
+                self.assertIs(
+                    backend.render(request).collect().completion,
+                    SynthesisCompletion.CANCELLED,
+                )
+                self.assertFalse(backend.prompt_audio_codes)
+                model.codec.quantizer.assert_not_called()
+                model._generate_stream.assert_not_called()
+                mx.eval.assert_called_once()
+                cancelled.clear()
+                mx.eval.side_effect = None
+                model.codec.quantizer.side_effect = lambda x: SimpleNamespace(codes=x)
+                self.assertTrue(backend.prime("Ada"))
+                self.assertFalse(backend.prime("Ada"))
+                model.codec.quantizer.assert_called_once()
+                model._prepare_reference_prompt.assert_not_called()
 
     def test_batch_keeps_conditioning_instructions_results_and_scalar_caches_separate(
         self,
@@ -418,6 +492,7 @@ class FishBackendTests(unittest.TestCase):
             self.assertIs(stream.collect().completion, SynthesisCompletion.CANCELLED)
             self.assertIsNone(backend.active_generation)
             self.assertFalse(advanced.is_set())
+            model.codec.reset_streaming_state.assert_called_once_with()
             self.assertIs(
                 backend.render(request).collect().completion,
                 SynthesisCompletion.CANCELLED,
@@ -476,6 +551,7 @@ class FishBackendTests(unittest.TestCase):
                 instruct,
             ),
             _generate_stream=stream,
+            codec=MagicMock(),
         )
         with (
             TemporaryDirectory() as directory,
@@ -525,6 +601,7 @@ class FishBackendTests(unittest.TestCase):
                 backend.synthesis_key(second), backend.synthesis_key(bracketed)
             )
             first_result = backend.render(first).collect()
+            model.codec.reset_streaming_state.assert_called_once_with()
             second_result = backend.render(second).collect()
             cue_result = backend.render(cue).collect()
             self.assertEqual(
