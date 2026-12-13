@@ -271,13 +271,19 @@ class NativeResourceSampler:
         if available:
             self._system_status = "available"
 
-    def _sample_gpu(self) -> None:
+    def read_gpu_boards(self) -> list[GpuBoardSample]:
+        """Take one bounded device-wide sample, even if a speech worker is stuck."""
         raw_output = self._read_gpu_output()
         if raw_output is None:
-            return
+            return []
         boards = _gpu_boards(raw_output.decode("utf-8", errors="replace"))
         if not boards:
             self._disable_gpu("unavailable")
+        return boards
+
+    def _sample_gpu(self) -> None:
+        boards = self.read_gpu_boards()
+        if not boards:
             return
         partial = False
         self._gpu_sample_count += 1

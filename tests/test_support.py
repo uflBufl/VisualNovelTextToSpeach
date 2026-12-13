@@ -1835,7 +1835,24 @@ class GenerationStallLogTest(unittest.TestCase):
             directory = Path(temporary_directory)
             path = directory / "generation-stalls.log"
             first = GenerationStallLog(path=path)
-            first.record(**self.details())
+            first.record(
+                **(
+                    self.details()
+                    | {
+                        "provider": "fish-s2-pro",
+                        "runtime_worker_pid": 789,
+                        "gpu_boards": [
+                            {
+                                "logical_index": 0,
+                                "vram_used_bytes": 7 * 1024**3,
+                                "vram_total_bytes": 8 * 1024**3,
+                                "utilization_percent": 99.5,
+                                "uuid": "private",
+                            }
+                        ],
+                    }
+                )
+            )
             restored = GenerationStallLog(path=path)
             self.assertEqual(restored.report(), first.report())
             with patch.object(support_module, "generation_stall_log", restored):
@@ -1847,6 +1864,12 @@ class GenerationStallLogTest(unittest.TestCase):
 
         event = report["events"][0]
         self.assertEqual(event["seed"], 314)
+        self.assertEqual(event["provider"], "fish-s2-pro")
+        self.assertEqual(event["runtime_worker_pid"], 789)
+        (board,) = event["gpu_boards"]
+        self.assertEqual(board["utilization_percent"], 99.5)
+        self.assertEqual(board["vram_used_bytes"], 7 * 1024**3)
+        self.assertNotIn("uuid", board)
         self.assertEqual(event["queue_id_sha256"], "a" * 64)
         self.assertEqual(event["threads"][0]["frames"][0]["function"], "blocked_worker")
         self.assertEqual(event["threads"][0]["frames"][0]["line"], 42)

@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import vntts.pregeneration_audition as audition_module
@@ -21,6 +22,7 @@ from vntts.pregeneration_audition_queue import (
     VoiceAuditionCoordinator,
     _wait_for_preview,
 )
+from vntts.pregeneration_contract import OfflineGenerationCancelled
 from vntts.settings import AppSettings
 from vntts.speech_worker import FatalSpeechWorkerError
 from vntts.support import PerformanceLog
@@ -758,6 +760,77 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 registry.voices["rhiannon"].references[0],
                 manifest.parent / "references" / "rhiannon.wav",
             )
+
+    def test_generation_reservation_preserves_metal_and_other_backends(self):
+        for platform, target, preview_backend in (
+            ("darwin", "fish-s2-pro", "fish-s2-pro"),
+            ("win32", "moss-tts", "fish-s2-pro"),
+            ("win32", "fish-s2-pro", "moss-tts"),
+        ):
+            with (
+                self.subTest(platform=platform, target=target, preview=preview_backend),
+                TemporaryDirectory() as directory,
+                patch.object(
+                    audition_module, "sys", SimpleNamespace(platform=platform)
+                ),
+            ):
+                plan, group, _, backend, owner = self.fixture(Path(directory))
+                plan = replace(plan, synthesis_backend=preview_backend)
+                backend.name = preview_backend
+                session = owner.session()
+                source = group.candidates[0].source_id
+                session.generate(plan, group, source)
+                with session.reserve_generation_backend(target):
+                    session.generate(plan, group, source, text="Another preview.")
+                    self.assertIs(owner.service.backend, backend)
+                    self.assertEqual(backend.shutdown_count, 0)
+
+    def test_cancelled_generation_waits_leave_the_active_preview_running(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(audition_module, "sys", SimpleNamespace(platform="win32")),
+        ):
+            plan, group, _, backend, owner = self.fixture(Path(directory))
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            backend.name = "fish-s2-pro"
+            session = owner.session()
+            entered, release, waiting, cancelled = Event(), Event(), Event(), Event()
+
+            def render():
+                entered.set()
+                self.assertTrue(release.wait(5))
+
+            class Cancellation:
+                def is_set(self):
+                    waiting.set()
+                    return cancelled.is_set()
+
+            def reserve():
+                with session.reserve_generation_backend(
+                    "fish-s2-pro", cancel_event=Cancellation()
+                ):
+                    self.fail("Cancelled generation acquired the model")
+
+            backend.on_render = render
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                preview = pool.submit(
+                    session.generate, plan, group, group.candidates[0].source_id
+                )
+                try:
+                    self.assertTrue(entered.wait(5))
+                    reservation = pool.submit(reserve)
+                    self.assertTrue(waiting.wait(5))
+                    cancelled.set()
+                    with self.assertRaises(OfflineGenerationCancelled):
+                        reservation.result(timeout=5)
+                    self.assertEqual(backend.shutdown_count, 0)
+                    self.assertFalse(preview.done())
+                    self.assertFalse(owner.service._generation_reservation.locked())
+                finally:
+                    release.set()
+                preview.result(timeout=5)
+            with session.reserve_generation_backend("fish-s2-pro"):
+                self.assertEqual(backend.shutdown_count, 1)
 
     def test_foreground_waits_for_running_preparation_then_precedes_pending_background(
         self,

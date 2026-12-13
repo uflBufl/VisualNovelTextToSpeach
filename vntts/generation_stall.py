@@ -10,6 +10,7 @@ from time import monotonic
 from types import FrameType, TracebackType
 from typing import Self
 
+from vntts.runtime_platform import is_windows_x64
 from vntts.support import record_generation_stall
 from vntts.synthesis import CancellationSignal
 
@@ -67,6 +68,7 @@ class GenerationStallWatchdog:
                         "provider_attempt",
                         "provider",
                         "seed",
+                        "runtime_worker_pid",
                     )
                     if key in active
                 }
@@ -122,11 +124,22 @@ class GenerationStallWatchdog:
                 "cancellation_requested": cancelled,
                 "capture_index": self._captures,
             }
+        threads = _thread_locations(self._worker_id)
+        if details.get("provider") == "fish-s2-pro" and is_windows_x64():
+            # Ask the driver independently of the potentially blocked worker.
+            try:
+                from vntts.native_resources import NativeResourceSampler
+
+                details["gpu_boards"] = NativeResourceSampler(
+                    os.getpid()
+                ).read_gpu_boards()
+            except Exception:
+                pass
         record_generation_stall(
             **details,
             process_id=os.getpid(),
             worker_thread_id=self._worker_id,
-            threads=_thread_locations(self._worker_id),
+            threads=threads,
         )
 
 

@@ -14,6 +14,7 @@
 ### Game and live speech setup
 
 - [ ] On Windows x64 with NVIDIA, test Fish S2 Pro in a relocated portable build and with managed setup. With CUDA Toolkit 13.1 installed, verify the MLX gather probe and a cloned preview using the bundled CUDA 12.9 headers. Check streaming and cancellation, and Stories with scene instructions. Measure VRAM before enabling parallel Fish synthesis on Windows.
+- [ ] On an 8 GiB Windows GPU, play a Fish preview, then generate the same story with and without the game running. Verify that the preview worker exits before the generation worker loads. Compare free VRAM, MLX cache size, first chunk latency and real-time factor in `performance.json` and check `generation-stalls.json` for device pressure during any stall.
 - [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.
 - [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
 - [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.

@@ -3,7 +3,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,8 +19,10 @@ from vntts_artifacts.story_index import write_story_index_document
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.generation_state_fixtures import replace_generation_state
+from tests.pregeneration_fixtures import FakeBackend, clean_wav_bytes
 from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
+from tests.voice_manifest_fixtures import write_manifest
 from vntts import generation_database, path_safety
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
@@ -31,6 +33,9 @@ from vntts.authoring.bulk_generation import (
 )
 from vntts.authoring.cli_generation import create_generation_parser
 from vntts.authoring.generation_state import STATE_SCHEMA, STATE_VERSION
+from vntts.game_narrator import narrator_preview_plan
+from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
+from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
 from vntts.pregeneration_generation import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -44,6 +49,7 @@ from vntts.pregeneration_queue import PregenerationInput
 from vntts.pregeneration_recovery import _saved_generation_state
 from vntts.pregeneration_setup import load_verified_story_index_document
 from vntts.pregeneration_voices import VoicePlan
+from vntts.settings import AppSettings
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -236,6 +242,141 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         self._check_worker_reuse_during_generation(plan)
         self.cpp.assert_not_called()
+
+    def test_windows_fish_transfers_preview_residency_for_generation_and_repair(self):
+        manifest = write_manifest(
+            self.root / "preview-voices", rhiannon=clean_wav_bytes()
+        )
+        preview_plan = narrator_preview_plan(
+            AppSettings(speech_backend="fish-s2-pro"),
+            manifest,
+            "character:rhiannon",
+            "Narrator.",
+        )
+        preview_backends = []
+
+        def create_preview(*_args, **_kwargs):
+            backend = FakeBackend("fish-s2-pro")
+            preview_backends.append(backend)
+            return backend
+
+        service = VoiceAuditionPreviewService(
+            self.root / "previews", backend_factory=create_preview
+        )
+        owner = VoiceAuditionCoordinator(service)
+        self.addCleanup(owner.close)
+        session = owner.session()
+        session.generate(preview_plan, preview_plan.groups[0], "character:rhiannon")
+        session.close()
+        self.assertEqual(preview_backends[0].shutdown_count, 0)
+        reopened = owner.session()
+        factory = self.worker.backend_factory
+
+        def create_generation(*args, **options):
+            self.assertEqual(preview_backends[0].shutdown_count, 1)
+            self.assertIsNone(service.backend)
+            saved = service.generate(
+                preview_plan, preview_plan.groups[0], "character:rhiannon"
+            )
+            self.assertTrue(saved.path.exists())
+            self.assertIsNone(service.backend)
+            with self.assertRaisesRegex(VoiceAuditionError, "story audio"):
+                service.generate(
+                    preview_plan,
+                    preview_plan.groups[0],
+                    "character:rhiannon",
+                    text="A preview requested during generation.",
+                )
+            backend = factory(*args, **options)
+            shutdown = backend.shutdown
+
+            def close_generation():
+                self.assertTrue(service._generation_reservation.locked())
+                shutdown()
+
+            backend.shutdown = close_generation
+            return backend
+
+        self.worker.backend_factory = create_generation
+        self.worker.backend_reservation = lambda backend, cancellation: (
+            reopened.reserve_generation_backend(backend, cancel_event=cancellation)
+        )
+        with patch(
+            "vntts.pregeneration_audition.sys", SimpleNamespace(platform="win32")
+        ):
+            self._check_worker_reuse_during_generation(
+                replace(self.plan, synthesis_backend="fish-s2-pro")
+            )
+            reopened.generate(
+                preview_plan,
+                preview_plan.groups[0],
+                "character:rhiannon",
+                text="A preview after generation.",
+            )
+        self.assertEqual(len(preview_backends), 2)
+
+    def test_reservation_releases_after_failure_for_subprocess_generation_and_repair(
+        self,
+    ):
+        reserved = []
+        active = False
+
+        @contextmanager
+        def reserve(backend, cancellation):
+            nonlocal active
+            self.assertFalse(active)
+            self.assertEqual(backend, "fish-s2-pro")
+            active = True
+            reserved.append(cancellation)
+            try:
+                yield
+            finally:
+                active = False
+
+        self.worker.backend_reservation = reserve
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        output = self.generation_input.output_directory
+        result = OfflineGenerationResult(output, output / "state.sqlite3", 0, 1, 0)
+        cancellation = Event()
+
+        def run(*_args, **_kwargs):
+            self.assertTrue(active)
+
+        with (
+            patch.object(
+                self.worker,
+                "_run_subprocess",
+                side_effect=[OfflineGenerationError("failed"), None, None],
+            ) as subprocess,
+            patch("vntts.pregeneration_generation._load_result", return_value=result),
+            patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
+        ):
+            with self.assertRaisesRegex(OfflineGenerationError, "failed"):
+                self.worker.generate(self.generation_input, plan, cancellation)
+            self.assertFalse(active)
+            subprocess.side_effect = run
+            self.worker.generate(self.generation_input, plan, cancellation)
+            self.worker.repair(
+                self.generation_input,
+                plan,
+                result,
+                action="bounded_seed_retry",
+                queue_ids=("a",),
+                cancel_event=cancellation,
+            )
+        self.assertFalse(active)
+        self.assertEqual(reserved, [cancellation, cancellation, cancellation])
+
+    def test_commands_without_a_backend_skip_model_reservation(self):
+        self.worker.backend_reservation = Mock()
+        with patch.object(self.worker, "_execute_reserved", return_value=Mock()) as run:
+            self.worker._execute(
+                ["worker", "inspect"],
+                self.generation_input,
+                self.generation_input.output_directory,
+            )
+        run.assert_called_once()
+        self.worker.backend_reservation.assert_not_called()
 
     def test_fish_cuda_renders_one_story_line_even_with_abundant_host_ram(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")

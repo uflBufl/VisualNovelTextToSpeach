@@ -40,10 +40,13 @@ from vntts.game_content_importer import (  # noqa: E402
     ImporterAvailability,
     Reverse1999GameImporter,
 )
+from vntts.pregeneration_audition import VoiceAuditionPreviewService  # noqa: E402
+from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator  # noqa: E402
 from vntts.pregeneration_generation import (  # noqa: E402
     OfflineGenerationCancelled,
     OfflineGenerationProgress,
     OfflineGenerationResult,
+    OfflineGenerationWorker,
     runtime_generation_state_path,
 )
 from vntts.pregeneration_pack import (  # noqa: E402
@@ -1396,6 +1399,34 @@ class PregenerationSetupTest(unittest.TestCase):
 
 
 class OfflineAudioPreparationDialogTest(unittest.TestCase):
+    def test_story_worker_reserves_the_shared_audition_service_with_dialog_cancellation(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            service = VoiceAuditionPreviewService(Path(directory) / "previews")
+            owner = VoiceAuditionCoordinator(service)
+            self.addCleanup(owner.close)
+            worker = OfflineGenerationWorker()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery(()),
+                job_store=PregenerationJobStore(Path(directory) / "jobs"),
+                audition_service=owner.session(),
+                generator=worker,
+                thread_pool=ManualThreadPool(),
+            )
+            self.addCleanup(dialog.close)
+            with patch.object(
+                service,
+                "reserve_generation_backend",
+                wraps=service.reserve_generation_backend,
+            ) as reserve:
+                with worker._reserve_backend("fish-s2-pro"):
+                    pass
+                reserve.assert_called_once_with(
+                    "fish-s2-pro", cancel_event=dialog.voice_cancel_event
+                )
+
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])

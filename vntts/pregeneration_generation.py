@@ -13,7 +13,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -347,6 +347,26 @@ class OfflineGenerationWorker:
         )
         self._backend_session: _GenerationBackendSession | None = None
         self._backend_session_lock = Lock()
+        self.backend_reservation: (
+            Callable[[str, _Cancellation | None], AbstractContextManager[None]] | None
+        ) = None
+        self._backend_reserved: ContextVar[bool] = ContextVar(
+            "backend_reserved", default=False
+        )
+
+    @contextmanager
+    def _reserve_backend(
+        self, backend: str, cancel_event: _Cancellation | None = None
+    ) -> Iterator[None]:
+        if self.backend_reservation is None or self._backend_reserved.get():
+            yield
+            return
+        with self.backend_reservation(backend, cancel_event):
+            token = self._backend_reserved.set(True)
+            try:
+                yield
+            finally:
+                self._backend_reserved.reset(token)
 
     @contextmanager
     def generation_session(
@@ -355,7 +375,10 @@ class OfflineGenerationWorker:
         """Keep MLX startup outside the per-line durable recovery boundary."""
         token = self._disk_checked_inputs.set(set())
         try:
-            with self._backend_generation_session(generation_input, voice_plan):
+            with (
+                self._reserve_backend(voice_plan.synthesis_backend),
+                self._backend_generation_session(generation_input, voice_plan),
+            ):
                 session = self._backend_session
                 yield (
                     session.fish_prefetch
@@ -845,6 +868,30 @@ class OfflineGenerationWorker:
         return arguments
 
     def _execute(
+        self,
+        arguments: list[str],
+        generation_input: PregenerationInput,
+        output: Path,
+        *,
+        cancel_event: _Cancellation | None = None,
+        report_progress: bool = True,
+    ) -> OfflineGenerationResult:
+        with (
+            self._reserve_backend(
+                arguments[arguments.index("--backend") + 1], cancel_event
+            )
+            if self._backend_session is None and "--backend" in arguments
+            else nullcontext()
+        ):
+            return self._execute_reserved(
+                arguments,
+                generation_input,
+                output,
+                cancel_event=cancel_event,
+                report_progress=report_progress,
+            )
+
+    def _execute_reserved(
         self,
         arguments: list[str],
         generation_input: PregenerationInput,

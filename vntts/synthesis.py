@@ -65,6 +65,8 @@ class SynthesisRequest:
     )
     cache_policy: SynthesisCachePolicy = SynthesisCachePolicy.USE
     instruction: str | None = None
+    # Host-only correlation with generation stalls. Never part of audio identity.
+    queue_id_sha256: str | None = field(default=None, compare=False, repr=False)
 
     def cancellation_requested(self) -> bool:
         if self.cancellation is None:

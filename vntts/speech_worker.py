@@ -48,6 +48,7 @@ from vntts.fish_backend import (
 )
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
+from vntts.fish_cuda_memory import fish_cuda_memory_metrics
 from vntts.fish_model import MODEL_REPO as FISH_MODEL_REPO
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
@@ -1058,6 +1059,9 @@ def worker_main(
         if not _is_worker_backend(candidate):
             raise TTSConfigurationError("Speech worker backend is malformed")
         backend = candidate
+        fish_cuda = (
+            backend_name == "fish-s2-pro" and getattr(backend, "device", None) == "cuda"
+        )
         _write_frame(
             protocol_out,
             {
@@ -1097,6 +1101,16 @@ def worker_main(
                     clear_voice_memory_caches(backend)
                 registry_document = next_registry
                 backend.narrator_reference = narrator_reference
+                if fish_cuda and command_type in {"render", "render-batch"}:
+                    # Preserve a baseline even if synthesis never emits a chunk.
+                    _write_frame(
+                        protocol_out,
+                        {
+                            "type": "fish-memory",
+                            "request_id": request_id,
+                            "memory": fish_cuda_memory_metrics(),
+                        },
+                    )
                 if command_type in {"render", "synthesis-key"}:
                     request = _synthesis_request_from_document(command, backend_name)
                     if command_type == "synthesis-key":
@@ -1146,6 +1160,11 @@ def worker_main(
                                     "index": chunk.index,
                                     "elapsed_ms": chunk.elapsed_ms,
                                     "shape": list(pcm.shape),
+                                    **(
+                                        {"memory": fish_cuda_memory_metrics()}
+                                        if fish_cuda and chunk.index == 0
+                                        else {}
+                                    ),
                                 },
                                 pcm.tobytes(order="C"),
                             )
@@ -1155,6 +1174,11 @@ def worker_main(
                             "type": "result",
                             "request_id": request_id,
                             "result": _result_document(rendered.result),
+                            **(
+                                {"memory": fish_cuda_memory_metrics()}
+                                if fish_cuda
+                                else {}
+                            ),
                         },
                     )
                 elif command_type == "render-batch":
@@ -1176,6 +1200,7 @@ def worker_main(
                     ]
                     with redirect_stdout(sys.stderr):
                         results = getattr(backend, "render_batch")(requests)
+                    memory = {"memory": fish_cuda_memory_metrics()} if fish_cuda else {}
                     for lane, result in enumerate(results):
                         pcm = np.asarray(result.pcm, dtype=np.float32, order="C")
                         _write_frame(
@@ -1186,6 +1211,7 @@ def worker_main(
                                 "lane": lane,
                                 "shape": list(pcm.shape),
                                 "result": _result_document(result),
+                                **memory,
                             },
                             pcm.tobytes(order="C"),
                         )
@@ -1224,6 +1250,11 @@ def worker_main(
                         "error": str(error).splitlines()[0] if fatal else str(error),
                         "error_type": type(error).__name__,
                         "traceback": "".join(traceback.format_exception(error)),
+                        **(
+                            {"memory": fish_cuda_memory_metrics()}
+                            if fish_cuda and not fatal
+                            else {}
+                        ),
                     },
                 )
                 if fatal:
@@ -1248,6 +1279,72 @@ class _WorkerStartup:
     future: Future[None] = field(default_factory=Future)
     cancelled: threading.Event = field(default_factory=threading.Event)
     finished: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
+class _FishRenderTrace:
+    process: WorkerProcess
+    request_id: str
+    requests: Sequence[SynthesisRequest]
+    started: float = field(default_factory=monotonic)
+
+    def record(
+        self,
+        document: FrameDocument,
+        result: SynthesisResult | None = None,
+        *,
+        lane: int = 0,
+    ) -> None:
+        """Keep only host-owned identifiers, numeric counters and render timings."""
+        # The isolated runtime does not ship the desktop support dependencies.
+        from vntts.support import fish_memory_fields, record_background_operation
+
+        details: FrameDocument = {
+            "operation_id": self.request_id,
+            "worker_pid": getattr(self.process, "pid", None),
+            "batch_size": len(self.requests),
+        }
+        memory = document.get("memory")
+        if isinstance(memory, dict):
+            details.update(
+                (key, value)
+                for key in fish_memory_fields
+                if type(value := memory.get(key)) is int and 0 <= value < 2**64
+            )
+        if len(self.requests) == 1 or result is not None:
+            details["lane"] = lane
+            details["queue_id_sha256"] = self.requests[lane].queue_id_sha256
+        kind = document.get("type")
+        elapsed_ms = (monotonic() - self.started) * 1000
+        if result is not None:
+            elapsed_ms = result.timing.total_ms
+            audio_ms = (
+                len(result.pcm) * 1000 / result.sample_rate if result.sample_rate else 0
+            )
+            fresh = result.diagnostics.cache_source == "fresh-generation"
+            details.update(
+                first_chunk_ms=result.timing.first_chunk_ms,
+                chunk_count=result.diagnostics.chunk_count,
+                audio_ms=round(audio_ms, 3),
+                cache_state="miss" if fresh else "hit",
+            )
+            if fresh and audio_ms > 0:
+                details["real_time_factor"] = round(elapsed_ms / audio_ms, 5)
+            operation, outcome = "fish-synthesis", result.completion.value
+        elif kind == "fish-memory":
+            operation, outcome = "fish-synthesis-start", "started"
+        elif kind == "chunk":
+            operation, outcome = "fish-first-chunk", "complete"
+            details["first_chunk_ready_at_ms"] = round(elapsed_ms, 3)
+            elapsed_ms = _required_float(document, "elapsed_ms")
+        else:
+            operation, outcome = "fish-synthesis", str(kind)
+            error = str(document.get("error", "")).lower()
+            if "out of memory" in error or "out_of_memory" in error:
+                details["reason"] = (
+                    "cuda-out-of-memory" if "cuda" in error else "out-of-memory"
+                )
+        record_background_operation(operation, elapsed_ms, outcome, **details)
 
 
 class IsolatedSpeechBackend:
@@ -1984,11 +2081,13 @@ class IsolatedSpeechBackend:
             },
         )
         results: dict[int, SynthesisResult] = {}
+        trace = _FishRenderTrace(process, request_id, requests)
         deadline = monotonic() + self.request_timeout
         try:
             while not cancelled():
                 remaining = deadline - monotonic()
                 if remaining <= 0:
+                    trace.record({"type": "timeout"})
                     raise TTSSynthesisError(
                         f"{self.name} isolated worker did not answer 'render-batch' "
                         f"within {self.request_timeout:g} seconds"
@@ -2002,13 +2101,16 @@ class IsolatedSpeechBackend:
                 except TTSSynthesisError:
                     if cancelled():
                         break
+                    trace.record({"type": "worker-exited"})
                     raise
                 if document.get("request_id") not in {None, request_id}:
                     continue
                 kind = document.get("type")
                 if kind in {"result", "error"}:
                     self._consumed_render_request = (process, request_id)
-                if kind == "batch-lane":
+                if kind == "fish-memory":
+                    trace.record(document)
+                elif kind == "batch-lane":
                     lane = _required_integer(document, "lane")
                     if not 0 <= lane < len(requests) or lane in results:
                         raise TTSConfigurationError(
@@ -2022,6 +2124,7 @@ class IsolatedSpeechBackend:
                     results[lane] = _result_from_document(
                         _result_document_value(document["result"]), [pcm]
                     )
+                    trace.record(document, results[lane], lane=lane)
                 elif kind == "result":
                     if len(results) != len(requests):
                         raise TTSConfigurationError(
@@ -2029,7 +2132,10 @@ class IsolatedSpeechBackend:
                         )
                     break
                 elif kind in {"error", "fatal", "reader-error", "eof"}:
+                    trace.record(document)
                     self._raise_worker_error(process, document, "render-batch")
+            else:
+                trace.record({"type": "cancelled"})
         finally:
             if self._consumed_render_request != (process, request_id):
                 self._terminate_unfinished_request(process)
@@ -2200,12 +2306,19 @@ class IsolatedSpeechBackend:
             },
         )
         chunks: list[NDArray[np.float32]] = []
+        trace = (
+            _FishRenderTrace(process, request_id, (request,))
+            if self.name == "fish-s2-pro"
+            else None
+        )
         deadline = monotonic() + self.request_timeout
         while True:
             if self._stop_requested.is_set() or request.cancellation_requested():
                 break
             remaining = deadline - monotonic()
             if remaining <= 0:
+                if trace is not None:
+                    trace.record({"type": "timeout"})
                 self._terminate_process(process)
                 raise TTSSynthesisError(
                     f"{self.name} isolated worker did not answer 'render' "
@@ -2226,6 +2339,8 @@ class IsolatedSpeechBackend:
                 if not (
                     self._stop_requested.is_set() or request.cancellation_requested()
                 ):
+                    if trace is not None:
+                        trace.record({"type": "worker-exited"})
                     raise
                 break
             if self._stop_requested.is_set() or request.cancellation_requested():
@@ -2233,7 +2348,9 @@ class IsolatedSpeechBackend:
             if document.get("request_id") not in {None, request_id}:
                 continue
             message_type = document.get("type")
-            if message_type == "preparation-phase":
+            if message_type == "fish-memory" and trace is not None:
+                trace.record(document)
+            elif message_type == "preparation-phase":
                 phase = document.get("phase")
                 if (
                     report_preparation is not None
@@ -2255,6 +2372,8 @@ class IsolatedSpeechBackend:
                     and (self.name == "pocket-tts" or self._mlx_cache is not None)
                 ):
                     report_preparation("first-chunk-ready")
+                if trace is not None and not chunks:
+                    trace.record(document)
                 chunks.append(pcm)
                 yield SynthesisChunk(
                     pcm=pcm,
@@ -2268,10 +2387,16 @@ class IsolatedSpeechBackend:
                 result = _result_from_document(
                     _result_document_value(document["result"]), chunks
                 )
+                if trace is not None:
+                    trace.record(document, result)
                 self._apply_result_metrics(result)
                 return result
             elif message_type in {"error", "fatal", "reader-error", "eof"}:
+                if trace is not None:
+                    trace.record(document)
                 self._raise_worker_error(process, document, "render")
+        if trace is not None:
+            trace.record({"type": "cancelled"})
         self._terminate_unfinished_request(process)
         return self._cancelled_result(request, chunks)
 
@@ -2821,7 +2946,13 @@ class IsolatedSpeechBackend:
                 process is not request[0]
                 or document.get("request_id") != request[1]
                 or document.get("type")
-                not in {"chunk", "batch-lane", "preparation-phase", "result"}
+                not in {
+                    "chunk",
+                    "batch-lane",
+                    "preparation-phase",
+                    "fish-memory",
+                    "result",
+                }
             ):
                 self._messages.put(frame)
                 return

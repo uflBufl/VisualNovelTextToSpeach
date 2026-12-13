@@ -1295,7 +1295,167 @@ class FishBatchWorkerTests(unittest.TestCase):
             result.pcm.tobytes(),
         )
 
+    def test_cuda_stream_reports_memory_and_synthesis_before_and_after_first_pcm(self):
+        from vntts.support import PerformanceLog
+
+        backend = self.make_backend()
+        backend.process.pid = 76
+        worker = FakeWorkerBackend(backend.registry)
+        worker.device = "cuda"
+        worker.sample_rate = 1000
+        request = SynthesisRequest(
+            "Private voice", "Private line", queue_id_sha256="b" * 64
+        )
+        log = PerformanceLog()
+        incoming, outgoing = BytesIO(), BytesIO()
+        _write_frame(
+            incoming,
+            {
+                "type": "initialize",
+                "backend": "fish-s2-pro",
+                "runtime_site": ".",
+                "registry": _serialize_registry(backend.registry),
+                "options": {},
+            },
+        )
+
+        def receive(*args, **kwargs):
+            if outgoing.tell():
+                return _read_frame(outgoing)
+            incoming.write(backend.process.stdin.getvalue())
+            incoming.seek(0)
+            self.assertEqual(
+                worker_main(
+                    input_stream=incoming,
+                    output_stream=outgoing,
+                    backend_classes={"fish-s2-pro": lambda _registry: worker},
+                    required_modules={"fish-s2-pro": ()},
+                ),
+                0,
+            )
+            outgoing.seek(0)
+            self.assertEqual(_read_frame(outgoing)[0]["type"], "health")
+            return _read_frame(outgoing)
+
+        with (
+            patch("vntts.support.performance_log", log),
+            patch(
+                "vntts.speech_worker.fish_cuda_memory_metrics",
+                side_effect=[
+                    {"device_free_bytes": 2048, "device_total_bytes": 8192},
+                    {"mlx_active_bytes": 5120, "device_free_bytes": 1024},
+                    {
+                        "mlx_peak_bytes": 6144,
+                        "mlx_cache_bytes": 512,
+                        "uuid": "Private device",
+                        "device_free_bytes": "Private value",
+                    },
+                ],
+            ),
+            patch.object(backend, "_next_frame", side_effect=receive),
+        ):
+            stream = backend.render(request)
+            self.assertEqual(next(stream).index, 0)
+            start, first = log.snapshot()
+            self.assertEqual(start["device_free_bytes"], 2048)
+            self.assertEqual(first["operation"], "fish-first-chunk")
+            self.assertEqual(first["elapsed_ms"], 12.5)
+            self.assertEqual(first["mlx_active_bytes"], 5120)
+            self.assertEqual(stream.collect().completion, SynthesisCompletion.COMPLETE)
+
+        report = log.report()
+        final = report["events"][-1]
+        self.assertEqual(final["operation"], "fish-synthesis")
+        self.assertEqual(final["operation_id"], start["operation_id"])
+        self.assertEqual(final["worker_pid"], 76)
+        self.assertEqual(final["queue_id_sha256"], "b" * 64)
+        self.assertEqual(final["first_chunk_ms"], 12.5)
+        self.assertEqual(final["elapsed_ms"], 20.0)
+        self.assertEqual(final["audio_ms"], 2.0)
+        self.assertEqual(final["real_time_factor"], 10.0)
+        self.assertEqual(final["mlx_peak_bytes"], 6144)
+        self.assertEqual(final["mlx_cache_bytes"], 512)
+        self.assertNotIn("Private", json.dumps(report))
+        self.assertNotIn(b"queue_id_sha256", backend.process.stdin.getvalue())
+
+    def test_worker_out_of_memory_is_visible_without_copying_error_text(self):
+        from vntts.support import PerformanceLog
+
+        log = PerformanceLog()
+        backend = self.make_backend()
+        error = {
+            "type": "error",
+            "error": "CUDA out of memory while processing Private line",
+            "memory": {"device_free_bytes": 0},
+        }
+        with (
+            patch("vntts.support.performance_log", log),
+            patch.object(backend, "_next_frame", return_value=(error, b"")),
+            self.assertRaisesRegex(TTSSynthesisError, "CUDA out of memory"),
+        ):
+            backend.render(SynthesisRequest("Ada", "Private line")).collect()
+        (event,) = log.snapshot()
+        self.assertEqual(event["reason"], "cuda-out-of-memory")
+        self.assertEqual(event["device_free_bytes"], 0)
+        self.assertNotIn("Private", json.dumps(log.report()))
+
+    def test_cached_audio_has_no_synthesis_speed(self):
+        from vntts.support import PerformanceLog
+
+        log = PerformanceLog()
+        backend = self.make_backend()
+        request = SynthesisRequest("Ada", "Cached.")
+        frame, payload = self.result_frame(0, request)
+        frame["result"]["diagnostics"]["cache_source"] = "memory-cache"
+        frames = [
+            (
+                {
+                    "type": "chunk",
+                    "index": 0,
+                    "sample_rate": 24000,
+                    "shape": [2, 1],
+                    "elapsed_ms": 1.0,
+                },
+                payload,
+            ),
+            ({"type": "result", "result": frame["result"]}, b""),
+        ]
+        with (
+            patch("vntts.support.performance_log", log),
+            patch.object(backend, "_next_frame", side_effect=frames),
+        ):
+            backend.render(request).collect()
+        final = log.snapshot()[-1]
+        self.assertEqual(final["cache_state"], "hit")
+        self.assertNotIn("real_time_factor", final)
+
+    def test_memory_snapshot_does_not_extend_chunk_deadline(self):
+        from vntts.support import PerformanceLog
+
+        backend = self.make_backend(request_timeout=1)
+        request = SynthesisRequest("Ada", "Private line")
+        log = PerformanceLog()
+        now = [0.0]
+
+        def receive(*args, **kwargs):
+            now[0] += 0.6
+            return {"type": "fish-memory", "memory": {}}, b""
+
+        with (
+            patch("vntts.support.performance_log", log),
+            patch("vntts.speech_worker.monotonic", side_effect=lambda: now[0]),
+            patch.object(backend, "_next_frame", side_effect=receive) as read,
+        ):
+            with self.assertRaisesRegex(TTSSynthesisError, "did not answer"):
+                backend.render(request).collect()
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(log.snapshot()[-1]["outcome"], "timeout")
+        self.assertNotIn("real_time_factor", log.snapshot()[-1])
+
     def test_batch_round_trip_keeps_lane_inputs_pcm_and_scalar_cache_policy(self):
+        from vntts.support import PerformanceLog
+
+        log = PerformanceLog()
         backend = self.make_backend()
         requests = [
             SynthesisRequest(
@@ -1313,9 +1473,17 @@ class FishBatchWorkerTests(unittest.TestCase):
         with (
             patch("vntts.speech_worker.uuid.uuid4") as uuid4,
             patch.object(backend, "_next_frame", side_effect=frames),
+            patch("vntts.support.performance_log", log),
         ):
             uuid4.return_value.hex = "batch-1"
             results = backend.render_batch(requests)
+        for lane, event in zip(
+            reversed(range(len(requests))), log.snapshot(), strict=True
+        ):
+            self.assertEqual(event["lane"], lane)
+            self.assertEqual(event["batch_size"], len(requests))
+            self.assertEqual(event["first_chunk_ms"], 12.5)
+            self.assertIn("real_time_factor", event)
         backend.process.stdin.seek(0)
         command, _ = _read_frame(backend.process.stdin)
         self.assertEqual(command["type"], "render-batch")

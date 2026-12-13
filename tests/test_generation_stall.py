@@ -7,6 +7,30 @@ from vntts.generation_stall import GenerationStallWatchdog
 
 
 class GenerationStallWatchdogTest(unittest.TestCase):
+    def test_windows_fish_stall_samples_device_even_when_worker_cannot_reply(self):
+        boards = [{"logical_index": 0, "vram_used_bytes": 7 * 1024**3}]
+        with (
+            patch("vntts.generation_stall.is_windows_x64", return_value=True),
+            patch.object(GenerationStallWatchdog, "STALL_SECONDS", 0),
+            patch(
+                "vntts.native_resources.NativeResourceSampler.read_gpu_boards",
+                side_effect=[boards, OSError("driver unavailable")],
+            ) as sample,
+            patch("vntts.generation_stall.record_generation_stall") as record,
+        ):
+            monitor = GenerationStallWatchdog()
+            for provider in ("fish-s2-pro", "fish-s2-pro", "pocket-tts"):
+                monitor.progress(
+                    {"active": {"provider": provider, "runtime_worker_pid": 72}}
+                )
+                monitor._check()
+        self.assertEqual(sample.call_count, 2)
+        first, failed, other = record.call_args_list
+        self.assertEqual(first.kwargs["runtime_worker_pid"], 72)
+        self.assertEqual(first.kwargs["gpu_boards"], boards)
+        self.assertNotIn("gpu_boards", failed.kwargs)
+        self.assertNotIn("gpu_boards", other.kwargs)
+
     def test_blocked_worker_captures_locations_without_locals_and_stops(self):
         blocked = Event()
         release = Event()

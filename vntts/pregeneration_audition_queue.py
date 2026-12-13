@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from secrets import token_hex
 from threading import Event, Lock, RLock
@@ -716,6 +717,13 @@ class VoiceAuditionSession:
 
     def new_session(self) -> VoiceAuditionSession:
         return self.owner.session()
+
+    def reserve_generation_backend(
+        self, backend: str, *, cancel_event: _Cancellation | None = None
+    ) -> AbstractContextManager[None]:
+        return self.owner.service.reserve_generation_backend(
+            backend, cancel_event=cancel_event
+        )
 
 
 class _SharedPreparationCancellation:

@@ -55,6 +55,9 @@ def load_fish_cuda() -> None:
             "Fish S2 Pro requires an NVIDIA CUDA GPU and a compatible driver on Windows"
         )
     mx.set_default_device(mx.gpu)
+    from vntts.fish_cuda_memory import configure_fish_cuda_memory
+
+    configure_fish_cuda_memory(mx)
 
 
 class _FishGeneration(Protocol):

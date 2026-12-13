@@ -1297,6 +1297,7 @@ generation_stall_phases = frozenset(
 )
 generation_stall_providers = frozenset(
     {
+        "fish-s2-pro",
         "moss-tts",
         "pocket-tts",
         "chatterbox-nano",
@@ -1323,6 +1324,7 @@ def _sanitize_generation_stall(details: object) -> SupportDocument:
         "provider_attempt",
         "seed",
         "worker_thread_id",
+        "runtime_worker_pid",
         "process_id",
         "capture_index",
     ):
@@ -1337,6 +1339,23 @@ def _sanitize_generation_stall(details: object) -> SupportDocument:
         safe["elapsed_seconds"] = round(elapsed, 3)
     if type(details.get("cancellation_requested")) is bool:
         safe["cancellation_requested"] = details["cancellation_requested"]
+    boards = details.get("gpu_boards")
+    if isinstance(boards, list):
+        samples = []
+        for board in boards[:8]:
+            if not isinstance(board, dict):
+                continue
+            sample: SupportDocument = {
+                key: value
+                for key in ("logical_index", "vram_used_bytes", "vram_total_bytes")
+                if type(value := board.get(key)) is int and 0 <= value < 2**64
+            }
+            utilization = optional_finite_number(board.get("utilization_percent"))
+            if utilization is not None and 0 <= utilization <= 100:
+                sample["utilization_percent"] = utilization
+            if "logical_index" in sample:
+                samples.append(sample)
+        safe["gpu_boards"] = samples
     safe["threads"] = _generation_stall_threads(details.get("threads"))
     return safe
 
@@ -1490,7 +1509,8 @@ class GenerationStallLog(RuntimeSupportLog):
             "limitations": [
                 "Python thread locations in the application process only; "
                 "native code, child process stacks, and a native call holding the "
-                "GIL may be unavailable."
+                "GIL may be unavailable.",
+                "GPU samples cover the whole board, including other applications.",
             ],
         }
 
@@ -1517,8 +1537,27 @@ performance_operation_id: ContextVar[str | None] = ContextVar(
     "performance_operation_id", default=None
 )
 
+fish_memory_fields = (
+    "device_total_bytes",
+    "device_free_bytes",
+    "mlx_active_bytes",
+    "mlx_cache_bytes",
+    "mlx_cache_limit_bytes",
+    "mlx_peak_bytes",
+    "mlx_memory_limit_bytes",
+)
+
 performance_fields = (
     "operation_id",
+    "worker_pid",
+    "queue_id_sha256",
+    "batch_size",
+    "lane",
+    "first_chunk_ms",
+    "chunk_count",
+    "audio_ms",
+    "real_time_factor",
+    *fish_memory_fields,
     "task_started_at_ms",
     "waiting_for_worker_at_ms",
     "loading_model_at_ms",
@@ -1613,6 +1652,14 @@ class PerformanceLog(RuntimeSupportLog):
         return {
             "threshold_ms": 100,
             "correlated_threshold_ms": 0,
+            "fish_timing_note": (
+                "Fish synthesis and first chunk times exclude model startup. "
+                "Real-time factor is synthesis time divided by audio duration. "
+                "Batched lanes can share elapsed time. MLX counters cover the worker "
+                "allocator, including host buffers. Peak is since worker startup. "
+                "Device memory is the driver view, including other applications "
+                "when reported by NVML. Missing counters are unavailable."
+            ),
             "summary": {
                 operation: {
                     **aggregate,

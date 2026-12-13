@@ -1555,6 +1555,7 @@ def _next_generation_request(
         cancellation=run.cancellation,
         cache_policy=run.synthesis_cache_policy,
         instruction=generation_item_instruction(candidate, run.provider),
+        queue_id_sha256=hashlib.sha256(candidate.queue_id.encode()).hexdigest(),
     )
 
 
@@ -1917,6 +1918,7 @@ def _begin_generation_attempt(
             cancellation=run.cancellation,
             cache_policy=run.synthesis_cache_policy,
             instruction=plan.instruction,
+            queue_id_sha256=hashlib.sha256(plan.queue_id.encode()).hexdigest(),
         ),
     )
 

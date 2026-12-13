@@ -753,6 +753,19 @@ class OfflineAudioPreparationDialog(QDialog):
         self.sourceAudioProgress.connect(self._source_audio_progress)
         self.voice_runner.finished.connect(self._voice_plan_finished)
         self.audition_service = audition_service or _preview_service_factory()
+        reserve_backend = getattr(
+            type(self.audition_service), "reserve_generation_backend", None
+        )
+        if isinstance(self.generator, OfflineGenerationWorker) and callable(
+            reserve_backend
+        ):
+            self.generator.backend_reservation = lambda backend, cancellation: (
+                reserve_backend(
+                    self.audition_service,
+                    backend,
+                    cancel_event=cancellation or self.voice_cancel_event,
+                )
+            )
         preview_root = getattr(self.audition_service, "root", None)
         if not isinstance(preview_root, (str, Path)):
             owner = getattr(self.audition_service, "owner", None)

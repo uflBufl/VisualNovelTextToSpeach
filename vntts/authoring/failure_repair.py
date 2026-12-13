@@ -584,6 +584,7 @@ def render_sentence_segments(
             generation_profile=request.generation_profile,
             cancellation=request.cancellation,
             cache_policy=request.cache_policy,
+            queue_id_sha256=request.queue_id_sha256,
         )
         result = render(segment_request).collect()
         if (

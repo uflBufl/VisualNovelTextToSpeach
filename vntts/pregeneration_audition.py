@@ -63,7 +63,11 @@ from vntts.fish_model import fish_model_source
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
-from vntts.pregeneration_contract import supports_generation_seed
+from vntts.pregeneration_contract import (
+    OfflineGenerationCancelled,
+    OfflineGenerationError,
+    supports_generation_seed,
+)
 from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
@@ -359,6 +363,7 @@ class VoiceAuditionPreviewService:
         self._backend_config: BackendConfig | None = None
         self._cancel = threading.Event()
         self._lock = threading.Lock()
+        self._generation_reservation = threading.Lock()
         self._closed = False
         self._failed_preview_attempts: dict[str, int] = {}
         self._preview_salt = secrets.token_bytes(32)
@@ -378,9 +383,49 @@ class VoiceAuditionPreviewService:
         """Speculation may reuse an explicitly started engine, never start one."""
         return (
             not self._closed
+            and (
+                plan.synthesis_backend != "fish-s2-pro"
+                or not self._generation_reservation.locked()
+            )
             and self._backend is not None
             and self._backend_config == _backend_config(plan)
         )
+
+    @contextmanager
+    def reserve_generation_backend(
+        self, backend: str, *, cancel_event: _Cancellation | None = None
+    ) -> Iterator[None]:
+        """Give Windows Fish generation exclusive model residency between renders."""
+        if sys.platform != "win32" or backend != "fish-s2-pro":
+            yield
+            return
+        if not self._generation_reservation.acquire(blocking=False):
+            raise OfflineGenerationError("Fish story generation is already active")
+        try:
+            while not self._lock.acquire(timeout=0.05):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OfflineGenerationCancelled(
+                        "Offline speech generation was cancelled"
+                    )
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OfflineGenerationCancelled(
+                        "Offline speech generation was cancelled"
+                    )
+                if (
+                    self._backend_config is not None
+                    and self._backend_config.backend == "fish-s2-pro"
+                ):
+                    try:
+                        shutdown_speech_backend(self._backend)
+                    finally:
+                        self._backend = None
+                        self._backend_config = None
+            finally:
+                self._lock.release()
+            yield
+        finally:
+            self._generation_reservation.release()
 
     def warmup(
         self,
@@ -677,6 +722,15 @@ class VoiceAuditionPreviewService:
         telemetry: _PreviewTelemetry,
         before_render: Callable[[], object] | None,
     ) -> VoiceAuditionPreview:
+        # A saved preview can still play without starting a second model.
+        if (
+            plan.synthesis_backend == "fish-s2-pro"
+            and self._generation_reservation.locked()
+        ):
+            raise VoiceAuditionError(
+                "Fish can play saved previews while generating story audio. "
+                "Wait for generation to finish before creating a new preview."
+            )
         self.root.mkdir(parents=True, exist_ok=True)
         telemetry.stage = "startup"
         self._ensure_preview_backend(plan, registry, cancellation, progress, notify)
