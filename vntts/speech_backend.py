@@ -1978,6 +1978,20 @@ class MossTTSVoiceRouterBackend:
         self.audio_cache: BoundedCache[
             tuple[str, str, str, int | None, str | None], AudioArray
         ] = BoundedCache(audio_cache_size)
+        self.configure_audio_cache(
+            persistent_audio_cache_directory, persistent_audio_cache_max_entries
+        )
+        self.streaming_first_chunk_frames = streaming_first_chunk_frames
+        self.streaming_interval = streaming_interval
+        self.playback_consumer_join_timeout = playback_consumer_join_timeout
+        self.set_volume(volume)
+        self.set_speed(1.0)
+
+    def configure_audio_cache(
+        self,
+        persistent_audio_cache_directory: str | Path | None,
+        persistent_audio_cache_max_entries: int | None,
+    ) -> None:
         self.persistent_audio_cache = PersistentAudioCache(
             persistent_audio_cache_directory
             or get_local_data_directory() / "audio-cache" / self.name,
@@ -1995,11 +2009,6 @@ class MossTTSVoiceRouterBackend:
             model_identity=self.model_name,
             sample_rate=self.sample_rate,
         )
-        self.streaming_first_chunk_frames = streaming_first_chunk_frames
-        self.streaming_interval = streaming_interval
-        self.playback_consumer_join_timeout = playback_consumer_join_timeout
-        self.set_volume(volume)
-        self.set_speed(1.0)
 
     def _load_moss_model(
         self,
@@ -2264,6 +2273,8 @@ class MossTTSVoiceRouterBackend:
             )
 
         try:
+            if cancelled():
+                return finish(SynthesisCompletion.CANCELLED)
             if prepared.cached_audio is not None:
                 source_chunks = self._cached_chunks(prepared.cached_audio)
                 first_chunk_ms = 0.0
@@ -2304,7 +2315,7 @@ class MossTTSVoiceRouterBackend:
                     index=len(chunks) - 1,
                     elapsed_ms=(self.clock() - started) * 1000,
                 )
-                if completion is SynthesisCompletion.LIMITED:
+                if completion is SynthesisCompletion.LIMITED or cancelled():
                     break
 
             if cancelled() and completion is SynthesisCompletion.COMPLETE:

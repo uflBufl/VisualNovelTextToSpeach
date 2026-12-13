@@ -73,6 +73,7 @@ from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
 from vntts.speech_backend_runtime import shutdown_speech_backend
+from vntts.speech_worker import FishWorkerHandoff, IsolatedSpeechBackend
 from vntts.support import (
     background_failure_details,
     performance_operation_id,
@@ -394,13 +395,14 @@ class VoiceAuditionPreviewService:
     @contextmanager
     def reserve_generation_backend(
         self, backend: str, *, cancel_event: _Cancellation | None = None
-    ) -> Iterator[None]:
-        """Give Windows Fish generation exclusive model residency between renders."""
-        if sys.platform != "win32" or backend != "fish-s2-pro":
-            yield
+    ) -> Iterator[FishWorkerHandoff | None]:
+        """Move the preview worker to Stories while preventing a second load."""
+        if backend != "fish-s2-pro":
+            yield None
             return
         if not self._generation_reservation.acquire(blocking=False):
             raise OfflineGenerationError("Fish story generation is already active")
+        handoff = FishWorkerHandoff(None)
         try:
             while not self._lock.acquire(timeout=0.05):
                 if cancel_event is not None and cancel_event.is_set():
@@ -416,16 +418,20 @@ class VoiceAuditionPreviewService:
                     self._backend_config is not None
                     and self._backend_config.backend == "fish-s2-pro"
                 ):
-                    try:
-                        shutdown_speech_backend(self._backend)
-                    finally:
-                        self._backend = None
-                        self._backend_config = None
+                    preview, self._backend = self._backend, None
+                    self._backend_config = None
+                    if isinstance(preview, IsolatedSpeechBackend):
+                        handoff.worker = preview
+                    else:
+                        shutdown_speech_backend(preview)
             finally:
                 self._lock.release()
-            yield
+            yield handoff
         finally:
-            self._generation_reservation.release()
+            try:
+                handoff.close()
+            finally:
+                self._generation_reservation.release()
 
     def warmup(
         self,
@@ -873,6 +879,7 @@ class VoiceAuditionPreviewService:
             text=preview_text,
             seed=seed,
             generation_profile=plan.synthesis_profile,
+            preview=True,
             cancellation=cancellation,
             cache_policy=(
                 SynthesisCachePolicy.REFRESH

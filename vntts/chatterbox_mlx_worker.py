@@ -10,7 +10,6 @@ import importlib
 import json
 import os
 import platform
-import queue
 import sys
 import threading
 import traceback
@@ -24,6 +23,7 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias, cast
 from vntts.speech_worker_bootstrap import (
     FRAME_LENGTH,
     WritableBinaryStream,
+    cancellable_commands,
     report_failure,
     write_frame,
 )
@@ -307,44 +307,7 @@ class NanoWorker:
 def serve(
     worker: NanoWorker, input_stream: ReadableBinaryStream, emit: FrameEmitter
 ) -> None:
-    commands: queue.Queue[tuple[FrameDocument, threading.Event] | Exception | None] = (
-        queue.Queue()
-    )
-    pending: dict[object, threading.Event] = {}
-    lock = threading.Lock()
-
-    def receive() -> None:
-        try:
-            while (command := read_frame(input_stream)) is not None:
-                kind = command.get("type")
-                request_id = command.get("request_id")
-                with lock:
-                    if kind == "cancel":
-                        event = pending.get(request_id)
-                        if event is not None:
-                            event.set()
-                        continue
-                    if kind == "shutdown":
-                        for event in pending.values():
-                            event.set()
-                    cancelled = threading.Event()
-                    if kind == "render":
-                        pending[request_id] = cancelled
-                commands.put((command, cancelled))
-                if kind == "shutdown":
-                    return
-        except Exception as error:
-            commands.put(error)
-        finally:
-            commands.put(None)
-
-    threading.Thread(
-        target=receive, name="chatterbox-worker-input", daemon=True
-    ).start()
-    while (incoming := commands.get()) is not None:
-        if isinstance(incoming, Exception):
-            raise incoming
-        command, cancelled = incoming
+    for command, cancelled in cancellable_commands(lambda: read_frame(input_stream)):
         kind, request_id = command.get("type"), command.get("request_id")
         if kind == "shutdown":
             return
@@ -386,9 +349,6 @@ def serve(
                     "traceback": "".join(traceback.format_exception(error)),
                 }
             )
-        finally:
-            with lock:
-                pending.pop(request_id, None)
 
 
 def main(

@@ -16,7 +16,7 @@ import threading
 import traceback
 import uuid
 from collections import deque
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager, redirect_stdout
@@ -25,7 +25,7 @@ from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeGuard
+from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeGuard, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -49,7 +49,7 @@ from vntts.fish_backend import (
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_cuda_memory import fish_cuda_memory_metrics
-from vntts.fish_model import MODEL_REPO as FISH_MODEL_REPO
+from vntts.fish_model import fish_model_source
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
@@ -92,6 +92,7 @@ from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.speech_worker_bootstrap import (
     FRAME_LENGTH,
     WritableBinaryStream,
+    cancellable_commands,
     report_failure,
 )
 from vntts.speech_worker_bootstrap import (
@@ -824,12 +825,13 @@ def _result_document(result: SynthesisResult) -> SynthesisResultDocument:
 
 
 def _synthesis_request_from_document(
-    document: FrameDocument, backend: str
+    document: FrameDocument, backend: str, cancellation: threading.Event | None = None
 ) -> SynthesisRequest:
     return SynthesisRequest(
         voice=_required_text(document, "voice"),
         text=_required_text(document, "text"),
         seed=_optional_seed(document.get("seed")),
+        cancellation=cancellation,
         generation_profile=_required_text(document, "generation_profile"),
         cache_policy=SynthesisCachePolicy(_required_text(document, "cache_policy")),
         instruction=_fish_instruction(backend, document.get("instruction")),
@@ -970,6 +972,20 @@ def _observe_worker_preparation(
         playback_preparation_context.reset(token)
 
 
+def _worker_commands(
+    stream: _ReadableBinaryStream, backend: str
+) -> Iterator[tuple[FrameDocument, threading.Event | None]]:
+    def read_command() -> FrameDocument | None:
+        frame = _read_frame(stream)
+        return frame[0] if frame is not None else None
+
+    if backend == "fish-s2-pro":
+        yield from cancellable_commands(read_command)
+    else:
+        while (command := read_command()) is not None:
+            yield command, None
+
+
 def worker_main(
     *,
     input_stream: _ReadableBinaryStream | None = None,
@@ -1075,11 +1091,7 @@ def worker_main(
                 **_backend_runtime_metadata(backend),
             },
         )
-        while True:
-            incoming = _read_frame(protocol_in)
-            if incoming is None:
-                return 0
-            command, _payload = incoming
+        for command, cancelled in _worker_commands(protocol_in, backend_name):
             command_type = command.get("type")
             if command_type == "shutdown":
                 return 0
@@ -1112,7 +1124,9 @@ def worker_main(
                         },
                     )
                 if command_type in {"render", "synthesis-key"}:
-                    request = _synthesis_request_from_document(command, backend_name)
+                    request = _synthesis_request_from_document(
+                        command, backend_name, cancelled
+                    )
                     if command_type == "synthesis-key":
                         identity = getattr(backend, "synthesis_key", None)
                         with redirect_stdout(sys.stderr):
@@ -1218,6 +1232,26 @@ def worker_main(
                     _write_frame(
                         protocol_out, {"type": "result", "request_id": request_id}
                     )
+                elif (
+                    command_type == "fish-story-cache" and backend_name == "fish-s2-pro"
+                ):
+                    # The preview and story use different disk stores and policies.
+                    # Run this on the model thread after any cancelled preview.
+                    clear_voice_memory_caches(backend)
+                    cast(FishTTSVoiceRouterBackend, backend).configure_audio_cache(
+                        _required_text(command, "directory"),
+                        _required_integer(command, "max_entries")
+                        if command.get("max_entries") is not None
+                        else None,
+                    )
+                    _write_frame(
+                        protocol_out,
+                        {
+                            "type": "fish-story-ready",
+                            "request_id": request_id,
+                            "value": True,
+                        },
+                    )
                 elif command_type == "prime":
                     with redirect_stdout(sys.stderr):
                         primed = backend.prime(_required_text(command, "voice"))
@@ -1259,6 +1293,7 @@ def worker_main(
                 )
                 if fatal:
                     return 1
+        return 0
     except Exception as error:
         return report_failure(protocol_out, error, checking_runtime=checking_runtime)
 
@@ -2397,6 +2432,14 @@ class IsolatedSpeechBackend:
                 self._raise_worker_error(process, document, "render")
         if trace is not None:
             trace.record({"type": "cancelled"})
+            if request.preview and not self._stop_requested.is_set():
+                # The worker closes the stream on its inference thread. A queued
+                # handoff or render runs only after that stream has unwound.
+                try:
+                    self._send(process, {"type": "cancel", "request_id": request_id})
+                except OSError, TTSSynthesisError:
+                    self._terminate_process(process)
+                return self._cancelled_result(request, chunks)
         self._terminate_unfinished_request(process)
         return self._cancelled_result(request, chunks)
 
@@ -2716,6 +2759,58 @@ class IsolatedSpeechBackend:
                 process, command_type, cancellation=cancellation, **values
             )
 
+    def prepare_fish_story(
+        self,
+        registry: CharacterVoiceRegistry,
+        cache_root: Path,
+        options: Mapping[str, object],
+    ) -> bool:
+        """Bind an idle preview process to a retained Stories run without reloading."""
+        process = self.process
+        if (
+            self.name != "fish-s2-pro"
+            or self._closed
+            or self._stop_requested.is_set()
+            or self.startup_pending
+            or self.startup_cancelled
+            or process is None
+            or process.poll() is not None
+            or self.model_name
+            != fish_model_source(cast(str | None, options.get("model_name")))
+            or (self.runtime_root, self.interpreter, self.runtime_site)
+            != resolve_speech_runtime_paths(self.name)
+        ):
+            return False
+        # RetainedWorkerRuntime validates the per-call options before invoking
+        # its factory. The preview session's cancellation is no longer relevant.
+        with self._request_lock:
+            self.registry = registry
+            self.narrator_reference = cast(
+                str | Path | None, options.get("narrator_reference")
+            )
+            self.startup_cancellation = cast(
+                Cancellation, options.get("startup_cancellation")
+            )
+            self.startup_progress = cast(
+                StartupProgress, options.get("startup_progress")
+            )
+            directory = cache_root / "audio"
+            max_entries = options.get("persistent_audio_cache_max_entries")
+            self.worker_options.update(
+                persistent_audio_cache_directory=directory,
+                persistent_audio_cache_max_entries=max_entries,
+            )
+            return (
+                self._exchange_value(
+                    process,
+                    "fish-story-cache",
+                    directory=str(directory),
+                    max_entries=max_entries,
+                    cancellation=self._startup_cancelled,
+                )
+                is True
+            )
+
     def _synchronize_live_mode(
         self, process: WorkerProcess, *, cancellation: Callable[[], bool] | None = None
     ) -> None:
@@ -3032,6 +3127,33 @@ class IsolatedSpeechBackend:
         return prepared
 
 
+@dataclass
+class FishWorkerHandoff:
+    """Own a detached preview until Stories accepts it or starts a replacement."""
+
+    worker: IsolatedSpeechBackend | None
+
+    def claim(
+        self,
+        registry: CharacterVoiceRegistry,
+        cache_root: Path,
+        options: Mapping[str, object],
+    ) -> IsolatedSpeechBackend | None:
+        worker = self.worker
+        if worker is not None and worker.prepare_fish_story(
+            registry, cache_root, options
+        ):
+            self.worker = None
+            return worker
+        self.close()
+        return None
+
+    def close(self) -> None:
+        worker, self.worker = self.worker, None
+        if worker is not None:
+            worker.shutdown()
+
+
 class _RetainedWorkerLease:
     def __init__(self, backend: _RetainedBackend) -> None:
         self._backend = backend
@@ -3122,11 +3244,8 @@ class RetainedWorkerRuntime:
                 self._identity = identity
             else:
                 instance.registry = registry
-                instance.narrator_reference = (
-                    narrator_reference
-                    if "narrator_reference" in options
-                    else instance.narrator_reference
-                )
+                if self.backend == "fish-s2-pro" or "narrator_reference" in options:
+                    instance.narrator_reference = narrator_reference
                 instance.startup_cancellation = startup_cancellation
                 instance.startup_progress = startup_progress
                 if "volume" in options:
@@ -3154,6 +3273,14 @@ class RetainedWorkerRuntime:
                 "defer_startup",
             }
         }
+        if self.backend == "fish-s2-pro":
+            # Each request carries the current voices. Changing a transcript
+            # invalidates voice caches in the worker, not the model weights.
+            stable_options.pop("narrator_reference", None)
+            stable_options["model_name"] = fish_model_source(
+                cast(str | None, options.get("model_name"))
+            )
+            return json.dumps(stable_options, sort_keys=True, separators=(",", ":"))
         model_cache = None
         if self.backend == "pocket-tts":
             from vntts.pocket_model import (
@@ -3240,8 +3367,9 @@ def create_zonos_worker_backend(
 def create_fish_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
 ) -> IsolatedSpeechBackend:
-    if options.get("model_name") in (None, FISH_MODEL_IDENTITY):
-        options["model_name"] = FISH_MODEL_REPO
+    options["model_name"] = fish_model_source(
+        cast(str | None, options.get("model_name"))
+    )
     return _isolated_backend_constructor("fish-s2-pro", registry, **options)
 
 

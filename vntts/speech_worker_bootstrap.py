@@ -1,10 +1,12 @@
 """Start an isolated worker and report import failures using only the standard library."""
 
 import json
+import queue
 import struct
 import sys
+import threading
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Protocol
 
 FRAME_LENGTH = struct.Struct(">I")
@@ -29,6 +31,54 @@ def write_frame(
     if payload:
         stream.write(payload)
     stream.flush()
+
+
+def cancellable_commands(
+    read_command: Callable[[], dict[str, object] | None],
+) -> Iterator[tuple[dict[str, object], threading.Event]]:
+    """Read cancellation while the model thread is busy, keeping inference serial."""
+    commands: queue.Queue[
+        tuple[dict[str, object], threading.Event] | Exception | None
+    ] = queue.Queue()
+    pending: dict[object, threading.Event] = {}
+    lock = threading.Lock()
+
+    def receive() -> None:
+        try:
+            while (command := read_command()) is not None:
+                kind = command.get("type")
+                request_id = command.get("request_id")
+                with lock:
+                    if kind == "cancel":
+                        event = pending.get(request_id)
+                        if event is not None:
+                            event.set()
+                        continue
+                    if kind == "shutdown":
+                        for event in pending.values():
+                            event.set()
+                    cancelled = threading.Event()
+                    if kind == "render":
+                        pending[request_id] = cancelled
+                commands.put((command, cancelled))
+                if kind == "shutdown":
+                    return
+        except Exception as error:
+            commands.put(error)
+        finally:
+            commands.put(None)
+
+    threading.Thread(target=receive, name="speech-worker-input", daemon=True).start()
+    while (incoming := commands.get()) is not None:
+        if isinstance(incoming, Exception):
+            raise incoming
+        command, cancelled = incoming
+        request_id = command.get("request_id")
+        try:
+            yield command, cancelled
+        finally:
+            with lock:
+                pending.pop(request_id, None)
 
 
 def report_failure(

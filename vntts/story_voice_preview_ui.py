@@ -69,8 +69,7 @@ class StoryVoicePreview(QObject):
 
     def _preview_session(self) -> _VoiceAuditionPreviewer:
         # A click can join the same render that automatic preparation started.
-        # Hiding Stories only detaches its waiters. Cancelling an in-flight
-        # isolated render would also kill the model shared with Voices.
+        # Hiding Stories only detaches its waiters so Voices can use the result.
         if self.session is None:
             if getattr(self.service, "supports_prefetch", False) is True:
                 service = cast(_PrefetchVoiceAuditionPreviewer, self.service)

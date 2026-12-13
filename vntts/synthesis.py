@@ -67,6 +67,8 @@ class SynthesisRequest:
     instruction: str | None = None
     # Host-only correlation with generation stalls. Never part of audio identity.
     queue_id_sha256: str | None = field(default=None, compare=False, repr=False)
+    # Preview cancellation abandons only the utterance, not its loaded model.
+    preview: bool = field(default=False, compare=False, repr=False)
 
     def cancellation_requested(self) -> bool:
         if self.cancellation is None:

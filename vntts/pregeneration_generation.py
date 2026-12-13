@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from pathlib import Path
 from threading import Lock, get_ident
+from time import monotonic
 from typing import Protocol, cast
 
 from vntts_artifacts.story_index import StoryIndexError
@@ -77,8 +78,13 @@ from vntts.pregeneration_setup import (
 )
 from vntts.pregeneration_voices import VoicePlan
 from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.speech_worker import RetainedWorkerRuntime, _RetainedBackend
+from vntts.speech_worker import (
+    FishWorkerHandoff,
+    RetainedWorkerRuntime,
+    _RetainedBackend,
+)
 from vntts.subprocess_utils import last_output_line, terminate_running_process
+from vntts.support import performance_operation_id, record_background_operation
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -181,6 +187,7 @@ class _GenerationBackendSession:
         generation_input: PregenerationInput,
         voice_plan: VoicePlan,
         factory: Callable[..., object],
+        handoff: FishWorkerHandoff | None = None,
     ) -> None:
         self.generation_input = generation_input
         self.voice_plan = voice_plan
@@ -188,6 +195,7 @@ class _GenerationBackendSession:
         self.closed = False
         self.cache_root = _synthesis_cache_directory(generation_input).resolve()
         self.original_factory = factory
+        self.handoff = handoff
         self.reference_paths: frozenset[Path] | None = None
         self._transcribe: Callable[[bytes], str] | None = None
         self._loading_whisper: Future[Callable[[bytes], str]] | None = None
@@ -274,12 +282,30 @@ class _GenerationBackendSession:
     def _create_backend(
         self, registry: CharacterVoiceRegistry, **options: object
     ) -> _RetainedBackend:
-        return cast(
-            _RetainedBackend,
-            self.original_factory(
-                self.runtime.backend, registry, self.cache_root, **options
-            ),
+        started = monotonic()
+        worker: _RetainedBackend | None = (
+            self.handoff.claim(registry, self.cache_root, options)
+            if self.handoff is not None
+            else None
         )
+        reused = worker is not None
+        if worker is None:
+            worker = cast(
+                _RetainedBackend,
+                self.original_factory(
+                    self.runtime.backend, registry, self.cache_root, **options
+                ),
+            )
+        if self.runtime.backend == "fish-s2-pro":
+            record_background_operation(
+                "fish-story-worker",
+                (monotonic() - started) * 1000,
+                "complete",
+                operation_id=performance_operation_id.get() or secrets.token_hex(16),
+                worker_pid=getattr(worker.process, "pid", None),
+                cache_state="hit" if reused else "miss",
+            )
+        return worker
 
     def _bind_reference_inventory(
         self, registry: CharacterVoiceRegistry, narrator_reference: object
@@ -348,7 +374,11 @@ class OfflineGenerationWorker:
         self._backend_session: _GenerationBackendSession | None = None
         self._backend_session_lock = Lock()
         self.backend_reservation: (
-            Callable[[str, _Cancellation | None], AbstractContextManager[None]] | None
+            Callable[
+                [str, _Cancellation | None],
+                AbstractContextManager[FishWorkerHandoff | None],
+            ]
+            | None
         ) = None
         self._backend_reserved: ContextVar[bool] = ContextVar(
             "backend_reserved", default=False
@@ -356,15 +386,22 @@ class OfflineGenerationWorker:
 
     @contextmanager
     def _reserve_backend(
-        self, backend: str, cancel_event: _Cancellation | None = None
-    ) -> Iterator[None]:
+        self,
+        backend: str,
+        cancel_event: _Cancellation | None = None,
+        *,
+        retain: bool = False,
+    ) -> Iterator[FishWorkerHandoff | None]:
         if self.backend_reservation is None or self._backend_reserved.get():
-            yield
+            yield None
             return
-        with self.backend_reservation(backend, cancel_event):
+        with self.backend_reservation(backend, cancel_event) as handoff:
+            if handoff is not None and not retain:
+                # Standalone CLI processes cannot adopt a desktop worker.
+                handoff.close()
             token = self._backend_reserved.set(True)
             try:
-                yield
+                yield handoff
             finally:
                 self._backend_reserved.reset(token)
 
@@ -376,8 +413,12 @@ class OfflineGenerationWorker:
         token = self._disk_checked_inputs.set(set())
         try:
             with (
-                self._reserve_backend(voice_plan.synthesis_backend),
-                self._backend_generation_session(generation_input, voice_plan),
+                self._reserve_backend(
+                    voice_plan.synthesis_backend,
+                    retain=self.retain_isolated_backend
+                    and self.backend_factory is not None,
+                ) as handoff,
+                self._backend_generation_session(generation_input, voice_plan, handoff),
             ):
                 session = self._backend_session
                 yield (
@@ -390,7 +431,10 @@ class OfflineGenerationWorker:
 
     @contextmanager
     def _backend_generation_session(
-        self, generation_input: PregenerationInput, voice_plan: VoicePlan
+        self,
+        generation_input: PregenerationInput,
+        voice_plan: VoicePlan,
+        handoff: FishWorkerHandoff | None,
     ) -> Iterator[None]:
         if (
             not self.retain_isolated_backend
@@ -406,7 +450,7 @@ class OfflineGenerationWorker:
         try:
             _preflight_generation_authority(generation_input)
             session = _GenerationBackendSession(
-                generation_input, voice_plan, self.backend_factory
+                generation_input, voice_plan, self.backend_factory, handoff
             )
             self._backend_session = session
             yield

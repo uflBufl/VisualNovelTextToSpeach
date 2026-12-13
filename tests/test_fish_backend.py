@@ -394,6 +394,36 @@ class FishBackendTests(unittest.TestCase):
                 backend.render_batch([SynthesisRequest("Ada", "Ada speaks here.")])
             model._generate_stream.assert_not_called()
 
+    def test_cancelled_preview_never_starts_another_chunk(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            cancelled = Event()
+            request = SynthesisRequest(
+                "Ada", "Try this preview.", preview=True, cancellation=cancelled
+            )
+            samples = SimpleNamespace(
+                audio=np.ones(1024, dtype=np.float32), sample_rate=44100, token_count=4
+            )
+
+            advanced = Event()
+
+            def preview(**_options):
+                yield samples
+                advanced.set()
+                yield samples
+
+            model._generate_stream.side_effect = preview
+            stream = backend.render(request)
+            next(stream)
+            cancelled.set()
+            self.assertIs(stream.collect().completion, SynthesisCompletion.CANCELLED)
+            self.assertIsNone(backend.active_generation)
+            self.assertFalse(advanced.is_set())
+            self.assertIs(
+                backend.render(request).collect().completion,
+                SynthesisCompletion.CANCELLED,
+            )
+            model._generate_stream.assert_called_once()
+
     def test_batch_cancelled_before_generation_does_not_invoke_model(self):
         with self.batch_backend() as (backend, model, _mlx):
             cancellation = Event()

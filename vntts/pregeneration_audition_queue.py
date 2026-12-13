@@ -26,7 +26,7 @@ from vntts.pregeneration_audition import (
 )
 from vntts.pregeneration_voices import VoiceGroup, VoicePlan
 from vntts.settings import AppSettings
-from vntts.speech_worker import FatalSpeechWorkerError
+from vntts.speech_worker import FatalSpeechWorkerError, FishWorkerHandoff
 from vntts.support import performance_operation_id, record_background_operation
 
 PreviewInput = tuple[VoiceGroup, str, str | None]
@@ -720,7 +720,7 @@ class VoiceAuditionSession:
 
     def reserve_generation_backend(
         self, backend: str, *, cancel_event: _Cancellation | None = None
-    ) -> AbstractContextManager[None]:
+    ) -> AbstractContextManager[FishWorkerHandoff | None]:
         return self.owner.service.reserve_generation_backend(
             backend, cancel_event=cancel_event
         )
@@ -737,6 +737,10 @@ class _SharedPreparationCancellation:
         with self.owner._lock:
             if self.job.rendering or self.owner._closed or self.owner._suspended:
                 return True
+            if self.job.plan.synthesis_backend == "fish-s2-pro":
+                # Navigation abandons this phrase, not shared model startup.
+                # The cancelled job still stops before submitting a render.
+                return False
             # A closing window can relinquish startup to another explicit owner.
             return not any(
                 pending.foreground

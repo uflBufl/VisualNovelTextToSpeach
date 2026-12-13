@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -326,58 +327,133 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 self.assertIsNone(session.preparation_progress(plan, group, source))
                 self.assertIsNone(session.preparation_error(plan, group, source))
 
-    def test_closing_background_owner_preserves_startup_for_waiting_preview(self):
+    def test_cancelling_background_owner_preserves_startup_for_waiting_preview(self):
+        for backend_name, action in (
+            ("moss-tts", "close"),
+            ("fish-s2-pro", "close"),
+            ("fish-s2-pro", "cancel"),
+        ):
+            with (
+                self.subTest(backend=backend_name, action=action),
+                TemporaryDirectory() as directory,
+            ):
+                plan, group, _, backend, owner = self.fixture(Path(directory))
+                plan = replace(plan, synthesis_backend=backend_name)
+                backend.name = backend_name
+                background, foreground = owner.session(), owner.session()
+                source = group.candidates[0].source_id
+                entered, release, joined = Event(), Event(), Event()
+
+                def factory(*_args, **kwargs):
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+                    self.assertFalse(kwargs["startup_cancellation"].is_set())
+                    return backend
+
+                def wait_for_preview(job, cancel_event):
+                    joined.set()
+                    return _wait_for_preview(job, cancel_event)
+
+                with (
+                    patch.object(
+                        owner.service, "backend_factory", side_effect=factory
+                    ) as start,
+                    ThreadPoolExecutor() as pool,
+                ):
+                    try:
+                        background.prefetch(
+                            plan, ((group, source, None),), automatic=True
+                        )
+                        self.assertTrue(entered.wait(5))
+                        with patch(
+                            "vntts.pregeneration_audition_queue._wait_for_preview",
+                            side_effect=wait_for_preview,
+                        ):
+                            future = pool.submit(
+                                foreground.generate,
+                                plan,
+                                group,
+                                source,
+                                text=group.alternate_sample_text,
+                            )
+                            self.assertTrue(joined.wait(5))
+                            getattr(background, action)()
+                            release.set()
+                            self.assertEqual(
+                                future.result(timeout=5).text,
+                                group.alternate_sample_text,
+                            )
+                    finally:
+                        release.set()
+                    self.wait(owner)
+                    start.assert_called_once()
+                self.assertEqual(
+                    [request.text for request in backend.requests],
+                    [group.alternate_sample_text],
+                )
+                self.assertIsNone(owner.service.lookup(plan, group, source))
+
+    def test_cancelling_fish_owner_finishes_startup_for_a_later_session(self):
+        for action in ("cancel", "close"):
+            with self.subTest(action=action), TemporaryDirectory() as directory:
+                plan, group, _, backend, owner = self.fixture(Path(directory))
+                plan = replace(plan, synthesis_backend="fish-s2-pro")
+                backend.name = "fish-s2-pro"
+                session = owner.session()
+                source = group.candidates[0].source_id
+                entered, release = Event(), Event()
+
+                def factory(*_args, **kwargs):
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+                    self.assertFalse(kwargs["startup_cancellation"].is_set())
+                    return backend
+
+                with patch.object(
+                    owner.service, "backend_factory", side_effect=factory
+                ) as start:
+                    try:
+                        session.prefetch(plan, ((group, source, None),), automatic=True)
+                        self.assertTrue(entered.wait(5))
+                        getattr(session, action)()
+                    finally:
+                        release.set()
+                    self.wait(owner)
+                    self.assertEqual(backend.requests, [])
+                    self.assertIs(owner.service.backend, backend)
+                    self.assertEqual(backend.shutdown_count, 0)
+                    self.assertIsNone(owner.service.lookup(plan, group, source))
+                    owner.session().generate(plan, group, source)
+                    start.assert_called_once()
+
+    def test_coordinator_shutdown_cancels_fish_startup_after_session_close(self):
         with TemporaryDirectory() as directory:
             plan, group, _, backend, owner = self.fixture(Path(directory))
-            background, foreground = owner.session(), owner.session()
-            source = group.candidates[0].source_id
-            entered, release, joined = Event(), Event(), Event()
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            backend.name = "fish-s2-pro"
+            session = owner.session()
+            entered = Event()
 
             def factory(*_args, **kwargs):
                 entered.set()
-                self.assertTrue(release.wait(5))
-                self.assertFalse(kwargs["startup_cancellation"].is_set())
+                deadline = monotonic() + 5
+                while not kwargs["startup_cancellation"].is_set():
+                    self.assertLess(monotonic(), deadline)
+                    Event().wait(0.01)
                 return backend
 
-            def wait_for_preview(job, cancel_event):
-                joined.set()
-                return _wait_for_preview(job, cancel_event)
-
-            with (
-                patch.object(
-                    owner.service, "backend_factory", side_effect=factory
-                ) as start,
-                ThreadPoolExecutor() as pool,
-            ):
-                try:
-                    background.prefetch(plan, ((group, source, None),), automatic=True)
-                    self.assertTrue(entered.wait(5))
-                    with patch(
-                        "vntts.pregeneration_audition_queue._wait_for_preview",
-                        side_effect=wait_for_preview,
-                    ):
-                        future = pool.submit(
-                            foreground.generate,
-                            plan,
-                            group,
-                            source,
-                            text=group.alternate_sample_text,
-                        )
-                        self.assertTrue(joined.wait(5))
-                        background.close()
-                        release.set()
-                        self.assertEqual(
-                            future.result(timeout=5).text, group.alternate_sample_text
-                        )
-                finally:
-                    release.set()
-                self.wait(owner)
-                start.assert_called_once()
-            self.assertEqual(
-                [request.text for request in backend.requests],
-                [group.alternate_sample_text],
-            )
-            self.assertIsNone(owner.service.lookup(plan, group, source))
+            with patch.object(owner.service, "backend_factory", side_effect=factory):
+                session.prefetch(
+                    plan,
+                    ((group, group.candidates[0].source_id, None),),
+                    automatic=True,
+                )
+                self.assertTrue(entered.wait(5))
+                session.close()
+                owner.close()
+            self.assertEqual(backend.requests, [])
+            self.assertEqual(backend.shutdown_count, 1)
+            self.assertIsNone(owner.service.backend)
 
     def test_cancelling_waiting_preview_keeps_original_preparation(self):
         with TemporaryDirectory() as directory:
@@ -761,9 +837,8 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 manifest.parent / "references" / "rhiannon.wav",
             )
 
-    def test_generation_reservation_preserves_metal_and_other_backends(self):
+    def test_generation_reservation_preserves_other_backends(self):
         for platform, target, preview_backend in (
-            ("darwin", "fish-s2-pro", "fish-s2-pro"),
             ("win32", "moss-tts", "fish-s2-pro"),
             ("win32", "fish-s2-pro", "moss-tts"),
         ):
@@ -1307,6 +1382,54 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 self.wait(owner)
                 self.assertIsNone(session.peek(plan, group, source))
                 self.assertIsNone(owner.service.lookup(plan, group, source))
+
+    def test_closing_fish_preview_session_discards_work_and_keeps_shared_backend(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _, backend, owner = self.fixture(Path(directory))
+            plan = replace(plan, synthesis_backend="fish-s2-pro")
+            backend.name = "fish-s2-pro"
+            session = owner.session()
+            source = group.candidates[0].source_id
+            entered, release = Event(), Event()
+
+            def render():
+                entered.set()
+                self.assertTrue(release.wait(5))
+
+            backend.on_render = render
+            with patch.object(
+                owner.service, "backend_factory", return_value=backend
+            ) as factory:
+                try:
+                    session.prefetch(
+                        plan,
+                        (
+                            (group, source, None),
+                            (group, source, group.alternate_sample_text),
+                        ),
+                        automatic=True,
+                    )
+                    self.assertTrue(entered.wait(5))
+                    session.close()
+                    self.assertTrue(backend.requests[0].cancellation_requested())
+                    self.assertIs(owner.service.backend, backend)
+                    self.assertEqual(backend.shutdown_count, 0)
+                finally:
+                    release.set()
+                self.wait(owner)
+                self.assertIsNone(owner.service.lookup(plan, group, source))
+                reopened = owner.session()
+                preview = reopened.generate(
+                    plan, group, source, text=group.alternate_sample_text
+                )
+                self.assertEqual(preview.text, group.alternate_sample_text)
+                self.assertFalse(preview.reused)
+                factory.assert_called_once()
+            self.assertEqual(
+                [request.text for request in backend.requests],
+                [group.sample_text, group.alternate_sample_text],
+            )
+            self.assertEqual(backend.shutdown_count, 0)
 
     def test_cancelling_pending_preview_only_stops_work_without_another_waiter(self):
         for waiter_count in (1, 2):
