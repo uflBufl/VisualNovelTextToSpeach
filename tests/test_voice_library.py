@@ -7,6 +7,7 @@ import stat
 import unittest
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import vntts.voice_library as voice_library
 from tests.authoring_fixtures import tree_hashes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from tests.symlink_support import symlink_or_skip
 from vntts.voice_library import (
     VoiceDiscovery,
     VoiceLibrary,
@@ -249,7 +251,9 @@ class VoiceLibraryTest(unittest.TestCase):
             library = VoiceLibrary(root / "library")
             requests = tuple(VoiceDiscovery("Role", path) for path in references)
             with (
-                patch.object(library, "_load", wraps=library._load) as load,
+                patch.object(
+                    library, "_read_document", wraps=library._read_document
+                ) as load,
                 patch.object(library, "_write", wraps=library._write) as write,
             ):
                 first = library.discover_many(requests)
@@ -291,7 +295,9 @@ class VoiceLibraryTest(unittest.TestCase):
                 write_wav(reference, index.to_bytes(2, "little") * 24)
                 requests.append(VoiceDiscovery("Role", reference))
             requests.append(VoiceDiscovery("Role", root / "missing.wav"))
-            with patch.object(library, "_load", wraps=library._load) as load:
+            with patch.object(
+                library, "_read_document", wraps=library._read_document
+            ) as load:
                 with self.assertRaises(VoiceLibraryError):
                     library.discover_many(requests)
                 self.assertEqual(load.call_count, 2)  # admission and guarded cleanup
@@ -1943,6 +1949,281 @@ class VoiceLibraryTest(unittest.TestCase):
                         self.assertEqual(audio.getnchannels(), channels)
                         self.assertEqual(audio.getsampwidth(), width)
             library.validate()
+
+
+class VoiceLibraryReadCacheTest(unittest.TestCase):
+    def test_read_paths_share_an_admitted_index_across_instances(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            library = VoiceLibrary(root / "library")
+            alternative = library.discover("Role", reference, bind_if_missing=True)
+            library.link_person("Role", "Alias")
+            if voice_library.reusable_file_signature(library.path) is None:
+                self.skipTest("filesystem metadata cannot safely skip reads")
+            snapshot = library.read_snapshot()
+            with (
+                patch.object(
+                    VoiceLibrary, "_read_index", side_effect=AssertionError("reread")
+                ),
+                patch.object(
+                    VoiceLibrary, "_decode_index", side_effect=AssertionError("decode")
+                ),
+            ):
+                peer = VoiceLibrary(library.path)
+                binding = peer.binding("Alias")
+                self.assertEqual(binding.source_sha256, alternative.sha256)
+                self.assertEqual(peer.bindings(), (binding,))
+                self.assertEqual(peer.archived_bindings(), ())
+                self.assertEqual(peer.alternatives("Role"), (alternative,))
+                self.assertEqual(peer.canonical_role("Alias"), "Role")
+                self.assertEqual(peer.person_aliases(), {"alias": "Role"})
+                self.assertEqual(peer.linked_variant_key("Alias"), "story-name:alias")
+                self.assertEqual(peer.reference_paths(binding), (alternative.path,))
+                self.assertEqual(peer.resolve_source_path("Alias"), alternative.path)
+                peer.validate()
+                self.assertIs(peer.read_snapshot(snapshot), snapshot)
+
+    def test_unreliable_metadata_rereads_text_but_reuses_validation(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator")
+            with (
+                patch.object(
+                    voice_library, "reusable_file_signature", return_value=None
+                ),
+                patch.object(
+                    VoiceLibrary,
+                    "_decode_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._decode_index,
+                ) as decode,
+                patch.object(
+                    VoiceLibrary,
+                    "_read_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._read_index,
+                ) as read,
+            ):
+                first = library.read_snapshot()
+                peer = VoiceLibrary(directory)
+                self.assertEqual(peer.binding("Role").route, "narrator")
+                self.assertIs(peer.read_snapshot(first), first)
+                self.assertEqual(read.call_count, 3)
+                decode.assert_called_once()
+                library.path.write_text("invalid JSON", encoding="utf-8")
+                with self.assertRaises(VoiceLibraryError):
+                    peer.bindings()
+
+    def test_writes_and_failed_batches_cannot_change_cached_readers(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            original = library.select(
+                "Role", route="narrator", evidence={"nested": ["original"]}
+            )
+            snapshot = library.read_snapshot()
+            peer = VoiceLibrary(directory)
+            with self.assertRaises(VoiceLibraryError):
+                peer.select_many(
+                    (
+                        VoiceSelection("Role", "live-fallback"),
+                        VoiceSelection("Other", "voice"),
+                    )
+                )
+            self.assertEqual(peer.binding("Role"), original)
+            self.assertIsNone(peer.binding("Other"))
+            with patch.object(
+                peer, "_write", side_effect=OSError("publication failed")
+            ):
+                with self.assertRaises(OSError):
+                    peer.clear("Role")
+            self.assertEqual(library.binding("Role"), original)
+            rollback = peer.binding_rollback()
+            peer.select("Role", route="live-fallback", rollback=rollback)
+            selected = peer.read_snapshot()
+            self.assertEqual(library.binding("Role").route, "live-fallback")
+            self.assertEqual(snapshot.binding("Role"), original)
+            self.assertTrue(peer.rollback_bindings(rollback))
+            self.assertEqual(library.binding("Role"), original)
+            self.assertEqual(selected.binding("Role").route, "live-fallback")
+            peer.binding("Role").provenance["evidence"]["nested"].append("changed")
+            peer.bindings()[0].provenance["evidence"]["nested"].append("changed")
+            self.assertEqual(library.binding("Role"), original)
+            self.assertEqual(snapshot.binding("Role"), original)
+
+    def test_external_rewrite_with_restored_size_and_mtime_is_fresh(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator", timestamp="before")
+            snapshot = library.read_snapshot()
+            before = library.path.stat()
+            payload = library.path.read_text(encoding="utf-8")
+            library.path.write_text(
+                payload.replace("before", "after!"), encoding="utf-8"
+            )
+            os.utime(library.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(library.path.stat().st_size, before.st_size)
+            peer = VoiceLibrary(directory)
+            self.assertEqual(peer.binding("Role").provenance["timestamp"], "after!")
+            self.assertEqual(snapshot.binding("Role").provenance["timestamp"], "before")
+            library.path.unlink()
+            self.assertEqual(peer.bindings(), ())
+            library.select("Other", route="live-fallback")
+            self.assertEqual(tuple(item.role for item in peer.bindings()), ("Other",))
+
+    def test_warm_cache_still_refuses_unsafe_or_invalid_index(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator")
+            library.read_snapshot()
+            saved = library.path.with_name("saved.json")
+            library.path.replace(saved)
+            symlink_or_skip(library.path, saved)
+            with self.assertRaisesRegex(VoiceLibraryError, "symlink"):
+                VoiceLibrary(directory).bindings()
+            library.path.unlink()
+            library.path.mkdir()
+            with self.assertRaisesRegex(VoiceLibraryError, "Unable to read"):
+                library.bindings()
+            library.path.rmdir()
+            library.path.write_bytes(b"\xff")
+            with self.assertRaisesRegex(VoiceLibraryError, "Unable to read"):
+                library.bindings()
+            library.path.write_text('{"version": 999}', encoding="utf-8")
+            with self.assertRaisesRegex(VoiceLibraryError, "Unsupported"):
+                library.bindings()
+            saved.replace(library.path)
+            self.assertEqual(library.binding("Role").route, "narrator")
+
+    def test_replacement_during_read_is_not_cached_as_the_new_revision(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator")
+            original_open = voice_library.open_regular_text
+
+            @contextmanager
+            def replace_after_read(path, **kwargs):
+                with original_open(path, **kwargs) as source:
+                    yield source
+                payload = library.path.read_text(encoding="utf-8")
+                replacement = library.path.with_name("replacement.json")
+                replacement.write_text(
+                    payload.replace('"narrator"', '"live-fallback"'),
+                    encoding="utf-8",
+                )
+                replacement.replace(library.path)
+
+            with patch.object(voice_library, "open_regular_text", replace_after_read):
+                old = library.read_snapshot()
+            self.assertEqual(old.binding("Role").route, "narrator")
+            self.assertEqual(
+                VoiceLibrary(directory).binding("Role").route, "live-fallback"
+            )
+
+    def test_concurrent_instances_decode_one_revision_once(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator")
+            with patch.object(
+                VoiceLibrary,
+                "_decode_index",
+                autospec=True,
+                side_effect=VoiceLibrary._decode_index,
+            ) as decode:
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    bindings = tuple(
+                        executor.map(
+                            lambda _: VoiceLibrary(directory).binding("Role"), range(12)
+                        )
+                    )
+                self.assertTrue(all(item.route == "narrator" for item in bindings))
+                decode.assert_called_once()
+
+    def test_retained_snapshot_reuses_its_document_after_a_different_cached_version(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            library.select("Role", route="narrator")
+            snapshot = library.read_snapshot()
+            payload = library.path.read_bytes()
+            library.select("Role", route="live-fallback")
+            self.assertEqual(library.binding("Role").route, "live-fallback")
+            library.path.write_bytes(payload)
+            with patch.object(
+                library, "_decode_index", side_effect=AssertionError("decode")
+            ):
+                self.assertIs(library.read_snapshot(snapshot), snapshot)
+
+    def test_cache_evicts_old_indexes_and_does_not_retain_oversized_text(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            libraries = tuple(VoiceLibrary(root / f"library-{i}") for i in range(3))
+            for library in libraries:
+                library.select("Role", route="narrator")
+            with (
+                patch.object(
+                    voice_library, "_INDEX_READS", voice_library.OrderedDict()
+                ),
+                patch.object(voice_library, "_INDEX_READS_LIMIT", 2),
+                patch.object(
+                    VoiceLibrary,
+                    "_decode_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._decode_index,
+                ) as decode,
+            ):
+                first = libraries[0].read_snapshot()
+                libraries[1].bindings()
+                libraries[0].bindings()
+                libraries[2].bindings()
+                decode.reset_mock()
+                libraries[0].bindings()
+                decode.assert_not_called()
+                libraries[1].bindings()
+                decode.assert_called_once()
+                self.assertEqual(first.binding("Role").route, "narrator")
+            text_limit = sum(
+                len(library.path.read_text(encoding="utf-8"))
+                for library in libraries[:2]
+            )
+            with (
+                patch.object(
+                    voice_library, "_INDEX_READS", voice_library.OrderedDict()
+                ),
+                patch.object(voice_library, "_INDEX_READS_TEXT_LIMIT", text_limit),
+                patch.object(
+                    VoiceLibrary,
+                    "_decode_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._decode_index,
+                ) as decode,
+            ):
+                for library in libraries:
+                    library.bindings()
+                decode.reset_mock()
+                libraries[0].bindings()
+                decode.assert_called_once()
+            with (
+                patch.object(
+                    voice_library, "_INDEX_READS", voice_library.OrderedDict()
+                ),
+                patch.object(voice_library, "_INDEX_READS_TEXT_LIMIT", 1),
+                patch.object(
+                    VoiceLibrary,
+                    "_decode_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._decode_index,
+                ) as decode,
+            ):
+                libraries[0].bindings()
+                libraries[0].bindings()
+                self.assertEqual(decode.call_count, 2)
+                retained = libraries[0].read_snapshot()
+                decode.reset_mock()
+                self.assertIs(libraries[0].read_snapshot(retained), retained)
+                decode.assert_not_called()
 
 
 if __name__ == "__main__":

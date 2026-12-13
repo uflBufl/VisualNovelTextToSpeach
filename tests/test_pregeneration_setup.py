@@ -4505,6 +4505,76 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(first.directory.is_dir())
             self.assertEqual(other_input.voice_manifest.read_bytes(), other_bytes)
 
+    def test_voice_edits_reuse_selected_story_and_refresh_only_stale_candidates(self):
+        from tests.voice_manifest_fixtures import write_manifest
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = inspect_story_index(
+                write_story_index(root / "content"), provider_id="reverse1999"
+            )
+            jobs = PregenerationJobStore(root / "jobs")
+            importer = Mock(provider_id=content.provider_id, display_name=content.game)
+            importer.availability.return_value = ImporterAvailability(True, "Ready")
+            importer.prepare_source_audio_semantics.return_value = None
+            manifest = write_manifest(root / "voices")
+            importer.prepare_voice_candidates.return_value = manifest
+            pool = ManualThreadPool()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=jobs,
+                importer=importer,
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.edit_story_voices.click()
+            self.run_next_task(pool)
+            self.run_next_task(pool)
+            job = dialog.job()
+            self.assertTrue(dialog._awaiting_voice_confirmation)
+            self.assertNotEqual(job.story_index, str(content.story_index))
+            self.assertEqual(dialog._prepared_voice_manifest, manifest)
+            with (
+                patch.object(
+                    jobs, "create_or_resume", wraps=jobs.create_or_resume
+                ) as create,
+                patch.object(
+                    jobs, "selected_content", wraps=jobs.selected_content
+                ) as select,
+                patch.object(
+                    dialog, "_selection_changed", wraps=dialog._selection_changed
+                ) as refresh,
+            ):
+                dialog.voice_library.select(
+                    "Rhiannon", route="voice", source_id="preset:jean"
+                )
+                dialog.apply_narrator_settings(dialog.settings, voice_changed=True)
+                self.assertIsNone(dialog.generation_input())
+                self.assertIsNone(dialog.voice_plan())
+                self.assertFalse(dialog.continue_button.isEnabled())
+                self.run_next_task(pool)
+                self.run_next_task(pool)
+                self.assertIs(dialog.job(), job)
+                self.assertEqual(dialog.voice_plan().groups[0].source_id, "preset:jean")
+                self.assertIsNotNone(dialog.generation_input())
+                importer.prepare_voice_candidates.assert_called_once()
+                refresh.assert_not_called()
+
+                manifest.unlink()
+                replacement = write_manifest(root / "replacement")
+                importer.prepare_voice_candidates.return_value = replacement
+                dialog._replan_voice_choices(ignore_decisions=True)
+                self.run_next_task(pool)
+                self.run_next_task(pool)
+                self.assertEqual(dialog._prepared_voice_manifest, replacement)
+                self.assertEqual(importer.prepare_voice_candidates.call_count, 2)
+                self.assertTrue(dialog._awaiting_voice_confirmation)
+                importer.prepare_source_audio_semantics.assert_called_once()
+                create.assert_not_called()
+                select.assert_not_called()
+
     def test_saving_unchanged_voice_settings_keeps_current_confirmation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -6337,6 +6407,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.rematch_voices.click()
             self.assertIs(dialog.voice_plan(), plan)
             self.assertEqual(pool.tasks, [])
+            self.assertIsNone(dialog._prepared_voice_manifest)
 
             with (
                 patch(
@@ -6348,10 +6419,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     "create",
                     wraps=dialog.voice_plan_store.create,
                 ) as create,
+                patch.object(dialog.importer, "prepare_voice_candidates") as prepare,
             ):
                 dialog.rematch_voices.click()
                 self.run_next_task(pool)
                 self.run_next_task(pool)
+            prepare.assert_not_called()
             self.assertTrue(create.call_args.kwargs["ignore_decisions"])
             self.assertEqual(create.call_args.args[0].selected_story_ids, selected)
             self.assertEqual(dialog.selected_story_ids(), selected)
@@ -6532,7 +6605,6 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             library.select("Narrator", route="voice", source_id="preset:alba")
             settings = AppSettings(voice_manifest=str(manifest))
             plans = VoicePlanStore(jobs, voice_library=library)
-            plan = plans.create(job, settings, manifest_path=manifest)
             importer = Mock()
             importer.availability.return_value = ImporterAvailability(True, "Ready")
             importer.prepare_source_audio_semantics.return_value = None
@@ -6548,9 +6620,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 input_store=Mock(),
                 thread_pool=pool,
             )
-            dialog._job = job
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            prepared = dialog._create_voice_plan(job)
+            dialog._job = prepared.job
+            dialog._show_voice_confirmation(prepared.plan)
+            self.assertEqual(dialog._prepared_voice_job, prepared.job.job_id)
             write_story_index(root / "content", generated_text="Updated game dialogue.")
             library.select("Narrator", route="voice", source_id="preset:marius")
 
@@ -6559,7 +6632,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.run_next_task(pool)  # Refreshes content and creates a new job.
             self.run_next_task(pool)  # Replans with the saved voice.
 
-            self.assertNotEqual(dialog.job().job_id, job.job_id)
+            self.assertNotEqual(dialog.job().job_id, prepared.job.job_id)
             self.assertEqual(dialog.job().selected_story_ids, ("main-1",))
             self.assertEqual(
                 dialog.job().catalog_story_index_sha256,

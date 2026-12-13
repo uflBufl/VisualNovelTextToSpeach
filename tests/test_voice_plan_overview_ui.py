@@ -682,6 +682,58 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertEqual(dialog._selected_routing_role(), "Traveler")
         self.assertFalse(dialog.voice_routes.item(1).isHidden())
 
+    def test_voice_edit_only_replaces_changed_cards_and_preserves_selection(self):
+        dialog = self.dialog
+        plan = self._show_searchable_plan()
+        routes = dialog.voice_routes
+        dialog.voice_search.setText("Visitor")
+        selected = routes.currentItem()
+        unchanged = routes.itemWidget(routes.item(0))
+        buttons = dialog._summary_preview_rows.copy()
+        replacement = replace(plan.groups[0], source_character="Another voice")
+        updated = replace(plan, groups=(replacement, *plan.groups[1:]))
+        with (
+            patch.object(
+                dialog, "_set_voice_route_card", wraps=dialog._set_voice_route_card
+            ) as build,
+            patch.object(
+                dialog, "_voice_selection_labels", wraps=dialog._voice_selection_labels
+            ) as labels,
+        ):
+            dialog._show_voice_confirmation(updated)
+            labels.assert_called_once()
+            build.assert_called_once()
+            self.assertIsNot(routes.currentItem(), selected)
+            self.assertIs(routes.itemWidget(routes.item(0)), unchanged)
+            self.assertEqual(dialog._selected_routing_role(), "Visitor")
+            self.assertEqual(dialog.voice_search.text(), "Visitor")
+            self.assertIn("Another voice", routes.currentItem().toolTip())
+            self.assertIs(dialog._summary_preview_rows["guide"], buttons["guide"])
+            self.assertIsNot(
+                dialog._summary_preview_rows["visitor"], buttons["visitor"]
+            )
+            dialog._show_voice_confirmation(updated)
+            build.assert_called_once()
+        dialog.voice_search.clear()
+        with patch.object(dialog, "_play_summary_voice") as play:
+            buttons["guide"].click()
+            self.assertEqual(dialog._selected_routing_role(), "Guide")
+            play.assert_called_once_with("guide")
+
+    def test_narrator_edit_keeps_direct_voice_and_updates_fallback_rows(self):
+        dialog = self.dialog
+        self._show_searchable_plan()
+        buttons = dialog._summary_preview_rows.copy()
+        dialog.narrator_choice.setCurrentIndex(
+            dialog.narrator_choice.findData("preset:marius")
+        )
+        self.assertIs(dialog._summary_preview_rows["visitor"], buttons["visitor"])
+        for group_id in ("guide", "traveler"):
+            self.assertIsNot(dialog._summary_preview_rows[group_id], buttons[group_id])
+            self.assertFalse(dialog._summary_preview_rows[group_id].isEnabled())
+        self.assertTrue(dialog.continue_button.isEnabled())
+        self.assertEqual(dialog.continue_button.text(), "Apply voice changes")
+
     def test_keyboard_selection_updates_reference_details(self):
         first = self.saved_group()
         second = replace(

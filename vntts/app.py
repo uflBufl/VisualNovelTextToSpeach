@@ -6193,8 +6193,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         mapping_speaker = self.unknown_speaker_mapping_in_progress
         mapping_resolved = False
         self.narrator_dialog = None
-        if self.pregeneration_dialog is not None:
-            self.pregeneration_dialog.set_voice_editor_open(False)
         preparation = self._narrator_preparation
         self._narrator_preparation = None
         offline = self._narrator_offline
@@ -6204,13 +6202,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         resume_live = self._resume_live_after_narrator
         completion_deferred = False
         self._resume_live_after_narrator = False
-        self.dashboard.remove_narrator(dialog)
-        dialog.deleteLater()
         self._apply_controller_action_state()
-        if self._quit_requested:
-            self.request_quit()
-            return
-        if self._shutting_down:
+        if self._quit_requested or self._shutting_down:
+            if self.pregeneration_dialog is not None:
+                self.pregeneration_dialog.set_voice_editor_open(False)
+            self.dashboard.remove_narrator(dialog)
+            dialog.deleteLater()
+            if self._quit_requested:
+                self.request_quit()
             return
 
         def finish_mapping() -> None:
@@ -6243,13 +6242,20 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     after_apply=finish_mapping if completion_deferred else None,
                 )
         finally:
+            if self.pregeneration_dialog is not None:
+                self.pregeneration_dialog.set_voice_editor_open(False)
+            self._finish_narrator_navigation(dialog, return_to_stories, preparation)
             if not completion_deferred:
                 if not self._reload_prepared_pocket_model(after_apply=finish_mapping):
                     finish_mapping()
-            self._finish_narrator_navigation(return_to_stories, preparation)
+            if self._onboarding_voice_wizard is not None:
+                self._resume_onboarding_after_voices()
 
     def _finish_narrator_navigation(
-        self, return_to_stories: bool, preparation: OfflineAudioPreparationDialog | None
+        self,
+        dialog: GameNarratorDialog,
+        return_to_stories: bool,
+        preparation: OfflineAudioPreparationDialog | None,
     ) -> None:
         if (
             return_to_stories
@@ -6257,8 +6263,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and preparation is not None
         ):
             self.dashboard.show_stories()
-        if self._onboarding_voice_wizard is not None:
-            self._resume_onboarding_after_voices()
+        self.dashboard.remove_narrator(dialog)
+        dialog.deleteLater()
 
     def _defer_narrator_result(self, dialog: GameNarratorDialog, result: int) -> bool:
         if (

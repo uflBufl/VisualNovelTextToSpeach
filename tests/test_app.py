@@ -3456,6 +3456,131 @@ class TrayApplicationTest(unittest.TestCase):
                         tray.pregeneration_dialog = None
                         tray.shutdown()
 
+    def test_narrator_completion_loads_only_the_final_visible_voice_landing(self):
+        stories, voices, reading = range(3)
+        for outcome, return_to_stories, current_section, expected_section in (
+            ("saved", True, voices, stories),
+            ("cancelled", True, voices, stories),
+            ("saved", False, voices, voices),
+            ("cancelled", False, reading, reading),
+            ("save-error", True, voices, voices),
+            ("profile-error", True, reading, voices),
+        ):
+            with self.subTest(outcome=outcome, current_section=current_section):
+                settings = AppSettings()
+                tray = TrayApplication(
+                    self.application,
+                    settings,
+                    controller_factory=Mock(
+                        return_value=Mock(is_ready=False, is_live_running=False)
+                    ),
+                )
+                preparation = Mock(settings=settings)
+                preparation.has_pending_work.return_value = False
+                tray.pregeneration_dialog = preparation
+                tray._narrator_preparation = preparation
+                tray._narrator_return_to_stories = return_to_stories
+                dialog = QDialog()
+                dialog.result_settings = settings.updated(tts_speaker="marius")
+                dialog.restore_initial_voice_bindings = Mock()
+                tray.narrator_dialog = dialog
+                tray.dashboard.embed_narrator(dialog)
+                tray.dashboard.sections.setCurrentIndex(current_section)
+                tray.dashboard.show()
+
+                def sync_profile(*, report_error):
+                    if outcome == "profile-error":
+                        report_error("Profile save failed")
+                        return False
+                    return True
+
+                with (
+                    patch.object(
+                        tray.dashboard.character_browser.runner, "start"
+                    ) as load_characters,
+                    patch.object(
+                        tray,
+                        "_save_settings_candidate",
+                        side_effect=(
+                            OSError("disk full") if outcome == "save-error" else None
+                        ),
+                    ),
+                    patch.object(
+                        tray, "_sync_active_profile", side_effect=sync_profile
+                    ),
+                    patch.object(tray, "_reload_game_narrator"),
+                    patch.object(
+                        tray, "_reload_prepared_pocket_model", return_value=False
+                    ),
+                ):
+                    tray._narrator_finished(
+                        QDialog.DialogCode.Rejected
+                        if outcome == "cancelled"
+                        else QDialog.DialogCode.Accepted
+                    )
+                    self.assertEqual(
+                        tray.dashboard.sections.currentIndex(), expected_section
+                    )
+                    if expected_section == voices:
+                        load_characters.assert_called_once()
+                    else:
+                        load_characters.assert_not_called()
+                preparation.set_voice_editor_open.assert_called_once_with(False)
+                if outcome in {"saved", "profile-error"}:
+                    self.assertLess(
+                        preparation.method_calls.index(
+                            call.apply_narrator_settings(
+                                dialog.result_settings, voice_changed=True
+                            )
+                        ),
+                        preparation.method_calls.index(
+                            call.set_voice_editor_open(False)
+                        ),
+                    )
+                else:
+                    preparation.apply_narrator_settings.assert_not_called()
+                self.assertIsNone(tray.narrator_dialog)
+                self.assertIsNot(tray.dashboard.voices_stack.currentWidget(), dialog)
+                tray.pregeneration_dialog = None
+                tray.shutdown()
+
+    def test_narrator_completion_restores_story_selection_controls(self):
+        for result in (QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected):
+            with self.subTest(result=result):
+                settings = AppSettings()
+                tray = TrayApplication(
+                    self.application,
+                    settings,
+                    controller_factory=Mock(
+                        return_value=Mock(is_ready=False, is_live_running=False)
+                    ),
+                )
+                preparation = OfflineAudioPreparationDialog(
+                    settings, discovery=lambda: ContentDiscovery(())
+                )
+                self.addCleanup(delete_dialog, preparation)
+                tray.pregeneration_dialog = preparation
+                tray._narrator_preparation = preparation
+                preparation.set_voice_editor_open(True)
+                self.assertFalse(preparation.engine_controls.isEnabled())
+                self.assertFalse(preparation.game_source_button.isEnabled())
+                dialog = QDialog()
+                dialog.result_settings = settings.updated(tts_speaker="marius")
+                tray.narrator_dialog = dialog
+                tray.dashboard.embed_narrator(dialog)
+                with (
+                    patch.object(tray, "_save_settings_candidate"),
+                    patch.object(tray, "_sync_active_profile", return_value=True),
+                    patch.object(tray, "_reload_game_narrator"),
+                ):
+                    tray._narrator_finished(result)
+                self.assertTrue(preparation.engine_controls.isEnabled())
+                self.assertTrue(preparation.game_source_button.isEnabled())
+                self.assertTrue(preparation.refresh_sources.isEnabled())
+                self.assertTrue(preparation.import_index_action.isEnabled())
+                tray.pregeneration_dialog = None
+                tray.shutdown()
+
     def test_narrator_save_retains_profile_failure_after_runtime_apply(self):
         original = AppSettings(active_profile_id="game")
         candidate = original.updated(tts_speaker="marius")

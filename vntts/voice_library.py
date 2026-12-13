@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import wave
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -26,13 +27,14 @@ from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.cleanup import cleanup_on_exit
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_lowercase_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import (
     copy_regular_file,
     open_regular_candidate,
+    open_regular_text,
     read_regular_bytes,
-    read_regular_text,
 )
 
 VOICE_LIBRARY_VERSION = 4
@@ -84,6 +86,20 @@ class _VoiceLibraryDocument(TypedDict):
 
 
 _VoiceGroup = TypeVar("_VoiceGroup", bound=_VoiceGroupDocument)
+
+
+@dataclass(frozen=True)
+class _IndexRead:
+    payload: str | None
+    signature: SourceSignature | None
+    document: _VoiceLibraryDocument
+
+
+# Only read projections enter this cache. Writers always receive their own copy.
+_INDEX_READS: OrderedDict[Path, _IndexRead] = OrderedDict()
+_INDEX_READS_LOCK = RLock()
+_INDEX_READS_LIMIT = 4
+_INDEX_READS_TEXT_LIMIT = 8 * 1024 * 1024
 
 
 def _thread_lock(path: Path) -> RLock:
@@ -217,8 +233,8 @@ class VoiceLibrary:
         created_blobs: list[Path] = []
         before_rollback = deepcopy(rollback) if rollback is not None else None
         with self._write_transaction():
-            document = self._load()
-            before = deepcopy(document)
+            before = self._read_document()
+            document = deepcopy(before)
             results: list[VoiceAlternative] = []
             try:
                 for discovery, payload in chain((first,), prepared):
@@ -487,7 +503,7 @@ class VoiceLibrary:
     def binding(
         self, role: str, *, variant_key: str | None = None
     ) -> VoiceBinding | None:
-        document = self._load()
+        document = self._read_document()
         identity, _role, _variant = self._binding_identity(role, variant_key, document)
         raw = document["bindings"].get(identity)
         return _to_binding(raw) if raw is not None else None
@@ -495,12 +511,12 @@ class VoiceLibrary:
     def bindings(self) -> tuple[VoiceBinding, ...]:
         return tuple(
             _to_binding(item)
-            for _identity, item in sorted(self._load()["bindings"].items())
+            for _identity, item in sorted(self._read_document()["bindings"].items())
         )
 
     def archived_bindings(self, role: str | None = None) -> tuple[VoiceBinding, ...]:
         """Return inert historical choices, optionally for one canonical family."""
-        document = self._load()
+        document = self._read_document()
         identity = (
             self._binding_identity(role, None, document)[0]
             if role is not None
@@ -516,7 +532,7 @@ class VoiceLibrary:
 
     def reference_paths(self, binding: VoiceBinding) -> tuple[Path, ...]:
         """Validate recorded local WAVs from an active or archived choice."""
-        document = self._load()
+        document = self._read_document()
         recorded = {
             item["sha256"]
             for group in document["alternatives"].values()
@@ -598,7 +614,7 @@ class VoiceLibrary:
     def alternatives(
         self, role: str, *, variant_key: str | None = None
     ) -> tuple[VoiceAlternative, ...]:
-        document = self._load()
+        document = self._read_document()
         identity, _role, _variant = self._role_identity(role, variant_key, document)
         group = document["alternatives"].get(identity)
         if group is None and variant_key is not None:
@@ -637,7 +653,7 @@ class VoiceLibrary:
 
     def validate(self) -> None:
         """Check every recorded blob and every binding reference."""
-        document = self._load()
+        document = self._read_document()
         checksums = dict.fromkeys(
             item["sha256"]
             for group in document["alternatives"].values()
@@ -720,7 +736,7 @@ class VoiceLibrary:
 
     def canonical_role(self, role: str) -> str:
         """Return the explicitly linked person name, otherwise the supplied role."""
-        document = self._load()
+        document = self._read_document()
         _identity, display_role, _variant = _role_identity(role, None)
         return document["person_aliases"].get(
             normalize_character_name(display_role), display_role
@@ -728,7 +744,7 @@ class VoiceLibrary:
 
     def person_aliases(self) -> dict[str, str]:
         """Return a copy of explicit story-name links for live voice routing."""
-        return dict(self._load()["person_aliases"])
+        return dict(self._read_document()["person_aliases"])
 
     def linked_variant_key(self, role: str) -> str | None:
         """Return the archived pre-link slot for a linked story name."""
@@ -762,32 +778,99 @@ class VoiceLibrary:
         return target
 
     def _load(self) -> _VoiceLibraryDocument:
-        return self._decode_index(self._read_index())
+        return deepcopy(self._read_document())
 
-    def _read_index(self) -> str | None:
-        if self.path.is_symlink():
+    def _read_document(self) -> _VoiceLibraryDocument:
+        """Borrow a read-only document; mutation requires the copy from _load."""
+        return self._index_read().document
+
+    def _index_signature(self) -> SourceSignature | None:
+        signature = reusable_file_signature(self.path)
+        if signature is None and self.path.is_symlink():
             raise VoiceLibraryError("Voice library index must not be a symlink")
-        if not self.path.exists():
-            return None
+        return signature
+
+    def _read_index(self) -> tuple[str | None, SourceSignature | None]:
         try:
-            return read_regular_text(self.path, encoding="utf-8")
+            with open_regular_text(self.path, encoding="utf-8") as source:
+                opened = os.fstat(source.fileno())
+                payload = source.read()
+                finished = os.fstat(source.fileno())
+            signature = self._index_signature()
+            # Only skip future reads when the text came from this exact revision.
+            if signature is not None and not all(
+                signature
+                == (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_mode,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                )
+                for info in (opened, finished)
+            ):
+                signature = None
+            return payload, signature
         except FileNotFoundError:
-            return None
+            return None, None
         except (OSError, UnicodeError) as error:
             raise VoiceLibraryError(f"Unable to read voice library: {error}") from error
+
+    def _index_read(self, retained: _IndexRead | None = None) -> _IndexRead:
+        # Serialize cache admission across instances, including the first decode.
+        with _INDEX_READS_LOCK:
+            try:
+                signature = self._index_signature()
+            except FileNotFoundError:
+                signature = None
+            except OSError as error:
+                raise VoiceLibraryError(
+                    f"Unable to read voice library: {error}"
+                ) from error
+            previous = _INDEX_READS.get(self.path)
+            if (
+                previous is not None
+                and signature is not None
+                and previous.signature == signature
+            ):
+                _INDEX_READS.move_to_end(self.path)
+                return previous
+            if (
+                retained is not None
+                and signature is not None
+                and retained.signature == signature
+            ):
+                return retained
+            payload, signature = self._read_index()
+            if previous is not None and previous.payload == payload:
+                document = previous.document
+            elif retained is not None and retained.payload == payload:
+                document = retained.document
+            else:
+                document = self._decode_index(payload)
+            current = _IndexRead(payload, signature, document)
+            _INDEX_READS.pop(self.path, None)
+            if len(payload or "") <= _INDEX_READS_TEXT_LIMIT:
+                _INDEX_READS[self.path] = current
+                while (
+                    len(_INDEX_READS) > _INDEX_READS_LIMIT
+                    or sum(len(value.payload or "") for value in _INDEX_READS.values())
+                    > _INDEX_READS_TEXT_LIMIT
+                ):
+                    _INDEX_READS.popitem(last=False)
+            return current
 
     def read_snapshot(
         self, previous: VoiceLibraryReadSnapshot | None = None
     ) -> VoiceLibraryReadSnapshot:
-        """Reuse a validated index only while its freshly read text is unchanged."""
-        payload = self._read_index()
-        if (
-            previous is not None
-            and previous.path == self.path
-            and previous._payload == payload
-        ):
+        """Reuse a validated read projection while the live index is unchanged."""
+        if previous is not None and previous.path != self.path:
+            previous = None
+        current = self._index_read(previous._index if previous else None)
+        if previous is not None and previous._index.payload == current.payload:
             return previous
-        return VoiceLibraryReadSnapshot(self, payload, self._decode_index(payload))
+        return VoiceLibraryReadSnapshot(self, current)
 
     def _decode_index(self, payload: str | None) -> _VoiceLibraryDocument:
         if payload is None:
@@ -919,7 +1002,7 @@ class VoiceLibrary:
 
     def _discard_unpublished_blobs(self, paths: Iterable[Path]) -> None:
         try:
-            published = self._load()
+            published = self._read_document()
             recorded = {
                 item["sha256"]
                 for group in published["alternatives"].values()
@@ -955,36 +1038,31 @@ class VoiceLibrary:
 class VoiceLibraryReadSnapshot(VoiceLibrary):
     """One read projection; mutations always go through the live library."""
 
-    def __init__(
-        self,
-        library: VoiceLibrary,
-        payload: str | None,
-        document: _VoiceLibraryDocument,
-    ) -> None:
+    def __init__(self, library: VoiceLibrary, index: _IndexRead) -> None:
         self.root, self.path, self.blobs_path = (
             library.root,
             library.path,
             library.blobs_path,
         )
-        self._payload, self._document = payload, document
+        self._index = index
         self._recorded = {
             item["sha256"]
-            for group in document["alternatives"].values()
+            for group in index.document["alternatives"].values()
             for item in group["items"]
         }
 
-    def _load(self) -> _VoiceLibraryDocument:
-        return self._document
+    def _read_document(self) -> _VoiceLibraryDocument:
+        return self._index.document
 
     def has_same_routing(self, other: VoiceLibraryReadSnapshot) -> bool:
         return (
-            self._document["bindings"],
-            self._document["archived_bindings"],
-            self._document["person_aliases"],
+            self._index.document["bindings"],
+            self._index.document["archived_bindings"],
+            self._index.document["person_aliases"],
         ) == (
-            other._document["bindings"],
-            other._document["archived_bindings"],
-            other._document["person_aliases"],
+            other._index.document["bindings"],
+            other._index.document["archived_bindings"],
+            other._index.document["person_aliases"],
         )
 
     @contextmanager
