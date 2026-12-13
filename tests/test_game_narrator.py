@@ -781,7 +781,8 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
 
         def portrait_color():
-            portrait = dialog.portrait.pixmap().toImage()
+            button = dialog.role_heading
+            portrait = button.icon().pixmap(button.iconSize()).toImage()
             return portrait.pixelColor(portrait.rect().center()).name()
 
         self.assertEqual(portrait_color(), "#ff00ff")
@@ -1217,12 +1218,11 @@ class GameNarratorTest(unittest.TestCase):
         panel.preview_text.setPlainText("Same phrase for comparison.")
         self.assertFalse(dialog.role.isVisible())
         self.assertIs(dialog.role_heading.menu(), dialog.role_menu)
-        self.assertLess(
-            dialog.role_heading.x() - dialog.portrait.geometry().right(), 20
-        )
+        self.assertFalse(dialog.role_heading.icon().isNull())
+        self.assertEqual(dialog.role_heading.x(), 0)
         self.assertEqual(
             dialog.editor_body.width(),
-            dialog.rect().marginsRemoved(dialog.layout().contentsMargins()).width(),
+            dialog.contentsRect().width(),
         )
         position = dialog.role_heading.mapToGlobal(
             dialog.role_heading.rect().bottomLeft()
@@ -1230,6 +1230,16 @@ class GameNarratorTest(unittest.TestCase):
         dialog.role_menu.popup(position)
         self.application.processEvents()
         self.assertTrue(dialog.role_search.isVisible())
+        menu_size = dialog.role_menu.size()
+        viewport = dialog.role.viewport().rect()
+        self.assertTrue(
+            viewport.contains(dialog.role.visualItemRect(dialog.role.currentItem()))
+        )
+        self.assertEqual(viewport.height() % dialog.role.sizeHintForRow(0), 0)
+        dialog.role_search.setText("no such character")
+        self.application.processEvents()
+        self.assertTrue(dialog.no_roles.isVisible())
+        self.assertEqual(dialog.role_menu.size(), menu_size)
         dialog.role_search.setText("cent")
         QTest.keyClick(dialog.role_search, Qt.Key.Key_Down)
         self.assertEqual(dialog.role.currentItem().text(), "Centurion")
@@ -1243,6 +1253,7 @@ class GameNarratorTest(unittest.TestCase):
         self.application.processEvents()
         self.assertEqual(dialog.role_search.text(), "")
         self.assertEqual(dialog.role.currentItem().text(), original_role)
+        self.assertEqual(dialog.role_menu.size(), menu_size)
         dialog.role_search.setText("cent")
         QTest.keyClick(dialog.role_search, Qt.Key.Key_Return)
         self.drain()
@@ -1293,6 +1304,16 @@ class GameNarratorTest(unittest.TestCase):
 
         try:
             self.application.processEvents()
+            self.assertEqual(dialog.editor_body.width(), dashboard.voices_stack.width())
+            self.assertEqual(panel.current_original.x(), panel.current_voice_label.x())
+            self.assertEqual(panel.a_original.x(), panel.candidate_voice_label.x())
+            compact_size = dashboard.size()
+            dialog.source_toggle.click()
+            self.drain()
+            self.assertTrue(dialog.source_controls.isVisible())
+            self.assertEqual(dashboard.size(), compact_size)
+            dialog.source_toggle.click()
+            self.drain()
             hint = panel.preview_progress.text()
             for button in (
                 panel.a_original,
@@ -2853,6 +2874,10 @@ class GameNarratorTest(unittest.TestCase):
         self.assertLess(
             panel.preview_text.geometry().right(), panel.game_phrase_button.x()
         )
+        self.assertEqual(
+            panel.game_phrase_button.geometry().top(), panel.preview_text.y()
+        )
+        self.assertEqual(panel.game_phrase_button.height(), panel.preview_text.height())
         self.backend.name = plan.synthesis_backend
         self.listen(dialog)
         self.assertEqual(

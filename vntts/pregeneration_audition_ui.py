@@ -633,16 +633,17 @@ class VoiceAuditionPanel(QGroupBox):
         phrase_layout = QVBoxLayout(self.phrase_box)
         phrase_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         phrase_row = QHBoxLayout()
+        phrase_row.setSpacing(8)
         phrase_row.addWidget(self.preview_text, 1)
-        phrase_row.addWidget(
-            self.game_phrase_button, alignment=Qt.AlignmentFlag.AlignBottom
+        self.game_phrase_button.setSizePolicy(
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum
         )
+        phrase_row.addWidget(self.game_phrase_button)
         phrase_layout.addLayout(phrase_row)
 
     @staticmethod
     def _listen_actions(original: QPushButton, preview: QPushButton) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(2)
         for button in (original, preview):
             button.setProperty("transport", True)
         row.addWidget(original, 1)
@@ -859,6 +860,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_browser.setAccessibleName("Voice references")
         layout = QVBoxLayout(self.reference_browser)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         self.reference_search = QLineEdit()
         self.reference_search.setPlaceholderText("Search")
         self.reference_search.setAccessibleName("Search voice references")
@@ -869,6 +871,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.recording_toolbar.addWidget(self.recording_filters, 1)
         recording_tools = QHBoxLayout(self.recording_filters)
         recording_tools.setContentsMargins(0, 0, 0, 0)
+        recording_tools.setSpacing(8)
         recording_tools.addWidget(self.reference_search, 1)
         self.select_current = QPushButton()
         self.select_current.setAutoDefault(False)

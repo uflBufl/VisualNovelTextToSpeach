@@ -145,15 +145,12 @@ class GameNarratorDialog(QDialog):
         self.editor_body = QWidget()
         editor_layout = QVBoxLayout(self.editor_body)
         editor_layout.setContentsMargins(0, 0, 0, 0)
-        editor_layout.setSpacing(6)
+        editor_layout.setSpacing(8)
         heading = QHBoxLayout()
-        heading.setSpacing(10)
-        heading.addWidget(self.portrait)
-        identity = QVBoxLayout()
-        identity.setSpacing(2)
-        identity.addWidget(self.role_heading, 0, Qt.AlignmentFlag.AlignLeft)
-        identity.addWidget(self.reference_source_label)
-        heading.addLayout(identity, 1)
+        heading.setSpacing(12)
+        heading.addWidget(self.role_heading)
+        heading.addWidget(self.reference_source_label)
+        heading.addStretch()
         heading.addWidget(self.source_toggle)
         editor_layout.addLayout(heading)
         editor_layout.addWidget(self.source_controls)
@@ -163,7 +160,8 @@ class GameNarratorDialog(QDialog):
         editor_layout.addWidget(self.content_scroll, 1)
         editor_layout.addWidget(self.voice_panel.phrase_box)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(9, 4, 9, 4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
         self.story_context_warning = InlineNotice()
         layout.addWidget(self.story_context_warning)
@@ -188,7 +186,7 @@ class GameNarratorDialog(QDialog):
         self.listening_comparison = QWidget()
         comparison = QHBoxLayout(self.listening_comparison)
         comparison.setContentsMargins(0, 0, 0, 0)
-        comparison.setSpacing(8)
+        comparison.setSpacing(12)
         comparison.setAlignment(Qt.AlignmentFlag.AlignTop)
         comparison.addWidget(self.voice_panel.current_voice_box, 1)
         comparison.addWidget(self.voice_panel, 1)
@@ -196,8 +194,8 @@ class GameNarratorDialog(QDialog):
         current_layout = self.voice_panel.current_voice_box.layout()
         assert current_layout is not None
         for layout in (current_layout, panel_layout):
-            layout.setContentsMargins(4, 8, 4, 9)
-            layout.setSpacing(6)
+            layout.setContentsMargins(12, 8, 12, 11)
+            layout.setSpacing(8)
         current_layout.removeWidget(self.voice_panel.current_reason)
         self.current_reference_details = QWidget()
         current_details = QVBoxLayout(self.current_reference_details)
@@ -210,6 +208,7 @@ class GameNarratorDialog(QDialog):
         candidate_details.setAlignment(Qt.AlignmentFlag.AlignTop)
         candidate_details.addWidget(self.voice_panel.a_box)
         reference_details = QHBoxLayout()
+        reference_details.setSpacing(comparison.spacing())
         reference_details.setAlignment(Qt.AlignmentFlag.AlignTop)
         reference_details.addWidget(self.current_reference_details, 1)
         reference_details.addWidget(self.candidate_reference_details, 1)
@@ -267,7 +266,7 @@ class GameNarratorDialog(QDialog):
         content = QVBoxLayout(self.controls)
         content.setAlignment(Qt.AlignmentFlag.AlignTop)
         content.setContentsMargins(0, 0, 0, 0)
-        content.setSpacing(10)
+        content.setSpacing(8)
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         self._build_voice_sources()
         self.pocket_setup = PocketSetupControl(
@@ -363,6 +362,9 @@ class GameNarratorDialog(QDialog):
             )
 
     def showEvent(self, event: QShowEvent) -> None:
+        if not self.isWindow():
+            # The dashboard already provides the side and bottom margins.
+            self.setContentsMargins(0, 8, 0, 0)
         super().showEvent(event)
         if (
             self._audition_session is not None
@@ -475,15 +477,17 @@ class GameNarratorDialog(QDialog):
 
     def _build_role_navigation(self) -> None:
         self.role_menu = QMenu(self)
+        self.role_menu.setProperty("rolePicker", True)
+        self.role_menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.role_menu.setAccessibleName("Choose a character or narrator")
         choices = QWidget()
-        choices.setMinimumWidth(310)
+        choices.setMinimumWidth(320)
         action = QWidgetAction(self.role_menu)
         action.setDefaultWidget(choices)
         self.role_menu.addAction(action)
         role_layout = QVBoxLayout(choices)
-        role_layout.setContentsMargins(10, 10, 10, 10)
-        role_layout.setSpacing(9)
+        role_layout.setContentsMargins(12, 12, 12, 12)
+        role_layout.setSpacing(8)
         self.role_caption = QLabel("Switch character", wordWrap=True)
         self.role_caption.setProperty("roleCaption", True)
         self.role_count = QLabel()
@@ -498,11 +502,10 @@ class GameNarratorDialog(QDialog):
         self.role_search.setClearButtonEnabled(True)
         role_layout.addWidget(self.role_search)
         self.role = QListWidget()
-        self.role.setProperty("voiceRoles", True)
+        self.role.setProperty("rolePicker", True)
         self.role.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
-        self.role.setMinimumHeight(230)
-        self.role.setIconSize(QSize(30, 30))
-        self.role.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.role.setIconSize(QSize(28, 28))
+        self.role.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         self.role.setWordWrap(True)
         self.role.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.role.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -520,14 +523,16 @@ class GameNarratorDialog(QDialog):
         )
         choices = QVBoxLayout(self.source_controls)
         choices.setContentsMargins(0, 0, 0, 0)
-        choices.setSpacing(6)
+        # The secondary text actions already include their own vertical padding.
+        choices.setSpacing(0)
         self.context_note = QLabel()
         self.context_note.setWordWrap(True)
         self.context_note.hide()
         self._build_role_navigation()
-        self.portrait = QLabel()
-        self.portrait.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.role_heading = FlatButton("")
+        self.role_heading = QPushButton()
+        self.role_heading.setAutoDefault(False)
+        self.role_heading.setProperty("rolePicker", True)
+        self.role_heading.setIconSize(QSize(26, 26))
         self.role_heading.setMenu(self.role_menu)
         heading_font = self.role_heading.font()
         heading_font.setPointSizeF(heading_font.pointSizeF() * 1.2)
@@ -542,6 +547,7 @@ class GameNarratorDialog(QDialog):
         self.source_controls.hide()
         self._remember_known_installation()
         picker = QHBoxLayout()
+        picker.setSpacing(8)
         self.voice_tabs = QTabBar()
         self.voice_tabs.setProperty("compactNav", True)
         self.voice_tabs.setAccessibleName("Voice type")
@@ -581,9 +587,10 @@ class GameNarratorDialog(QDialog):
         self.voice_tabs.setVisible(bool(presets))
 
         actions = QHBoxLayout()
-        self.own_recordings = QPushButton("Own recordings")
-        self.use_narrator = QPushButton("Use narrator")
-        self.reset_automatic = QPushButton("Reset to automatic")
+        actions.setSpacing(8)
+        self.own_recordings = FlatButton("Own recordings")
+        self.use_narrator = FlatButton("Use narrator")
+        self.reset_automatic = FlatButton("Reset to automatic")
         self.use_narrator.setToolTip(
             "Follow the narrator even when the narrator changes"
         )
@@ -591,7 +598,6 @@ class GameNarratorDialog(QDialog):
             "Remove the fixed voice and let the app match this character"
         )
         for action in (self.own_recordings, self.use_narrator, self.reset_automatic):
-            action.setAutoDefault(False)
             actions.addWidget(action)
         actions.addStretch()
         choices.addLayout(actions)
@@ -604,6 +610,11 @@ class GameNarratorDialog(QDialog):
         self._update()
 
     def _open_role_menu(self) -> None:
+        self.role.ensurePolished()
+        # Size before centering the current row, including on the first opening.
+        height = self.role.sizeHintForRow(0) * min(6, self.role.count())
+        self.role.setFixedHeight(height + 2 * self.role.frameWidth())
+        self.no_roles.setFixedHeight(self.role.height())
         self.select_role(self.selected_role)
         QTimer.singleShot(0, self.role_search, self.role_search.setFocus)
 
@@ -922,10 +933,7 @@ class GameNarratorDialog(QDialog):
 
     def _show_role_context(self, role: str) -> None:
         item = self.role.currentItem()
-        self.portrait.setPixmap(
-            item.icon().pixmap(QSize(44, 44), self.devicePixelRatioF())
-        )
-        self.portrait.setAccessibleName(role)
+        self.role_heading.setIcon(item.icon())
         narrator = is_narrator(role)
         scope = f"{role} · For future reading and preparation"
         if self._voice_context is not None:

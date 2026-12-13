@@ -140,6 +140,10 @@ def _stylesheet(c: _Colors) -> str:
         image: url(north:chevron-down.svg); width: 14px; height: 14px;
         subcontrol-position: center right; right: 4px;
     }}
+    QPushButton[rolePicker="true"] {{
+        min-height: 26px; padding: 4px 28px 4px 0px; border-radius: 10px;
+    }}
+    QPushButton[rolePicker="true"]::menu-indicator {{ right: 8px; }}
     QPushButton:hover, QComboBox:hover {{ border-color: {c.accent}; }}
     QPushButton:pressed, QPushButton:checked:!flat {{ background: {c.selection}; }}
     QPushButton:default {{ border-color: {c.accent}; }}
@@ -283,6 +287,13 @@ def _stylesheet(c: _Colors) -> str:
         background: {c.selection}; color: {c.on_selection};
     }}
     QMenu {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; }}
+    QMenu[rolePicker="true"] {{ margin-top: 4px; border-radius: 12px; }}
+    QListWidget[rolePicker="true"] {{ border: none; background: transparent; }}
+    QListWidget[rolePicker="true"]::item {{ border-radius: 8px; padding: 6px 8px; }}
+    QListWidget[rolePicker="true"]::item:hover {{ background: {c.button}; }}
+    QListWidget[rolePicker="true"]::item:selected {{
+        background: {c.selection}; color: {c.on_selection};
+    }}
     QMenu::item:selected {{ background: {c.selection}; color: {c.on_selection}; }}
     QMenu::item:disabled {{ color: {c.muted}; }}
     QToolTip {{ background: {c.panel}; color: {c.text}; border: 1px solid {c.border}; padding: 4px; }}
