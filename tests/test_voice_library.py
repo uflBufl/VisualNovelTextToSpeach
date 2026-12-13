@@ -1952,6 +1952,30 @@ class VoiceLibraryTest(unittest.TestCase):
 
 
 class VoiceLibraryReadCacheTest(unittest.TestCase):
+    def test_snapshots_reuse_only_a_verified_blob_revision(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\0\0" * 24)
+            library = VoiceLibrary(root / "library")
+            audio = library.discover("Role", reference, bind_if_missing=True)
+            binding = library.binding("Role")
+            original = audio.path.stat()
+            signature = voice_library.reusable_file_signature(audio.path)
+            with patch.object(
+                voice_library,
+                "read_regular_bytes",
+                wraps=voice_library.read_regular_bytes,
+            ) as read:
+                for _ in range(2):
+                    snapshot = library.read_snapshot()
+                    self.assertEqual(snapshot.reference_paths(binding), (audio.path,))
+                self.assertEqual(read.call_count, 1 if signature else 2)
+            write_wav(audio.path, b"\1\0" * 24)
+            os.utime(audio.path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            with self.assertRaisesRegex(VoiceLibraryError, "checksum failed"):
+                snapshot.reference_paths(binding)
+
     def test_read_paths_share_an_admitted_index_across_instances(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

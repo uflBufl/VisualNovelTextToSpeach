@@ -378,6 +378,221 @@ class VoicePlanStoreTest(unittest.TestCase):
             resumed_job = jobs.load(job.job_id)
             self.assertEqual(inputs.materialize(resumed_job, plan), first)
 
+    @pocket_model_readiness(True)
+    def test_voice_edit_only_replans_changed_role_and_keeps_old_catalog_playable(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:marius")
+            remember_voice_binding(library, registry, "Rhiannon", "character:rhiannon")
+            store = VoicePlanStore(jobs, voice_library=library)
+            settings = AppSettings()
+            first = store.create(job, settings, manifest_path=manifest)
+            old_manifest = Path(first.voice_manifest)
+            old_bytes = old_manifest.read_bytes()
+            old_files = {
+                path: (path.stat().st_ino, path.stat().st_mtime_ns, sha256_file(path))
+                for path in (old_manifest.parent / "references").iterdir()
+            }
+            remember_voice_binding(library, registry, "Rhiannon", "character:centurion")
+            with (
+                patch.object(
+                    store, "_resolve_group", wraps=store._resolve_group
+                ) as resolve,
+                patch("vntts.pregeneration_voices.stage_voice_reference") as stage,
+                patch(
+                    "vntts.pregeneration_voices.stage_managed_voice_reference"
+                ) as link,
+            ):
+                changed = store.create(job, settings, manifest_path=manifest)
+            self.assertEqual(resolve.call_count, 1)
+            stage.assert_not_called()
+            link.assert_not_called()
+            self.assertNotEqual(first.voice_manifest, changed.voice_manifest)
+            self.assertEqual(old_manifest.parent, Path(changed.voice_manifest).parent)
+            self.assertEqual(old_manifest.read_bytes(), old_bytes)
+            self.assertEqual(
+                old_files,
+                {
+                    path: (
+                        path.stat().st_ino,
+                        path.stat().st_mtime_ns,
+                        sha256_file(path),
+                    )
+                    for path in (old_manifest.parent / "references").iterdir()
+                },
+            )
+            for before, after in zip(first.groups, changed.groups, strict=True):
+                if before.character == "Rhiannon":
+                    self.assertNotEqual(
+                        before.reference_sha256s, after.reference_sha256s
+                    )
+                    self.assertEqual(after.source_character, "Centurion")
+                else:
+                    self.assertIs(before, after)
+            fresh = VoicePlanStore(jobs, voice_library=library).create(
+                job, settings, manifest_path=manifest
+            )
+            self.assertEqual(replace(changed, created_at=fresh.created_at), fresh)
+            remember_voice_binding(library, registry, "Rhiannon", "character:rhiannon")
+            with (
+                patch("vntts.pregeneration_voices.write_voice_manifest") as write,
+                patch("vntts.pregeneration_voices.staged_directory") as staging,
+            ):
+                restored = store.create(job, settings, manifest_path=manifest)
+            write.assert_not_called()
+            staging.assert_not_called()
+            self.assertEqual(replace(restored, created_at=first.created_at), first)
+
+    @pocket_model_readiness(True)
+    def test_incremental_routes_match_fresh_after_shared_dependency_changes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:marius")
+            remember_voice_binding(library, registry, "Rhiannon", "character:rhiannon")
+            settings = AppSettings()
+            store = VoicePlanStore(jobs, voice_library=library)
+
+            def compare(*, rematch=False):
+                def plan(planner):
+                    return planner.create(
+                        job, settings, manifest_path=manifest, ignore_decisions=rematch
+                    )
+
+                warm = plan(store)
+                fresh = plan(VoicePlanStore(jobs, voice_library=library))
+                self.assertEqual(replace(warm, created_at=fresh.created_at), fresh)
+                return {group.character: group for group in warm.groups}
+
+            first = compare()
+            library.select("Narrator", route="voice", source_id="preset:alba")
+            changed = compare()
+            self.assertNotEqual(
+                first["Hotelier"].control_sha256, changed["Hotelier"].control_sha256
+            )
+            self.assertNotEqual(
+                first["Rhiannon"].decision_context_sha256,
+                changed["Rhiannon"].decision_context_sha256,
+            )
+            library.link_person("Rhiannon", "Hotelier")
+            self.assertNotIn("Hotelier", compare())
+            library.unlink_person("Hotelier")
+            self.assertIn("Hotelier", compare())
+            reference = manifest.parent / "references" / "rhiannon.wav"
+            original = reference.stat()
+            payload = reference.read_bytes()
+            reference.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
+            os.utime(reference, ns=(original.st_atime_ns, original.st_mtime_ns))
+            external = compare()
+            self.assertNotEqual(
+                first["Rhiannon"].source_id, external["Rhiannon"].source_id
+            )
+            self.assertEqual(
+                first["Rhiannon"].reference_sha256s,
+                external["Rhiannon"].reference_sha256s,
+            )
+            rematched = compare(rematch=True)
+            self.assertEqual(
+                rematched["Rhiannon"].reference_sha256s, (sha256_file(reference),)
+            )
+            settings = AppSettings(speech_backend="moss-tts")
+            self.assertNotEqual(
+                rematched["Rhiannon"].control_sha256,
+                compare()["Rhiannon"].control_sha256,
+            )
+
+    @pocket_model_readiness(True)
+    def test_managed_replan_restores_missing_alternative_without_reranking(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_player_candidate_manifest(
+                root / "voices", job.story_index_sha256
+            )
+            library = VoiceLibrary(root / "library")
+            library.select("Narrator", route="voice", source_id="preset:marius")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            remember_voice_binding(
+                library, registry, "Rhiannon", "character:playercandidaterhiannon1"
+            )
+            store = VoicePlanStore(jobs, voice_library=library)
+
+            def plan():
+                return store.create(
+                    job, AppSettings(), manifest_path=manifest, managed_catalog=True
+                )
+
+            initial = plan()
+            unselected = next(
+                item
+                for item in library.alternatives("Rhiannon")
+                if item.sha256 != library.binding("Rhiannon").source_sha256
+            )
+            unselected.path.unlink()
+            with patch(
+                "vntts.pregeneration_voices._candidate_inventory",
+                side_effect=AssertionError("reranked"),
+            ):
+                second = plan()
+            self.assertEqual(replace(initial, created_at=second.created_at), second)
+            self.assertEqual(sha256_file(unselected.path), unselected.sha256)
+
+    @pocket_model_readiness(True)
+    def test_source_swap_during_routing_cannot_seed_next_plan(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(library, registry, "Rhiannon", "character:rhiannon")
+            store = VoicePlanStore(jobs, voice_library=library)
+            reference = manifest.parent / "references" / "rhiannon.wav"
+            original = reference.read_bytes()
+            group_lines = store._group_selected_lines
+
+            def swap(*args, **kwargs):
+                reference.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                return group_lines(*args, **kwargs)
+
+            with (
+                patch.object(store, "_group_selected_lines", side_effect=swap),
+                self.assertRaisesRegex(PregenerationVoiceError, "changed while"),
+            ):
+                store.create(job, AppSettings(), manifest_path=manifest)
+            self.assertEqual(store.saved_documents(), ())
+            reference.write_bytes(original)
+            plan = store.create(job, AppSettings(), manifest_path=manifest)
+            self.assertEqual(
+                next(g.source_id for g in plan.groups if g.character == "Rhiannon"),
+                "character:rhiannon",
+            )
+
+    def test_catalog_versions_never_admit_a_replaced_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            registry = CharacterVoiceRegistry.from_file(write_manifest(root / "voices"))
+            first = _materialize_voice_catalog(jobs, job, registry)
+            audio = (
+                CharacterVoiceRegistry.from_file(first).unique_voices()[0].references[0]
+            )
+            replacement = root / "changed.wav"
+            replacement.write_bytes(b"changed")
+            replacement.replace(audio)
+            voices = list(registry.unique_voices())
+            voices[0] = replace(voices[0], source_character="Changed")
+            with self.assertRaisesRegex(OSError, "Unexpected voice reference"):
+                _materialize_voice_catalog(jobs, job, CharacterVoiceRegistry(voices))
+            self.assertEqual(list(first.parent.glob("manifest*.json")), [first])
+
     def test_reference_facts_invalidate_changed_files_and_voice_roots(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -584,7 +799,7 @@ class VoicePlanStoreTest(unittest.TestCase):
                 )
             self.assertEqual(
                 list(
-                    jobs.directory_for(job.job_id).glob("voice-catalog-*/manifest.json")
+                    jobs.directory_for(job.job_id).glob("voice-catalog/manifest-*.json")
                 ),
                 [manifest],
             )
@@ -616,7 +831,7 @@ class VoicePlanStoreTest(unittest.TestCase):
                 )
 
             catalog_root = jobs.directory_for(job.job_id)
-            self.assertEqual(list(catalog_root.glob("voice-catalog-*")), [])
+            self.assertEqual(list(catalog_root.glob("voice-catalog*")), [])
             self.assertEqual(list(catalog_root.glob(".voice-catalog-*")), [])
 
     @pocket_model_readiness(True)

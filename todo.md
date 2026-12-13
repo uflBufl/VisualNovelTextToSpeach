@@ -2,9 +2,8 @@
 
 ## Incremental voice updates in Stories
 
-- [ ] In `VoicePlanStore`, reuse unchanged catalog references and resolved groups across edits. Trace `_materialize_voice_catalog`, `_voice_reference_stats` and `_resolve_groups` first. Compare results with a fresh plan for manual changes, automatic rematching, linked names, narrator fallbacks, changed source files and engine switches. Preserve rollback and cancellation.
-- [ ] Use those dependency changes to avoid requeuing unchanged previews in Stories and Voices. Verify that pending previews for other roles survive edits and a changed voice cannot play a stale clip.
-- [ ] Reuse unchanged line identities in `PregenerationInputStore.materialize` and `_select_reusable_recordings`. Keep the old audio intact. Compare the queue, reuse decisions and saved-audio counts with a clean preparation after consecutive saves, including changing back to an earlier voice. Keep generation tied to the latest checked input.
+- [ ] Trace `_prepare_summary_previews`, `StoryVoicePreview.prepare` and the manifest-wide key in `pregeneration_audition_queue._context_key`. Keep pending and ready previews for unchanged roles across edits in Stories and Voices. Test changed recordings, transcripts, narrator and engine settings, explicit stop and late results. Preserve current manifest checks at playback.
+- [ ] In `PregenerationInputStore.materialize`, trace `_load_source_registry` and `_select_reusable_recordings`. Reuse unchanged line identities and admitted references. Keep the old audio intact. Compare the queue, reuse decisions and saved-audio counts with a clean preparation after consecutive saves, including changing back to an earlier voice. Keep generation tied to the latest checked input.
 
 ## Desktop UX follow-up
 

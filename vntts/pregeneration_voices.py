@@ -6,6 +6,7 @@ import hashlib
 import io
 import wave
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
@@ -35,7 +36,6 @@ from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.audio_events import voice_sample_text
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.publication import (
-    AtomicPublicationError,
     rename_directory_no_replace,
     staged_directory,
 )
@@ -75,6 +75,7 @@ from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.services.tts_engine import default_tts_profile, get_tts_profile
 from vntts.settings import AppSettings
 from vntts.story_voice_references import (
+    catalog_reference_exists,
     publish_voice_references,
     stage_managed_voice_reference,
     stage_voice_reference,
@@ -91,6 +92,7 @@ from vntts.voice_library import (
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
+    VoiceChoice,
     built_in_speakers,
     compatible_voice_binding,
     default_voice_choice_id,
@@ -102,6 +104,7 @@ from vntts.voices import (
     remember_voice_binding,
     synthesis_character_for_line,
     voice_binding_matches_references,
+    voice_binding_original_source_id,
     voice_binding_source_id,
     voice_source_discoveries,
 )
@@ -199,13 +202,33 @@ class PregenerationVoiceCancelled(PregenerationVoiceError):
 
 
 class _VoiceReferenceFacts:
-    """Keep the published and measured facts for one plan."""
+    """Managed facts belong to one manifest. Measured facts follow file revisions."""
 
-    def __init__(self) -> None:
-        self._facts: dict[
+    def __init__(
+        self,
+        previous: Mapping[tuple[Path, Path], tuple[SourceSignature, str, float | None]]
+        | None = None,
+        library: VoiceLibraryReadSnapshot | None = None,
+    ) -> None:
+        self.measured: dict[
             tuple[Path, Path], tuple[SourceSignature, str, float | None]
         ] = {}
+        self._previous = previous or {}
+        if library is not None:
+            self.measured.update(
+                ((path, library.root), fact)
+                for path, fact in library.validated_references.items()
+            )
+        self.files_read = self.bytes_read = 0
+        self.catalog: dict[Path, tuple[str, float | None]] = {}
+        self.choices: list[tuple[VoiceChoice, float | None]] = []
         self._managed: dict[Path, tuple[str, float | None]] = {}
+
+    def read(self, voice: CharacterVoice, path: Path) -> bytes:
+        payload = read_voice_reference_bytes(voice, path)
+        self.files_read += 1
+        self.bytes_read += len(payload)
+        return payload
 
     def remember_managed(
         self,
@@ -237,11 +260,20 @@ class _VoiceReferenceFacts:
     def managed(self, path: Path) -> tuple[str, float | None] | None:
         return self._managed.get(path)
 
+    def check_catalog(self, path: Path, checksum: str) -> None:
+        published = self.catalog.get(path)
+        if published is not None and published[0] != checksum:
+            raise PregenerationVoiceError(
+                "Voice reference changed while the catalog was prepared"
+            )
+
     def reference(self, voice: CharacterVoice, path: Path) -> tuple[str, float | None]:
         if (managed := self.managed(path)) is not None:
             return managed
         if voice.reference_root is None:
-            return sha256_file(path), _reference_duration_seconds(path)
+            checksum = sha256_file(path)
+            self.check_catalog(path, checksum)
+            return checksum, _reference_duration_seconds(path)
         root = voice.reference_root.resolve()
         canonical = path.parent.resolve() / path.name
         if not path.is_relative_to(root) or not canonical.is_relative_to(root):
@@ -252,22 +284,32 @@ class _VoiceReferenceFacts:
             raise VoiceManifestError("Voice reference must not use symlinks")
         key = canonical, root
         before = reusable_file_signature(canonical)
-        cached = self._facts.get(key)
+        cached = self.measured.get(key) or self._previous.get(key)
         if before is not None and cached is not None and cached[0] == before:
+            self.check_catalog(path, cached[1])
+            self.measured[key] = cached
             return cached[1], cached[2]
-        payload = read_voice_reference_bytes(voice, path)
+        _, checksum, duration = self.measure(voice, path, before)
+        return checksum, duration
+
+    def measure(
+        self, voice: CharacterVoice, path: Path, before: SourceSignature | None
+    ) -> tuple[bytes, str, float | None]:
+        payload = self.read(voice, path)
         checksum = hashlib.sha256(payload).hexdigest()
+        self.check_catalog(path, checksum)
         try:
             with wave.open(io.BytesIO(payload), "rb") as audio:
                 duration = audio.getnframes() / audio.getframerate()
         except EOFError, OSError, ValueError, wave.Error, ZeroDivisionError:
             duration = None
-        after = reusable_file_signature(canonical)
-        if before is not None and before == after:
-            self._facts[key] = before, checksum, duration
-        else:
-            self._facts.pop(key, None)
-        return checksum, duration
+        if before is not None and voice.reference_root is not None:
+            if before != reusable_file_signature(path):
+                raise PregenerationVoiceError(
+                    "Voice reference changed while the catalog was prepared"
+                )
+            self.measured[path, voice.reference_root] = before, checksum, duration
+        return payload, checksum, duration
 
 
 def _voice_catalog_call[**P, T](
@@ -449,6 +491,13 @@ class VoiceGroup:
 
 
 @dataclass(frozen=True)
+class _CatalogChoices:
+    manifest: Path
+    signature: SourceSignature | None
+    rows: tuple[tuple[VoiceChoice, float | None], ...]
+
+
+@dataclass(frozen=True)
 class VoicePlan:
     job_id: str
     created_at: str
@@ -467,6 +516,24 @@ class VoicePlan:
     deferred_reference: DeferredVoiceReference | None = dataclass_field(
         default=None, repr=False, compare=False
     )
+    catalog_choices: _CatalogChoices | None = dataclass_field(
+        default=None, repr=False, compare=False
+    )
+
+    def prepared_narrator_choices(self) -> tuple[VoiceChoice, ...] | None:
+        catalog = self.catalog_choices
+        if catalog is None or str(catalog.manifest) != self.voice_manifest:
+            return None
+        if (
+            catalog.signature is None
+            or reusable_file_signature(catalog.manifest) != catalog.signature
+        ) and sha256_file(catalog.manifest) != self.voice_manifest_sha256:
+            raise PregenerationVoiceError("Character voice inventory changed")
+        return tuple(
+            choice
+            for choice, duration in catalog.rows
+            if not cloning_duration_rejection_reason(self.synthesis_backend, duration)
+        )
 
     @property
     def generation_line_count(self) -> int:
@@ -688,6 +755,103 @@ class ReferenceTrial:
         )
 
 
+@dataclass(frozen=True)
+class _GroupInputs:
+    values: Sequence[GroupValue]
+    controls: SynthesisControls
+    binding: VoiceBinding | None
+    assignment_source: str | None
+    linked_names: tuple[str, ...]
+    archived_sources: tuple[str, ...]
+    variants: tuple[JsonObject, ...]
+    narrator: VoiceCandidate | None
+    defer_automatic_bindings: bool
+    # A name may be backed by another role's binding, even for the same WAV.
+    voices: dict[str, tuple[CharacterVoice, tuple[tuple[str, float | None], ...]]]
+
+
+def _group_inputs(
+    values: Sequence[GroupValue],
+    settings: AppSettings,
+    controls: SynthesisControls,
+    registry: CharacterVoiceRegistry,
+    snapshot: VoiceLibraryReadSnapshot | None,
+    aliases: Mapping[str, str],
+    variants_by_role: Mapping[str, list[tuple[int, JsonObject]]],
+    narrator: VoiceCandidate | None,
+    defer_automatic_bindings: bool,
+    facts: _VoiceReferenceFacts,
+    reusable: bool,
+) -> _GroupInputs:
+    first = values[0]
+    character = first.character
+    target = normalize_character_name(character)
+    linked_names = (
+        character,
+        *(
+            alias
+            for alias, canonical in aliases.items()
+            if normalize_character_name(canonical) == target
+        ),
+    )
+    roles = {normalize_character_name(name) for name in linked_names}
+    # Preserve manifest order when combining aliases and breaking score ties.
+    variants = tuple(
+        row
+        for _, row in sorted(
+            item for role in roles for item in variants_by_role.get(role, ())
+        )
+    )
+    assignment = _effective_assignment_source(
+        settings, first.routing_role, library=snapshot
+    )
+    binding = snapshot.binding(character) if snapshot is not None else None
+    if binding is None and snapshot is not None and first.variant_key is not None:
+        binding = snapshot.binding(first.routing_role)
+    archived = tuple(
+        source
+        for entry in (snapshot.archived_bindings(character) if snapshot else ())
+        if entry.route == "voice"
+        and (source := voice_binding_source_id(entry)) is not None
+    )
+    voices = {}
+    if reusable:
+        names = {target}
+        for source in (
+            assignment,
+            voice_binding_original_source_id(binding) if binding else None,
+            narrator.source_id if narrator else None,
+            *archived,
+            *(value.bound_source for value in values),
+        ):
+            if source and source.startswith("character:"):
+                names.add(normalize_character_name(source.removeprefix("character:")))
+        names.update(
+            normalize_character_name(name)
+            for variant in variants
+            if isinstance(name := variant.get("voice_character"), str)
+        )
+        for name in names:
+            voice = registry.voices.get(name)
+            if voice is not None:
+                voices[name] = (
+                    voice,
+                    tuple(facts.catalog[path] for path in voice.references),
+                )
+    return _GroupInputs(
+        values,
+        controls,
+        binding,
+        assignment,
+        linked_names,
+        archived,
+        variants,
+        narrator,
+        defer_automatic_bindings,
+        voices,
+    )
+
+
 class VoicePlanStore:
     def __init__(
         self,
@@ -700,6 +864,10 @@ class VoicePlanStore:
         self.job_store = job_store
         self.decisions = decisions
         self.voice_library: VoiceLibrary | None = voice_library
+        self._resolved_groups: dict[str, tuple[_GroupInputs, VoiceGroup]] = {}
+        self._reference_measurements: dict[
+            tuple[Path, Path], tuple[SourceSignature, str, float | None]
+        ] = {}
         self.clock: Callable[[], datetime] = clock or (
             lambda: datetime.now(timezone.utc)
         )
@@ -845,7 +1013,9 @@ class VoicePlanStore:
             rollback,
             cancellation,
         )
-        reference_facts = _VoiceReferenceFacts()
+        reference_facts = _VoiceReferenceFacts(
+            self._reference_measurements, library_snapshot
+        )
         queue_bindings = _manifest_queue_bindings(manifest_document, registry)
         managed_catalog = (
             managed_catalog and PLAYER_VOICE_CANDIDATES_FIELD in manifest_document
@@ -885,6 +1055,7 @@ class VoicePlanStore:
                 else None,
                 reference_facts=reference_facts if managed_catalog else None,
             )
+        catalog_choices = None
         if self.voice_library is not None:
             manifest_path = _materialize_voice_catalog(
                 self.job_store,
@@ -894,13 +1065,17 @@ class VoicePlanStore:
                 reference_facts=reference_facts,
             )
             manifest_sha256 = sha256_file(manifest_path)
-        reference_files, reference_bytes = _voice_reference_stats(registry)
+            catalog_choices = _CatalogChoices(
+                manifest_path,
+                reusable_file_signature(manifest_path),
+                tuple(reference_facts.choices),
+            )
         _record_plan_phase(
             "voice-inventory",
             phase_started,
             cpu_started,
-            files_examined=reference_files + (1 if manifest_path else 0),
-            bytes_examined=reference_bytes + _file_size(manifest_path),
+            files_examined=reference_facts.files_read + (1 if manifest_path else 0),
+            bytes_examined=reference_facts.bytes_read + _file_size(manifest_path),
         )
         phase_started, cpu_started = perf_counter(), process_time()
         controls = _synthesis_controls(settings)
@@ -928,6 +1103,7 @@ class VoicePlanStore:
         )
 
         previous_bindings: dict[str, VoiceBinding] = {}
+        resolved_groups: dict[str, tuple[_GroupInputs, VoiceGroup]] = {}
         groups, registry, person_aliases = self._resolve_groups(
             grouped,
             settings,
@@ -940,11 +1116,10 @@ class VoicePlanStore:
             rollback,
             cancellation,
             reference_qualifier is not None,
-            reference_files,
-            reference_bytes,
             reference_facts,
             reference_selector,
             previous_bindings,
+            resolved_groups,
         )
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
@@ -954,6 +1129,7 @@ class VoicePlanStore:
             story_index_sha256=job.story_index_sha256,
             voice_manifest=str(manifest_path) if manifest_path else None,
             voice_manifest_sha256=manifest_sha256,
+            catalog_choices=catalog_choices,
             synthesis_backend=settings.speech_backend,
             synthesis_model=controls["model"],
             synthesis_language=settings.effective_tts_language,
@@ -995,7 +1171,10 @@ class VoicePlanStore:
                 "apply-choices", phase_started, cpu_started, count=len(selections)
             )
         _raise_if_cancelled(cancellation)
-        return self._persist_plan(job, plan)
+        result = self._persist_plan(job, plan)
+        self._resolved_groups = resolved_groups
+        self._reference_measurements = reference_facts.measured
+        return result
 
     def _resolve_groups(
         self,
@@ -1010,16 +1189,24 @@ class VoicePlanStore:
         rollback: VoiceBindingRollback | None,
         cancellation: Cancellation | None,
         defer_automatic_bindings: bool,
-        reference_files: int,
-        reference_bytes: int,
         reference_facts: _VoiceReferenceFacts,
         reference_selector: ReferenceSelector | None,
         previous_bindings: dict[str, VoiceBinding],
+        resolved_groups: dict[str, tuple[_GroupInputs, VoiceGroup]],
     ) -> tuple[list[VoiceGroup], CharacterVoiceRegistry, dict[str, str]]:
         phase_started, cpu_started = perf_counter(), process_time()
         person_aliases = (
             library_snapshot.person_aliases() if library_snapshot is not None else {}
         )
+        reusable = library_snapshot is not None and not ignore_decisions
+        previous_groups = self._resolved_groups
+        variants_by_role: dict[str, list[tuple[int, JsonObject]]] = {}
+        for index, variant in enumerate(candidate_variants):
+            if isinstance(variant, dict):
+                key = normalize_character_name(variant.get("character", ""))
+                variants_by_role.setdefault(key, []).append((index, variant))
+        narrator: VoiceCandidate | None = None
+        refresh_narrator = True
         cache_hits = cache_misses = registry_builds = 0
         groups: list[VoiceGroup] = []
         for group_id, values in grouped.items():
@@ -1033,28 +1220,84 @@ class VoicePlanStore:
                     if not fresh.has_same_routing(library_snapshot):
                         registry = registry_with_voice_library(registry, fresh)
                         registry_builds += 1
+                        # A concurrent edit can introduce sources absent from this catalog.
+                        reusable = False
+                        refresh_narrator = True
                     library_snapshot = fresh
                     person_aliases = fresh.person_aliases()
-            groups.append(
-                self._resolve_group(
-                    group_id,
-                    values,
+            if refresh_narrator:
+                narrator = _narrator_candidate(
                     settings,
                     registry,
-                    candidate_variants,
-                    controls,
+                    assignment_source=_effective_assignment_source(
+                        settings, "Narrator", library=library_snapshot
+                    ),
+                    reference_facts=reference_facts,
+                )
+                if narrator is not None and not narrator.supports_cloning_with(
+                    settings.speech_backend
+                ):
+                    narrator = None
+                refresh_narrator = False
+            inputs = _group_inputs(
+                values,
+                settings,
+                controls,
+                registry,
+                library_snapshot,
+                person_aliases,
+                variants_by_role,
+                narrator,
+                defer_automatic_bindings,
+                reference_facts,
+                reusable,
+            )
+            previous = previous_groups.get(group_id) if reusable else None
+            if previous is not None and previous[0] == inputs:
+                group = previous[1]
+                # Other actions can remove or move alternatives independently of a binding.
+                if self.voice_library is not None and library_snapshot is not None:
+                    self.voice_library.discover_many(
+                        _group_voice_discoveries(
+                            registry,
+                            group.character,
+                            group.variant_key,
+                            group.candidate_inventory,
+                            library_snapshot,
+                            cancellation,
+                            reference_facts,
+                        ),
+                        rollback=rollback,
+                    )
+            else:
+                group = self._resolve_group(
+                    group_id,
+                    inputs,
+                    settings,
+                    registry,
                     ignore_decisions,
                     saved_groups,
-                    person_aliases,
                     rollback,
-                    defer_automatic_bindings,
                     library_snapshot,
                     cancellation,
                     reference_facts,
                     reference_selector,
                     previous_bindings,
                 )
-            )
+            groups.append(group)
+            # Never bypass a pending automatic decision, qualification or binding write.
+            if (
+                reusable
+                and group_id not in previous_bindings
+                and (
+                    group.resolution.startswith("saved-")
+                    or (
+                        group.resolution == "automatic-narrator-fallback"
+                        and not group.candidate_inventory
+                    )
+                )
+            ):
+                resolved_groups[group_id] = inputs, group
         if self.voice_library is not None:
             person_aliases = self.voice_library.read_snapshot(
                 library_snapshot
@@ -1063,8 +1306,6 @@ class VoicePlanStore:
             "routing",
             phase_started,
             cpu_started,
-            files_examined=reference_files,
-            bytes_examined=reference_bytes,
             group_count=len(groups),
             candidate_count=sum(len(group.candidate_inventory) for group in groups),
             cache_hits=cache_hits,
@@ -1331,22 +1572,22 @@ class VoicePlanStore:
     def _resolve_group(
         self,
         group_id: str,
-        values: Sequence[GroupValue],
+        inputs: _GroupInputs,
         settings: AppSettings,
         registry: CharacterVoiceRegistry,
-        candidate_variants: Sequence[JsonObject],
-        controls: SynthesisControls,
         ignore_decisions: bool,
         saved_groups: Sequence[JsonObject],
-        person_aliases: Mapping[str, str],
         rollback: VoiceBindingRollback | None,
-        defer_automatic_bindings: bool,
         library_snapshot: VoiceLibraryReadSnapshot | None,
         cancellation: Cancellation | None,
         reference_facts: _VoiceReferenceFacts,
         reference_selector: ReferenceSelector | None,
         previous_bindings: dict[str, VoiceBinding],
     ) -> VoiceGroup:
+        values = inputs.values
+        controls = inputs.controls
+        defer_automatic_bindings = inputs.defer_automatic_bindings
+        narrator_candidate = inputs.narrator
         records = tuple(value.record for value in values)
         character = values[0].character
         source_bank, source_voice_id = (
@@ -1370,19 +1611,9 @@ class VoicePlanStore:
             portrait_value.portrait_image_sha256,
         )
         speakers = tuple(dict.fromkeys(record.speaker for record in records))
-        assignment_source = _effective_assignment_source(
-            settings,
-            routing_role,
-            library=library_snapshot,
-        )
+        assignment_source = inputs.assignment_source
         bound_source = assignment_source or dialogue_source
-        binding = (
-            library_snapshot.binding(character)
-            if library_snapshot is not None
-            else None
-        )
-        if binding is None and library_snapshot is not None and variant_key is not None:
-            binding = library_snapshot.binding(routing_role)
+        binding = inputs.binding
         if (
             binding is not None
             and not is_narrator(character)
@@ -1397,20 +1628,6 @@ class VoicePlanStore:
             if binding is not None and binding.provenance.get("method") == "manual"
             else None
         )
-        linked_names: tuple[str, ...] = (character,)
-        linked_names += tuple(
-            alias
-            for alias, canonical in person_aliases.items()
-            if normalize_character_name(canonical)
-            == normalize_character_name(character)
-        )
-        archived_sources: list[str] = []
-        if library_snapshot is not None:
-            for archived in library_snapshot.archived_bindings(character):
-                if archived.route == "voice":
-                    source_id = voice_binding_source_id(archived)
-                    if source_id is not None:
-                        archived_sources.append(source_id)
 
         def inventory(
             assignment: str | None, bound: str | None
@@ -1420,10 +1637,10 @@ class VoicePlanStore:
                 bound,
                 settings,
                 registry,
-                candidate_variants,
+                inputs.variants,
                 assignment_source=assignment,
-                linked_names=linked_names,
-                archived_sources=archived_sources,
+                linked_names=inputs.linked_names,
+                archived_sources=inputs.archived_sources,
                 reference_facts=reference_facts,
             )
 
@@ -1476,19 +1693,6 @@ class VoicePlanStore:
             candidate_inventory,
             manually_selected_source=manually_selected_source,
         )
-        narrator_candidate = _narrator_candidate(
-            settings,
-            registry,
-            assignment_source=_effective_assignment_source(
-                settings, "Narrator", library=library_snapshot
-            ),
-            reference_facts=reference_facts,
-        )
-        if (
-            narrator_candidate is not None
-            and not narrator_candidate.supports_cloning_with(settings.speech_backend)
-        ):
-            narrator_candidate = None
         decision_context_sha256 = _digest(
             {
                 "group_id": group_id,
@@ -1753,12 +1957,23 @@ def _group_voice_discoveries(
     cancellation: Cancellation | None,
     reference_facts: _VoiceReferenceFacts,
 ) -> Iterator[VoiceDiscovery]:
-    recorded = {
-        alternative.sha256
-        for alternative in snapshot.alternatives(character, variant_key=variant_key)
-    }
+    recorded = snapshot.recorded_checksums(character, variant_key=variant_key)
     for available in candidates:
         _raise_if_cancelled(cancellation)
+        if not available.reference_sha256s:
+            continue
+        # A previously admitted WAV needs no new discovery or provenance copy.
+        name = available.source_id.removeprefix("character:")
+        voice = registry.voices.get(normalize_character_name(name))
+        if voice is not None and all(
+            path.suffix.casefold() == ".wav"
+            and checksum in recorded
+            and snapshot.has_recorded_reference(checksum)
+            for path, checksum in zip(
+                voice.references, available.reference_sha256s, strict=True
+            )
+        ):
+            continue
         discoveries = voice_source_discoveries(
             registry,
             character,
@@ -1852,49 +2067,59 @@ def _materialize_voice_catalog(
     reference_facts: _VoiceReferenceFacts | None = None,
 ) -> Path:
     voices: list[JsonObject] = []
-    identity: list[tuple[str, str, list[str]] | tuple[str, str, list[str], str]] = []
     root = job_store.directory_for(job.job_id)
     jobs_root = root.parent
     root.mkdir(parents=True, exist_ok=True)
-    reuse_catalog = any(root.glob("voice-catalog-*/manifest.json"))
-    pending_references: list[tuple[CharacterVoice, Path, str, str]] = []
+    catalog = root / "voice-catalog"
+    references_dir = catalog / "references"
+    for directory in (catalog, references_dir):
+        if directory.is_symlink() or directory.is_junction():
+            raise PregenerationVoiceError("Voice catalog directory must not redirect")
+    reuse_catalog = catalog.is_dir()
+    facts = reference_facts or _VoiceReferenceFacts()
+    pending: dict[str, tuple[CharacterVoice, Path, str]] = {}
     linked_managed: set[str] = set()
-    with staged_directory(root, prefix=".voice-catalog-") as staging:
+    added: list[Path] = []
+    with ExitStack() as stack:
+        staging = (
+            None
+            if reuse_catalog
+            else stack.enter_context(staged_directory(root, prefix=".voice-catalog-"))
+        )
         for voice in sorted(
             registry.unique_voices(), key=lambda value: value.character.casefold()
         ):
             _raise_if_cancelled(cancellation)
             references: list[str] = []
-            checksums: list[str] = []
             for reference in voice.references:
                 _raise_if_cancelled(cancellation)
                 payload = None
-                managed = (
-                    reference_facts.managed(reference) if reference_facts else None
-                )
-                if managed is not None:
-                    checksum, _duration = managed
-                elif (
-                    reuse_catalog
-                    and reference_facts is not None
-                    and voice.reference_root is not None
-                ):
-                    checksum, _duration = reference_facts.reference(voice, reference)
+                if (managed := facts.managed(reference)) is not None:
+                    checksum, duration = managed
+                elif reuse_catalog and voice.reference_root is not None:
+                    checksum, duration = facts.reference(voice, reference)
                 else:
-                    payload = read_voice_reference_bytes(voice, reference)
-                    checksum = hashlib.sha256(payload).hexdigest()
-                suffix = reference.suffix or ".wav"
-                relative = f"references/{checksum}{suffix}"
-                if reuse_catalog or managed is not None:
-                    pending_references.append((voice, reference, relative, checksum))
-                else:
-                    target = staging / relative
-                    if not target.is_file():
-                        assert payload is not None
-                        stage_voice_reference(jobs_root, target, payload, checksum)
-                del payload
+                    payload, checksum, duration = facts.measure(
+                        voice, reference, reusable_file_signature(reference)
+                    )
+                facts.catalog[reference] = checksum, duration
+                name = f"{checksum}{reference.suffix or '.wav'}"
+                relative = f"references/{name}"
                 references.append(relative)
-                checksums.append(checksum)
+                if staging is None or payload is None:
+                    pending.setdefault(name, (voice, reference, checksum))
+                elif not (staging / relative).is_file():
+                    stage_voice_reference(
+                        jobs_root, staging / relative, payload, checksum
+                    )
+                    added.append(references_dir / name)
+                del payload
+            facts.choices.append(
+                (
+                    voice.choice(),
+                    facts.catalog[voice.references[0]][1] if voice.references else None,
+                )
+            )
             entry: JsonObject = {
                 "character": voice.character,
                 "speaker": voice.speaker,
@@ -1906,51 +2131,66 @@ def _materialize_voice_catalog(
             if voice.reference_transcript:
                 entry["vntts.reference_transcript"] = voice.reference_transcript
             voices.append(entry)
-            identity.append(
-                (voice.character, voice.speaker, checksums, voice.reference_transcript)
-                if voice.reference_transcript
-                else (voice.character, voice.speaker, checksums)
-            )
-        digest = _digest(identity)
-        destination = root / f"voice-catalog-{digest[:16]}"
-        manifest = destination / "manifest.json"
+
+        # A binding changes the manifest, not the immutable WAVs of this job.
+        document = {"version": 2, "voices": voices}
+        manifest = catalog / f"manifest-{_digest(document)}.json"
         _raise_if_cancelled(cancellation)
+        if manifest.is_symlink():
+            raise PregenerationVoiceError("Voice catalog manifest must not redirect")
         if manifest.is_file():
             return manifest
-        for voice, reference, relative, checksum in pending_references:
+        if staging is None:
+            staging = stack.enter_context(
+                staged_directory(root, prefix=".voice-catalog-")
+            )
+        for name, (voice, reference, checksum) in pending.items():
             _raise_if_cancelled(cancellation)
-            target = staging / relative
+            destination = references_dir / name
+            if reuse_catalog and catalog_reference_exists(
+                jobs_root, destination, checksum
+            ):
+                continue
+            target = staging / "references" / name
             if target.is_file():
                 continue
-            if (
-                reference_facts is not None
-                and reference_facts.managed(reference) is not None
-                and stage_managed_voice_reference(
-                    jobs_root, target, reference, checksum
-                )
+            if facts.managed(reference) is not None and stage_managed_voice_reference(
+                jobs_root, target, reference, checksum
             ):
-                linked_managed.add(target.name)
-                continue
-            payload = read_voice_reference_bytes(voice, reference)
-            if hashlib.sha256(payload).hexdigest() != checksum:
-                raise PregenerationVoiceError(
-                    "Voice reference changed while the catalog was prepared"
-                )
-            stage_voice_reference(jobs_root, target, payload, checksum)
-            del payload
-        write_voice_manifest(
-            staging / "manifest.json", {"version": 2, "voices": voices}
-        )
-        CharacterVoiceRegistry.from_file(staging / "manifest.json")
-        _raise_if_cancelled(cancellation)
-        try:
-            rename_directory_no_replace(staging, destination)
-        except AtomicPublicationError:
-            if not manifest.is_file():
-                raise
-        else:
-            publish_voice_references(jobs_root, destination, managed=linked_managed)
-    return Path(manifest)
+                linked_managed.add(name)
+            else:
+                payload = facts.read(voice, reference)
+                if hashlib.sha256(payload).hexdigest() != checksum:
+                    raise PregenerationVoiceError(
+                        "Voice reference changed while the catalog was prepared"
+                    )
+                stage_voice_reference(jobs_root, target, payload, checksum)
+                del payload
+            added.append(destination)
+        staged_manifest = staging / manifest.name
+        write_voice_manifest(staged_manifest, document)
+        with exclusive_advisory_lock(
+            root / ".voice-catalog.guard",
+            blocking=True,
+            check_cancelled=lambda: _raise_if_cancelled(cancellation),
+        ):
+            _raise_if_cancelled(cancellation)
+            if not catalog.exists():
+                rename_directory_no_replace(staging, catalog)
+            else:
+                # The manifest is the commit point. Never replace a file in use by
+                # an older plan or an audition, even with concurrent publishers.
+                if added:
+                    references_dir.mkdir(exist_ok=True)
+                for destination in added:
+                    if not catalog_reference_exists(
+                        jobs_root, destination, destination.stem
+                    ):
+                        (staging / "references" / destination.name).replace(destination)
+                if not manifest.is_file():
+                    staged_manifest.replace(manifest)
+            publish_voice_references(jobs_root, added, managed=linked_managed)
+    return manifest
 
 
 def _candidate_for(
@@ -2040,6 +2280,9 @@ def _candidate_inventory(
         recommendation: str,
         variant: Mapping[str, object] | None = None,
     ) -> None:
+        previous = candidates.get(source_id)
+        if previous is not None and previous.match_score >= score:
+            return
         if source_id.startswith("preset:") and source_id.removeprefix(
             "preset:"
         ) not in built_in_speakers(
@@ -2068,7 +2311,6 @@ def _candidate_inventory(
         )
         if not candidate.supports_cloning_with(settings.speech_backend):
             return
-        previous = candidates.get(source_id)
         quality = variant.get("quality_score")
         quality_score = (
             quality
@@ -2089,14 +2331,8 @@ def _candidate_inventory(
                 return
             del candidates[duplicate]
             del candidate_quality[duplicate]
-        if (
-            previous is None
-            or candidate.match_score > previous.match_score
-            or candidate.match_score == previous.match_score
-            and quality_score > candidate_quality[source_id]
-        ):
-            candidates[source_id] = candidate
-            candidate_quality[source_id] = quality_score
+        candidates[source_id] = candidate
+        candidate_quality[source_id] = quality_score
 
     if assignment and assignment != default_voice_choice_id:
         add(assignment, 120, "Your saved voice assignment")
@@ -2250,6 +2486,9 @@ def _saved_original_source(
         return None
     try:
         voice = _candidate_from_source(source_id, registry)
+    except PregenerationVoiceError:
+        return None
+    try:
         if (
             voice is not None
             and (
@@ -2267,7 +2506,7 @@ def _saved_original_source(
             )
         ):
             return source_id
-    except OSError, PregenerationVoiceError, VoiceManifestError:
+    except OSError, VoiceManifestError:
         pass
     return None
 
@@ -2399,15 +2638,6 @@ def imported_voice_candidates(
             )
         )
     return digest, tuple(candidates)
-
-
-def _voice_reference_stats(registry: CharacterVoiceRegistry) -> tuple[int, int]:
-    references = {
-        path.resolve()
-        for voice in registry.unique_voices()
-        for path in voice.references
-    }
-    return len(references), sum(_file_size(path) for path in references)
 
 
 def _file_size(path: str | Path | None) -> int:
@@ -2996,10 +3226,7 @@ def _candidate_identity(
         "character": voice.character,
         "speaker": voice.speaker,
         "references": [
-            managed[0]
-            if (managed := reference_facts.managed(path)) is not None
-            else sha256_file(path)
-            for path in voice.references
+            reference_facts.reference(voice, path)[0] for path in voice.references
         ],
     }
     if voice.reference_transcript:

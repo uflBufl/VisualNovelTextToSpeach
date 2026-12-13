@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import partial
+from functools import lru_cache, partial
 from itertools import chain
 from pathlib import Path
 from threading import Lock, RLock
@@ -611,15 +611,21 @@ class VoiceLibrary:
             with exclusive_advisory_lock(lock_path, blocking=True):
                 yield
 
-    def alternatives(
+    def _alternative_group(
         self, role: str, *, variant_key: str | None = None
-    ) -> tuple[VoiceAlternative, ...]:
+    ) -> _AlternativeGroupDocument | None:
         document = self._read_document()
         identity, _role, _variant = self._role_identity(role, variant_key, document)
         group = document["alternatives"].get(identity)
         if group is None and variant_key is not None:
             raw_identity, _raw_role, _raw_variant = _role_identity(role, variant_key)
             group = document["alternatives"].get(raw_identity)
+        return group
+
+    def alternatives(
+        self, role: str, *, variant_key: str | None = None
+    ) -> tuple[VoiceAlternative, ...]:
+        group = self._alternative_group(role, variant_key=variant_key)
         if group is None:
             return ()
         return tuple(
@@ -1022,17 +1028,30 @@ class VoiceLibrary:
         path = self._blob_path(checksum)
         if path.is_symlink() or not path.is_file():
             raise VoiceLibraryError(f"Voice blob is missing or unsafe: {checksum}")
-        payload = read_regular_bytes(path)
-        if hashlib.sha256(payload).hexdigest() != checksum:
-            raise VoiceLibraryError(f"Voice blob checksum failed: {checksum}")
-        try:
-            with wave.open(io.BytesIO(payload), "rb"):
-                pass
-        except (OSError, EOFError, wave.Error) as error:
-            raise VoiceLibraryError(
-                f"Voice blob is not a WAV file: {checksum}"
-            ) from error
+        _read_blob_duration(path, checksum)
         return path
+
+
+def _read_blob_duration(path: Path, checksum: str) -> float | None:
+    payload = read_regular_bytes(path)
+    if hashlib.sha256(payload).hexdigest() != checksum:
+        raise VoiceLibraryError(f"Voice blob checksum failed: {checksum}")
+    try:
+        with wave.open(io.BytesIO(payload), "rb") as audio:
+            rate = audio.getframerate()
+            return audio.getnframes() / rate if rate else None
+    except (OSError, EOFError, wave.Error) as error:
+        raise VoiceLibraryError(f"Voice blob is not a WAV file: {checksum}") from error
+
+
+@lru_cache(maxsize=512)
+def _snapshot_blob_duration(
+    path: Path, checksum: str, signature: SourceSignature
+) -> float | None:
+    duration = _read_blob_duration(path, checksum)
+    if reusable_file_signature(path) != signature:
+        raise VoiceLibraryError("Voice blob changed during validation")
+    return duration
 
 
 class VoiceLibraryReadSnapshot(VoiceLibrary):
@@ -1045,6 +1064,9 @@ class VoiceLibraryReadSnapshot(VoiceLibrary):
             library.blobs_path,
         )
         self._index = index
+        self.validated_references: dict[
+            Path, tuple[SourceSignature, str, float | None]
+        ] = {}
         self._recorded = {
             item["sha256"]
             for group in index.document["alternatives"].values()
@@ -1073,9 +1095,20 @@ class VoiceLibraryReadSnapshot(VoiceLibrary):
     def reference_paths(self, binding: VoiceBinding) -> tuple[Path, ...]:
         if any(checksum not in self._recorded for checksum in binding.source_sha256s):
             raise VoiceLibraryError("Voice reference is not recorded in this library")
-        return tuple(
-            self._validate_blob(checksum) for checksum in binding.source_sha256s
-        )
+        paths = []
+        for checksum in binding.source_sha256s:
+            path = self._blob_path(checksum)
+            try:
+                signature = reusable_file_signature(path)
+            except FileNotFoundError:
+                signature = None
+            if signature is None:
+                self._validate_blob(checksum)
+            else:
+                duration = _snapshot_blob_duration(path, checksum, signature)
+                self.validated_references[path] = signature, checksum, duration
+            paths.append(path)
+        return tuple(paths)
 
     def has_recorded_reference(self, checksum: str) -> bool:
         """Skip rediscovery of stored alternatives. Selection verifies their bytes."""
@@ -1088,6 +1121,12 @@ class VoiceLibraryReadSnapshot(VoiceLibrary):
         if not stat.S_ISREG(mode):
             raise VoiceLibraryError(f"Voice blob is missing or unsafe: {checksum}")
         return True
+
+    def recorded_checksums(
+        self, role: str, *, variant_key: str | None = None
+    ) -> set[str]:
+        group = self._alternative_group(role, variant_key=variant_key)
+        return {item["sha256"] for item in group["items"]} if group else set()
 
 
 def _role_identity(role: object, variant_key: object) -> tuple[str, str, str | None]:

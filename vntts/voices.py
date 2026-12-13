@@ -140,6 +140,13 @@ class CharacterVoice:
     def donor_id(self) -> str:
         return f"character:{normalize_character_name(self.donor_name)}"
 
+    def choice(self) -> VoiceChoice:
+        return VoiceChoice(
+            f"character:{normalize_character_name(self.character)}",
+            self.source_character or self.character,
+            "Imported character voice",
+        )
+
     def __post_init__(self) -> None:
         references = self.references
         if not references and self.reference is not None:
@@ -268,13 +275,7 @@ class CharacterVoiceRegistry:
 
     def choices(self) -> tuple[VoiceChoice, ...]:
         return tuple(
-            VoiceChoice(
-                f"character:{normalize_character_name(voice.character)}",
-                voice.source_character
-                if voice.source_character and voice.source_character != voice.character
-                else voice.character,
-                "Imported character voice",
-            )
+            voice.choice()
             for voice in sorted(
                 self.unique_voices(), key=lambda item: item.character.casefold()
             )
@@ -635,7 +636,10 @@ def registry_with_voice_library(
             for alias, target in aliases.items()
             if normalize_character_name(target) in roles
         }
-    voices = list(registry.unique_voices())
+    voices = {
+        normalize_character_name(voice.character): voice
+        for voice in registry.unique_voices()
+    }
     _project_library_voices(library, archives, voices)
     sources = _project_library_voices(library, bindings, voices)
     if backend is not None:
@@ -648,7 +652,7 @@ def registry_with_voice_library(
                 if not source.startswith("preset:")
                 or source.removeprefix("preset:") in available
             }
-    projected = CharacterVoiceRegistry(voices)
+    projected = CharacterVoiceRegistry(tuple(voices.values()))
     narrator_source = sources.get(("narrator", None))
     for binding in bindings:
         if binding.variant_key is None:
@@ -687,7 +691,7 @@ def registry_with_voice_library(
 def _project_library_voices(
     library: VoiceLibrary,
     bindings: tuple[VoiceBinding, ...],
-    voices: list[CharacterVoice],
+    voices: dict[str, CharacterVoice],
 ) -> dict[tuple[str, str | None], str]:
     sources: dict[tuple[str, str | None], str] = {}
     for binding in bindings:
@@ -705,20 +709,15 @@ def _project_library_voices(
         evidence = binding.provenance.get("evidence")
         metadata = evidence if isinstance(evidence, dict) else {}
         normalized_name = normalize_character_name(name)
-        voices[:] = [
-            voice
-            for voice in voices
-            if normalize_character_name(voice.character) != normalized_name
-        ]
-        voices.append(
-            CharacterVoice(
-                name,
-                str(metadata.get("speaker") or name),
-                references=references,
-                reference_root=library.root,
-                source_character=str(metadata.get("source_character") or binding.role),
-                reference_transcript=_binding_reference_transcript(binding),
-            )
+        # A current choice replaces a matching archive entry at the end.
+        voices.pop(normalized_name, None)
+        voices[normalized_name] = CharacterVoice(
+            name,
+            str(metadata.get("speaker") or name),
+            references=references,
+            reference_root=library.root,
+            source_character=str(metadata.get("source_character") or binding.role),
+            reference_transcript=_binding_reference_transcript(binding),
         )
         sources[key] = source_id
     return sources

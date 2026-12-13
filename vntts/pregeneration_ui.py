@@ -1489,6 +1489,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _build_narrator_confirmation_controls(self) -> None:
         self.narrator_choice = QComboBox()
+        self._narrator_choices: tuple[VoiceChoice, ...] | None = None
         self.narrator_choice.setAccessibleName("Narrator voice for offline generation")
         self.narrator_choice.currentIndexChanged.connect(self._narrator_choice_changed)
         self.play_narrator_reference = QPushButton("Reference")
@@ -2611,6 +2612,10 @@ class OfflineAudioPreparationDialog(QDialog):
         if isinstance(plan.voice_manifest, (str, bytes)) and (
             backend != "pocket-tts" or pocket_model_ready(model)
         ):
+            if isinstance(plan, VoicePlan):
+                prepared = plan.prepared_narrator_choices()
+                if prepared is not None:
+                    return (*choices, *prepared)
             registry = CharacterVoiceRegistry.from_file(plan.voice_manifest)
             choices.extend(
                 choice
@@ -2635,26 +2640,32 @@ class OfflineAudioPreparationDialog(QDialog):
         )
 
     def _populate_narrator_choices(self, choices: tuple[VoiceChoice, ...]) -> None:
-        self.narrator_choice.blockSignals(True)
-        self.narrator_choice.clear()
-        self.narrator_choice.addItem("Choose voice...", None)
-        for choice in choices:
-            self.narrator_choice.addItem(voice_source_label(choice.label), choice.id)
-            self.narrator_choice.setItemData(
-                self.narrator_choice.count() - 1,
-                choice.description,
-                Qt.ItemDataRole.ToolTipRole,
-            )
         current = pregeneration_narrator_source_id(
             resolve_pregeneration_settings(self.settings),
             voice_library=self.voice_library,
         )
-        selected = self.narrator_choice.findData(current)
-        self.narrator_choice.setCurrentIndex(max(0, selected))
-        model = self.narrator_choice.model()
-        if isinstance(model, QStandardItemModel):
-            model.item(0).setEnabled(False)
-        self.narrator_choice.blockSignals(False)
+        combo = self.narrator_choice
+        previous = self._narrator_choices
+        with QSignalBlocker(combo):
+            if previous is None:
+                combo.addItem("Choose voice...", None)
+                model = combo.model()
+                if isinstance(model, QStandardItemModel):
+                    model.item(0).setEnabled(False)
+                previous = ()
+            for row, choice in enumerate(choices, start=1):
+                if row > len(previous):
+                    combo.addItem(voice_source_label(choice.label), choice.id)
+                elif previous[row - 1] == choice:
+                    continue
+                else:
+                    combo.setItemText(row, voice_source_label(choice.label))
+                    combo.setItemData(row, choice.id)
+                combo.setItemData(row, choice.description, Qt.ItemDataRole.ToolTipRole)
+            for row in range(combo.count() - 1, len(choices), -1):
+                combo.removeItem(row)
+            self._narrator_choices = choices
+            combo.setCurrentIndex(max(0, combo.findData(current)))
 
     def _show_voice_confirmation(self, plan: VoicePlan) -> None:
         self._voice_plan = plan
@@ -2666,7 +2677,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.content_scroll.verticalScrollBar().setValue(0)
         try:
             choices = self._voice_choices(plan)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, PregenerationVoiceError) as error:
             self._awaiting_voice_confirmation = False
             self.voice_confirmation.hide()
             self._set_progress_visible(False)

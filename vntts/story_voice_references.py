@@ -6,8 +6,9 @@ import argparse
 import logging
 import os
 import re
+import stat
 from collections import defaultdict
-from collections.abc import Iterator, Set
+from collections.abc import Iterable, Iterator, Set
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,24 @@ def _shared_path(jobs: Path, checksum: str) -> Path:
 def _verify(path: Path, checksum: str) -> None:
     if _redirected(path) or sha256_file(path) != checksum:
         raise OSError(f"Unexpected voice reference content: {path}")
+
+
+def catalog_reference_exists(jobs: Path, path: Path, checksum: str) -> bool:
+    """Reuse the shared object, or verify a detached copy before admitting it."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Unexpected voice reference file: {path}")
+    if path.suffix.casefold() == ".wav":
+        try:
+            if os.path.samestat(info, _shared_path(jobs, checksum).lstat()):
+                return True
+        except OSError:
+            pass
+    _verify(path, checksum)
+    return True
 
 
 def _publish(source: Path, shared: Path, checksum: str) -> None:
@@ -94,18 +113,13 @@ def _references(directory: Path) -> Iterator[Path]:
 
 
 def publish_voice_references(
-    jobs: Path, catalog: Path, *, managed: Set[str] = frozenset()
+    jobs: Path, references: Iterable[Path], *, managed: Set[str] = frozenset()
 ) -> None:
-    # Register new objects only after catalog publication, so cancellation leaves no objects.
+    # Register only newly admitted WAVs after manifest publication.
     logger = logging.getLogger(__name__)
-    try:
-        references = tuple(_references(catalog / "references"))
-    except OSError:
-        logger.debug(
-            "Could not inspect published voice catalog %s", catalog, exc_info=True
-        )
-        return
     for reference in references:
+        if reference.suffix.casefold() != ".wav":
+            continue
         try:
             checksum = reference.stem
             shared = _shared_path(jobs, checksum)
@@ -145,13 +159,14 @@ def consolidate_voice_references(
             or not job.is_dir()
         ):
             continue
-        for catalog in job.glob("voice-catalog-*"):
-            manifest = catalog / "manifest.json"
+        for catalog in job.glob("voice-catalog*"):
             if (
-                re.fullmatch(r"voice-catalog-[0-9a-f]{16}", catalog.name)
+                re.fullmatch(r"voice-catalog(?:-[0-9a-f]{16})?", catalog.name)
                 and not _redirected(catalog)
-                and manifest.is_file()
-                and not _redirected(manifest)
+                and any(
+                    manifest.is_file() and not _redirected(manifest)
+                    for manifest in catalog.glob("manifest*.json")
+                )
             ):
                 for reference in _references(catalog / "references"):
                     groups[reference.stem].append(reference)

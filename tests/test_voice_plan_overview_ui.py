@@ -121,6 +121,41 @@ class VoicePlanOverviewTest(unittest.TestCase):
         ids = {choice.id for choice in self.dialog._voice_choices(self.plan)}
         self.assertIn("character:rhiannon", ids)
 
+    def test_prepared_narrator_choices_match_the_catalog_without_reopening_it(self):
+        from tests.story_fixtures import write_content
+        from tests.voice_manifest_fixtures import write_manifest
+        from vntts.pregeneration_setup import inspect_story_index
+        from vntts.voices import CharacterVoiceRegistry
+
+        content = inspect_story_index(write_content(self.root / "story"))
+        job = self.dialog.job_store.create_or_resume(content, ("story",))
+        manifest = write_manifest(self.root / "voices")
+        recordings = manifest.parent / "references"
+        (recordings / "rhiannon.wav").write_bytes(clean_wav_bytes(seconds=5.0))
+        (recordings / "centurion.wav").write_bytes(clean_wav_bytes(seconds=5.000125))
+        plan = self.dialog.voice_plan_store.create(
+            job, AppSettings(speech_backend="chatterbox-nano"), manifest_path=manifest
+        )
+        expected = self.dialog._voice_choices(replace(plan, catalog_choices=None))
+        self.assertIn("character:centurion", {item.id for item in expected})
+        self.assertNotIn("character:rhiannon", {item.id for item in expected})
+        with patch.object(
+            CharacterVoiceRegistry, "from_file", side_effect=AssertionError("reread")
+        ):
+            choices = self.dialog._voice_choices(plan)
+        self.assertEqual(choices, expected)
+        self.dialog._populate_narrator_choices(choices)
+        combo = self.dialog.narrator_choice
+        with patch.object(combo, "setItemText", wraps=combo.setItemText) as update:
+            self.dialog._populate_narrator_choices(choices)
+            update.assert_not_called()
+            changed = replace(choices[0], label="New label")
+            self.dialog._populate_narrator_choices((changed, *choices[1:]))
+            update.assert_called_once_with(1, "New label")
+        self.assertEqual(combo.itemText(1), "New label")
+        self.dialog._populate_narrator_choices(())
+        self.assertEqual(combo.count(), 1)
+
     def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
         from vntts.voices import default_voice_choice_id
 
