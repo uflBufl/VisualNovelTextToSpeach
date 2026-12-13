@@ -1,7 +1,54 @@
 """Segmented status summary for Stories audio."""
 
-from PySide6.QtCore import Qt
+from math import ceil
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent, QTextDocument
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+
+class _AudioCount(QLabel):
+    """Keep the color marker, value and caption on a single tooltip target."""
+
+    def __init__(self, caption: str, color: str, hint: str, parent: QWidget) -> None:
+        super().__init__(parent, wordWrap=True)
+        self._caption = caption
+        self._color = QColor(color)
+        self.setContentsMargins(16, 0, 0, 0)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setAccessibleDescription(hint)
+        self.setToolTip(f"<b>{caption}</b><br>{hint}")
+
+    def _markup(self, count: int) -> str:
+        return f"<big><b>{count:,}</b></big>&nbsp; {self._caption}"
+
+    def set_count(self, count: int) -> None:
+        self.setText(self._markup(count))
+        self.setAccessibleName(f"{self._caption}: {count:,}")
+
+    def measure(self, sample: int, available: int) -> int:
+        # Use the same rich text as the visible label, including the larger digits.
+        text = QTextDocument()
+        text.setDocumentMargin(0)
+        text.setDefaultFont(self.font())
+        text.setHtml(self._markup(sample))
+        inset = self.contentsMargins().left()
+        width = ceil(text.idealWidth()) + inset
+        if width > available:
+            # At large font sizes even a full-width counter can need a second line.
+            text.setTextWidth(max(1, available - inset))
+            self.setMinimumHeight(ceil(text.size().height()))
+        else:
+            self.setMinimumHeight(0)
+        return width
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._color)
+            painter.drawEllipse(0, (self.height() - 8) // 2, 8, 8)
 
 
 class StoryGenerationSummary(QWidget):
@@ -9,9 +56,10 @@ class StoryGenerationSummary(QWidget):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setProperty("storyDetails", True)
+        self.setContentsMargins(12, 10, 12, 10)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         self.total = QLabel()
         self.total.setStyleSheet("font-weight: 600")
         layout.addWidget(self.total)
@@ -24,15 +72,18 @@ class StoryGenerationSummary(QWidget):
         layout.addWidget(bar)
 
         self.legend = QGridLayout()
-        self.legend.setVerticalSpacing(2)
-        self.values: dict[str, QLabel] = {}
+        self.legend.setHorizontalSpacing(12)
+        self.legend.setVerticalSpacing(8)
+        self.labels: dict[str, _AudioCount] = {}
+        self.counts: dict[str, int] = {}
+        self._arrangement: tuple[tuple[str, ...], int, int] | None = None
+        self._digits = 0
         self.segments: list[QWidget] = []
-        self.captions: list[QLabel] = []
         for caption, color, hint in (
             ("Game audio", "#618da7", "Original recordings from the game."),
             (
                 "Skipped audio events",
-                "palette(mid)",
+                "#a08ac0",
                 "Sound-only events with no spoken text or available game audio.",
             ),
             ("Generated audio", "#629d55", "Recordings saved by VNTTS."),
@@ -42,30 +93,50 @@ class StoryGenerationSummary(QWidget):
                 "Lines VNTTS will synthesize during reading.",
             ),
             ("Failed", "#c86564", "Lines whose recordings still need recovery."),
-            ("Queued", "#626972", "Lines waiting for a generated recording."),
+            ("Queued", "#808b9d", "Lines waiting for a generated recording."),
         ):
             segment = QWidget()
             segment.setStyleSheet(f"background-color: {color}")
-            segment.setToolTip(caption)
             self.bar.addWidget(segment)
             self.segments.append(segment)
 
-            number = QLabel()
-            number.setStyleSheet(
-                f"font-weight: 600; border-left: 3px solid {color}; padding-left: 5px"
-            )
-            number.setAccessibleName(caption)
-            number.setAccessibleDescription(hint)
-            number.setToolTip(hint)
-            column = len(self.values)
-            self.values[caption] = number
-            label = QLabel(caption, wordWrap=True)
-            label.setToolTip(hint)
-            self.legend.addWidget(number, 0, column)
-            self.legend.addWidget(label, 1, column, Qt.AlignmentFlag.AlignTop)
-            self.captions.append(label)
+            self.labels[caption] = _AudioCount(caption, color, hint, self)
         layout.addLayout(self.legend)
         self.hide()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._arrange_legend()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._arrangement = None
+            self._arrange_legend()
+
+    def _arrange_legend(self) -> None:
+        if not self.counts:
+            return
+        available = self.contentsRect().width()
+        arrangement = (tuple(self.counts), self._digits, available)
+        if self._arrangement == arrangement:
+            return
+        self._arrangement = arrangement
+        # Reserve enough digits for the entire job so ticks don't move the labels.
+        sample = 10**self._digits - 1
+        width = max(
+            self.labels[name].measure(sample, available) for name in self.counts
+        )
+        gap = self.legend.horizontalSpacing()
+        capacity = max(1, (available + gap) // (width + gap))
+        rows = ceil(len(self.counts) / capacity)
+        columns = ceil(len(self.counts) / rows)
+        for label in self.labels.values():
+            self.legend.removeWidget(label)
+        for column in range(max(columns, self.legend.columnCount())):
+            self.legend.setColumnStretch(column, int(column < columns))
+        for index, name in enumerate(self.counts):
+            self.legend.addWidget(self.labels[name], *divmod(index, columns))
 
     def update_counts(
         self,
@@ -79,13 +150,14 @@ class StoryGenerationSummary(QWidget):
         queued: int | None = None,
     ) -> None:
         generating = queued is not None
+        self._digits = len(str(total))
+        self.counts.clear()
         self.total.setVisible(not generating)
         self.total.setText(f"{total:,} {'line' if total == 1 else 'lines'}")
-        for index, (segment, caption_label, (caption, number), count) in enumerate(
+        for index, (segment, (caption, label), count) in enumerate(
             zip(
                 self.segments,
-                self.captions,
-                self.values.items(),
+                self.labels.items(),
                 (original, skipped, generated, fallback, failed, queued or 0),
                 strict=True,
             )
@@ -95,11 +167,12 @@ class StoryGenerationSummary(QWidget):
                 if generating
                 else index < 4
             )
-            self.legend.setColumnStretch(index, int(visible))
-            caption_label.setVisible(visible)
-            number.setVisible(visible)
-            number.setText(f"{count:,}" if visible else "")
+            if visible:
+                self.counts[caption] = count
+                label.set_count(count)
+            label.setVisible(visible)
             segment.setToolTip(f"{caption} ({count:,})")
             self.bar.setStretch(index, count)
             segment.setVisible(count > 0)
+        self._arrange_legend()
         self.show()

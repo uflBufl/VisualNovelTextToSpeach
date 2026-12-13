@@ -1817,9 +1817,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertEqual(dialog.job().job_id, selected.job_id)
                 self.assertEqual(dialog.job().estimate.original_audio_lines, 0)
                 self.assertEqual(dialog.job().status, "prepared")
-                self.assertEqual(
-                    dialog.results_summary.values["Game audio"].text(), "1"
-                )
+                self.assertEqual(dialog.results_summary.counts["Game audio"], 1)
             finally:
                 dialog.reject()
 
@@ -1980,9 +1978,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             pool.tasks.pop().run()
             QTest.qWait(1)
 
-            self.assertEqual(
-                reopened.results_summary.values["Fallback to live TTS"].text(), "1"
-            )
+            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 1)
             self.assertTrue(reopened.continue_button.isHidden())
             self.assertEqual(reopened.pack_result().identity, pack.identity)
             self.assertIsNone(reopened.job())
@@ -2119,9 +2115,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.assertNotIn("accepted_failure", take)
             self.assertEqual(pack.manifest.read_bytes(), manifest)
-            self.assertEqual(
-                dialog.results_summary.values["Fallback to live TTS"].text(), "0"
-            )
+            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
             dialog.close()
             reopened = reopen()
             self.assertTrue(
@@ -2130,9 +2124,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     for row in range(reopened.stories.count())
                 )
             )
-            self.assertEqual(
-                reopened.results_summary.values["Fallback to live TTS"].text(), "0"
-            )
+            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 0)
             settings = AppSettings(game_window_title="Reverse: 1999")
             discovered = discover_prepared_audio(jobs).for_settings(settings)
             line = discovered.preloader.line_for_id(failure.line_id)
@@ -2167,9 +2159,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             (remaining,) = panel.failures
             self.assertEqual(remaining.text, renderer.requests[-1].text)
             self.assertEqual(panel.table.item(0, 0).checkState(), Qt.CheckState.Checked)
-            self.assertEqual(
-                dialog.results_summary.values["Fallback to live TTS"].text(), "1"
-            )
+            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
             after = generation_database.read_state(path)["items"]
             self.assertEqual(after[remaining.queue_id], before[remaining.queue_id])
             self.assertEqual(
@@ -2216,9 +2206,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 dialog.progress_phase.text(), "Could not generate new takes"
             )
             self.assertEqual(generation_database.read_state(path), newer)
-            self.assertEqual(
-                dialog.results_summary.values["Fallback to live TTS"].text(), "1"
-            )
+            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
             self.assertFalse(dialog.failures_panel.retake.isVisible())
 
     def test_failed_or_cancelled_retake_keeps_diagnostic_and_fallback(self):
@@ -2293,12 +2281,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             results.use_recording.click()
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            self.assertEqual(
-                dialog.results_summary.values["Generated audio"].text(), "2"
-            )
-            self.assertEqual(
-                dialog.results_summary.values["Fallback to live TTS"].text(), "0"
-            )
+            self.assertEqual(dialog.results_summary.counts["Generated audio"], 2)
+            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
             self.assertTrue(results.isHidden())
             self.assertFalse(dialog.readiness_panel.isHidden())
             self.assertEqual(packet.manifest.read_bytes(), original_pack)
@@ -2328,12 +2312,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             reopened.continue_button.click()
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            self.assertEqual(
-                reopened.results_summary.values["Generated audio"].text(), "2"
-            )
-            self.assertEqual(
-                reopened.results_summary.values["Fallback to live TTS"].text(), "0"
-            )
+            self.assertEqual(reopened.results_summary.counts["Generated audio"], 2)
+            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 0)
 
     def test_opening_generation_results_rechecks_saved_files_and_can_be_cancelled(self):
         with TemporaryDirectory() as directory:

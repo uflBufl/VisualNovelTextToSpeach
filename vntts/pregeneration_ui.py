@@ -4088,10 +4088,9 @@ class OfflineAudioPreparationDialog(QDialog):
                     self.progress_phase.text(),
                     plain_label_text(self.progress_counts),
                     *(
-                        f"{caption}: {label.text()}"
-                        for caption, label in self.results_summary.values.items()
-                        if self.results_summary.isVisibleTo(self)
-                        and label.text() not in ("", "0")
+                        f"{caption}: {count:,}"
+                        for caption, count in self.results_summary.counts.items()
+                        if self.results_summary.isVisibleTo(self) and count
                     ),
                     self.resume_status.text() if not self.has_pending_work() else "",
                 )
