@@ -475,6 +475,9 @@ class VoiceAuditionPanel(QGroupBox):
         self.retry_save_button.clicked.connect(self._start_save)
         self.retry_save_button.setVisible(False)
         self.outcome_actions = QHBoxLayout()
+        self._progress_hint = ""
+        self._playback_progress = ""
+        self._preview_progress = ""
         self.preview_progress = voice_preview_progress_label()
         self.preview_progress.hide()
         self.outcome_actions.addWidget(self.preview_progress, 1)
@@ -1115,8 +1118,28 @@ class VoiceAuditionPanel(QGroupBox):
         if request is not None and not request.cancellation.is_set():
             self._set_preview_progress(message)
 
+    def set_progress_hint(self, hint: str) -> None:
+        """Share a stable line with the editor hint while a recording loads."""
+        self._progress_hint = hint
+        self.preview_progress.setWordWrap(False)
+        self._refresh_progress()
+
+    def set_playback_progress(self, message: str) -> None:
+        self._playback_progress = message
+        self._refresh_progress()
+
     def _set_preview_progress(self, message: str) -> None:
-        self.preview_progress.setText(message)
+        self._preview_progress = message
+        self._refresh_progress()
+
+    def _refresh_progress(self) -> None:
+        message = (
+            self._playback_progress or self._preview_progress or self._progress_hint
+        )
+        self.preview_progress.setText(
+            " ".join(message.split()) if self._progress_hint else message
+        )
+        self.preview_progress.setToolTip(message)
         self.preview_progress.setVisible(bool(message))
 
     @property
@@ -2220,7 +2243,7 @@ class VoiceAuditionPanel(QGroupBox):
                     status or current, Qt.ItemDataRole.AccessibleTextRole
                 )
                 origin = (
-                    "Saved copy"
+                    "Saved"
                     if candidate.candidate_origin == "saved"
                     else UNLINKED_BANK_LABEL
                     if candidate.candidate_origin == UNLINKED_BANK_MEDIA
@@ -2252,13 +2275,7 @@ class VoiceAuditionPanel(QGroupBox):
                     _REFERENCE_SEARCH_ROLE,
                 )
                 transcript_item = self.reference_model.item(index, ReferenceColumn.TEXT)
-                label = text or "No transcript"
-                if (
-                    candidate.candidate_origin == "saved"
-                    and len(self._candidate_entries) > 1
-                ):
-                    label = f"{origin} · {label}"
-                transcript_item.setText(label)
+                transcript_item.setText(text or "No transcript")
                 transcript_item.setToolTip(text)
                 transcript_item.setData(text.casefold(), Qt.ItemDataRole.UserRole + 1)
                 for column in range(self.reference_model.columnCount()):

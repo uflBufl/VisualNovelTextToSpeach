@@ -6087,9 +6087,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self._resume_live_after_narrator |= self.controller.is_live_running is True
         self._narrator_playback_pending = dialog, play
-        if not self._stop_live_then(
-            lambda: None, "Pausing reading before voice playback..."
-        ):
+        dialog.voice_panel.set_playback_progress(
+            "Pausing reading before voice playback..."
+        )
+        if not self._stop_live_then(lambda: None, ""):
+            dialog.voice_panel.set_playback_progress("")
             self._narrator_playback_pending = None
             dialog.voice_panel.stop_playback()
 
@@ -6101,6 +6103,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         result = self._narrator_result_after_stop
         self._narrator_result_after_stop = None
         dialog, play = pending
+        dialog.voice_panel.set_playback_progress("")
         if dialog is not self.narrator_dialog:
             dialog.voice_panel.stop_playback()
             return

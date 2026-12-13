@@ -358,7 +358,7 @@ class GameNarratorTest(unittest.TestCase):
                         self.assertEqual(field.visibleRegion(), QRegion(field.rect()))
                         self.assertGreater(
                             field.mapTo(dialog, field.rect().topLeft()).y(),
-                            dialog.editor_splitter.geometry().bottom(),
+                            dialog.editor_body.geometry().bottom(),
                         )
                         self.assertLess(
                             field.mapTo(dialog, field.rect().bottomLeft()).y(),
@@ -876,7 +876,9 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(
             dialog.voice_panel.a_use.accessibleName(), "Save voice for Sonetto"
         )
-        self.assertIn(dialog.save_hint.text(), dialog.role_heading.toolTip())
+        self.assertIn(
+            dialog.voice_panel.preview_progress.text(), dialog.role_heading.toolTip()
+        )
         visible = [
             dialog.role.item(i).text()
             for i in range(dialog.role.count())
@@ -1205,6 +1207,132 @@ class GameNarratorTest(unittest.TestCase):
             app.setStyleSheet(previous_style)
             app.setPalette(previous_palette)
 
+    def test_role_picker_keeps_the_editor_and_draft_until_activation(self):
+        dialog = self.recording_draft_editor()
+        dialog.show()
+        self.application.processEvents()
+        panel = dialog.voice_panel
+        original_role = dialog.selected_role
+        selected = panel.selected_recording
+        panel.preview_text.setPlainText("Same phrase for comparison.")
+        self.assertFalse(dialog.role.isVisible())
+        self.assertIs(dialog.role_heading.menu(), dialog.role_menu)
+        self.assertLess(
+            dialog.role_heading.x() - dialog.portrait.geometry().right(), 20
+        )
+        self.assertEqual(
+            dialog.editor_body.width(),
+            dialog.rect().marginsRemoved(dialog.layout().contentsMargins()).width(),
+        )
+        position = dialog.role_heading.mapToGlobal(
+            dialog.role_heading.rect().bottomLeft()
+        )
+        dialog.role_menu.popup(position)
+        self.application.processEvents()
+        self.assertTrue(dialog.role_search.isVisible())
+        dialog.role_search.setText("cent")
+        QTest.keyClick(dialog.role_search, Qt.Key.Key_Down)
+        self.assertEqual(dialog.role.currentItem().text(), "Centurion")
+        self.assertEqual(dialog.selected_role, original_role)
+        QTest.keyClick(dialog.role, Qt.Key.Key_Escape)
+        self.application.processEvents()
+        self.assertFalse(dialog.role_menu.isVisible())
+        self.assertEqual(dialog.selected_role, original_role)
+        self.assertEqual(panel.selected_recording, selected)
+        dialog.role_menu.popup(position)
+        self.application.processEvents()
+        self.assertEqual(dialog.role_search.text(), "")
+        self.assertEqual(dialog.role.currentItem().text(), original_role)
+        dialog.role_search.setText("cent")
+        QTest.keyClick(dialog.role_search, Qt.Key.Key_Return)
+        self.drain()
+        self.assertFalse(dialog.role_menu.isVisible())
+        self.assertEqual(dialog.selected_role, "Centurion")
+        dialog.select_role(original_role)
+        self.drain()
+        self.assertEqual(panel.selected_recording, selected)
+        self.assertEqual(
+            panel.preview_text.toPlainText(), "Same phrase for comparison."
+        )
+
+    def test_playback_keeps_recordings_and_actions_in_place_through_progress(self):
+        from vntts.dashboard_ui import ControlDashboard
+        from vntts.qt_audio import QtPcmPlayer
+
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        with patch(
+            "vntts.voice_roles.application_voice_library", return_value=self.library
+        ):
+            dashboard = ControlDashboard(self.settings, window_provider=lambda: ())
+        dashboard.embed_narrator(dialog)
+        dashboard.resize(620, 500)
+        dashboard.show()
+
+        def geometry():
+            self.application.processEvents()
+            table = panel.reference_table
+            return (
+                dashboard.size(),
+                table.verticalScrollBar().value(),
+                table.visualRect(table.currentIndex()),
+                [
+                    (w.mapTo(dashboard, QPoint()), w.size())
+                    for w in (
+                        panel.a_original,
+                        panel.a_play,
+                        panel.current_original,
+                        panel.current_play,
+                        table,
+                        panel.preview_text,
+                        panel.a_use,
+                        dialog.cancel_button,
+                    )
+                ],
+            )
+
+        try:
+            self.application.processEvents()
+            hint = panel.preview_progress.text()
+            for button in (
+                panel.a_original,
+                panel.current_original,
+                panel.a_play,
+                panel.current_play,
+            ):
+                with self.subTest(button=button.accessibleName()):
+                    initial = geometry()
+                    button.click()
+                    self.assertEqual(geometry(), initial)
+                    progress = "Preparing the original recording for playback. " * 7
+                    dialog.playbackProgress.emit(progress)
+                    self.assertEqual(geometry(), initial)
+                    self.assertEqual(panel.preview_progress.toolTip(), progress)
+                    preview = button in (panel.a_play, panel.current_play)
+                    if preview:
+                        panel.preview_runner.progressChanged.emit("Loading model")
+                    dialog.playbackProgress.emit("")
+                    self.assertEqual(geometry(), initial)
+                    self.assertEqual(
+                        panel.preview_progress.text(),
+                        "Loading model" if preview else hint,
+                    )
+                    self.drain()
+                    panel._playback_state_changed(
+                        QtPcmPlayer.PlaybackState.PlayingState
+                    )
+                    self.assertEqual(geometry(), initial)
+                    self.assertEqual(panel.preview_progress.text(), hint)
+                    panel.stop_playback()
+                    self.assertEqual(geometry(), initial)
+        finally:
+            dashboard.hide()
+            dashboard.remove_narrator(dialog)
+            dialog.setParent(None)
+            dashboard._quitting = True
+            dashboard.close()
+            dashboard.deleteLater()
+
     def test_row_play_after_sort_and_transcript_round_trip_preserves_selection(self):
         dialog = self.recording_draft_editor()
         panel = dialog.voice_panel
@@ -1408,6 +1536,12 @@ class GameNarratorTest(unittest.TestCase):
         self.assertIn("Rhiannon", panel.current_voice_label.text())
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
         self.assertEqual(panel.current_reason.text(), old_text)
+        self.assertEqual(
+            panel.reference_model.item(0, ReferenceColumn.TEXT).text(), old_text
+        )
+        self.assertFalse(
+            panel.reference_model.item(0, ReferenceColumn.STATUS).icon().isNull()
+        )
         self.assertFalse(panel.a_use.isEnabled())
         self.assertEqual(panel.reference_model.rowCount(), 2)
         panel.reference_table.setCurrentIndex(
@@ -2077,7 +2211,7 @@ class GameNarratorTest(unittest.TestCase):
 
         reopened = self.editor(settings=dialog.result_settings)
         (character,) = reopened.role.findItems("Aderyn", Qt.MatchFlag.MatchFixedString)
-        reopened.role.setCurrentItem(character)
+        reopened.role.itemClicked.emit(character)
         self.drain()
         self.assertEqual(reopened._mode, "preset")
         self.assertEqual(reopened.presets.currentData(), "preset:marius")
@@ -2314,6 +2448,16 @@ class GameNarratorTest(unittest.TestCase):
                 self.assertTrue(panel.a_original.isEnabled())
                 self.importer.prepare_game_voice_reference.assert_not_called()
 
+                progress = []
+
+                def prepare(*args, **kwargs):
+                    kwargs["progress"]("Decoding game audio")
+                    progress.append(
+                        (dialog.status.isHidden(), panel.preview_progress.text())
+                    )
+                    return manifest
+
+                self.importer.prepare_game_voice_reference.side_effect = prepare
                 with (
                     patch.object(
                         self.service, "generate", wraps=self.service.generate
@@ -2328,6 +2472,11 @@ class GameNarratorTest(unittest.TestCase):
                         self.save(dialog)
                     else:
                         self.listen(dialog, original=action == "original")
+                    if action != "save":
+                        self.assertEqual(progress, [(True, "Decoding game audio")])
+                        self.assertNotEqual(
+                            panel.preview_progress.text(), "Decoding game audio"
+                        )
                     prepared = self.importer.prepare_game_voice_reference.call_args_list
                     self.assertEqual(len(prepared), 1)
                     self.assertIs(prepared[0].args[0], session)

@@ -8741,7 +8741,11 @@ class TrayApplicationTest(unittest.TestCase):
             controller.stop_live.assert_not_called()
             play = Mock()
             dialog.voice_panel.before_playback(play)
+            dialog.voice_panel.set_playback_progress.assert_called_with(
+                "Pausing reading before voice playback..."
+            )
             self.wait_until(lambda: play.called)
+            dialog.voice_panel.set_playback_progress.assert_called_with("")
             self.assertFalse(controller.is_live_running)
             tray_application._narrator_finished(QDialog.DialogCode.Rejected)
             self.wait_until(lambda: controller.is_live_running)
