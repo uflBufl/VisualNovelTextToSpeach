@@ -498,12 +498,12 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.decisions.remember_many.assert_not_called()
         self.panel.start(self.plan, group_id=self.group.group_id)
         self.assertTrue(self.panel.a_box.isVisibleTo(self.panel))
-        self.assertTrue(self.panel.reference_browser.isVisibleTo(self.panel))
-        self.assertGreater(self.panel.reference_model.rowCount(), 0)
+        self.assertTrue(self.panel.reference_browser.isHidden())
+        self.assertEqual(self.panel.reference_model.rowCount(), 1)
         self.assertTrue(self.panel.a_original.isEnabled())
         self.assertNotEqual(self.panel.current_selection[2], "default")
 
-    def test_reference_browser_shows_single_reference_and_full_inventory(self):
+    def test_single_recording_uses_listening_controls_without_redundant_browser(self):
         candidate = self.group.candidates[0]
         group = replace(
             self.group,
@@ -512,7 +512,8 @@ class CharacterVoicePanelTest(unittest.TestCase):
             narrator_candidate=None,
         )
         self.panel.start(replace(self.plan, groups=(group,)), group_id=group.group_id)
-        self.assertFalse(self.panel.reference_browser.isHidden())
+        self.assertTrue(self.panel.reference_browser.isHidden())
+        self.assertFalse(self.panel.a_box.isHidden())
         self.assertEqual(self.panel.reference_model.rowCount(), 1)
         self.assertTrue(self.panel.a_original.isEnabled())
         self.assertTrue(self.panel.a_play.isEnabled())

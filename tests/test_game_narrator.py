@@ -271,12 +271,14 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(valid_after_transfer, [False, False])
 
     def test_save_and_cancel_stay_visible_outside_scrolling_content(self):
+        self.bind_narrator()
         dialog = self.editor()
         self.select(dialog, "donor", source="character:centurion")
         font = dialog.font()
         font.setPointSizeF(font.pointSizeF() * 2)
         dialog.setFont(font)
         dialog.resize(860, 560)
+        dialog.voice_panel.current_reason.setText("Long reference transcript. " * 120)
         dialog.show()
         self.application.processEvents()
         scroll = dialog.content_scroll
@@ -603,12 +605,12 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.select(dialog, "donor", source="character:centurion")
         panel = dialog.voice_panel
-        self.assertIs(panel.phrase_box.parentWidget(), dialog.controls)
+        self.assertIs(panel.phrase_box.parentWidget(), dialog.editor_body)
         self.assertIs(
             panel.current_voice_box.parentWidget(), dialog.listening_comparison
         )
         self.assertIs(panel.parentWidget(), dialog.listening_comparison)
-        self.assertIs(panel.reference_browser.parentWidget(), dialog.reference_splitter)
+        self.assertIs(panel.reference_browser.parentWidget(), dialog.editor_body)
         self.assertEqual(panel.a_use.text(), "Save")
         phrase = "A shared comparison phrase."
         panel.preview_text.setPlainText(phrase)
@@ -634,7 +636,9 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", source="character:centurion")
         dialog.show()
         self.application.processEvents()
-        self.assertTrue(panel.reference_browser.isVisible())
+        self.assertTrue(panel.reference_browser.isHidden())
+        self.assertTrue(panel.a_original.isVisible())
+        self.assertTrue(dialog.content_scroll.isVisible())
         self.assertLess(
             panel.mapTo(dialog, panel.rect().bottomLeft()).y(),
             panel.phrase_box.mapTo(dialog, QPoint()).y(),
@@ -642,9 +646,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertLess(
             panel.current_voice_box.geometry().right(), panel.geometry().left()
         )
-        self.assertLess(
-            panel.reference_browser.geometry().bottom(), dialog.content_scroll.y()
-        )
+        self.assertLess(dialog.content_scroll.geometry().bottom(), panel.phrase_box.y())
 
     def test_embedded_listening_controls_remain_visible_while_details_scroll(self):
         from vntts.dashboard_ui import ControlDashboard
@@ -700,7 +702,7 @@ class GameNarratorTest(unittest.TestCase):
             self.application.setStyleSheet(previous_style)
             self.application.setPalette(previous_palette)
 
-    def test_short_reference_list_fits_above_scrollable_details(self):
+    def test_single_recording_shows_scrollable_details_directly(self):
         self.bind_narrator()
         dialog = self.editor()
         self.select(dialog, "donor", source="character:centurion")
@@ -713,10 +715,9 @@ class GameNarratorTest(unittest.TestCase):
         for width, height in ((900, 650), (1100, 800), (900, 650)):
             dialog.resize(width, height)
             self.application.processEvents()
-            table = panel.reference_table
-            self.assertEqual(table.verticalScrollBar().maximum(), 0)
-            if height == 650:
-                self.assertLess(table.minimumHeight(), 200)
+            self.assertFalse(panel.reference_table.isVisible())
+            self.assertFalse(panel.reference_search.isVisible())
+            self.assertTrue(panel.preview_text.isVisible())
             self.assertEqual(dialog.content_scroll.horizontalScrollBar().maximum(), 0)
             for label in (panel.a_reason, panel.current_reason):
                 self.assertGreaterEqual(
@@ -1159,6 +1160,106 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
         return dialog
 
+    def test_selected_recording_stays_inside_rounded_frame_when_scrolling(self):
+        from vntts.theme import apply_north_theme
+
+        dialog = self.recording_draft_editor()
+        table = dialog.voice_panel.reference_table
+        app = self.application
+        previous_style = app.styleSheet()
+        previous_palette = app.palette()
+        try:
+            dialog.show()
+            for scheme in (Qt.ColorScheme.Dark, Qt.ColorScheme.Light):
+                apply_north_theme(app, scheme)
+                app.processEvents()
+                table.setFixedHeight(table.rowHeight(0) + 2 * table.frameWidth())
+                app.processEvents()
+                for row in (0, 1):
+                    with self.subTest(scheme=scheme, row=row):
+                        table.setCurrentIndex(
+                            table.model().index(row, ReferenceColumn.NUMBER)
+                        )
+                        table.scrollTo(
+                            table.currentIndex(), table.ScrollHint.PositionAtTop
+                        )
+                        app.processEvents()
+                        view = table.viewport()
+                        self.assertGreater(view.x(), 1)
+                        self.assertGreater(view.y(), 1)
+                        image = view.grab().toImage()
+                        # A fractional scale can leave the outermost device pixel
+                        # only partly covered by the viewport.
+                        for x in (1, image.width() - 2):
+                            self.assertEqual(
+                                image.pixelColor(x, image.height() // 2),
+                                view.palette().highlight().color(),
+                            )
+                            for y in (0, image.height() - 1):
+                                self.assertEqual(
+                                    image.pixelColor(x, y),
+                                    view.palette().base().color(),
+                                )
+        finally:
+            dialog.hide()
+            app.setStyleSheet(previous_style)
+            app.setPalette(previous_palette)
+
+    def test_row_play_after_sort_and_transcript_round_trip_preserves_selection(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        dialog.show()
+        self.application.processEvents()
+        before = self.library.bindings()
+        table = panel.reference_table
+        self.assertTrue(table.isVisible())
+        self.assertFalse(dialog.content_scroll.isVisible())
+        self.assertTrue(table.horizontalHeader().isHidden())
+        self.assertTrue(panel.preview_text.isVisible())
+        table.setCurrentIndex(panel.reference_proxy.index(1, ReferenceColumn.NUMBER))
+        table.setFixedHeight(table.rowHeight(0) + 2 * table.frameWidth())
+        self.application.processEvents()
+        self.assertTrue(
+            table.viewport().rect().contains(table.visualRect(table.currentIndex()))
+        )
+        table.setCurrentIndex(panel.reference_proxy.index(0, ReferenceColumn.NUMBER))
+        next(
+            action
+            for action in panel.sort_recordings.menu().actions()
+            if action.text() == "Shortest first"
+        ).trigger()
+        play = panel.reference_proxy.index(0, ReferenceColumn.PLAY)
+        table.scrollTo(play)
+        self.assertEqual(
+            play.data(Qt.ItemDataRole.AccessibleTextRole), "Play recording 1"
+        )
+        QTest.mouseClick(
+            table.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=table.visualRect(play).center(),
+        )
+        self.drain()
+        self.assertEqual(
+            self.player.play_bytes.call_args.args[0],
+            (self.manifest.parent / "references" / "rhiannon.wav").read_bytes(),
+        )
+        selected = panel.selected_recording
+        panel.reference_search.setText("unlisted")
+        self.assertTrue(panel.no_recordings.isVisible())
+        dialog.recording_tabs.setCurrentIndex(1)
+        self.application.processEvents()
+        self.assertTrue(panel.a_box.isVisible())
+        self.assertFalse(panel.reference_search.isVisible())
+        self.assertTrue(panel.a_original.isVisible())
+        self.assertTrue(panel.preview_text.isVisible())
+        dialog.recording_tabs.setCurrentIndex(0)
+        self.assertEqual(panel.reference_search.text(), "unlisted")
+        panel.reference_search.clear()
+        self.assertEqual(panel.selected_recording, selected)
+        self.assertTrue(table.currentIndex().isValid())
+        self.assertTrue(panel.a_original.isEnabled())
+        self.assertEqual(self.library.bindings(), before)
+
     def test_listen_from_filtered_recordings_respects_playback_gate_and_sort(self):
         dialog = self.recording_draft_editor()
         panel = dialog.voice_panel
@@ -1316,6 +1417,8 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
         self.assertTrue(panel.select_current.isVisible())
         self.assertEqual(panel.a_reason.text(), new_text)
+        dialog.recording_tabs.setCurrentIndex(1)
+        self.application.processEvents()
         self.assertTrue(panel.current_reason.isVisible())
         self.assertTrue(panel.a_reason.isVisible())
         self.assertNotEqual(
@@ -2587,7 +2690,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(panel.current_selection[0], plan)
         self.assertEqual(
             dialog.tts_model_label.text(),
-            "<b>Preview model:</b> selected-preview-model.gguf",
+            "<b>Preview phrase</b> · selected-preview-model.gguf",
         )
         self.assertIn(
             "Model: selected-preview-model.gguf",

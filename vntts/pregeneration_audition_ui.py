@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QPersistentModelIndex,
+    QRectF,
     QSignalBlocker,
     QSize,
     QSizeF,
@@ -30,11 +31,16 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
     QFont,
     QHelpEvent,
     QHideEvent,
     QIcon,
     QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QResizeEvent,
     QStandardItem,
     QStandardItemModel,
     QTextOption,
@@ -47,6 +53,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -294,6 +301,7 @@ class ReferenceColumn(IntEnum):
     SOURCE = 2
     TEXT = 3
     LENGTH = 4
+    PLAY = 5
 
 
 _PREVIEW_STATUS = {
@@ -304,7 +312,56 @@ _PREVIEW_STATUS = {
 }
 
 
+class _RecordingTable(QTableView):
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        # Opening the voice source controls can leave only one row visible.
+        if (
+            event.size().height() < event.oldSize().height()
+            and self.currentIndex().isValid()
+        ):
+            self.scrollTo(self.currentIndex())
+
+
 class _ReferenceTextDelegate(QStyledItemDelegate):
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        # QTableView paints rectangular cells independently of its rounded frame.
+        # Round only the outside ends so the selected row reads as one surface.
+        if (
+            index.column() not in (ReferenceColumn.PLAY, ReferenceColumn.LENGTH)
+            or not option.state & QStyle.StateFlag.State_Selected
+        ):
+            super().paint(painter, option, index)
+            return
+        bounds = QRectF(option.rect)
+        if index.column() == ReferenceColumn.PLAY:
+            bounds.adjust(0, 0, 8, 0)
+        else:
+            bounds.adjust(-8, 0, 0, 0)
+        path = QPainterPath()
+        path.addRoundedRect(bounds, 7, 7)
+        painter.save()
+        # The style can prefill the row before invoking the cell delegate.
+        painter.fillRect(option.rect, option.palette.base())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
+        super().paint(painter, option, index)
+        painter.restore()
+
+    def sizeHint(
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        size = super().sizeHint(option, index)
+        if index.column() == ReferenceColumn.LENGTH:
+            # Leave room for the end of the rounded selection even after a font change.
+            size.setWidth(size.width() + 12)
+        return size
+
     def helpEvent(
         self,
         event: QHelpEvent,
@@ -314,7 +371,7 @@ class _ReferenceTextDelegate(QStyledItemDelegate):
     ) -> bool:
         if (
             event.type() != QEvent.Type.ToolTip
-            or index.column() == ReferenceColumn.STATUS
+            or index.column() in (ReferenceColumn.STATUS, ReferenceColumn.PLAY)
             and index.data(Qt.ItemDataRole.ToolTipRole)
         ):
             return super().helpEvent(event, view, option, index)
@@ -800,25 +857,34 @@ class VoiceAuditionPanel(QGroupBox):
         layout = QVBoxLayout(self.reference_browser)
         layout.setContentsMargins(0, 0, 0, 0)
         self.reference_search = QLineEdit()
-        self.reference_search.setPlaceholderText(
-            "Search recordings · Double-click a row to listen"
-        )
+        self.reference_search.setPlaceholderText("Search")
         self.reference_search.setAccessibleName("Search voice references")
         self.reference_search.setClearButtonEnabled(True)
-        search = QHBoxLayout()
-        search.addWidget(self.reference_search, 1)
-        self.select_current = QPushButton("Select current")
+        self.recording_toolbar = QHBoxLayout()
+        layout.addLayout(self.recording_toolbar)
+        self.recording_filters = QWidget()
+        self.recording_toolbar.addWidget(self.recording_filters, 1)
+        recording_tools = QHBoxLayout(self.recording_filters)
+        recording_tools.setContentsMargins(0, 0, 0, 0)
+        recording_tools.addWidget(self.reference_search, 1)
+        self.select_current = QPushButton()
         self.select_current.setAutoDefault(False)
-        self.select_current.setToolTip(
-            "Clear the search and select the assigned recording"
-        )
+        self.select_current.setProperty("iconOnly", True)
+        self.select_current.setFixedSize(30, 30)
+        set_action_icon(self.select_current, "locate-fixed")
+        self.select_current.setAccessibleName("Select current voice")
+        self.select_current.setToolTip("Show the assigned recording and clear search")
         self.select_current.clicked.connect(self._select_current_reference)
         self.select_current.hide()
-        search.addWidget(self.select_current)
-        layout.addLayout(search)
+        recording_tools.addWidget(self.select_current)
+        self.sort_recordings = QPushButton()
+        self.sort_recordings.setAutoDefault(False)
+        self.sort_recordings.setAccessibleName("Sort recordings")
+        set_action_icon(self.sort_recordings, "chevrons-up-down")
+        recording_tools.addWidget(self.sort_recordings)
         self.reference_model = QStandardItemModel(0, len(ReferenceColumn), self)
         self.reference_model.setHorizontalHeaderLabels(
-            ("", "Ref", "Source", "Text", "Length")
+            ("", "Ref", "Source", "Text", "Length", "Play")
         )
         status_header = self.reference_model.horizontalHeaderItem(
             ReferenceColumn.STATUS
@@ -836,11 +902,17 @@ class VoiceAuditionPanel(QGroupBox):
             Qt.CaseSensitivity.CaseInsensitive
         )
         self.reference_proxy.setSortRole(Qt.ItemDataRole.UserRole + 1)
-        self.reference_table = QTableView()
+        self.reference_table = _RecordingTable()
         self.reference_table.setProperty("voiceReferences", True)
         self.reference_table.setAccessibleName("Voice references")
         self.reference_table.setModel(self.reference_proxy)
-        self.reference_table.setIconSize(QSize(14, 14))
+        self.reference_table.setIconSize(QSize(16, 16))
+        self.reference_table.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.reference_table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
         self.reference_table.setItemDelegate(
             _ReferenceTextDelegate(self.reference_table)
         )
@@ -859,6 +931,13 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_table.setWordWrap(False)
         self.reference_table.verticalHeader().hide()
         header = self.reference_table.horizontalHeader()
+        header.hide()
+        header.moveSection(ReferenceColumn.PLAY, 0)
+        header.moveSection(
+            header.visualIndex(ReferenceColumn.STATUS), ReferenceColumn.LENGTH
+        )
+        header.setSectionResizeMode(ReferenceColumn.PLAY, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(ReferenceColumn.PLAY, 36)
         header.setSectionResizeMode(
             ReferenceColumn.STATUS, QHeaderView.ResizeMode.Fixed
         )
@@ -869,39 +948,109 @@ class VoiceAuditionPanel(QGroupBox):
         header.setSectionResizeMode(
             ReferenceColumn.SOURCE, QHeaderView.ResizeMode.Interactive
         )
-        header.resizeSection(ReferenceColumn.SOURCE, 190)
+        header.resizeSection(ReferenceColumn.SOURCE, 128)
         header.setSectionResizeMode(
             ReferenceColumn.TEXT, QHeaderView.ResizeMode.Stretch
         )
         header.setSectionResizeMode(
             ReferenceColumn.LENGTH, QHeaderView.ResizeMode.ResizeToContents
         )
-        self.reference_table.setSortingEnabled(True)
-        self.reference_table.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
+        self._build_recording_sort()
         self.reference_table.selectionModel().currentChanged.connect(
             self._reference_row_selected
         )
         self.reference_search.textChanged.connect(self._filter_references)
         self.reference_search.returnPressed.connect(self._focus_first_match)
-        self.reference_table.doubleClicked.connect(self._listen_to_reference)
+        self.reference_table.clicked.connect(self._recording_clicked)
+        self.reference_table.doubleClicked.connect(self._recording_double_clicked)
         self.reference_table.setAccessibleDescription(
-            "Double-click or press Enter to play the original recording."
+            "Click Play, double-click the title or press Enter to hear the recording."
         )
-        layout.addWidget(self.reference_table)
+        self.recording_results = QWidget()
+        results_layout = QVBoxLayout(self.recording_results)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.recording_results, 1)
+        results_layout.addWidget(self.reference_table, 1)
+        self.no_recordings = QLabel(
+            "No matching recordings. Clear the search to see them all."
+        )
+        self.no_recordings.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_recordings.setWordWrap(True)
+        self.no_recordings.hide()
+        results_layout.addWidget(self.no_recordings, 1)
         self._refresh_reference_icons()
         self.reference_table.installEventFilter(self)
+        self.reference_proxy.rowsInserted.connect(self._show_search_results)
+        self.reference_proxy.rowsRemoved.connect(self._show_search_results)
+
+    def _build_recording_sort(self) -> None:
+        menu = QMenu(self.sort_recordings)
+        order = QActionGroup(menu)
+        for title, column, descending in (
+            ("Recording order", ReferenceColumn.NUMBER, False),
+            ("Reverse recording order", ReferenceColumn.NUMBER, True),
+            ("Shortest first", ReferenceColumn.LENGTH, False),
+            ("Longest first", ReferenceColumn.LENGTH, True),
+            ("Text A-Z", ReferenceColumn.TEXT, False),
+            ("Text Z-A", ReferenceColumn.TEXT, True),
+            ("Source A-Z", ReferenceColumn.SOURCE, False),
+            ("Source Z-A", ReferenceColumn.SOURCE, True),
+        ):
+            action = menu.addAction(title)
+            action.setCheckable(True)
+            order.addAction(action)
+            action.setData((column, descending))
+        self.sort_recordings.setMenu(menu)
+        order.triggered.connect(self._sort_recordings)
+        order.actions()[0].trigger()
+
+    def _sort_recordings(self, action: QAction) -> None:
+        column, descending = action.data()
+        self.reference_table.sortByColumn(
+            column,
+            Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder,
+        )
+        self.sort_recordings.setToolTip(f"Sort recordings · {action.text()}")
+
+    def _recording_clicked(self, index: QModelIndex) -> None:
+        if index.column() == ReferenceColumn.PLAY:
+            self._listen_to_reference(index)
+
+    def _recording_double_clicked(self, index: QModelIndex) -> None:
+        if index.column() != ReferenceColumn.PLAY:
+            self._listen_to_reference(index)
 
     def _refresh_reference_icons(self) -> None:
         self._reference_status_icons = {
             name: action_icon(name, self.reference_table.palette())
-            for name in ("clock", "refresh-cw", "check", "x", "save")
+            for name in ("clock", "refresh-cw", "check", "x", "save", "play", "square")
         }
         for row in range(self.reference_model.rowCount()):
             item = self.reference_model.item(row, ReferenceColumn.STATUS)
             name = item.data(_REFERENCE_STATUS_ICON_ROLE)
             item.setIcon(self._reference_status_icons[name] if name else QIcon())
+            play = self.reference_model.item(row, ReferenceColumn.PLAY)
+            icon = play.data(_REFERENCE_STATUS_ICON_ROLE)
+            if icon:
+                play.setIcon(self._reference_status_icons[icon])
+
+    def _update_recording_action(self, row: int, state: str = "idle") -> None:
+        play = self.reference_model.item(row, ReferenceColumn.PLAY)
+        icon, action = {
+            "idle": ("play", "Play"),
+            "preparing": ("refresh-cw", "Cancel"),
+            "playing": ("square", "Stop"),
+        }[state]
+        play.setData(icon, _REFERENCE_STATUS_ICON_ROLE)
+        play.setIcon(self._reference_status_icons[icon])
+        label = f"{action} recording {row + 1}"
+        play.setData(label, Qt.ItemDataRole.AccessibleTextRole)
+        play.setToolTip(label)
 
     def _size_transient_controls(self) -> None:
+        self.reference_table.verticalHeader().setDefaultSectionSize(
+            max(40, self.reference_table.fontMetrics().height() + 12)
+        )
         self.preview_text.setFixedHeight(
             self.preview_text.fontMetrics().lineSpacing() * 2 + 12
         )
@@ -1340,37 +1489,30 @@ class VoiceAuditionPanel(QGroupBox):
         if self.isHidden():
             # The current voice stays visible while another source is loading.
             self.current_recording.hide()
-        # A single preset has no recording to inspect. Multiple choices still
-        # need the browser, as does a recording awaiting deferred decoding.
+        # A single recording already has its own Original button and transcript.
         self.reference_browser.setVisible(
-            not self.isHidden()
-            and bool(self._candidate_entries)
-            and (
-                len(self._candidate_entries) > 1
-                or self._candidate_has_reference(self._current_entry()[0])
-            )
+            not self.isHidden() and len(self._candidate_entries) > 1
         )
 
     def _populate_reference_choices(self) -> None:
-        # Reserve space for long lists, but let a short one give the comparison
-        # controls room on small screens. Filtering must not move the controls.
         table = self.reference_table
         rows_height = (
             len(self._candidate_entries) * table.verticalHeader().defaultSectionSize()
         )
-        table.setMinimumHeight(
-            min(
-                200,
-                table.horizontalHeader().sizeHint().height()
-                + rows_height
-                + 2 * table.frameWidth(),
-            )
+        table.setMinimumHeight(min(200, rows_height + 2 * table.frameWidth()))
+        self.reference_search.setToolTip(
+            f"Search {len(self._candidate_entries)} recordings by transcript, source or number"
         )
-        self.reference_table.setColumnHidden(
-            ReferenceColumn.SOURCE,
-            len(self.reference_source_names) <= 1
-            and not any(entry[2] for entry in self._candidate_entries),
+        show_source = len(self.reference_source_names) > 1 or any(
+            entry[2] for entry in self._candidate_entries
         )
+        table.setColumnHidden(ReferenceColumn.SOURCE, not show_source)
+        for action in self.sort_recordings.menu().actions():
+            if action.data()[0] == ReferenceColumn.SOURCE:
+                if not show_source and action.isChecked():
+                    self.sort_recordings.menu().actions()[0].trigger()
+                action.setVisible(show_source)
+
         with QSignalBlocker(self.reference_table.selectionModel()):
             self.reference_model.removeRows(0, self.reference_model.rowCount())
             for index, (candidate, _choice, narrator) in enumerate(
@@ -1391,8 +1533,11 @@ class VoiceAuditionPanel(QGroupBox):
                         QStandardItem(source),
                         QStandardItem(),
                         QStandardItem(duration),
+                        QStandardItem(),
                     ]
                 )
+                if self._candidate_has_reference(candidate):
+                    self._update_recording_action(index)
                 self.reference_model.item(index, ReferenceColumn.NUMBER).setData(
                     index, Qt.ItemDataRole.UserRole + 1
                 )
@@ -1422,6 +1567,11 @@ class VoiceAuditionPanel(QGroupBox):
                 )
             )
             self.reference_table.setCurrentIndex(selected)
+
+    def _show_search_results(self) -> None:
+        matches = self.reference_proxy.rowCount()
+        self.reference_table.setVisible(bool(matches))
+        self.no_recordings.setVisible(not matches)
 
     def _focus_first_match(self) -> None:
         first = self.reference_proxy.index(0, ReferenceColumn.NUMBER)
@@ -1601,6 +1751,8 @@ class VoiceAuditionPanel(QGroupBox):
         ):
             return
         self._cancel_preview_request()
+        if self._candidate_has_reference(self._current_entry()[0]):
+            self._update_recording_action(self._candidate_offset)
         self._candidate_offset = index
         if self._sample_text in self._game_phrases[1:]:
             self.preview_text.setPlainText(self._game_phrases[0])
@@ -2359,13 +2511,12 @@ class VoiceAuditionPanel(QGroupBox):
         enabled = bool(enabled) and not self._cancel_requested
         candidate = self._current_entry()[0] if self._candidate_entries else None
         self.a_play.setEnabled(
-            enabled and self.a_box.isVisible() and bool(self._sample_text)
+            enabled and candidate is not None and bool(self._sample_text)
         )
         self._save_actions_enabled = enabled
         self.refresh_save_action()
         self.a_original.setEnabled(
             enabled
-            and self.a_box.isVisible()
             and candidate is not None
             and self._candidate_has_reference(candidate)
         )
@@ -2537,6 +2688,13 @@ class VoiceAuditionPanel(QGroupBox):
                 if busy or source == target or self._pending_playback_source == target
                 else "idle",
                 label=label,
+            )
+
+        if self._candidate_entries and self._candidate_has_reference(
+            self._current_entry()[0]
+        ):
+            self._update_recording_action(
+                self._candidate_offset, self.a_original.property("playbackState")
             )
 
     def _request_playback(self, action: Callable[[], None], *, source: str) -> None:

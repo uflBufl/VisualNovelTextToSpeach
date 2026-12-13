@@ -6,19 +6,42 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import cast
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QHideEvent, QIcon, QKeyEvent, QShowEvent
+from PySide6.QtCore import (
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QRect,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import (
+    QFont,
+    QFontMetrics,
+    QHideEvent,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPalette,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
+from vntts.action_icons import action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.role_portrait import role_portrait
 from vntts.voice_library import VoiceBinding
@@ -29,6 +52,7 @@ from vntts.voices import (
     is_narrator,
     is_voice_library_reference_character,
     normalize_character_name,
+    voice_binding_label,
     voice_source_label,
 )
 
@@ -66,6 +90,16 @@ class CharacterEntry:
     aliases: tuple[str, ...]
     recordings: int
     status: str
+    saved: bool = False
+
+    @property
+    def voice_details(self) -> str:
+        if self.saved:
+            return f"{self.status} · Saved"
+        if self.recordings and self.status == "Automatic":
+            unit = "recording" if self.recordings == 1 else "recordings"
+            return f"{self.status} · {self.recordings} {unit}"
+        return self.status
 
 
 def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
@@ -80,8 +114,8 @@ def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
         registry = CharacterVoiceRegistry()
         warning = "Could not load imported voices. Check Voice libraries."
     bindings = application_voice_library().bindings()
-    routes = {
-        normalize_character_name(binding.role): binding.route
+    choices = {
+        normalize_character_name(binding.role): binding
         for binding in bindings
         if binding.variant_key is None
     }
@@ -92,17 +126,103 @@ def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
     for name in character_names(available_roles(registry, bindings)):
         identity = normalize_character_name(name)
         match = registry.voices.get(identity)
+        binding = choices.get(identity)
+        saved = bool(binding and binding.provenance.get("method") == "manual")
+        label = voice_binding_label(binding)
+        if binding and binding.route == "narrator":
+            status = "Uses narrator"
+        elif label:
+            status = f"Uses {label}"
+        else:
+            status = "Automatic"
         entries.append(
             CharacterEntry(
                 name,
                 match.aliases if match else (),
                 counts[match.donor_id if match else f"character:{identity}"],
-                {"narrator": "Uses narrator", "voice": "Saved voice"}.get(
-                    routes.get(identity, ""), ""
-                ),
+                status,
+                saved,
             )
         )
     return entries, warning
+
+
+class _CharacterDelegate(QStyledItemDelegate):
+    """Keep the character, current voice and action readable at narrow widths."""
+
+    def __init__(self, view: QListWidget) -> None:
+        super().__init__(view)
+        self.arrow = action_icon("chevron-right", view.palette())
+
+    def sizeHint(
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        return QSize(240, max(54, option.fontMetrics.height() * 2 + 16))
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        entry = index.data(Qt.ItemDataRole.UserRole)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        palette = option.palette
+        foreground = palette.color(
+            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        )
+        secondary = palette.color(
+            QPalette.ColorRole.HighlightedText
+            if selected
+            else QPalette.ColorRole.WindowText
+        )
+        bounds = option.rect.adjusted(2, 2, -2, -2)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if selected or hovered:
+            painter.setBrush(
+                palette.brush(
+                    QPalette.ColorRole.Highlight
+                    if selected
+                    else QPalette.ColorRole.AlternateBase
+                )
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(bounds, 8, 8)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        icon.paint(painter, QRect(bounds.left() + 10, bounds.center().y() - 18, 36, 36))
+        icon_mode = QIcon.Mode.Selected if selected else QIcon.Mode.Normal
+        self.arrow.paint(
+            painter,
+            QRect(bounds.right() - 26, bounds.center().y() - 8, 16, 16),
+            Qt.AlignmentFlag.AlignCenter,
+            icon_mode,
+        )
+        left = bounds.left() + 58
+        width = max(0, bounds.right() - left - 36)
+        line = option.fontMetrics.height() + 2
+        name_font = QFont(option.font)
+        name_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(name_font)
+        painter.setPen(foreground)
+        painter.drawText(
+            QRect(left, bounds.center().y() - line, width, line),
+            Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(name_font).elidedText(
+                entry.name, Qt.TextElideMode.ElideRight, width
+            ),
+        )
+        painter.setFont(option.font)
+        painter.setPen(secondary)
+        painter.drawText(
+            QRect(left, bounds.center().y() + 1, width, line),
+            Qt.AlignmentFlag.AlignVCenter,
+            option.fontMetrics.elidedText(
+                entry.voice_details, Qt.TextElideMode.ElideRight, width
+            ),
+        )
+        painter.restore()
 
 
 class CharacterBrowser(QWidget):
@@ -130,15 +250,34 @@ class CharacterBrowser(QWidget):
         layout.addWidget(self.warning)
         self.search = QLineEdit()
         self.search.setAccessibleName("Find character")
-        self.search.setPlaceholderText("Find a character by name or alias")
+        self.search.setPlaceholderText("Search by name, alias or voice")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._open_selected)
-        layout.addWidget(self.search)
+        self.filters = QWidget()
+        filters_layout = QHBoxLayout(self.filters)
+        filters_layout.setContentsMargins(0, 0, 0, 0)
+        self.all_characters = QPushButton("All")
+        self.saved_choices = QPushButton("Saved choices")
+        self.saved_choices.setToolTip(
+            "Show voices you assigned manually, including narrator choices"
+        )
+        self.filter_group = QButtonGroup(self)
+        for button in (self.all_characters, self.saved_choices):
+            button.setCheckable(True)
+            self.filter_group.addButton(button)
+            filters_layout.addWidget(button)
+        self.all_characters.setChecked(True)
+        self.filter_group.buttonClicked.connect(self._filter)
+        filters_layout.addWidget(self.search, 1)
+        layout.addWidget(self.filters)
         self.characters = QListWidget()
+        self._character_delegate = _CharacterDelegate(self.characters)
+        self.characters.setItemDelegate(self._character_delegate)
+        self.characters.setMouseTracking(True)
         self.characters.setProperty("voiceRoles", True)
         self.characters.setAccessibleName("Characters")
-        self.characters.setIconSize(QSize(32, 32))
+        self.characters.setIconSize(QSize(36, 36))
         self.characters.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.characters.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -155,6 +294,7 @@ class CharacterBrowser(QWidget):
     def set_manifest(self, manifest: str | None) -> None:
         if self._manifest != manifest:
             self._manifest = manifest
+            self.all_characters.setChecked(True)
             self.search.clear()
             self.characters.clear()
             if self.isVisible():
@@ -180,6 +320,7 @@ class CharacterBrowser(QWidget):
         self.characters.setVisible(not text)
         self.search.setVisible(bool(self.characters.count()))
         self.count.setVisible(bool(self.characters.count()))
+        self.filters.setVisible(bool(self.characters.count()))
 
     def _loaded(self, result: object, error: Exception | None) -> None:
         current = self.characters.currentItem()
@@ -195,21 +336,23 @@ class CharacterBrowser(QWidget):
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
         for entry in entries:
-            portrait = role_portrait(entry.name, None, None, size=32)
+            portrait = role_portrait(entry.name, None, None, size=36)
             icon = QIcon(portrait)
             icon.addPixmap(portrait, QIcon.Mode.Selected)
-            details = []
-            if entry.status:
-                details.append(entry.status)
-            if entry.recordings > 1:
-                details.append(f"{entry.recordings} recordings")
-            item = QListWidgetItem("   ·   ".join([entry.name, *details]))
+            item = QListWidgetItem(f"{entry.name} · {entry.voice_details}")
+            details = [entry.voice_details]
+            if entry.aliases:
+                details.append("Also known as " + ", ".join(entry.aliases))
             item.setIcon(icon)
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setToolTip(f"Listen to or change the voice for {entry.name}")
+            description = " · ".join([entry.name, *details])
+            item.setToolTip(description + "\nOpen to listen to or change this voice")
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, description)
             self.characters.addItem(item)
             if entry.name == previous:
                 self.characters.setCurrentItem(item)
+        saved = sum(entry.saved for entry in entries)
+        self.saved_choices.setText(f"Saved ({saved})")
         self._filter()
 
     def _filter(self) -> None:
@@ -218,8 +361,9 @@ class CharacterBrowser(QWidget):
         for index in range(self.characters.count()):
             item = self.characters.item(index)
             entry = item.data(Qt.ItemDataRole.UserRole)
-            match = any(
-                query in name.casefold() for name in (entry.name, *entry.aliases)
+            match = (not self.saved_choices.isChecked() or entry.saved) and any(
+                query in name.casefold()
+                for name in (entry.name, *entry.aliases, entry.status)
             )
             item.setHidden(not match)
             if match:
@@ -232,7 +376,13 @@ class CharacterBrowser(QWidget):
                 else "No characters yet. Add a voice library or choose voices while preparing a story."
             )
         elif not matches:
-            self._message("No matching characters")
+            self._message(
+                "No matching saved choices"
+                if query and self.saved_choices.isChecked()
+                else "No saved choices yet. Open a character and save a voice to find it here."
+                if self.saved_choices.isChecked()
+                else "No matching characters"
+            )
         else:
             self._message("")
             if self.characters.currentItem() not in matches:
@@ -244,6 +394,10 @@ class CharacterBrowser(QWidget):
             self.requested.emit(item.data(Qt.ItemDataRole.UserRole).name)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.characters and event.type() == QEvent.Type.PaletteChange:
+            self._character_delegate.arrow = action_icon(
+                "chevron-right", self.characters.palette()
+            )
         if (
             watched is self.characters
             and isinstance(event, QKeyEvent)

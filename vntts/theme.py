@@ -262,7 +262,7 @@ def _stylesheet(c: _Colors) -> str:
         background: {c.field}; color: {c.accent}; border-radius: 6px;
         padding: 2px 7px; font-weight: 500;
     }}
-    QFrame[readinessAction="true"] {{
+    QFrame[readinessAction="true"], QFrame[narratorCard="true"] {{
         background: {c.panel}; border: 1px solid {c.divider}; border-radius: 10px;
     }}
     QTableView[readiness="true"] QHeaderView::section {{ padding-left: 9px; }}
@@ -273,7 +273,11 @@ def _stylesheet(c: _Colors) -> str:
     }}
     QListWidget[voiceRoles="true"] {{ padding: 5px; }}
     QListWidget[voiceRoles="true"]::item {{ border-radius: 8px; padding: 5px 6px; }}
-    QTableView[voiceReferences="true"]::item {{ padding-left: 4px; border: none; }}
+    QTableView[voiceReferences="true"] {{ padding: 5px; }}
+    QTableView[voiceReferences="true"]::item {{ padding: 0px 4px; border: none; }}
+    QGroupBox[previewDock="true"] {{
+        background: transparent; padding: 0px; border: none;
+    }}
     QListWidget[voiceRoles="true"]::item:selected, QListWidget[voiceRoutes="true"]::item:selected,
     QTableView[readiness="true"]::item:selected, QTableView[voiceReferences="true"]::item:selected {{
         background: {c.selection}; color: {c.on_selection};
