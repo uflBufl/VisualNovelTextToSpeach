@@ -20,6 +20,7 @@ from vntts.pregeneration_audition import (
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration_audition_queue import (
+    VoiceAuditionCancellation,
     VoiceAuditionCoordinator,
     _wait_for_preview,
 )
@@ -1359,6 +1360,79 @@ class VoiceAuditionQueueTest(unittest.TestCase):
             )
             self.assertEqual(len(backend.requests), 1)
             owner.close()
+
+    def test_explicit_stop_only_cancels_fish_render_without_remaining_listeners(self):
+        for other_listener in ("absent", "active", "detached"):
+            with (
+                self.subTest(listener=other_listener),
+                TemporaryDirectory() as directory,
+            ):
+                plan, group, _, backend, owner = self.fixture(Path(directory))
+                plan = replace(plan, synthesis_backend="fish-s2-pro")
+                backend.name = "fish-s2-pro"
+                session = owner.session()
+                source = group.candidates[0].source_id
+                entered, release = Event(), Event()
+                cancellations = [VoiceAuditionCancellation()]
+                if other_listener != "absent":
+                    cancellations.append(Event())
+                joined = [Event() for _ in cancellations]
+
+                def render():
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+
+                def wait_for_preview(job, cancel_event):
+                    joined[cancellations.index(cancel_event)].set()
+                    return _wait_for_preview(job, cancel_event)
+
+                backend.on_render = render
+                with ThreadPoolExecutor() as pool:
+                    try:
+                        with patch(
+                            "vntts.pregeneration_audition_queue._wait_for_preview",
+                            side_effect=wait_for_preview,
+                        ):
+                            futures = [
+                                pool.submit(
+                                    session.generate,
+                                    plan,
+                                    group,
+                                    source,
+                                    cancel_event=cancellation,
+                                    automatic=index == 1,
+                                )
+                                for index, cancellation in enumerate(cancellations)
+                            ]
+                            for event in joined:
+                                self.assertTrue(event.wait(5))
+                            self.assertTrue(entered.wait(5))
+                            cancellations[0].stop()
+                            with self.assertRaises(VoiceAuditionCancelled):
+                                futures[0].result(timeout=2)
+                            if other_listener == "detached":
+                                cancellations[1].set()
+                                with self.assertRaises(VoiceAuditionCancelled):
+                                    futures[1].result(timeout=2)
+                            self.assertEqual(
+                                backend.requests[0].cancellation_requested(),
+                                other_listener != "active",
+                            )
+                            release.set()
+                            if other_listener == "active":
+                                futures[1].result(timeout=5)
+                    finally:
+                        release.set()
+                self.wait(owner)
+                self.assertEqual(
+                    session.peek(plan, group, source) is not None,
+                    other_listener == "active",
+                )
+                self.assertIs(owner.service.backend, backend)
+                self.assertEqual(backend.shutdown_count, 0)
+                backend.on_render = None
+                session.generate(plan, group, source, text=group.alternate_sample_text)
+                self.assertEqual(backend.shutdown_count, 0)
 
     def test_explicit_cancellation_still_discards_running_background_preparation(self):
         for action in ("cancel", "close", "suspend"):

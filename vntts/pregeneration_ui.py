@@ -1977,8 +1977,8 @@ class OfflineAudioPreparationDialog(QDialog):
             button.setToolTip(f"{button.accessibleName()}.\n{preview_tooltip(message)}")
             button.setAccessibleDescription(message)
 
-    def _stop_summary_preview(self) -> None:
-        self.summary_voice_preview.stop()
+    def _stop_summary_preview(self, *, explicit: bool = False) -> None:
+        self.summary_voice_preview.stop(explicit=explicit)
         self._summary_preview_changed(False)
         self._summary_preview_target = None
 
@@ -2013,7 +2013,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _play_summary_voice(self, target: str) -> None:
         if self._summary_preview_target == target and self.summary_voice_preview.active:
-            self._stop_summary_preview()
+            self._stop_summary_preview(explicit=True)
             return
         if (
             not self._awaiting_voice_confirmation

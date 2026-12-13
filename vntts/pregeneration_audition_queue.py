@@ -32,6 +32,18 @@ from vntts.support import performance_operation_id, record_background_operation
 PreviewInput = tuple[VoiceGroup, str, str | None]
 
 
+class VoiceAuditionCancellation(Event):
+    """Distinguish an explicit stop from detaching a navigating listener."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stop_requested = False
+
+    def stop(self) -> None:
+        self.stop_requested = True
+        self.set()
+
+
 class _DeferredPreview(VoiceAuditionCancelled):
     """Shared startup completed; an explicit preview takes the next render."""
 
@@ -69,6 +81,7 @@ class _Job:
     foreground: bool = False
     automatic: bool = False
     waiters: int = 0
+    stop_requested: bool = False
     cancel: Event = field(default_factory=Event)
     done: Event = field(default_factory=Event)
     preview: VoiceAuditionPreview | None = None
@@ -767,12 +780,17 @@ def _wait_for_preview(
         with job.session.owner._lock:
             job.waiters -= 1
             if (
+                isinstance(cancel_event, VoiceAuditionCancellation)
+                and cancel_event.stop_requested
+            ):
+                job.stop_requested = True
+            if (
                 not job.waiters
                 and not job.done.is_set()
                 and cancel_event is not None
                 and cancel_event.is_set()
             ):
-                if job.session.owner._running is job:
+                if job.session.owner._running is job and not job.stop_requested:
                     # Keep started work reusable, but allow suspension to stop it.
                     job.foreground = False
                 else:

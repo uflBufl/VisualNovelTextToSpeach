@@ -83,6 +83,7 @@ from vntts.pregeneration_audition import (
     VoiceAuditionReference,
     preview_settings,
 )
+from vntts.pregeneration_audition_queue import VoiceAuditionCancellation
 from vntts.pregeneration_voices import (
     UNLINKED_BANK_LABEL,
     UNLINKED_BANK_MEDIA,
@@ -120,7 +121,7 @@ class _PreviewRequest:
     group: VoiceGroup
     candidate: VoiceCandidate
     text: str | None
-    cancellation: Event
+    cancellation: VoiceAuditionCancellation
     current_voice: bool = False
 
 
@@ -793,7 +794,7 @@ class VoiceAuditionPanel(QGroupBox):
             and request.current_voice
             and not request.cancellation.is_set()
         ):
-            self.stop_playback()
+            self.stop_playback(explicit=True)
             return
         if self._current_voice is None or not self.current_play.isEnabled():
             return
@@ -814,7 +815,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.model_setup.open_catalog()
             return
         request = _PreviewRequest(
-            plan, group, candidate, self._sample_text, Event(), True
+            plan, group, candidate, self._sample_text, VoiceAuditionCancellation(), True
         )
         if self.preview_runner.active:
             self._queued_preview_request = request
@@ -1236,7 +1237,7 @@ class VoiceAuditionPanel(QGroupBox):
             and not request.current_voice
             and not request.cancellation.is_set()
         ):
-            self.stop_playback()
+            self.stop_playback(explicit=True)
             return
         if (
             self.decision_runner.active
@@ -1269,7 +1270,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.current_group(),
             candidate,
             self._sample_text,
-            Event(),
+            VoiceAuditionCancellation(),
         )
         if self.preview_runner.active:
             self._cancel_preview_request()
@@ -1367,7 +1368,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._cache_cancel.set()
         self.cache_runner.cancel()
         self._stop_player()
-        self._cancel_preview_request()
+        self._cancel_preview_request(explicit=True)
         if getattr(self.preview_service, "supports_prefetch", False) is True:
             self.preview_service.cancel()
         self._set_decision_actions(False)
@@ -2163,18 +2164,19 @@ class VoiceAuditionPanel(QGroupBox):
                 "Starting the generated preview...", current_voice=current_voice
             )
 
-    def _cancel_preview_request(self) -> None:
+    def _cancel_preview_request(self, *, explicit: bool = False) -> None:
         self._set_preview_progress("")
         pending = [
             request
             for request in (self._preview_request, self._queued_preview_request)
             if request is not None and not request.cancellation.is_set()
         ]
-        if self._preview_request is not None:
-            self._preview_request.cancellation.set()
-        if self._queued_preview_request is not None:
-            self._queued_preview_request.cancellation.set()
-            self._queued_preview_request = None
+        for request in pending:
+            if explicit:
+                request.cancellation.stop()
+            else:
+                request.cancellation.set()
+        self._queued_preview_request = None
         if pending:
             self._refresh_runtime()
 
@@ -2638,12 +2640,12 @@ class VoiceAuditionPanel(QGroupBox):
                 )
             self._set_playing_source(None)
 
-    def stop_playback(self) -> None:
+    def stop_playback(self, *, explicit: bool = False) -> None:
         current_voice = self._playing_source in {
             "current-preview",
             "current-original",
         } or bool(self._original_request and self._original_request[3])
-        self._cancel_preview_request()
+        self._cancel_preview_request(explicit=explicit)
         self._stop_player()
         self._set_playback_status("Playback stopped.", current_voice=current_voice)
 

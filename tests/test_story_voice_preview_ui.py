@@ -544,6 +544,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.assertTrue(cancellation.is_set())
         session.close.assert_not_called()
+        self.assertFalse(cancellation.stop_requested)
         session.generate.assert_not_called()
         self.player.play_bytes.assert_not_called()
         self.dialog.summary_voice_preview.close()
@@ -594,6 +595,62 @@ class StoryVoicePreviewTest(unittest.TestCase):
                     ["First line.", "Different line."],
                 )
                 self.application.processEvents()
+                self.player.play_bytes.assert_not_called()
+                preview.close()
+
+    def test_explicit_stop_cancels_fish_preparation_and_preserves_loaded_backend(self):
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                started, release = Event(), Event()
+
+                def render():
+                    started.set()
+                    self.assertTrue(release.wait(5))
+
+                backend = FakeBackend("fish-s2-pro", on_render=render)
+                factory = Mock(return_value=backend)
+                owner = VoiceAuditionCoordinator(
+                    VoiceAuditionPreviewService(
+                        self.root / f"stopped-previews-{automatic}",
+                        backend_factory=factory,
+                    )
+                )
+                self.addCleanup(owner.close)
+                preview = self.dialog.summary_voice_preview
+                preview.service = owner.session()
+                plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+                source = self.group.candidates[0].source_id
+                request = (plan, self.group, source, "First line.")
+                if automatic:
+                    preview.prepare((request, (plan, self.group, source, "Queued.")))
+                else:
+                    preview.play(*request)
+                with ThreadPoolExecutor() as pool:
+                    task = pool.submit(self.pool.run_next)
+                    try:
+                        self.assertTrue(started.wait(5))
+                        if automatic:
+                            preview.play(*request)
+                        preview.stop(explicit=True)
+                        task.result(timeout=2)
+                        self.assertTrue(backend.requests[0].cancellation_requested())
+                        self.assertIs(owner.service.backend, backend)
+                        self.assertEqual(backend.shutdown_count, 0)
+                    finally:
+                        release.set()
+                    task.result(timeout=5)
+                owner._pool.submit(lambda: None).result(timeout=5)
+                self.assertIsNone(
+                    owner.service.lookup(plan, self.group, source, text="First line.")
+                )
+                backend.on_render = None
+                owner.session().generate(plan, self.group, source, text="New line.")
+                factory.assert_called_once()
+                self.assertEqual(
+                    [item.text for item in backend.requests],
+                    ["First line.", "New line."],
+                )
+                self.run_tasks()
                 self.player.play_bytes.assert_not_called()
                 preview.close()
 
@@ -712,6 +769,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.assertTrue(cancellation.is_set())
         self.assertFalse(self.dialog.summary_voice_preview.active)
+        self.assertTrue(cancellation.stop_requested)
         self.assertEqual(self.row_button(self.group).text(), "Play")
         self.assertEqual(self.row_status(self.group), "")
         self.assertEqual(self.row_status(self.other), "")

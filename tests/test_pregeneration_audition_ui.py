@@ -1131,6 +1131,29 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 panel.game_phrase_button.geometry().left(),
             )
 
+    def test_stop_marks_preview_cancellation_as_explicit(self):
+        with TemporaryDirectory() as directory:
+            plan, group, _manifest = ambiguous_fixture(Path(directory))
+            service = Mock(supports_prefetch=True)
+            service.peek.return_value = None
+            pool = ManualThreadPool()
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=service, player=Mock(), thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            panel.start(plan, group_id=group.group_id)
+            panel.a_play.click()
+            cancellation = panel._preview_request.cancellation
+            panel.stop_playback()
+            self.assertTrue(cancellation.is_set())
+            self.assertFalse(cancellation.stop_requested)
+            panel.a_play.click()
+            cancellation = panel._queued_preview_request.cancellation
+            panel.a_play.click()
+            self.assertTrue(cancellation.is_set())
+            self.assertTrue(cancellation.stop_requested)
+
     def test_switching_reference_cancels_render_and_plays_only_the_selected_audio(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1155,6 +1178,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.reference_table.isEnabled())
             select_reference(panel, 1)
             self.assertTrue(cancellation.is_set())
+            self.assertFalse(cancellation.stop_requested)
             while pool.tasks:
                 self.finish_task(pool.tasks.pop(0))
             player.play_bytes.assert_not_called()

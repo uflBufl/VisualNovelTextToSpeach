@@ -14,6 +14,7 @@ from vntts.authoring.pcm_playback import PcmPlaybackError
 from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import PlaybackState
 from vntts.pregeneration_audition import VoiceAuditionCancelled, VoiceAuditionError
+from vntts.pregeneration_audition_queue import VoiceAuditionCancellation
 from vntts.pregeneration_audition_ui import (
     _PrefetchVoiceAuditionPreviewer,
     _PreviewAudio,
@@ -47,9 +48,9 @@ class StoryVoicePreview(QObject):
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._finished)
         self.preparation_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.preparation_cancellation = Event()
+        self.preparation_cancellation = VoiceAuditionCancellation()
         self._preparation_cleanup: QMetaObject.Connection | None = None
-        self.cancellation = Event()
+        self.cancellation = VoiceAuditionCancellation()
         self.active = False
         self.state: PlaybackState = "idle"
         if self.player is not None:
@@ -88,7 +89,7 @@ class StoryVoicePreview(QObject):
             or getattr(self.service, "supports_prefetch", False) is not True
         ):
             return
-        self.preparation_cancellation = Event()
+        self.preparation_cancellation = VoiceAuditionCancellation()
         self._preparation_cleanup = self.destroyed.connect(
             self.preparation_cancellation.set
         )
@@ -122,8 +123,11 @@ class StoryVoicePreview(QObject):
             except OSError, ValueError, VoiceAuditionError:
                 continue
 
-    def cancel_preparation(self) -> None:
-        self.preparation_cancellation.set()
+    def cancel_preparation(self, *, explicit: bool = False) -> None:
+        if explicit:
+            self.preparation_cancellation.stop()
+        else:
+            self.preparation_cancellation.set()
         self.preparation_runner.cancel()
         if self._preparation_cleanup is not None:
             QObject.disconnect(self._preparation_cleanup)
@@ -132,7 +136,7 @@ class StoryVoicePreview(QObject):
     def play(self, plan: VoicePlan, group: VoiceGroup, source: str, text: str) -> None:
         self.stop()
         session = self._preview_session()
-        self.cancellation = Event()
+        self.cancellation = VoiceAuditionCancellation()
         self.active = True
         self._set_state("preparing")
         self.activeChanged.emit(True)
@@ -221,11 +225,15 @@ class StoryVoicePreview(QObject):
             self.statusChanged.emit(message)
             self.errorOccurred.emit(message)
 
-    def stop(self) -> None:
+    def stop(self, *, explicit: bool = False) -> None:
         was_active = self.active
         self.active = False
         self._set_state("idle")
-        self.cancellation.set()
+        if explicit:
+            self.cancel_preparation(explicit=True)
+            self.cancellation.stop()
+        else:
+            self.cancellation.set()
         self.runner.cancel()
         if self.player is not None:
             self.player.stop()
