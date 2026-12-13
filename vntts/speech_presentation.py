@@ -74,9 +74,9 @@ def _engine_model_identity(
 
         model = MODEL_REPO
     elif backend == "fish-s2-pro":
-        from vntts.fish_model import MODEL_REPO
+        from vntts.fish_model import fish_model_source
 
-        model = MODEL_REPO
+        model = fish_model_source(model)
     elif backend == "qwen-tts":
         from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
 
@@ -165,12 +165,16 @@ def readable_model_name(model: object | None) -> str:
         "moss-tts-local-v1.5-mlx-int8": "Local v1.5 (8-bit MLX)",
         "moss-tts-local-1.5-q8_0.gguf": "Local v1.5 (8-bit GGUF)",
         "xtts_v2": "XTTS v2",
+        "fish-audio-s2-pro-8bit": "Fish S2 Pro (8-bit)",
+        "fishaudio-s2-pro-MLX-4bit": "Fish S2 Pro (4-bit)",
     }
     if str(model).startswith("openmoss-cpp:"):
         return "OpenMOSS"
     if str(model).startswith("Zyphra/ZONOS3-Mini@"):
         return "ZONOS3-Mini"
-    return aliases.get(name, name if len(name) <= 70 else "Custom model")
+    return aliases.get(
+        name.partition("@")[0], name if len(name) <= 70 else "Custom model"
+    )
 
 
 @dataclass(frozen=True)

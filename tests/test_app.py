@@ -7665,6 +7665,63 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.original_settings, original)
             download.assert_not_called()
 
+    def test_settings_fish_variants_switch_from_catalog_and_model_menus(self):
+        from vntts.fish_model import MODEL_4BIT_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE, SPEECH_MODEL_LABELS
+
+        ready = {
+            choice: SPEECH_MODEL_LABELS[choice]
+            for choice in ("fish-s2-pro", FISH_4BIT_CHOICE)
+        }
+        original = AppSettings(
+            speech_backend="fish-s2-pro",
+            offline_speech_backend="fish-s2-pro",
+            live_model_selected=True,
+        )
+        with (
+            patch(
+                "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+            ),
+            patch(
+                "vntts.model_download_ui.ModelSetup.is_ready_for_use", return_value=True
+            ),
+            patch(
+                "vntts.speech_catalog.packaged_speech_backend_available",
+                return_value=True,
+            ),
+        ):
+            dialog = SettingsDialog(original)
+            self.addCleanup(delete_dialog, dialog)
+            dialog.model_catalog._choices[
+                "Live reading", FISH_4BIT_CHOICE, None
+            ].click()
+            self.assertEqual(dialog.speech_backend.currentData(), FISH_4BIT_CHOICE)
+            self.assertEqual(dialog.settings().effective_tts_model, MODEL_4BIT_REPO)
+            self.assertEqual(dialog.settings().offline_model_choice, "fish-s2-pro")
+            dialog.navigation.select("Speech")
+            dialog.offline_speech_backend.setCurrentIndex(
+                dialog.offline_speech_backend.findData(FISH_4BIT_CHOICE)
+            )
+            dialog.speech_backend.setCurrentIndex(
+                dialog.speech_backend.findData("fish-s2-pro")
+            )
+            selected = dialog.settings()
+            self.assertEqual(selected.speech_backend, "fish-s2-pro")
+            self.assertIsNone(selected.effective_tts_model)
+            self.assertEqual(selected.offline_speech_backend, "fish-s2-pro")
+            self.assertEqual(selected.offline_tts_model, MODEL_4BIT_REPO)
+            dialog.navigation.select("Models")
+            self.assertTrue(
+                dialog.model_catalog._choices[
+                    "Live reading", "fish-s2-pro", None
+                ].isChecked()
+            )
+            self.assertTrue(
+                dialog.model_catalog._choices[
+                    "Story preparation", FISH_4BIT_CHOICE, None
+                ].isChecked()
+            )
+
     def test_settings_catalog_reveals_new_model_without_switching_saved_choice(self):
         from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS
 

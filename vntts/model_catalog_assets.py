@@ -52,9 +52,9 @@ def _eligible_snapshots(
 
             snapshots = {(MODEL_REPO, MODEL_REVISION)}
         elif backend == "fish-s2-pro":
-            from vntts.fish_model import MODEL_REPO, MODEL_REVISION
+            from vntts.fish_model import fish_model_snapshots
 
-            snapshots = {(MODEL_REPO, MODEL_REVISION)}
+            snapshots = fish_model_snapshots(model_name)
         elif backend == "qwen-tts":
             snapshots = {
                 (QWEN_MODEL, QWEN_REVISION),

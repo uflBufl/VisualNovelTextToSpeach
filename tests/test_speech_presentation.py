@@ -46,6 +46,27 @@ class SpeechPresentationTest(unittest.TestCase):
         settings.tts_speaker_wav = "voices/speaker.wav"
         self.assertEqual(narrator_voice_label(settings), "Reference: speaker.wav")
 
+    def test_fish_labels_show_selected_quantization_and_exact_repository(self):
+        from vntts.fish_model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_4BIT_REPO,
+            MODEL_IDENTITY,
+            MODEL_REPO,
+        )
+
+        for model, bits in ((None, 8), (MODEL_REPO, 8), (MODEL_4BIT_REPO, 4)):
+            with self.subTest(model=model):
+                self.assertEqual(
+                    speech_model_label("fish-s2-pro", model),
+                    f"Fish S2 Pro ({bits}-bit)",
+                )
+                self.assertIn(
+                    f"Model: {model or MODEL_REPO}",
+                    engine_model_label("fish-s2-pro", model),
+                )
+        for identity, bits in ((MODEL_IDENTITY, 8), (MODEL_4BIT_IDENTITY, 4)):
+            self.assertEqual(readable_model_name(identity), f"Fish S2 Pro ({bits}-bit)")
+
     def test_compact_compute_retains_device_and_cpu_fallback_warning(self):
         raw = (
             "Compute: GPU: RTX 2070 SUPER (37 GPU layers); audio model/codec: CPU; "

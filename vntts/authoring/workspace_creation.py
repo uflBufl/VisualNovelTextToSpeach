@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, MutableSequence, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TypeAlias, TypeGuard
+from typing import TypeAlias, TypeGuard, cast
 
 from durable_file import atomic_write_json
 from platformdirs import user_data_path
@@ -499,13 +499,30 @@ def _resume_run_config(
 ) -> JsonDocument:
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         if backend == "fish-s2-pro":
-            from vntts.fish_backend import FISH_MODEL_IDENTITY
-            from vntts.fish_model import MODEL_REPO
-
-            label, model_repo, pinned_model = (
-                "Fish S2 Pro",
+            from vntts.fish_model import (
+                MODEL_4BIT_IDENTITY,
+                MODEL_4BIT_REPO,
+                MODEL_IDENTITY,
                 MODEL_REPO,
-                FISH_MODEL_IDENTITY,
+                fish_model_identity,
+            )
+
+            if model not in (
+                None,
+                backend,
+                MODEL_REPO,
+                MODEL_IDENTITY,
+                MODEL_4BIT_REPO,
+                MODEL_4BIT_IDENTITY,
+            ) and not (model is not None and Path(model).expanduser().is_dir()):
+                raise AuthoringWorkbenchError(
+                    f"Fish S2 Pro uses {MODEL_REPO} or {MODEL_4BIT_REPO}"
+                )
+            label = "Fish S2 Pro"
+            pinned_model = (
+                model
+                if model is not None and Path(model).expanduser().is_dir()
+                else fish_model_identity(None if model == backend else model)
             )
         else:
             from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
@@ -515,8 +532,8 @@ def _resume_run_config(
                 ZONOS_MODEL,
                 ZONOS_MODEL_IDENTITY,
             )
-        if model not in (None, backend, model_repo, pinned_model):
-            raise AuthoringWorkbenchError(f"{label} uses {model_repo}")
+            if model not in (None, backend, model_repo, pinned_model):
+                raise AuthoringWorkbenchError(f"{label} uses {model_repo}")
         if generation_profile not in (None, "stable"):
             raise AuthoringWorkbenchError(f"{label} supports the stable profile")
         model, generation_profile = pinned_model, "stable"
@@ -2397,9 +2414,14 @@ def _validate_full_carry_forward_item(
     source_registry: CharacterVoiceRegistry,
     target_registry: CharacterVoiceRegistry,
 ) -> None:
+    model = run_config.get("model")
+    if run_config.get("backend") == "fish-s2-pro":
+        from vntts.fish_model import fish_model_identity
+
+        model = fish_model_identity(cast(str | None, model))
     expected = {
         "provider": run_config.get("backend"),
-        "model": run_config.get("model"),
+        "model": model,
         "generation_profile": run_config.get("generation_profile"),
         "voice_character": character,
         "prompt_sha256": NO_PROMPT_SHA256,
@@ -2505,6 +2527,10 @@ def _workspace_generation_provenance(
         projection_ids,
         queue_overrides,
     )
+    if backend == "fish-s2-pro":
+        from vntts.fish_model import fish_model_identity
+
+        model = fish_model_identity(model)
     fingerprint: str = canonical_document_sha256(
         {
             "provider": backend,

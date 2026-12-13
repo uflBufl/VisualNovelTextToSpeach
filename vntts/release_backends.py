@@ -23,11 +23,21 @@ SPEECH_BACKEND_LABELS = {
 
 POCKET_DEFAULT_MODEL = "english_2026-10"
 POCKET_18M_MODEL = "english_18m_2026-10"
-SPEECH_MODEL_LABELS = {**SPEECH_BACKEND_LABELS, POCKET_18M_MODEL: "Pocket TTS 18M"}
+FISH_4BIT_CHOICE = "fish-s2-pro-4bit"
+SPEECH_MODEL_LABELS = {
+    **SPEECH_BACKEND_LABELS,
+    POCKET_18M_MODEL: "Pocket TTS 18M",
+    "fish-s2-pro": "Fish S2 Pro (8-bit)",
+    FISH_4BIT_CHOICE: "Fish S2 Pro (4-bit)",
+}
 
 
 def speech_model_choice(backend: str, model_name: str | None) -> str:
     """Key of a concrete model in installed-model pickers and preparation."""
+    if backend == "fish-s2-pro":
+        from vntts.fish_model import fish_model_bits
+
+        return FISH_4BIT_CHOICE if fish_model_bits(model_name) == 4 else backend
     return (
         POCKET_18M_MODEL
         if backend == "pocket-tts" and model_name == POCKET_18M_MODEL
@@ -40,7 +50,14 @@ def speech_model_selection(
 ) -> tuple[str, str | None]:
     if choice == POCKET_18M_MODEL:
         return "pocket-tts", POCKET_18M_MODEL
-    if choice in {"pocket-tts", "zonos3-mini", "fish-s2-pro"}:
+    if choice in {"fish-s2-pro", FISH_4BIT_CHOICE}:
+        from vntts.fish_model import MODEL_4BIT_REPO, local_fish_bits
+
+        four_bit = choice == FISH_4BIT_CHOICE
+        if local_fish_bits(custom_model) == (4 if four_bit else 8):
+            return "fish-s2-pro", custom_model
+        return "fish-s2-pro", MODEL_4BIT_REPO if four_bit else None
+    if choice in {"pocket-tts", "zonos3-mini"}:
         return choice, None
     return choice, custom_model
 

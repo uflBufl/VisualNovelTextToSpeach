@@ -715,13 +715,15 @@ def _reuse_completed_audio(
 
 
 def _generation_controls_match(document: Mapping[str, object], plan: VoicePlan) -> bool:
+    model = plan.synthesis_model
+    if plan.synthesis_backend == "fish-s2-pro":
+        from vntts.fish_model import fish_model_identity
+
+        model = fish_model_identity(model)
     return (
         document.get("provider") == plan.synthesis_backend
         and document.get("generation_profile") == plan.synthesis_profile
-        and (
-            plan.synthesis_model is None
-            or document.get("model") == plan.synthesis_model
-        )
+        and (model is None or document.get("model") == model)
     )
 
 

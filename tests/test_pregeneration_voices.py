@@ -807,27 +807,40 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertEqual(settings.tts_profile, "stable")
 
     def test_fish_voice_plan_pins_model_for_reuse_and_generation(self):
-        from vntts.fish_backend import FISH_MODEL_IDENTITY
+        from vntts.fish_model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_4BIT_REPO,
+            MODEL_IDENTITY,
+        )
         from vntts.pregeneration_queue import _generation_controls_match
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
             job, jobs = self.create_fixture(root)
-            settings = resolve_pregeneration_settings(
-                AppSettings(offline_speech_backend="fish-s2-pro")
-            )
-            plan = VoicePlanStore(jobs).create(
-                job, settings, manifest_path=write_manifest(root / "voices")
-            )
-            self.assertEqual(plan.synthesis_model, FISH_MODEL_IDENTITY)
-            controls = {
-                "provider": "fish-s2-pro",
-                "generation_profile": "stable",
-                "model": FISH_MODEL_IDENTITY,
-            }
-            self.assertTrue(_generation_controls_match(controls, plan))
-            controls["model"] = "older-fish-model"
-            self.assertFalse(_generation_controls_match(controls, plan))
+            manifest = write_manifest(root / "voices")
+            for model, identity in (
+                (None, MODEL_IDENTITY),
+                (MODEL_4BIT_REPO, MODEL_4BIT_IDENTITY),
+            ):
+                with self.subTest(model=model):
+                    settings = resolve_pregeneration_settings(
+                        AppSettings(
+                            offline_speech_backend="fish-s2-pro",
+                            offline_tts_model=model,
+                        )
+                    )
+                    plan = VoicePlanStore(jobs).create(
+                        job, settings, manifest_path=manifest
+                    )
+                    self.assertEqual(plan.synthesis_model, identity)
+                    controls = {
+                        "provider": "fish-s2-pro",
+                        "generation_profile": "stable",
+                        "model": identity,
+                    }
+                    self.assertTrue(_generation_controls_match(controls, plan))
+                    controls["model"] = "older-fish-model"
+                    self.assertFalse(_generation_controls_match(controls, plan))
 
     def test_self_service_drops_mlx_model_when_openmoss_is_required(self):
         with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True):

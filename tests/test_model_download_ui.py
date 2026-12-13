@@ -1283,6 +1283,132 @@ class ModelDownloadUITest(unittest.TestCase):
                 setup._download(Event())
             self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", None))
 
+    def test_fish_quantization_rows_have_independent_readiness_and_actions(self):
+        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE, SPEECH_MODEL_LABELS
+
+        setup = self.make_setup()
+        entries = {
+            "fish-s2-pro": (SPEECH_MODEL_LABELS["fish-s2-pro"], MODEL_REPO),
+            FISH_4BIT_CHOICE: (SPEECH_MODEL_LABELS[FISH_4BIT_CHOICE], MODEL_4BIT_REPO),
+        }
+        settings = AppSettings(
+            speech_backend="fish-s2-pro",
+            offline_speech_backend="fish-s2-pro",
+            offline_tts_model=MODEL_4BIT_REPO,
+        )
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch(
+                "vntts.speech_catalog.configured_speech_ready",
+                side_effect=lambda backend, model: (
+                    backend == "fish-s2-pro" and model == MODEL_4BIT_REPO
+                ),
+            ) as ready,
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+        ):
+            self.assertEqual(
+                setup.ready_models(settings),
+                {FISH_4BIT_CHOICE: SPEECH_MODEL_LABELS[FISH_4BIT_CHOICE]},
+            )
+            panel = ModelCatalogPanel(setup, owner, settings=settings)
+            self.assertEqual(set(panel.rows), set(entries))
+            self.assertEqual(panel._installed, {FISH_4BIT_CHOICE})
+            panel.set_selection(panel.STORY, FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
+            self.assertTrue(
+                panel._choices[panel.STORY, FISH_4BIT_CHOICE, None].isChecked()
+            )
+            selected = Mock()
+            panel.model_selected.connect(selected)
+            panel._choices[panel.LIVE, FISH_4BIT_CHOICE, None].click()
+            selected.assert_called_once_with(panel.LIVE, FISH_4BIT_CHOICE, None)
+            ready.side_effect = None
+            ready.return_value = False
+            panel.refresh()
+            with patch.object(setup, "open_dialog"):
+                panel.rows[FISH_4BIT_CHOICE][1].click()
+            self.assertEqual(setup.backend, FISH_4BIT_CHOICE)
+            with patch("vntts.fish_model.fish_assets_size") as size:
+                setup._inspect(FISH_4BIT_CHOICE)
+                size.assert_called_once_with(MODEL_4BIT_REPO)
+            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+                setup._download(Event())
+                self.assertEqual(
+                    prepare.call_args.args[:2], ("fish-s2-pro", MODEL_4BIT_REPO)
+                )
+            with patch("vntts.speech_catalog.remove_configured_speech") as remove:
+                setup._remove(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
+                remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
+
+    def test_fish_quantization_progress_uses_selected_variant(self):
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        setup = self.make_setup()
+        setup._configured_backend = FISH_4BIT_CHOICE
+        setup.select_backend(FISH_4BIT_CHOICE, check=False)
+        setup._checked = True
+        owner = begin_model_activity(
+            "fish-s2-pro", AssetProgress("loading", "8-bit weights")
+        )
+        self.addCleanup(owner.close)
+        self.assertFalse(setup.state().busy)
+        selected = begin_model_activity(
+            FISH_4BIT_CHOICE, AssetProgress("loading", "4-bit weights")
+        )
+        self.addCleanup(selected.close)
+        self.assertEqual(setup.state().title, "Loading model into memory")
+        self.assertTrue(setup.state().busy)
+
+    def test_fish_catalogue_does_not_duplicate_stale_or_pinned_story_sources(self):
+        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        setup = self.make_setup()
+        entries = {
+            "fish-s2-pro": ("Fish S2 Pro (8-bit)", MODEL_REPO),
+            FISH_4BIT_CHOICE: ("Fish S2 Pro (4-bit)", MODEL_4BIT_REPO),
+        }
+        with (
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch("vntts.speech_catalog.configured_speech_ready", return_value=False),
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+        ):
+            for live, story in (
+                ("old-model", "stale-model"),
+                (MODEL_4BIT_REPO, MODEL_4BIT_IDENTITY),
+                (MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO),
+            ):
+                with self.subTest(live=live, story=story):
+                    owner = QDialog()
+                    self.addCleanup(owner.close)
+                    settings = AppSettings(
+                        speech_backend="fish-s2-pro",
+                        tts_model=live,
+                        offline_speech_backend="fish-s2-pro",
+                        offline_tts_model=story,
+                    )
+                    panel = ModelCatalogPanel(setup, owner, settings=settings)
+                    self.assertEqual(set(panel.rows), set(entries))
+
+    def test_external_fish_loading_opens_progress_for_the_active_quantization(self):
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        setup = self.make_setup()
+        owner = begin_model_activity(
+            FISH_4BIT_CHOICE, AssetProgress("loading", "4-bit weights")
+        )
+        self.addCleanup(owner.close)
+        setup._refresh_activity()
+        self.assertEqual(setup.backend, FISH_4BIT_CHOICE)
+        self.assertTrue(setup._temporary_dialog)
+        self.assertEqual(setup._dialog.windowTitle(), "Fish S2 Pro (4-bit)")
+
     def test_models_navigation_uses_settings_receiver_without_a_standalone_dialog(self):
         setup = self.make_setup()
         requested = Mock()

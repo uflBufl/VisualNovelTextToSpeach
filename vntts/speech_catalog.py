@@ -21,19 +21,23 @@ from vntts.fish_model import (
     LICENSE_URL as FISH_LICENSE_URL,
 )
 from vntts.fish_model import (
-    MODEL_FILES as FISH_MODEL_FILES,
+    MODEL_4BIT_FILES,
+    MODEL_4BIT_REPO,
+    cached_four_bit_model,
+    fish_model_bits,
+    fish_model_directory,
+    fish_model_snapshots,
+    fish_model_source,
+    prepare_four_bit_model,
 )
 from vntts.fish_model import (
-    MODEL_IDENTITY as FISH_MODEL_IDENTITY,
+    MODEL_FILES as FISH_MODEL_FILES,
 )
 from vntts.fish_model import (
     MODEL_REPO as DEFAULT_FISH,
 )
 from vntts.fish_model import (
     MODEL_REVISION as FISH_REVISION,
-)
-from vntts.fish_model import (
-    fish_model_directory,
 )
 from vntts.huggingface_assets import (
     AssetProgress,
@@ -44,10 +48,13 @@ from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
 from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
+    FISH_4BIT_CHOICE,
     POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
+    speech_model_choice,
+    speech_model_selection,
 )
 from vntts.runtime_platform import (
     is_windows_x64,
@@ -210,7 +217,8 @@ def speech_model_throughput(
     backend: str, model_name: str | None
 ) -> SpeechModelThroughput | None:
     if backend == "fish-s2-pro":
-        # Local copies are checked against the same pinned weights.
+        if fish_model_bits(model_name) == 4:
+            return None
         model_name = DEFAULT_FISH
     elif model_name is None:
         model_name = {"moss-tts": DEFAULT_MOSS, "coqui-xtts": DEFAULT_XTTS}.get(backend)
@@ -314,14 +322,18 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
         )
     if backend == "fish-s2-pro":
         cuda = is_windows_x64()
+        four_bit = fish_model_bits(model_name) == 4
+        files = MODEL_4BIT_FILES if four_bit else FISH_MODEL_FILES
         return SpeechModelDetails(
             "80+ languages",
             "NVIDIA CUDA (MLX)" if cuda else "Apple Silicon (MLX)",
-            f"~{sum(FISH_MODEL_FILES.values()) / 1e9:.1f} GB",
+            f"~{sum(files.values()) / 1e9:.1f} GB",
             "None",
             "Included",
             voice_notes="Clones a voice from a recording with an optional transcript.",
-            memory=None if cuda else SpeechModelMemory(7.4, "unified memory"),
+            memory=None
+            if cuda or four_bit
+            else SpeechModelMemory(7.4, "unified memory"),
             attribution="Built with Fish Audio",
             license_url=FISH_LICENSE_URL,
         )
@@ -364,23 +376,33 @@ def speech_catalog_entries(
         "coqui-xtts": DEFAULT_XTTS,
         "moss-tts": DEFAULT_MOSS,
         "fish-s2-pro": DEFAULT_FISH,
+        FISH_4BIT_CHOICE: MODEL_4BIT_REPO,
     }
     if settings is not None:
-        if settings.offline_speech_backend in models and settings.offline_tts_model:
-            models[settings.offline_speech_backend] = settings.offline_tts_model
         # A default live model is a distinct choice from a custom Story model.
-        if settings.speech_backend in models:
-            live = (
+        for backend, source in (
+            (settings.offline_speech_backend, settings.offline_tts_model),
+            (
+                settings.speech_backend,
                 configurable_model(settings.speech_backend, settings.tts_model)
-                or settings.tts_model
-            )
-            if live:
-                models[settings.speech_backend] = live
+                or settings.tts_model,
+            ),
+        ):
+            if backend in models and source:
+                choice = speech_model_choice(backend, source)
+                selected = speech_model_selection(choice, source)[1]
+                if selected:
+                    models[choice] = selected
     entries = {}
-    for backend, label in SPEECH_BACKEND_LABELS.items():
+    for backend in SPEECH_BACKEND_LABELS:
         if packaged_speech_backend_available(backend):
-            entries[backend] = (label, models.get(backend))
-            if backend == "pocket-tts":
+            entries[backend] = (SPEECH_MODEL_LABELS[backend], models.get(backend))
+            if backend == "fish-s2-pro":
+                entries[FISH_4BIT_CHOICE] = (
+                    SPEECH_MODEL_LABELS[FISH_4BIT_CHOICE],
+                    models[FISH_4BIT_CHOICE],
+                )
+            elif backend == "pocket-tts":
                 entries[POCKET_18M_MODEL] = (
                     SPEECH_MODEL_LABELS[POCKET_18M_MODEL],
                     POCKET_18M_MODEL,
@@ -428,6 +450,12 @@ def cached_remote_model(source: str) -> Path | None:
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
     from vntts.pocket_model import cache_roots
+
+    if source == MODEL_4BIT_REPO:
+        for cache in dict.fromkeys((hub_cache(), *cache_roots())):
+            if (directory := cached_four_bit_model(cache)) is not None:
+                return directory
+        return None
 
     try:
         validate_repo_id(source)
@@ -765,13 +793,11 @@ def prepare_configured_speech(
                 cancellation=cancelled,
                 progress=lambda text: progress(AssetProgress("runtime", text)),
             )
-            source = (
-                DEFAULT_FISH
-                if model_name in {None, FISH_MODEL_IDENTITY}
-                else model_name
-            )
+            source = fish_model_source(model_name)
             if source == DEFAULT_FISH:
                 _prepare_remote(source, cancelled, progress, whole_model=True)
+            elif source == MODEL_4BIT_REPO:
+                prepare_four_bit_model(hub_cache(), cancelled, progress)
             fish_model_directory(source)
         elif backend == "moss-tts":
             ensure_speech_runtime(
@@ -861,11 +887,7 @@ def configured_speech_removable(backend: str, model_name: str | None = None) -> 
 
 def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, str]]:
     if backend == "fish-s2-pro":
-        return (
-            {(DEFAULT_FISH, FISH_REVISION)}
-            if model_name in {None, DEFAULT_FISH, FISH_MODEL_IDENTITY}
-            else set()
-        )
+        return fish_model_snapshots(model_name)
     if backend == "zonos3-mini":
         from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
 

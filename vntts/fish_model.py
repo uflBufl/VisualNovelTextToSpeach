@@ -1,16 +1,33 @@
 """Pinned Fish S2 Pro MLX weights and codec; loading never downloads assets."""
 
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from hashlib import file_digest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
 
-from vntts.huggingface_assets import SnapshotSize
-from vntts.path_safety import open_regular_binary
+from vntts.huggingface_assets import (
+    AssetProgress,
+    SnapshotSize,
+    with_model_download_progress,
+)
+from vntts.path_safety import copy_regular_file, open_regular_binary
 from vntts.services.tts_engine import TTSConfigurationError
 
 MODEL_REPO = "mlx-community/fish-audio-s2-pro-8bit"
 MODEL_REVISION = "c8d4481b3f7cbfe64d855c8b7cda7739502fc3ff"
 MODEL_IDENTITY = f"{MODEL_REPO}@{MODEL_REVISION}:mlx-audio-0.6.10:clone-v1"
+MODEL_4BIT_REPO = "majentik/fishaudio-s2-pro-MLX-4bit"
+MODEL_4BIT_REVISION = "dda28aa6e33fe946826792e3feb643e9c463b75f"
+# The 4-bit release ships a PyTorch codec. Pick just the converted MLX codec
+# from its original upload. A separate snapshot lets either model be removed
+# independently while the Hub can share the same underlying codec blob.
+CODEC_REVISION = "a0c7abf8dcbd0013939531ad1294dba9138ab515"
+CODEC_FILE = "codec.safetensors"
+MODEL_4BIT_IDENTITY = f"{MODEL_4BIT_REPO}@{MODEL_4BIT_REVISION}:codec-{CODEC_REVISION}:mlx-audio-0.6.10:clone-v1"
 MODEL_FILES = {
     "codec.safetensors": 1870921167,
     "config.json": 2315,
@@ -29,6 +46,13 @@ MODEL_SHA256 = {
     "special_tokens_map.json": "c2ff18fde6e43b7408435bc8ed079af74531befba549358a97cbc59ce606bc6b",
     "tokenizer.json": "f24e08099d45a8adf3f52f5f0b03276e433bb9d689bb15fcbcc48ce58744588b",
     "tokenizer_config.json": "b8d149343ae425b0da67e6708686aceb51be7815d9792f265fc12ff04d5e9856",
+}
+MODEL_4BIT_FILES = {**MODEL_FILES, "model.safetensors": 2566443153}
+MODEL_4BIT_SHA256 = {
+    **MODEL_SHA256,
+    "config.json": "04a6afe6a550a46a3fd616cbad33f3382f737628434896eef1fa4eb6eba13376",
+    "model.safetensors": "1cbb30334f1b265a601dd46a8429c7889d240095cf2a39e55e82d4a2c0e934c2",
+    "model.safetensors.index.json": "0a3a55c4051c60b83f9e4e77be6b1ce33d2a975f22cb3ead0b22dfdecd16baac",
 }
 LICENSE_URL = "https://huggingface.co/fishaudio/s2-pro/blob/1de9996b6be38b745688de084d87a5633f714e4e/LICENSE.md"
 
@@ -52,7 +76,155 @@ def _digest(path: Path, _identity: tuple[int, ...]) -> str:
 
 def fish_model_source(source: str | None) -> str:
     """Use one source key for the pinned model and preserve explicit paths."""
+    if source == MODEL_4BIT_IDENTITY:
+        return MODEL_4BIT_REPO
     return MODEL_REPO if not source or source == MODEL_IDENTITY else source
+
+
+def local_fish_bits(source: str | None) -> int | None:
+    """Classify a local copy cheaply. Admission checks every file before loading."""
+    if fish_model_source(source) in {MODEL_REPO, MODEL_4BIT_REPO} or not source:
+        return None
+    try:
+        size = (Path(source).expanduser() / "model.safetensors").stat().st_size
+    except OSError, ValueError, RuntimeError:
+        return None
+    if size == MODEL_4BIT_FILES["model.safetensors"]:
+        return 4
+    return 8 if size == MODEL_FILES["model.safetensors"] else None
+
+
+def fish_model_bits(source: str | None) -> int:
+    if fish_model_source(source) == MODEL_4BIT_REPO:
+        return 4
+    return local_fish_bits(source) or 8
+
+
+def fish_model_identity(source: str | None) -> str:
+    return MODEL_4BIT_IDENTITY if fish_model_bits(source) == 4 else MODEL_IDENTITY
+
+
+def fish_model_snapshots(source: str | None) -> set[tuple[str, str]]:
+    source = fish_model_source(source)
+    if source == MODEL_4BIT_REPO:
+        return {(source, MODEL_4BIT_REVISION), (MODEL_REPO, CODEC_REVISION)}
+    return {(source, MODEL_REVISION)} if source == MODEL_REPO else set()
+
+
+def _split_snapshot(directory: Path) -> bool:
+    return (
+        directory.name == MODEL_4BIT_REVISION
+        and directory.parent.name == "snapshots"
+        and directory == _four_bit_directory(directory.parents[2])
+    )
+
+
+def _model_files(directory: Path, files: dict[str, int]) -> Iterator[tuple[str, Path]]:
+    from vntts.pocket_model import asset_path
+
+    for name in files:
+        if name == CODEC_FILE and _split_snapshot(directory):
+            yield (
+                name,
+                asset_path(
+                    directory.parents[2], (MODEL_REPO, CODEC_REVISION, CODEC_FILE)
+                ),
+            )
+        else:
+            yield name, directory / name
+
+
+def _four_bit_directory(cache: Path) -> Path:
+    from vntts.pocket_model import asset_path
+
+    return asset_path(
+        cache, (MODEL_4BIT_REPO, MODEL_4BIT_REVISION, "config.json")
+    ).parent
+
+
+def _cached_files(directory: Path, files: dict[str, int]) -> dict[str, int]:
+    cached = {}
+    for name, path in _model_files(directory, files):
+        try:
+            if path.is_file() and path.stat().st_size == files[name]:
+                cached[name] = files[name]
+        except OSError:
+            pass
+    return cached
+
+
+def cached_four_bit_model(cache: Path) -> Path | None:
+    directory = _four_bit_directory(cache)
+    if _cached_files(directory, MODEL_4BIT_FILES) == MODEL_4BIT_FILES:
+        return directory
+    return None
+
+
+def prepare_four_bit_model(
+    cache: Path, cancelled: Event, progress: Callable[[AssetProgress], None]
+) -> None:
+    from vntts.model_download_worker import download_model_snapshot
+
+    directory = _four_bit_directory(cache)
+    total = sum(MODEL_4BIT_FILES.values())
+    cached = _cached_files(directory, MODEL_4BIT_FILES)
+
+    def report(event: AssetProgress) -> None:
+        progress(
+            with_model_download_progress(
+                event, complete_bytes=sum(cached.values()), model_total_bytes=total
+            )
+        )
+
+    for repo, revision, names in (
+        (
+            MODEL_4BIT_REPO,
+            MODEL_4BIT_REVISION,
+            [n for n in MODEL_4BIT_FILES if n != CODEC_FILE],
+        ),
+        (MODEL_REPO, CODEC_REVISION, [CODEC_FILE]),
+    ):
+        missing = [name for name in names if name not in cached]
+        if missing:
+            download_model_snapshot(
+                repo,
+                revision=revision,
+                cache_dir=cache,
+                cancelled=cancelled,
+                progress=report,
+                allow_patterns=missing,
+                asset="Fish S2 Pro (4-bit)",
+            )
+            cached = _cached_files(directory, MODEL_4BIT_FILES)
+
+
+@contextmanager
+def fish_load_directory(directory: Path) -> Iterator[Path]:
+    """Present the two read-only snapshots to MLX as a single model directory."""
+    if not _split_snapshot(directory):
+        yield directory
+        return
+    # MLX resolves its tokenizer and codec alongside model.safetensors. Never
+    # replace files in a Hub snapshot or require symlink privileges on Windows.
+    # Keep hard links on the model volume even when the Windows portable
+    # installation and the system temp directory are on different drives.
+    parent = directory.parents[2].parent if os.name == "nt" else None
+    try:
+        staging = TemporaryDirectory(prefix="vntts-fish-", dir=parent)
+    except PermissionError:
+        staging = TemporaryDirectory(prefix="vntts-fish-")
+    with staging as temp:
+        root = Path(temp)
+        for name, path in _model_files(directory, MODEL_4BIT_FILES):
+            try:
+                if os.name == "nt":
+                    (root / name).hardlink_to(path.resolve())
+                else:
+                    (root / name).symlink_to(path.resolve())
+            except OSError:
+                # A portable model cache can live on a different volume.
+                copy_regular_file(path.resolve(), root / name)
+        yield root
 
 
 def fish_model_directory(source: str | None = None, *, verify: bool = True) -> Path:
@@ -60,19 +232,19 @@ def fish_model_directory(source: str | None = None, *, verify: bool = True) -> P
     from vntts.speech_catalog import cached_remote_model
 
     source = fish_model_source(source)
-    local_directory = Path(source).expanduser()
-    directory: Path | None = local_directory
-    if not local_directory.is_dir():
-        directory = cached_remote_model(MODEL_REPO) if source == MODEL_REPO else None
+    four_bit = fish_model_bits(source) == 4
+    files = MODEL_4BIT_FILES if four_bit else MODEL_FILES
+    checksums = MODEL_4BIT_SHA256 if four_bit else MODEL_SHA256
+    managed = source in {MODEL_REPO, MODEL_4BIT_REPO}
+    directory = cached_remote_model(source) if managed else Path(source).expanduser()
     try:
         if directory is not None:
-            for name, size in MODEL_FILES.items():
-                path = directory / name
+            for name, path in _model_files(directory, files):
                 identity = _identity(path)
-                if not path.is_file() or identity[2] != size:
+                if not path.is_file() or identity[2] != files[name]:
                     break
                 if verify and (
-                    _digest(path.resolve(), identity) != MODEL_SHA256[name]
+                    _digest(path.resolve(), identity) != checksums[name]
                     or _identity(path) != identity
                 ):
                     break
@@ -81,36 +253,34 @@ def fish_model_directory(source: str | None = None, *, verify: bool = True) -> P
     except OSError:
         pass
     raise TTSConfigurationError(
-        "Fish S2 Pro model files are missing or damaged. "
+        f"Fish S2 Pro {'4-bit' if four_bit else '8-bit'} model files are missing or damaged. "
         "Download Fish S2 Pro in Settings > Models, or select a complete pinned MLX copy."
     )
 
 
-def fish_assets_size() -> SnapshotSize:
+def fish_assets_size(source: str | None = None) -> SnapshotSize:
     """Inspect cached byte sizes without hashing large weights on the UI thread."""
     from vntts.pocket_model import asset_path, cache_roots
     from vntts.speech_catalog import hub_cache
 
+    four_bit = fish_model_bits(source) == 4
+    files = MODEL_4BIT_FILES if four_bit else MODEL_FILES
+    repo = MODEL_4BIT_REPO if four_bit else MODEL_REPO
+    revision = MODEL_4BIT_REVISION if four_bit else MODEL_REVISION
     cached: dict[str, int] = {}
     for cache in dict.fromkeys((hub_cache(), *cache_roots())):
-        candidate: dict[str, int] = {}
-        for name, size in MODEL_FILES.items():
-            path = asset_path(cache, (MODEL_REPO, MODEL_REVISION, name))
-            try:
-                if path.is_file() and path.stat().st_size == size:
-                    candidate[name] = size
-            except OSError:
-                pass
-        # The MLX loader needs one complete directory, unlike per-file backends.
+        directory = asset_path(cache, (repo, revision, "config.json")).parent
+        candidate = _cached_files(directory, files)
+        # All files for the model and its codec must come from the same cache.
         if sum(candidate.values()) > sum(cached.values()):
             cached = candidate
-    total = sum(MODEL_FILES.values())
+    total = sum(files.values())
     complete = sum(cached.values())
     return SnapshotSize(
-        MODEL_REVISION,
+        revision,
         total,
         complete,
         total - complete,
-        len(MODEL_FILES),
+        len(files),
         len(cached),
     )

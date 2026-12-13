@@ -1550,6 +1550,7 @@ fish_memory_fields = (
 performance_fields = (
     "operation_id",
     "worker_pid",
+    "fish_model_bits",
     "queue_id_sha256",
     "batch_size",
     "lane",

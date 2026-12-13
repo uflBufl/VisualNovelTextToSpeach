@@ -58,6 +58,52 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         self.assertTrue(retained.exists())
         self.assertTrue(external.exists())
 
+    def test_fish_removal_keeps_other_quantization_and_external_weights(self):
+        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO, fish_model_snapshots
+
+        for selected, retained in (
+            (MODEL_4BIT_REPO, MODEL_REPO),
+            (MODEL_REPO, MODEL_4BIT_REPO),
+        ):
+            with self.subTest(model=selected):
+                selected_snapshots = fish_model_snapshots(selected)
+                retained_snapshots = fish_model_snapshots(retained)
+                for source, revision in selected_snapshots | retained_snapshots:
+                    directory = (
+                        self.cache
+                        / f"models--{source.replace('/', '--')}"
+                        / "snapshots"
+                        / revision
+                    )
+                    if not directory.exists():
+                        self.snapshot(source, revision, blob=revision)
+                self.assertTrue(
+                    managed_model_removable(
+                        "fish-s2-pro", self.cache, model_name=selected
+                    )
+                )
+                remove_managed_model("fish-s2-pro", self.cache, model_name=selected)
+                for source, revision in retained_snapshots - selected_snapshots:
+                    directory = (
+                        self.cache
+                        / f"models--{source.replace('/', '--')}"
+                        / "snapshots"
+                        / revision
+                    )
+                    self.assertTrue(directory.is_dir())
+                self.assertFalse(
+                    managed_model_removable(
+                        "fish-s2-pro", self.cache, model_name=selected
+                    )
+                )
+        external = self.local / "external-fish"
+        external.mkdir()
+        (external / "model.safetensors").write_bytes(b"user weights")
+        self.assertFalse(
+            managed_model_removable("fish-s2-pro", self.cache, model_name=str(external))
+        )
+        self.assertTrue((external / "model.safetensors").exists())
+
     def test_display_eligibility_never_scans_the_hub_cache(self):
         self.snapshot()
         with patch(

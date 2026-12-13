@@ -1368,6 +1368,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.assertEqual(final["operation"], "fish-synthesis")
         self.assertEqual(final["operation_id"], start["operation_id"])
         self.assertEqual(final["worker_pid"], 76)
+        self.assertEqual(final["fish_model_bits"], 8)
         self.assertEqual(final["queue_id_sha256"], "b" * 64)
         self.assertEqual(final["first_chunk_ms"], 12.5)
         self.assertEqual(final["elapsed_ms"], 20.0)

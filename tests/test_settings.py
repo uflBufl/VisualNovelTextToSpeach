@@ -83,6 +83,29 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(restored.offline_speech_backend, "moss-tts")
             self.assertEqual(restored.offline_tts_model, "custom.gguf")
 
+    def test_fish_quantization_roundtrips_and_switches_independent_preferences(self):
+        from vntts.fish_model import MODEL_4BIT_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        original = AppSettings(
+            speech_backend="fish-s2-pro",
+            offline_speech_backend="fish-s2-pro",
+        )
+        selected = original.with_live_model(FISH_4BIT_CHOICE)
+        self.assertEqual(selected.speech_backend, "fish-s2-pro")
+        self.assertEqual(selected.effective_tts_model, MODEL_4BIT_REPO)
+        self.assertEqual(selected.offline_model_choice, "fish-s2-pro")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            selected = selected.updated(offline_tts_model=MODEL_4BIT_REPO)
+            selected.save(path)
+            restored = load_app_settings(path, environment={})
+        self.assertEqual(restored.live_model_choice, FISH_4BIT_CHOICE)
+        self.assertEqual(restored.offline_model_choice, FISH_4BIT_CHOICE)
+        default = restored.with_live_model("fish-s2-pro")
+        self.assertIsNone(default.effective_tts_model)
+        self.assertEqual(default.offline_model_choice, FISH_4BIT_CHOICE)
+
     def test_retired_reference_preference_is_ignored(self):
         for former_choice in (True, False):
             with self.subTest(former_choice=former_choice):

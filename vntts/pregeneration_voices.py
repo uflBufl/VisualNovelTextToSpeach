@@ -313,7 +313,9 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
         )
     if backend in {"qwen-tts", "zonos3-mini", "fish-s2-pro"}:
         return settings.updated(
-            tts_model=None,
+            tts_model=settings.effective_tts_model
+            if backend == "fish-s2-pro"
+            else None,
             tts_profile="stable",
             tts_language=settings.effective_tts_language,
         )
@@ -3086,11 +3088,20 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         "narrator_reference": _path_identity(settings.tts_speaker_wav),
     }
     if settings.speech_backend == "fish-s2-pro":
-        from vntts.fish_backend import FISH_MODEL_IDENTITY
+        from vntts.fish_model import (
+            MODEL_4BIT_REPO,
+            MODEL_REPO,
+            fish_model_identity,
+            fish_model_source,
+        )
 
         controls["profile"] = settings.effective_tts_profile
-        controls["model"] = FISH_MODEL_IDENTITY
-        controls["model_identity"] = FISH_MODEL_IDENTITY
+        model = fish_model_source(settings.effective_tts_model)
+        identity = fish_model_identity(model)
+        controls["model"] = (
+            identity if model in {MODEL_REPO, MODEL_4BIT_REPO} else model
+        )
+        controls["model_identity"] = identity
     if settings.speech_backend == "zonos3-mini":
         from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 

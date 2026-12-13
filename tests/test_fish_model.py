@@ -2,23 +2,36 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from vntts.fish_model import (
+    CODEC_FILE,
+    CODEC_REVISION,
     LICENSE_URL,
+    MODEL_4BIT_IDENTITY,
+    MODEL_4BIT_REPO,
+    MODEL_4BIT_REVISION,
     MODEL_IDENTITY,
     MODEL_REPO,
     MODEL_REVISION,
     fish_assets_size,
+    fish_load_directory,
     fish_model_directory,
+    fish_model_identity,
 )
+from vntts.huggingface_assets import AssetProgress
+from vntts.pocket_model import asset_path
+from vntts.release_backends import FISH_4BIT_CHOICE
 from vntts.services.tts_engine import TTSConfigurationError
+from vntts.settings import AppSettings
 from vntts.speech_catalog import (
     configured_speech_ready,
     configured_speech_removable,
     prepare_configured_speech,
     speech_catalog_entries,
     speech_model_details,
+    speech_model_throughput,
 )
 
 
@@ -201,6 +214,173 @@ class FishModelTest(unittest.TestCase):
             self.assertFalse(
                 configured_speech_removable("fish-s2-pro", "local-weights")
             )
+
+    def test_catalogue_keeps_both_models_with_legacy_and_pinned_selections(self):
+        old = AppSettings(
+            speech_backend="fish-s2-pro",
+            tts_model="stale-model",
+            offline_speech_backend="fish-s2-pro",
+            offline_tts_model=MODEL_4BIT_IDENTITY,
+        )
+        with patch(
+            "vntts.speech_catalog.packaged_speech_backend_available", return_value=True
+        ):
+            entries = speech_catalog_entries(old)
+        self.assertEqual(entries["fish-s2-pro"], ("Fish S2 Pro (8-bit)", MODEL_REPO))
+        self.assertEqual(
+            entries[FISH_4BIT_CHOICE], ("Fish S2 Pro (4-bit)", MODEL_4BIT_REPO)
+        )
+        details = speech_model_details("fish-s2-pro", MODEL_4BIT_REPO)
+        self.assertIn("4.5 GB", details.size)
+        self.assertIsNone(details.memory)
+        self.assertIsNone(speech_model_throughput("fish-s2-pro", MODEL_4BIT_IDENTITY))
+
+
+class FourBitFishInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.files = {
+            "model.safetensors": b"four-bit",
+            "config.json": b'{"bits":4}',
+            CODEC_FILE: b"converted MLX codec",
+        }
+        self.total = sum(map(len, self.files.values()))
+        self.enterContext(
+            patch(
+                "vntts.fish_model.MODEL_4BIT_FILES",
+                {name: len(data) for name, data in self.files.items()},
+            )
+        )
+        self.enterContext(
+            patch(
+                "vntts.fish_model.MODEL_4BIT_SHA256",
+                {
+                    name: hashlib.sha256(data).hexdigest()
+                    for name, data in self.files.items()
+                },
+            )
+        )
+        self.enterContext(
+            patch("vntts.speech_catalog.hub_cache", return_value=self.cache)
+        )
+        self.enterContext(
+            patch("vntts.pocket_model.cache_roots", return_value=(self.cache,))
+        )
+        self.enterContext(patch("vntts.runtime_installation.ensure_speech_runtime"))
+        self.enterContext(patch("vntts.speech_worker.resolve_speech_runtime_paths"))
+        self.enterContext(
+            patch(
+                "vntts.speech_catalog.packaged_speech_backend_available",
+                return_value=True,
+            )
+        )
+        self.enterContext(
+            patch("vntts.speech_catalog.is_windows_x64", return_value=False)
+        )
+        self.download = self.enterContext(
+            patch(
+                "vntts.model_download_worker.download_model_snapshot",
+                side_effect=self.transfer,
+            )
+        )
+        self.progress = []
+
+    def transfer(
+        self, repo, *, revision, cache_dir, progress, allow_patterns, **kwargs
+    ):
+        received = 0
+        for name in allow_patterns:
+            path = asset_path(cache_dir, (repo, revision, name))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.files[name])
+            received += len(self.files[name])
+            progress(AssetProgress("downloading", repo, reconstructed_bytes=received))
+
+    def install(self):
+        prepare_configured_speech(
+            "fish-s2-pro", MODEL_4BIT_IDENTITY, Event(), self.progress.append
+        )
+        return fish_model_directory(MODEL_4BIT_REPO)
+
+    def test_uses_only_mlx_codec_and_separate_weights_in_one_load_directory(self):
+        model = self.install()
+        self.assertEqual(
+            [
+                (
+                    call.args[0],
+                    call.kwargs["revision"],
+                    set(call.kwargs["allow_patterns"]),
+                )
+                for call in self.download.call_args_list
+            ],
+            [
+                (
+                    MODEL_4BIT_REPO,
+                    MODEL_4BIT_REVISION,
+                    {"model.safetensors", "config.json"},
+                ),
+                (MODEL_REPO, CODEC_REVISION, {CODEC_FILE}),
+            ],
+        )
+        self.assertFalse(configured_speech_ready("fish-s2-pro", MODEL_REPO))
+        self.assertEqual(self.progress[-1].model_bytes, (self.total, self.total))
+        self.assertEqual(fish_assets_size(MODEL_4BIT_IDENTITY).remaining_bytes, 0)
+        self.assertFalse((model / CODEC_FILE).exists())
+        with fish_load_directory(model) as view:
+            self.assertEqual(
+                {p.name: p.read_bytes() for p in view.iterdir()}, self.files
+            )
+        self.assertFalse(view.exists())
+        self.assertTrue(model.is_dir())
+        self.download.reset_mock()
+        self.install()
+        self.download.assert_not_called()
+
+    def test_missing_codec_is_resumed_and_corrupt_codec_is_rejected(self):
+        self.install()
+        codec = asset_path(self.cache, (MODEL_REPO, CODEC_REVISION, CODEC_FILE))
+        codec.unlink()
+        self.assertFalse(configured_speech_ready("fish-s2-pro", MODEL_4BIT_REPO))
+        self.assertEqual(
+            fish_assets_size(MODEL_4BIT_REPO).remaining_bytes,
+            len(self.files[CODEC_FILE]),
+        )
+        self.download.reset_mock()
+        self.install()
+        self.download.assert_called_once()
+        self.assertEqual(self.download.call_args.kwargs["allow_patterns"], [CODEC_FILE])
+        codec.write_bytes(b"X" * len(self.files[CODEC_FILE]))
+        with self.assertRaisesRegex(TTSConfigurationError, "4-bit"):
+            fish_model_directory(MODEL_4BIT_IDENTITY)
+
+    def test_windows_load_uses_hard_links_and_handles_unsupported_filesystems(self):
+        model = self.install()
+        with patch("vntts.fish_model.os") as platform:
+            platform.name = "nt"
+            with fish_load_directory(model) as view:
+                self.assertTrue((view / "config.json").samefile(model / "config.json"))
+            with (
+                patch.object(Path, "hardlink_to", side_effect=OSError("unsupported")),
+                fish_load_directory(model) as view,
+            ):
+                self.assertFalse((view / "config.json").samefile(model / "config.json"))
+                self.assertEqual(
+                    (view / CODEC_FILE).read_bytes(), self.files[CODEC_FILE]
+                )
+        self.assertFalse(view.exists())
+
+    def test_complete_local_copy_needs_no_download_or_temporary_view(self):
+        local = self.cache / "local"
+        local.mkdir()
+        for name, data in self.files.items():
+            (local / name).write_bytes(data)
+        self.assertEqual(fish_model_identity(str(local)), MODEL_4BIT_IDENTITY)
+        prepare_configured_speech(
+            "fish-s2-pro", str(local), Event(), self.progress.append
+        )
+        self.download.assert_not_called()
+        with fish_load_directory(fish_model_directory(str(local))) as view:
+            self.assertEqual(view, local)
 
 
 if __name__ == "__main__":

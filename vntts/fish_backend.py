@@ -12,8 +12,12 @@ from vntts.authoring.audio_events import fish_audio_event_text
 from vntts.document_identity import canonical_document_sha256
 from vntts.fish_batch import FISH_BASE_BATCH_SIZE, FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
-from vntts.fish_model import MODEL_IDENTITY as FISH_MODEL_IDENTITY
-from vntts.fish_model import fish_model_directory
+from vntts.fish_model import (
+    MODEL_IDENTITY,
+    fish_load_directory,
+    fish_model_directory,
+    fish_model_identity,
+)
 from vntts.runtime_platform import is_windows_x64
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
@@ -37,6 +41,7 @@ from vntts.voices import (
 )
 
 FISH_NARRATOR = "Fish S2 Pro reference voice"
+FISH_MODEL_IDENTITY = MODEL_IDENTITY
 _FISH_MAX_DECODE_BATCH_FRAMES = 384
 
 
@@ -159,12 +164,13 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             if asset_progress is not None:
                 asset_progress("Loading Fish S2 Pro...")
             self._mlx = mx
-            return load_model(model_path, lazy=lazy)
+            with fish_load_directory(model_path) as directory:
+                return load_model(directory, lazy=lazy)
 
         super().__init__(
             registry,
             model_factory=load_fish_model,
-            model_name=FISH_MODEL_IDENTITY,
+            model_name=fish_model_identity(model_source),
             **options,
         )
         self._fish_model = cast(_FishModel, self.model)

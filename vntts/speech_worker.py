@@ -41,7 +41,6 @@ from vntts.audio_output import (
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.fish_backend import (
-    FISH_MODEL_IDENTITY,
     FISH_NARRATOR,
     FishTTSVoiceRouterBackend,
     load_fish_cuda,
@@ -49,7 +48,7 @@ from vntts.fish_backend import (
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_cuda_memory import fish_cuda_memory_metrics
-from vntts.fish_model import fish_model_source
+from vntts.fish_model import fish_model_bits, fish_model_identity, fish_model_source
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
@@ -1321,6 +1320,7 @@ class _FishRenderTrace:
     process: WorkerProcess
     request_id: str
     requests: Sequence[SynthesisRequest]
+    model_bits: int
     started: float = field(default_factory=monotonic)
 
     def record(
@@ -1337,6 +1337,7 @@ class _FishRenderTrace:
         details: FrameDocument = {
             "operation_id": self.request_id,
             "worker_pid": getattr(self.process, "pid", None),
+            "fish_model_bits": self.model_bits,
             "batch_size": len(self.requests),
         }
         memory = document.get("memory")
@@ -1448,7 +1449,9 @@ class IsolatedSpeechBackend:
         if backend == "zonos3-mini":
             self.model_identity = ZONOS_MODEL_IDENTITY
         elif backend == "fish-s2-pro":
-            self.model_identity = FISH_MODEL_IDENTITY
+            self.model_identity = fish_model_identity(
+                cast(str | None, worker_options.get("model_name"))
+            )
         if backend == "pocket-tts":
             from vntts.pocket_model import (
                 POCKET_DEFAULT_MODEL,
@@ -2116,7 +2119,9 @@ class IsolatedSpeechBackend:
             },
         )
         results: dict[int, SynthesisResult] = {}
-        trace = _FishRenderTrace(process, request_id, requests)
+        trace = _FishRenderTrace(
+            process, request_id, requests, fish_model_bits(self.model_identity)
+        )
         deadline = monotonic() + self.request_timeout
         try:
             while not cancelled():
@@ -2342,7 +2347,9 @@ class IsolatedSpeechBackend:
         )
         chunks: list[NDArray[np.float32]] = []
         trace = (
-            _FishRenderTrace(process, request_id, (request,))
+            _FishRenderTrace(
+                process, request_id, (request,), fish_model_bits(self.model_identity)
+            )
             if self.name == "fish-s2-pro"
             else None
         )

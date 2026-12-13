@@ -5,8 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from vntts.release_backends import (
+    FISH_4BIT_CHOICE,
     packaged_speech_backend_available,
     speech_backend_options,
+    speech_model_choice,
     speech_model_profile,
     speech_model_selection,
 )
@@ -111,6 +113,42 @@ class ReleaseBackendsTest(unittest.TestCase):
             speech_model_selection("fish-s2-pro", "old-model"), ("fish-s2-pro", None)
         )
         self.assertEqual(speech_model_profile("fish-s2-pro", "expressive"), "stable")
+
+    def test_fish_quantization_choices_share_backend_and_preserve_identity(self):
+        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_REPO
+
+        self.assertEqual(
+            speech_model_selection(FISH_4BIT_CHOICE), ("fish-s2-pro", MODEL_4BIT_REPO)
+        )
+        for model in (MODEL_4BIT_REPO, MODEL_4BIT_IDENTITY):
+            self.assertEqual(
+                speech_model_choice("fish-s2-pro", model), FISH_4BIT_CHOICE
+            )
+        for model in (None, MODEL_REPO, "old-model"):
+            self.assertEqual(speech_model_choice("fish-s2-pro", model), "fish-s2-pro")
+
+    def test_fish_selection_preserves_matching_local_copy_and_drops_stale_models(self):
+        from vntts.fish_model import MODEL_4BIT_FILES, MODEL_4BIT_REPO, MODEL_FILES
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, size, choice in (
+                ("8bit", MODEL_FILES["model.safetensors"], "fish-s2-pro"),
+                ("4bit", MODEL_4BIT_FILES["model.safetensors"], FISH_4BIT_CHOICE),
+                ("another-engine", 123, None),
+            ):
+                source = root / name
+                source.mkdir()
+                with (source / "model.safetensors").open("wb") as stream:
+                    stream.truncate(size)
+                for selected, default in (
+                    ("fish-s2-pro", None),
+                    (FISH_4BIT_CHOICE, MODEL_4BIT_REPO),
+                ):
+                    self.assertEqual(
+                        speech_model_selection(selected, str(source)),
+                        ("fish-s2-pro", str(source) if selected == choice else default),
+                    )
 
     def test_frozen_apple_chatterbox_requires_the_bundled_runtime(self):
         with (

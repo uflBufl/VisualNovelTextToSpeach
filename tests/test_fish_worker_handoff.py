@@ -16,7 +16,7 @@ import numpy as np
 
 from tests.test_pregeneration_generation import generation_inputs
 from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.fish_model import MODEL_IDENTITY
+from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_IDENTITY
 from vntts.pregeneration_audition import BackendConfig, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
 from vntts.pregeneration_generation import OfflineGenerationWorker
@@ -220,6 +220,48 @@ class FishWorkerHandoffTests(unittest.TestCase):
             if event["operation"] == "fish-story-worker"
         ]
 
+    def test_four_bit_preview_and_story_share_worker_across_model_aliases(self):
+        self.preview.shutdown()
+        self.preview = create_fish_worker_backend(
+            self.registry("Preview."),
+            model_name=MODEL_4BIT_REPO,
+            allow_download=False,
+            persistent_audio_cache_directory=self.root / "preview",
+            process_factory=self.process_factory,
+            startup_cancellation=self.preview_cancel,
+            request_timeout=8,
+        )
+        self.enterContext(self.preview.process)
+        self.addCleanup(self.preview.shutdown)
+        self.service._backend = self.preview
+        self.service._backend_config = BackendConfig.for_preview(
+            "fish-s2-pro",
+            MODEL_4BIT_IDENTITY,
+            None,
+            "stable",
+            xtts_terms_accepted=False,
+        )
+        process = self.preview.process
+        plan = replace(self.plan, synthesis_model=MODEL_4BIT_IDENTITY)
+        with self.generator.generation_session(self.inputs, plan):
+            session = self.generator._backend_session
+            for model in (MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO):
+                lease = session.factory(
+                    "fish-s2-pro",
+                    self.registry("Story."),
+                    session.cache_root,
+                    model_name=model,
+                )
+                self.assertIs(lease.process, process)
+                self.assertEqual(lease.model_identity, MODEL_4BIT_IDENTITY)
+                lease.render(SynthesisRequest("Actor", "Read the story.")).collect()
+                self.assertEqual(self.log.report()["events"][-1]["fish_model_bits"], 4)
+                lease.shutdown()
+            self.assertIsNone(process.poll())
+        self.assertIsNotNone(process.poll())
+        self.new_worker.assert_not_called()
+        self.assertEqual(self.story_workers(), [(process.pid, "hit")])
+
     def test_dead_preview_starts_a_fresh_story_worker(self):
         process = self.preview.process
         process.terminate()
@@ -274,7 +316,7 @@ class FishWorkerHandoffTests(unittest.TestCase):
 
     def test_incompatible_model_is_closed_before_replacement(self):
         process = self.preview.process
-        plan = replace(self.plan, synthesis_model="alternate-fish")
+        plan = replace(self.plan, synthesis_model=MODEL_4BIT_IDENTITY)
         with self.generator.generation_session(self.inputs, plan):
             session = self.generator._backend_session
             with self.assertRaisesRegex(AssertionError, "second model"):
