@@ -1006,6 +1006,22 @@ def worker_main(
             raise TTSConfigurationError("Speech worker expected initialization")
         backend_name = _required_text(document, "backend")
         runtime_site = Path(_required_text(document, "runtime_site")).resolve()
+        trace_fish = (
+            backend_name == "fish-s2-pro" and document.get("fish_startup_trace") is True
+        )
+
+        def report_stage(stage: str) -> None:
+            _write_frame(
+                protocol_out,
+                {
+                    "type": "fish-startup",
+                    "stage": stage,
+                    "memory": fish_cuda_memory_metrics(),
+                },
+            )
+
+        if trace_fish:
+            report_stage("launch")
         checking_runtime = True
         with redirect_stdout(sys.stderr):
             names = required_modules[backend_name]
@@ -1015,11 +1031,15 @@ def worker_main(
                 and "mlx.core" in names
             ):
                 load_fish_cuda()
+                if trace_fish:
+                    report_stage("cuda")
                 if document["type"] == "runtime_probe":
                     from vntts.fish_cuda import probe_fish_cuda_kernel
 
                     probe_fish_cuda_kernel()
             modules = _module_health(runtime_site, names)
+            if trace_fish:
+                report_stage("imports")
         checking_runtime = False
         if document["type"] == "runtime_probe":
             _write_frame(
@@ -1037,6 +1057,8 @@ def worker_main(
         registry_document = _registry_document(document["registry"])
         registry = _registry_from_document(registry_document)
         options = _worker_options(document.get("options"))
+        if trace_fish:
+            options["startup_stage"] = report_stage
         asset_progress_lock = threading.Lock()
         for key, value in tuple(options.items()):
             if key.endswith("_directory") and value is not None:
@@ -1144,6 +1166,7 @@ def worker_main(
                         _observe_worker_preparation(command, protocol_out),
                     ):
                         source = command.get("pocket_voice_source")
+                        prepare_started = monotonic() if fish_cuda else 0.0
                         if source is None:
                             rendered = backend.render(request)
                         else:
@@ -1162,6 +1185,20 @@ def worker_main(
                                 )
                             render = getattr(backend, "render_with_voice_source")
                             rendered = render(request, (voice_key, reference))
+                        if fish_cuda:
+                            _write_frame(
+                                protocol_out,
+                                {
+                                    "type": "fish-request-prepared",
+                                    "request_id": request_id,
+                                    "reference_audio_ms": getattr(
+                                        backend, "last_reference_audio_ms", None
+                                    ),
+                                    "elapsed_ms": (monotonic() - prepare_started)
+                                    * 1000,
+                                    "memory": fish_cuda_memory_metrics(),
+                                },
+                            )
                         for chunk in rendered:
                             pcm = np.asarray(chunk.pcm, dtype=np.float32, order="C")
                             _write_frame(
@@ -1315,6 +1352,53 @@ class _WorkerStartup:
     finished: threading.Event = field(default_factory=threading.Event)
 
 
+def _fish_memory_details(document: FrameDocument) -> dict[str, int]:
+    # The isolated runtime does not ship the desktop support dependencies.
+    from vntts.support import fish_memory_fields
+
+    memory = document.get("memory")
+    if not isinstance(memory, dict):
+        return {}
+    return {
+        key: value
+        for key in fish_memory_fields
+        if type(value := memory.get(key)) is int and 0 <= value < 2**64
+    }
+
+
+@dataclass
+class _FishStartupTrace:
+    model_bits: int
+    operation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    last_stage: float = field(default_factory=monotonic)
+
+    def record(self, process: WorkerProcess, document: FrameDocument) -> None:
+        from vntts.support import record_background_operation
+
+        stage = document.get("stage")
+        if stage not in (
+            "launch",
+            "cuda",
+            "imports",
+            "verify-weights",
+            "stage-files",
+            "load-model",
+            "ready",
+        ):
+            return
+        now = monotonic()
+        record_background_operation(
+            f"fish-startup-{stage}",
+            (now - self.last_stage) * 1000,
+            "complete",
+            operation_id=self.operation_id,
+            worker_pid=getattr(process, "pid", None),
+            fish_model_bits=self.model_bits,
+            **_fish_memory_details(document),
+        )
+        self.last_stage = now
+
+
 @dataclass
 class _FishRenderTrace:
     process: WorkerProcess
@@ -1331,22 +1415,15 @@ class _FishRenderTrace:
         lane: int = 0,
     ) -> None:
         """Keep only host-owned identifiers, numeric counters and render timings."""
-        # The isolated runtime does not ship the desktop support dependencies.
-        from vntts.support import fish_memory_fields, record_background_operation
+        from vntts.support import record_background_operation
 
         details: FrameDocument = {
             "operation_id": self.request_id,
             "worker_pid": getattr(self.process, "pid", None),
             "fish_model_bits": self.model_bits,
             "batch_size": len(self.requests),
+            **_fish_memory_details(document),
         }
-        memory = document.get("memory")
-        if isinstance(memory, dict):
-            details.update(
-                (key, value)
-                for key in fish_memory_fields
-                if type(value := memory.get(key)) is int and 0 <= value < 2**64
-            )
         if len(self.requests) == 1 or result is not None:
             details["lane"] = lane
             details["queue_id_sha256"] = self.requests[lane].queue_id_sha256
@@ -1369,6 +1446,12 @@ class _FishRenderTrace:
             operation, outcome = "fish-synthesis", result.completion.value
         elif kind == "fish-memory":
             operation, outcome = "fish-synthesis-start", "started"
+        elif kind == "fish-request-prepared":
+            operation, outcome = "fish-request-prepare", "complete"
+            elapsed_ms = _required_float(document, "elapsed_ms")
+            duration = document.get("reference_audio_ms")
+            if type(duration) is int and 0 <= duration < 2**64:
+                details["reference_audio_ms"] = duration
         elif kind == "chunk":
             operation, outcome = "fish-first-chunk", "complete"
             details["first_chunk_ready_at_ms"] = round(elapsed_ms, 3)
@@ -1773,6 +1856,11 @@ class IsolatedSpeechBackend:
         self._report_loading_assets(environment)
         if self._runtime_use is not None:
             self._runtime_use.begin_launch()
+        startup_trace = (
+            _FishStartupTrace(fish_model_bits(self.model_identity))
+            if self.name == "fish-s2-pro"
+            else None
+        )
         process = self._create_worker_process(command, environment)
         self.process = process
         if self._runtime_use is not None:
@@ -1801,6 +1889,7 @@ class IsolatedSpeechBackend:
                 in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
                 and self.startup_progress is not None,
                 "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
+                "fish_startup_trace": startup_trace is not None,
             },
         )
         deadline = monotonic() + self.startup_timeout
@@ -1824,6 +1913,9 @@ class IsolatedSpeechBackend:
                 )
             except queue.Empty:
                 continue
+            if message.get("type") == "fish-startup" and startup_trace is not None:
+                startup_trace.record(process, message)
+                continue
             if message.get("type") == "asset_progress":
                 if self.startup_progress is not None:
                     self.startup_progress(_required_text(message, "message"))
@@ -1846,6 +1938,8 @@ class IsolatedSpeechBackend:
         )
         self.health = message
         self.sample_rate = _required_integer(message, "sample_rate")
+        if startup_trace is not None:
+            startup_trace.record(process, {"stage": "ready"})
 
     def _create_worker_process(
         self, command: list[str], environment: dict[str, str]
@@ -2390,7 +2484,10 @@ class IsolatedSpeechBackend:
             if document.get("request_id") not in {None, request_id}:
                 continue
             message_type = document.get("type")
-            if message_type == "fish-memory" and trace is not None:
+            if (
+                message_type in {"fish-memory", "fish-request-prepared"}
+                and trace is not None
+            ):
                 trace.record(document)
             elif message_type == "preparation-phase":
                 phase = document.get("phase")
@@ -3053,6 +3150,7 @@ class IsolatedSpeechBackend:
                     "batch-lane",
                     "preparation-phase",
                     "fish-memory",
+                    "fish-request-prepared",
                     "result",
                 }
             ):

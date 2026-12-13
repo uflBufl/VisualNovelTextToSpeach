@@ -37,13 +37,15 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class _SyntheticFish(FishTTSVoiceRouterBackend):
-    def __init__(self, registry, **options):
+    def __init__(self, registry, *, startup_stage=None, **options):
         MossTTSVoiceRouterBackend.__init__(
             self,
             registry,
             model_factory=lambda *a, **k: SimpleNamespace(sample_rate=16000),
             **options,
         )
+        if startup_stage:
+            startup_stage("load-model")
         self.preview_cancelled = False
 
     def render(self, request):
@@ -212,6 +214,14 @@ class FishWorkerHandoffTests(unittest.TestCase):
         self.process_factory.assert_called_once()
         self.new_worker.assert_not_called()
         self.assertEqual(self.story_workers(), [(process.pid, "hit")])
+        self.assertEqual(
+            [
+                event["worker_pid"]
+                for event in self.log.snapshot()
+                if event["operation"] == "fish-startup-load-model"
+            ],
+            [process.pid],
+        )
 
     def story_workers(self):
         return [

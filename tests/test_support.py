@@ -1582,6 +1582,53 @@ class DesktopSessionTimingLogTest(unittest.TestCase):
 
 
 class PerformanceLogTest(unittest.TestCase):
+    def test_append_and_rotation_keep_cold_start_and_recent_events_in_order(self):
+        for limits in ({"maximum_entries": 16}, {"maximum_bytes": 4096}):
+            with self.subTest(limits=limits), TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / "performance.log"
+                path.write_bytes(b"old session\n")
+                log = PerformanceLog(path=path, **limits)
+                with patch(
+                    "vntts.support.atomic_output_path",
+                    wraps=support_module.atomic_output_path,
+                ) as rewrite:
+                    log.record("scan", 150, "complete")
+                    log.record("fish-startup-cuda", 1, "complete", operation_id="cold")
+                    log.record(
+                        "fish-first-chunk", 250, "complete", operation_id="first"
+                    )
+                    self.assertEqual(rewrite.call_count, 1)
+                    for index in range(80):
+                        log.record(
+                            "scan", 150, "complete", count=index, private="Private text"
+                        )
+                    self.assertLess(rewrite.call_count, 40)
+                self.assertLessEqual(path.stat().st_size, log.maximum_bytes)
+                self.assertNotIn("Private", path.read_text())
+                events = log.report()["events"]
+                self.assertEqual(
+                    [event.get("operation_id") for event in events[:2]],
+                    ["cold", "first"],
+                )
+                self.assertEqual(events[-1]["count"], 79)
+                self.assertEqual(
+                    preserve_previous_session(root)["performance_events"], events
+                )
+
+    def test_next_launch_reads_performance_history_beyond_the_old_byte_limit(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "performance.log"
+            log = PerformanceLog(path=path)
+            log.record("fish-startup-launch", 200, "complete")
+            for index in range(1100):
+                log.record("scan", 125, "complete", count=index, cache_state="x" * 400)
+            self.assertGreater(path.stat().st_size, 512 * 1024)
+            events = preserve_previous_session(root)["performance_events"]
+            self.assertEqual(events[0]["operation"], "fish-startup-launch")
+            self.assertEqual(events[-1]["count"], 1099)
+
     def test_failure_reason_uses_safe_metadata_in_persistence_and_export(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "performance.log"

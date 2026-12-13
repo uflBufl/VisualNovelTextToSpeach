@@ -1077,12 +1077,15 @@ class RuntimeSupportLog:
             entry.update(
                 (key, details[key]) for key in self.detail_fields if key in details
             )
-            self.entries.append(entry)
+            self._append_locked(entry)
             if self.path is not None:
                 try:
                     self._persist_locked()
                 except OSError as error:
                     self.persistence_error = _redact_game_import_text(error)
+
+    def _append_locked(self, entry: SupportDocument) -> None:
+        self.entries.append(entry)
 
     def _bounded_message(self, message: object) -> str:
         value = str(message)
@@ -1540,6 +1543,10 @@ performance_operation_id: ContextVar[str | None] = ContextVar(
 fish_memory_fields = (
     "device_total_bytes",
     "device_free_bytes",
+    "cuda_pool_reserved_bytes",
+    "cuda_pool_used_bytes",
+    "cuda_pool_peak_reserved_bytes",
+    "cuda_pool_peak_used_bytes",
     "mlx_active_bytes",
     "mlx_cache_bytes",
     "mlx_cache_limit_bytes",
@@ -1556,6 +1563,7 @@ performance_fields = (
     "lane",
     "first_chunk_ms",
     "chunk_count",
+    "reference_audio_ms",
     "audio_ms",
     "real_time_factor",
     *fish_memory_fields,
@@ -1589,14 +1597,17 @@ performance_fields = (
 )
 
 
+_PERFORMANCE_LOG_BYTES = 2 * 1024 * 1024
+
+
 class PerformanceLog(RuntimeSupportLog):
     """Retain slow app-stage timings without user content or paths."""
 
     def __init__(
         self,
-        maximum_entries: int = 200,
+        maximum_entries: int = 2000,
         *,
-        maximum_bytes: int = 512 * 1024,
+        maximum_bytes: int = _PERFORMANCE_LOG_BYTES,
         clock: Callable[[], datetime] | None = None,
         path: str | Path | None = None,
     ) -> None:
@@ -1607,6 +1618,68 @@ class PerformanceLog(RuntimeSupportLog):
             clock=clock,
             path=path,
         )
+        self._persisted_bytes = 0
+
+    def _append_locked(self, entry: SupportDocument) -> None:
+        if self.entries and len(self.entries) == self.entries.maxlen:
+            self._compact(len(self.entries) * 3 // 4)
+        self.entries.append(entry)
+
+    def _compact(self, count: int, budget: int | None = None) -> None:
+        # Reserve a small part of the window for the first Fish load and renders.
+        # Trim in blocks so a full session doesn't rewrite the file on every event.
+        events = list(self.entries)
+        keep: set[int] = set()
+        reserve = budget // 4 if budget is not None else 0
+        for index, event in enumerate(events):
+            if len(keep) >= min(24, count // 2):
+                break
+            operation = event.get("operation")
+            if not str(operation).startswith("fish-") and not (
+                operation == "pregeneration-audition-model-startup"
+                and event.get("cache_misses")
+            ):
+                continue
+            if budget is not None:
+                size = len(self._json_line(event))
+                if size > reserve:
+                    break
+                reserve -= size
+                budget -= size
+            keep.add(index)
+        for index in reversed(range(len(events))):
+            if len(keep) >= count:
+                break
+            if index in keep:
+                continue
+            if budget is not None:
+                budget -= len(self._json_line(events[index]))
+                if budget < 0:
+                    break
+            keep.add(index)
+        self.entries.clear()
+        self.entries.extend(events[index] for index in sorted(keep))
+        self._persisted_bytes = 0
+
+    def _persist_locked(self) -> None:
+        if self.path is None or not self.entries:
+            return
+        latest = self._json_line(self.entries[-1])
+        if self._persisted_bytes + len(latest) > self.maximum_bytes:
+            newest = self.entries.pop()
+            self._compact(
+                len(self.entries), max(0, self.maximum_bytes - len(latest)) * 3 // 4
+            )
+            self.entries.append(newest)
+        previous = self._persisted_bytes
+        self._persisted_bytes = 0  # Rewrite on the next event after an I/O failure.
+        if previous:
+            with self.path.open("ab") as output:
+                output.write(latest)
+            self._persisted_bytes = previous + len(latest)
+        else:
+            super()._persist_locked()
+            self._persisted_bytes = self.path.stat().st_size
 
     def record(
         self, operation: str, elapsed_ms: float, outcome: str, **details: object
@@ -1654,10 +1727,15 @@ class PerformanceLog(RuntimeSupportLog):
             "threshold_ms": 100,
             "correlated_threshold_ms": 0,
             "fish_timing_note": (
-                "Fish synthesis and first chunk times exclude model startup. "
+                "Startup stages are consecutive host-observed intervals. "
+                "Scalar Fish synthesis and first chunk times exclude startup and "
+                "request preparation. On CUDA, reference_audio_ms is the duration "
+                "of newly encoded voice input. "
                 "Real-time factor is synthesis time divided by audio duration. "
                 "Batched lanes can share elapsed time. MLX counters cover the worker "
                 "allocator, including host buffers. Peak is since worker startup. "
+                "CUDA pool used bytes are part of reserved bytes. Pool and MLX "
+                "counters overlap. "
                 "Device memory is the driver view, including other applications "
                 "when reported by NVML. Missing counters are unavailable."
             ),
@@ -2104,7 +2182,9 @@ def preserve_previous_session(directory: str | Path) -> SupportDocument:
     ]
     performance_events = [
         sanitize_event(entry)
-        for entry in _read_bounded_json_lines(directory / "performance.log", 512 * 1024)
+        for entry in _read_bounded_json_lines(
+            directory / "performance.log", _PERFORMANCE_LOG_BYTES
+        )
     ]
     timeline_document = (
         _read_previous_generation_timelines(directory / "generation-timelines.json")

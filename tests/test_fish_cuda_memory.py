@@ -21,6 +21,35 @@ class FishCudaMemoryTests(unittest.TestCase):
         self.enterContext(
             patch.object(fish_cuda_memory, "_configured_cache_limit", None)
         )
+        self.driver = self.enterContext(
+            patch.object(fish_cuda_memory, "_cuda_driver")
+        ).return_value
+
+    def test_pool_samples_use_the_current_context_and_skip_missing_counters(self):
+        def set_value(pointer, value):
+            pointer._obj.value = value
+            return 0
+
+        self.driver.cuCtxGetDevice.side_effect = lambda out: set_value(out, 1)
+        self.driver.cuDeviceGetMemPool.side_effect = lambda out, device: set_value(
+            out, 2**40 + device.value
+        )
+
+        def read(pool, attribute, out):
+            if pool.value != 2**40 + 1 or attribute == 8:
+                return 1
+            return set_value(out, attribute * 1024**3)
+
+        self.driver.cuMemPoolGetAttribute.side_effect = read
+        metrics = fish_cuda_memory.fish_cuda_memory_metrics()
+        self.assertEqual(metrics["cuda_pool_reserved_bytes"], 5 * 1024**3)
+        self.assertEqual(metrics["cuda_pool_peak_reserved_bytes"], 6 * 1024**3)
+        self.assertEqual(metrics["cuda_pool_used_bytes"], 7 * 1024**3)
+        self.assertNotIn("cuda_pool_peak_used_bytes", metrics)
+        self.driver.cuCtxGetDevice.side_effect = OSError("no driver")
+        metrics = fish_cuda_memory.fish_cuda_memory_metrics()
+        self.assertNotIn("cuda_pool_reserved_bytes", metrics)
+        self.assertIn("mlx_active_bytes", metrics)
 
     def test_small_gpu_reduces_only_unused_allocator_cache(self):
         for gib in (4, 8):

@@ -1265,6 +1265,101 @@ class WorkerRenderCancellationTests(unittest.TestCase):
 
 
 class FishBatchWorkerTests(unittest.TestCase):
+    def test_cold_start_records_worker_stages_for_the_selected_precision(self):
+        from vntts.fish_model import MODEL_4BIT_REPO
+        from vntts.support import PerformanceLog
+
+        process = FakeProcess(None)
+        process.pid = 76
+        incoming = BytesIO()
+        _write_frame(
+            incoming,
+            {
+                "type": "initialize",
+                "backend": "fish-s2-pro",
+                "runtime_site": ".",
+                "registry": _serialize_registry(CharacterVoiceRegistry()),
+                "options": {},
+                "fish_startup_trace": True,
+            },
+        )
+        incoming.seek(0)
+
+        def create_backend(registry, *, startup_stage):
+            for stage in (
+                "verify-weights",
+                "stage-files",
+                "load-model",
+                "Private path",
+            ):
+                startup_stage(stage)
+            return FakeWorkerBackend(registry)
+
+        with (
+            patch("vntts.speech_worker.is_windows_x64", return_value=True),
+            patch("vntts.speech_worker.load_fish_cuda"),
+            patch("vntts.speech_worker._module_health", return_value={}),
+            patch(
+                "vntts.speech_worker.fish_cuda_memory_metrics",
+                return_value={
+                    "cuda_pool_used_bytes": 1000,
+                    "device_free_bytes": "Private value",
+                    "uuid": "Private device",
+                },
+            ),
+        ):
+            self.assertEqual(
+                worker_main(
+                    input_stream=incoming,
+                    output_stream=process.stdout,
+                    backend_classes={"fish-s2-pro": create_backend},
+                    required_modules={"fish-s2-pro": ("mlx.core",)},
+                ),
+                0,
+            )
+        process.stdout.seek(0)
+        paths = (Path(sys.prefix), Path(sys.executable), Path.cwd())
+        log = PerformanceLog()
+        with (
+            patch("vntts.support.performance_log", log),
+            patch(
+                "vntts.speech_worker.resolve_speech_runtime_paths", return_value=paths
+            ),
+            patch("vntts.runtime_ownership.claim_runtime", return_value=None),
+        ):
+            backend = IsolatedSpeechBackend(
+                "fish-s2-pro",
+                CharacterVoiceRegistry(),
+                model_name=MODEL_4BIT_REPO,
+                allow_download=False,
+                process_factory=MagicMock(return_value=process),
+            )
+            self.addCleanup(backend.shutdown)
+            self.assertTrue(
+                _read_frame(BytesIO(process.stdin.getvalue()))[0]["fish_startup_trace"]
+            )
+        events = log.snapshot()
+        self.assertEqual(
+            [e["operation"] for e in events],
+            [
+                f"fish-startup-{stage}"
+                for stage in (
+                    "launch",
+                    "cuda",
+                    "imports",
+                    "verify-weights",
+                    "stage-files",
+                    "load-model",
+                    "ready",
+                )
+            ],
+        )
+        self.assertEqual(len({e["operation_id"] for e in events}), 1)
+        self.assertEqual(events[0]["fish_model_bits"], 4)
+        self.assertEqual(events[0]["worker_pid"], 76)
+        self.assertEqual(events[-2]["cuda_pool_used_bytes"], 1000)
+        self.assertNotIn("Private", json.dumps(log.report()))
+
     def make_backend(self, **options):
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
@@ -1303,6 +1398,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         worker = FakeWorkerBackend(backend.registry)
         worker.device = "cuda"
         worker.sample_rate = 1000
+        worker.last_reference_audio_ms = 8765
         request = SynthesisRequest(
             "Private voice", "Private line", queue_id_sha256="b" * 64
         )
@@ -1343,6 +1439,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 "vntts.speech_worker.fish_cuda_memory_metrics",
                 side_effect=[
                     {"device_free_bytes": 2048, "device_total_bytes": 8192},
+                    {"cuda_pool_reserved_bytes": 5312},
                     {"mlx_active_bytes": 5120, "device_free_bytes": 1024},
                     {
                         "mlx_peak_bytes": 6144,
@@ -1356,8 +1453,12 @@ class FishBatchWorkerTests(unittest.TestCase):
         ):
             stream = backend.render(request)
             self.assertEqual(next(stream).index, 0)
-            start, first = log.snapshot()
+            start, prepared, first = log.snapshot()
             self.assertEqual(start["device_free_bytes"], 2048)
+            self.assertEqual(prepared["operation"], "fish-request-prepare")
+            self.assertEqual(prepared["reference_audio_ms"], 8765)
+            self.assertEqual(prepared["cuda_pool_reserved_bytes"], 5312)
+            self.assertEqual(prepared["operation_id"], start["operation_id"])
             self.assertEqual(first["operation"], "fish-first-chunk")
             self.assertEqual(first["elapsed_ms"], 12.5)
             self.assertEqual(first["mlx_active_bytes"], 5120)

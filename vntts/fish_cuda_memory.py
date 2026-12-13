@@ -1,10 +1,43 @@
 """Best-effort memory accounting for the loaded Windows Fish CUDA worker."""
 
+import ctypes
 import sys
+from functools import cache
 from typing import Any
 
 _SMALL_GPU_BYTES = 8 * 1024**3
 _configured_cache_limit: int | None = None
+
+# CUmemPool_attribute values for the driver's uint64 byte counters.
+_POOL_COUNTERS = {
+    5: "cuda_pool_reserved_bytes",
+    6: "cuda_pool_peak_reserved_bytes",
+    7: "cuda_pool_used_bytes",
+    8: "cuda_pool_peak_used_bytes",
+}
+
+
+@cache
+def _cuda_driver() -> Any:
+    if sys.platform != "win32":
+        raise OSError("The Windows CUDA driver is unavailable")
+    return ctypes.WinDLL("nvcuda.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+
+
+def _sample_cuda_pool(metrics: dict[str, int]) -> None:
+    # Query the pool used by cudaMallocAsync without switching devices,
+    # creating a context or synchronizing outstanding work.
+    driver = _cuda_driver()
+    device = ctypes.c_int()
+    pool = ctypes.c_void_p()
+    if driver.cuCtxGetDevice(ctypes.byref(device)) != 0:
+        return
+    if driver.cuDeviceGetMemPool(ctypes.byref(pool), device) != 0:
+        return
+    for attribute, name in _POOL_COUNTERS.items():
+        value = ctypes.c_uint64()
+        if driver.cuMemPoolGetAttribute(pool, attribute, ctypes.byref(value)) == 0:
+            metrics[name] = value.value
 
 
 def configure_fish_cuda_memory(mx: Any) -> None:
@@ -46,6 +79,11 @@ def fish_cuda_memory_metrics() -> dict[str, int]:
         metrics["device_total_bytes"] = int(info["total_memory"])
         metrics["device_free_bytes"] = int(info["free_memory"])
     except Exception:
+        pass
+    try:
+        _sample_cuda_pool(metrics)
+    except Exception:
+        # A driver without pool support can still report allocator metrics.
         pass
     for metric, getter in (
         ("mlx_active_bytes", "get_active_memory"),
