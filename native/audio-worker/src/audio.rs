@@ -115,7 +115,8 @@ pub(super) struct CallbackState {
     // Unlock before dropping either stable sample allocation, after native close.
     resident: Option<ResidentBuffer>,
     pub(super) timing: CallbackTiming,
-    pub(super) coreaudio_output_latency: Option<f64>,
+    pub(super) drain_latency: Option<f64>,
+    pub(super) drained: AtomicBool,
     tail_deadline: AtomicU64,
     tail_remaining: AtomicU64,
     previous_callback_frames: AtomicU64,
@@ -150,7 +151,8 @@ impl CallbackState {
         Self {
             resident: None,
             timing: CallbackTiming::default(),
-            coreaudio_output_latency: None,
+            drain_latency: None,
+            drained: AtomicBool::new(false),
             tail_deadline: AtomicU64::new(0),
             tail_remaining: AtomicU64::new(0),
             previous_callback_frames: AtomicU64::new(0),
@@ -273,7 +275,7 @@ impl CallbackState {
         frame_count: u64,
         time: Option<&CallbackTimeInfo>,
     ) -> c_int {
-        let Some(latency) = self.coreaudio_output_latency else {
+        let Some(latency) = self.drain_latency else {
             return result;
         };
         let current = time
@@ -289,9 +291,10 @@ impl CallbackState {
         if written > 0 {
             let deadline = time
                 .filter(|time| {
-                    current.is_some()
-                        && time.output_buffer_dac_time.is_finite()
-                        && time.output_buffer_dac_time > 0.0
+                    // DirectSound can report the callback time as the DAC time.
+                    // Without a future timestamp, use the stream latency below.
+                    time.output_buffer_dac_time.is_finite()
+                        && current.is_some_and(|now| time.output_buffer_dac_time > now)
                 })
                 .map(|time| time.output_buffer_dac_time + written as f64 / self.timing.sample_rate)
                 .unwrap_or(0.0);
@@ -311,8 +314,7 @@ impl CallbackState {
         if result != PA_COMPLETE {
             return result;
         }
-        // Keep submitting silence until the last PCM reaches the DAC, before
-        // CoreAudio can stop and discard its queued output.
+        // Keep the output running until the last submitted PCM is due at the DAC.
         let deadline = f64::from_bits(self.tail_deadline.load(Ordering::Relaxed));
         let drained = if let Some(current) = current.filter(|now| *now > previous && deadline > 0.0)
         {
@@ -321,6 +323,7 @@ impl CallbackState {
             self.tail_remaining.load(Ordering::Relaxed) == 0
         };
         if written == 0 && drained {
+            self.drained.store(true, Ordering::Release);
             PA_COMPLETE
         } else {
             0
@@ -337,7 +340,8 @@ pub(super) unsafe extern "C" fn audio_callback(
     user: *mut c_void,
 ) -> c_int {
     let state = &*user.cast::<CallbackState>();
-    let Some(samples) = (frame_count as usize).checked_mul(state.channels) else {
+    let frame_count = frame_count as usize;
+    let Some(samples) = frame_count.checked_mul(state.channels) else {
         state.failed.store(true, Ordering::Release);
         return PA_ABORT;
     };
@@ -391,7 +395,7 @@ mod tests {
     fn coreaudio(pcm: Vec<f32>, latency: f64) -> CallbackState {
         let mut state = CallbackState::new(pcm, 1);
         state.timing.sample_rate = 1000.0;
-        state.coreaudio_output_latency = Some(latency);
+        state.drain_latency = Some(latency);
         state
     }
 
@@ -515,7 +519,7 @@ mod tests {
         for eos_current in [1.01, 1.2] {
             let mut state = CallbackState::stream(4, 1, 1000);
             state.timing.sample_rate = 1000.0;
-            state.coreaudio_output_latency = Some(0.01);
+            state.drain_latency = Some(0.01);
             state.append(&[0.5; 4]);
             let mut output = [0.; 4];
             assert_eq!(callback(&state, &mut output, Some((1.0, 1.1))), 0);

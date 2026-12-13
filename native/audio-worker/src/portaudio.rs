@@ -3,7 +3,10 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_ulong, c_void, CStr, OsString};
 use std::ptr;
 
+const PA_DIRECT_SOUND: c_int = 1;
+const PA_MME: c_int = 2;
 pub(super) const PA_CORE_AUDIO: c_int = 5;
+const PA_WASAPI: c_int = 13;
 const CORE_AUDIO_PLAYBACK_FRAMES: c_ulong = 512;
 
 #[repr(C)]
@@ -28,6 +31,15 @@ pub(super) struct HostApiInfo {
     pub(super) device_count: c_int,
     pub(super) default_input_device: c_int,
     pub(super) default_output_device: c_int,
+}
+
+impl HostApiInfo {
+    pub(super) fn needs_output_drain(&self) -> bool {
+        matches!(
+            self.api_type,
+            PA_CORE_AUDIO | PA_DIRECT_SOUND | PA_MME | PA_WASAPI
+        )
+    }
 }
 
 #[repr(C)]
@@ -98,6 +110,7 @@ pub(super) struct PortAudio {
     pub(super) stream_info: unsafe extern "C" fn(*mut c_void) -> *const StreamInfo,
     pub(super) open: OpenStream,
     pub(super) start: StreamAction,
+    pub(super) stop: StreamAction,
     pub(super) abort: StreamAction,
     pub(super) close: StreamAction,
     pub(super) is_active: StreamAction,
@@ -135,6 +148,7 @@ impl PortAudio {
                 start: *library
                     .get(b"Pa_StartStream\0")
                     .map_err(|e| e.to_string())?,
+                stop: *library.get(b"Pa_StopStream\0").map_err(|e| e.to_string())?,
                 abort: *library
                     .get(b"Pa_AbortStream\0")
                     .map_err(|e| e.to_string())?,
@@ -393,9 +407,23 @@ mod tests {
         ptr::null()
     }
     unsafe extern "C" fn stream_info(_: *mut c_void) -> *const StreamInfo {
-        ptr::null()
+        static STREAM: StreamInfo = StreamInfo {
+            struct_version: 1,
+            input_latency: 0.0,
+            output_latency: 4480.0 / 44100.0,
+            sample_rate: 44100.0,
+        };
+        &STREAM
     }
     unsafe extern "C" fn stream_action(_: *mut c_void) -> c_int {
+        0
+    }
+    unsafe extern "C" fn stop(_: *mut c_void) -> c_int {
+        record("stop_call").unwrap();
+        0
+    }
+    unsafe extern "C" fn abort(_: *mut c_void) -> c_int {
+        record("abort_call").unwrap();
         0
     }
     unsafe extern "C" fn close(_: *mut c_void) -> c_int {
@@ -448,7 +476,8 @@ mod tests {
             stream_info,
             open,
             start: stream_action,
-            abort: stream_action,
+            stop,
+            abort,
             close,
             is_active: stream_action,
             format_supported,
@@ -464,6 +493,87 @@ mod tests {
         "device_info_call",
         "device_info_return",
     ];
+
+    #[test]
+    fn windows_clip_and_stream_keep_the_last_sample_until_playout() {
+        use crate::{audio_callback, unexpected_stop_error, Active, Clip, Latency, PA_COMPLETE};
+        use std::sync::atomic::Ordering;
+
+        for host in [PA_MME, PA_WASAPI, PA_DIRECT_SOUND] {
+            for streaming in [false, true] {
+                let pa = fake();
+                MISSING_HOST.set(false);
+                HOST.with_borrow_mut(|api| api.api_type = host);
+                let mut pcm = vec![0.0; 512];
+                pcm[511] = 0.75;
+                let clip = Clip {
+                    id: 1,
+                    sample_rate: 44100,
+                    channels: 2,
+                    latency: Latency::Named("low".into()),
+                    pcm: if streaming { Vec::new() } else { pcm.clone() },
+                    position: 0,
+                };
+                let mut active = Active::open(&pa, clip, streaming.then_some(640)).unwrap();
+                assert_eq!(OPEN_FORMAT.get(), Some((44100.0, 0, 0.01)));
+                if streaming {
+                    assert_eq!(active.state.append(&pcm), pcm.len());
+                    active.state.eos.store(true, Ordering::Release);
+                }
+                active.start().unwrap();
+                let user = (&mut *active.state as *mut crate::CallbackState).cast();
+                let callback = |frame: u32, output: &mut [f32; 1280]| {
+                    let now = 1.0 + f64::from(frame) / 44100.0;
+                    let time = CallbackTimeInfo {
+                        input_buffer_adc_time: 0.0,
+                        current_time: now,
+                        output_buffer_dac_time: if host == PA_DIRECT_SOUND {
+                            now
+                        } else {
+                            now + 4480.0 / 44100.0
+                        },
+                    };
+                    unsafe {
+                        audio_callback(ptr::null(), output.as_mut_ptr().cast(), 640, &time, 0, user)
+                    }
+                };
+                let mut output = [1.0; 1280];
+                assert_eq!(callback(0, &mut output), 0);
+                assert_eq!(output[..512], pcm);
+                assert_eq!(output[512..], [0.0; 768]);
+                assert!(unexpected_stop_error(&active.state).is_some());
+                for block in 1..=7 {
+                    assert_eq!(callback(block * 640, &mut output), 0);
+                    assert_eq!(output, [0.0; 1280]);
+                }
+                assert_eq!(callback(8 * 640, &mut output), PA_COMPLETE);
+                assert_eq!(active.state.position.load(Ordering::Acquire), 256);
+                assert_eq!(active.state.total.load(Ordering::Acquire), 256);
+                assert_eq!(unexpected_stop_error(&active.state), None);
+                active.close(true).unwrap();
+                CALLS.with_borrow(|calls| assert!(calls.ends_with(&["stop_call", "close_call"])));
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_playback_aborts_without_draining() {
+        use crate::{Active, Clip, Latency};
+        let pa = fake();
+        MISSING_HOST.set(false);
+        let clip = Clip {
+            id: 1,
+            sample_rate: 44100,
+            channels: 2,
+            latency: Latency::Named("low".into()),
+            pcm: vec![0.5; 512],
+            position: 0,
+        };
+        let mut active = Active::open(&pa, clip, None).unwrap();
+        active.start().unwrap();
+        active.close(false).unwrap();
+        CALLS.with_borrow(|calls| assert!(calls.ends_with(&["abort_call", "close_call"])));
+    }
 
     #[test]
     fn query_device_boundaries_surround_native_calls_and_keep_missing_host_optional() {

@@ -157,9 +157,8 @@ impl<'a> Active<'a> {
         active.output_latency_seconds = stream_info.output_latency;
         active.actual_sample_rate = stream_info.sample_rate;
         active.state.timing.sample_rate = stream_info.sample_rate;
-        // CoreAudio stops its AudioUnit as soon as the callback returns paComplete.
-        if core_audio {
-            active.state.coreaudio_output_latency = Some(stream_info.output_latency);
+        if host_info.is_some_and(|api| api.needs_output_drain()) {
+            active.state.drain_latency = Some(stream_info.output_latency);
         }
         Ok(active)
     }
@@ -248,12 +247,17 @@ impl<'a> Active<'a> {
         Ok(())
     }
 
-    fn close(&mut self) -> Result<(), String> {
+    fn close(&mut self, completed: bool) -> Result<(), String> {
         if self.stream.is_null() {
             return Ok(());
         }
-        self.state.cancelled.store(true, Ordering::Release);
-        let abort = unsafe { (self.pa.abort)(self.stream) };
+        // A callback-completed stream is inactive but still needs to be stopped.
+        let stop = if completed {
+            unsafe { (self.pa.stop)(self.stream) }
+        } else {
+            self.state.cancelled.store(true, Ordering::Release);
+            unsafe { (self.pa.abort)(self.stream) }
+        };
         let close = unsafe { (self.pa.close)(self.stream) };
         if close != 0 {
             // Do not release callback storage or unload code while native callbacks may still run.
@@ -261,10 +265,10 @@ impl<'a> Active<'a> {
             std::process::exit(2);
         }
         self.stream = ptr::null_mut();
-        if abort == 0 || abort == PA_STREAM_IS_STOPPED {
+        if stop == 0 || stop == PA_STREAM_IS_STOPPED {
             Ok(())
         } else {
-            Err(self.pa.error(abort))
+            Err(self.pa.error(stop))
         }
     }
 
@@ -277,7 +281,8 @@ impl<'a> Active<'a> {
         let was_cancelled = self.state.cancelled.load(Ordering::Acquire);
         let seek_generation = self.state.seek_applied.load(Ordering::Acquire);
         let audible = self.status(false, None)["audible_position_frames"].clone();
-        let close_error = self.close().err();
+        let completed = outcome == "complete" && error.is_none() && !was_cancelled;
+        let close_error = self.close(completed).err();
         self.seek_event()?;
         self.first_callback()?;
         let error = error.or(close_error);
@@ -338,7 +343,7 @@ impl<'a> Active<'a> {
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        if let Err(error) = self.close() {
+        if let Err(error) = self.close(false) {
             eprintln!("{error}");
         }
     }
@@ -460,6 +465,8 @@ fn unexpected_stop_error(state: &CallbackState) -> Option<&'static str> {
         Some("native stream stopped before end-of-stream")
     } else if state.position.load(Ordering::Acquire) != state.total.load(Ordering::Acquire) {
         Some("native stream stopped before all PCM was submitted")
+    } else if state.drain_latency.is_some() && !state.drained.load(Ordering::Acquire) {
+        Some("native stream stopped before the final PCM reached its playback deadline")
     } else {
         None
     }

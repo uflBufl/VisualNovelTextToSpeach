@@ -3,6 +3,7 @@
 ## Desktop UX follow-up
 
 - [ ] **Windows — native walkthrough.** Check window opening and focus, display scaling and light/dark layouts in the packaged app. Exercise the same story and voice flows and the history playback check below.
+- [ ] On Windows, compare a clip with a distinct final sound in an external player, Voices, Stories and Reading. Check natural completion and manual stop on the same output device.
 
 ## Live Reading check
 
