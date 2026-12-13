@@ -206,6 +206,27 @@ class GameNarratorTest(unittest.TestCase):
         QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
         self.assertFalse(isValid(dialog))
 
+    def open_voice_menu(self, dialog):
+        dialog.voice_menu.popup(
+            dialog.voice_heading.mapToGlobal(dialog.voice_heading.rect().bottomLeft())
+        )
+        self.application.processEvents()
+        self.drain()
+        self.assertTrue(dialog.voice_menu.isVisible())
+
+    def voice_item(self, dialog, source):
+        item = next(
+            (
+                dialog.voice_choices.item(row)
+                for row in range(dialog.voice_choices.count())
+                if dialog.voice_choices.item(row).data(Qt.ItemDataRole.UserRole)
+                == source
+            ),
+            None,
+        )
+        self.assertIsNotNone(item, source)
+        return item
+
     def select(self, dialog, mode, *, role="Narrator", source=None):
         dialog.select_role(role)
         self.drain()
@@ -217,11 +238,8 @@ class GameNarratorTest(unittest.TestCase):
         else:
             self.assertIn(mode, {"donor", "preset"})
             self.assertIsNotNone(source)
-            dialog.voice_tabs.setCurrentIndex(1 if mode == "preset" else 0)
-            combo = dialog.presets if mode == "preset" else dialog.characters
-            index = combo.findData(source)
-            self.assertGreaterEqual(index, 0, source)
-            combo.setCurrentIndex(index)
+            dialog._populate_voice_menu()
+            dialog._pick_voice(self.voice_item(dialog, source))
         self.drain()
 
     def listen(self, dialog, *, original=False):
@@ -404,7 +422,7 @@ class GameNarratorTest(unittest.TestCase):
             panel.a_play.click()
             self.drain()
         self.assertIn("Centurion", panel.status.toPlainText())
-        dialog.characters.setCurrentIndex(-1)
+        dialog._choose("donor")
         self.drain()
         panel._refresh_runtime()
         self.assertTrue(panel.isHidden())
@@ -562,15 +580,15 @@ class GameNarratorTest(unittest.TestCase):
         saved = self.library.binding("Narrator")
         settings = self.settings.updated(offline_speech_backend="pocket-tts")
         dialog = self.editor(settings=settings)
-        self.assertEqual(dialog.presets.count(), 0)
+        self.assertEqual(len(dialog._preset_choices), 0)
         self.assertNotEqual(dialog._mode, "preset")
         self.assertIn("unavailable", dialog.voice_panel.current_reason.text())
         self.assertEqual(self.library.binding("Narrator"), saved)
 
         pocket = self.editor(settings=settings, use_offline_engine=True)
-        self.assertGreater(pocket.presets.count(), 0)
+        self.assertGreater(len(pocket._preset_choices), 0)
         self.select(pocket, "preset", source="preset:alba")
-        self.assertEqual(pocket.presets.currentData(), "preset:alba")
+        self.assertEqual(pocket._selected_preset, "preset:alba")
         self.assertEqual(self.library.binding("Narrator"), saved)
 
     def test_xtts_builtin_voice_previews_saves_and_reopens_in_stories(self):
@@ -579,9 +597,11 @@ class GameNarratorTest(unittest.TestCase):
         )
         dialog = self.editor(settings=settings, use_offline_engine=True)
         source = "preset:Chandra MacFarland"
-        self.assertEqual(dialog.presets.findData("preset:alba"), -1)
+        self.assertNotIn("preset:alba", dialog._preset_choices)
         self.select(dialog, "preset", source=source)
-        self.assertEqual(dialog.presets.currentText(), "Chandra MacFarland")
+        self.assertEqual(
+            dialog._preset_choices[dialog._selected_preset], "Chandra MacFarland"
+        )
         self.assertFalse(dialog.voice_panel.a_original.isEnabled())
         self.listen(dialog)
         self.assertEqual(self.backend.requests[-1].voice, "Chandra MacFarland")
@@ -592,10 +612,10 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(saved.source_sha256s, ())
 
         live = self.editor(settings=settings)
-        self.assertEqual(live.presets.count(), 0)
+        self.assertEqual(len(live._preset_choices), 0)
         self.assertEqual(self.library.binding("Narrator"), saved)
         again = self.editor(settings=settings, use_offline_engine=True)
-        self.assertEqual(again.presets.currentData(), source)
+        self.assertEqual(again._selected_preset, source)
         self.assertFalse(again.voice_panel.a_use.isEnabled())
 
     def test_reference_browser_and_comparison_share_existing_preview_controls(self):
@@ -822,8 +842,11 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.assertEqual(dialog.selected_role, "Rhiannon")
         self.assertEqual(dialog._mode, "own")
-        self.assertEqual(dialog.characters.currentData(), "character:rhiannon")
-        self.assertTrue(dialog.own_recordings.isHidden())
+        self.assertEqual(dialog._selected_donor, "character:rhiannon")
+        dialog._populate_voice_menu()
+        self.assertIn(
+            "Own recordings", self.voice_item(dialog, dialog._own_donor).text()
+        )
         self.assertEqual(dialog.voice_panel.current_selection[2], "character:rhiannon")
         self.assertTrue(dialog.can_change_context)
         self.assertFalse(dialog.voice_panel.a_use.isEnabled())
@@ -850,12 +873,17 @@ class GameNarratorTest(unittest.TestCase):
         dialog.set_voice_context(character="Rhiannon")
         self.drain()
         self.assertEqual(dialog._mode, "narrator")
-        self.assertFalse(dialog.own_recordings.isHidden())
-        dialog.own_recordings.click()
+        dialog._populate_voice_menu()
+        own = self.voice_item(dialog, dialog._own_donor)
+        self.assertIn("Own recordings", own.text())
+        dialog._pick_voice(own)
         self.drain()
-        self.assertTrue(dialog.own_recordings.isHidden())
-        self.assertEqual(dialog.characters.currentData(), "character:rhiannon")
-        self.assertFalse(dialog.source_toggle.isChecked())
+        dialog._populate_voice_menu()
+        self.assertIn(
+            "Own recordings", self.voice_item(dialog, dialog._own_donor).text()
+        )
+        self.assertEqual(dialog._selected_donor, "character:rhiannon")
+        self.assertFalse(dialog.voice_menu.isVisible())
         self.listen(dialog, original=True)
         dialog.reject()
         self.drain()
@@ -887,9 +915,9 @@ class GameNarratorTest(unittest.TestCase):
         ]
         self.assertEqual(visible, ["Regulus"])
         self.assertEqual(self.library.bindings(), before)
-        self.assertFalse(dialog.source_toggle.isChecked())
-        dialog.source_toggle.click()
-        self.assertFalse(dialog.source_controls.isHidden())
+        self.assertFalse(dialog.voice_menu.isVisible())
+        dialog._open_voice_menu()
+        self.assertFalse(dialog.voice_heading.isHidden())
         dialog.select_role("Narrator")
         self.drain()
         self.assertEqual(dialog.role_search.text(), "")
@@ -898,8 +926,8 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(
             dialog.voice_panel.a_use.accessibleName(), "Save voice for Narrator"
         )
-        self.assertTrue(dialog.source_toggle.isHidden())
-        self.assertFalse(dialog.source_controls.isHidden())
+        self.assertTrue(dialog.use_narrator.isHidden())
+        self.assertFalse(dialog.voice_heading.isHidden())
 
     def test_story_narrator_is_a_role_but_not_a_game_voice_donor(self):
         plan, group, manifest = ambiguous_fixture(self.root / "narrator-donor")
@@ -923,12 +951,12 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog._mode, "donor")
         self.assertFalse(hasattr(dialog, "source"))
         self.assertFalse(hasattr(dialog, "catalog_choice"))
-        self.assertEqual(dialog.characters.findText("Narrator"), -1)
-        self.assertEqual(dialog.characters.findText("???"), -1)
-        self.assertEqual(dialog.characters.findText("..."), -1)
-        self.assertNotEqual(dialog.characters.findText(group.character), -1)
-        self.assertNotEqual(dialog.characters.findText("Everecho"), -1)
-        self.assertEqual(dialog.characters.currentIndex(), -1)
+        self.assertNotIn("Narrator", dialog._donor_choices.values())
+        self.assertNotIn("???", dialog._donor_choices.values())
+        self.assertNotIn("...", dialog._donor_choices.values())
+        self.assertIn(group.character, dialog._donor_choices.values())
+        self.assertIn("Everecho", dialog._donor_choices.values())
+        self.assertIsNone(dialog._selected_donor)
         self.importer.open_game_voice_references.assert_not_called()
 
         dialog.show()
@@ -936,17 +964,13 @@ class GameNarratorTest(unittest.TestCase):
         with patch(
             "vntts.game_narrator_ui.game_character_preview_plan", return_value=plan
         ):
-            dialog.characters.showPopup()
-            QTest.keyClicks(dialog.characters.lineEdit(), "ever")
+            dialog._open_voice_menu()
+            QTest.keyClicks(dialog.voice_search, "ever")
             self.application.processEvents()
-            self.assertEqual(dialog.characters.currentIndex(), -1)
-            self.assertFalse(
-                dialog.characters.view().isRowHidden(
-                    dialog.characters.findText("Everecho")
-                )
-            )
+            self.assertIsNone(dialog._selected_donor)
+            self.assertFalse(self.voice_item(dialog, "character:everecho").isHidden())
             self.importer.open_game_voice_references.assert_not_called()
-            QTest.keyClick(dialog.characters.lineEdit(), Qt.Key.Key_Return)
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Return)
             self.drain()
 
         self.importer.open_game_voice_references.assert_called_once()
@@ -965,24 +989,24 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
 
         self.importer.narrator_characters.assert_not_called()
-        self.assertEqual(dialog.characters.currentText(), group.character)
+        self.assertEqual(dialog._selected_character, group.character)
         self.assertFalse(dialog.voice_panel.isHidden())
         self.importer.open_game_voice_references.assert_not_called()
 
-        dialog.source_toggle.click()
+        dialog._open_voice_menu()
         self.drain()
         self.importer.narrator_characters.assert_called_once()
-        self.assertEqual(dialog.characters.currentText(), group.character)
-        self.assertNotEqual(dialog.characters.findText("Everecho"), -1)
-        self.assertEqual(dialog.characters.findText("Narrator"), -1)
-        self.assertEqual(dialog.characters.findText("???"), -1)
+        self.assertEqual(dialog._selected_character, group.character)
+        self.assertIn("Everecho", dialog._donor_choices.values())
+        self.assertNotIn("Narrator", dialog._donor_choices.values())
+        self.assertNotIn("???", dialog._donor_choices.values())
         self.assertFalse(dialog.voice_panel.isHidden())
         self.importer.open_game_voice_references.assert_not_called()
 
         with patch(
             "vntts.game_narrator_ui.game_character_preview_plan", return_value=plan
         ):
-            dialog.characters.setCurrentIndex(dialog.characters.findText("Everecho"))
+            dialog._choose("donor", "character:everecho")
             self.drain()
         self.importer.open_game_voice_references.assert_called_once()
         self.assertEqual(
@@ -1000,13 +1024,13 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
 
         self.importer.narrator_characters.assert_called_once()
-        self.assertEqual(dialog.characters.findText("Narrator"), -1)
-        self.assertEqual(dialog.characters.findText("???"), -1)
-        self.assertNotEqual(dialog.characters.findText("Rhiannon"), -1)
-        self.assertEqual(dialog.characters.currentIndex(), -1)
+        self.assertNotIn("Narrator", dialog._donor_choices.values())
+        self.assertNotIn("???", dialog._donor_choices.values())
+        self.assertIn("Rhiannon", dialog._donor_choices.values())
+        self.assertIsNone(dialog._selected_donor)
         self.importer.open_game_voice_references.assert_not_called()
 
-    def test_reference_ownership_stays_visible_when_source_controls_are_collapsed(
+    def test_voice_picker_identifies_recording_ownership(
         self,
     ):
         plan, group, _manifest = ambiguous_fixture(self.root / "donor-label")
@@ -1026,11 +1050,11 @@ class GameNarratorTest(unittest.TestCase):
         dialog.set_voice_context(plan, character=group.character)
         self.drain()
         panel = dialog.voice_panel
-        self.assertEqual(dialog.characters.currentText(), "Rhiannon")
+        self.assertEqual(dialog._selected_character, "Rhiannon")
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
-        self.assertIn("Rhiannon", dialog.reference_source_label.text())
-        self.assertIn("Centurion", dialog.reference_source_label.text())
-        self.assertFalse(dialog.reference_source_label.isHidden())
+        self.assertIn("Rhiannon", dialog.voice_heading.toolTip())
+        self.assertIn("Centurion", dialog.voice_heading.toolTip())
+        self.assertFalse(dialog.voice_heading.isHidden())
         for index in range(panel.reference_model.rowCount()):
             panel.reference_table.setCurrentIndex(
                 panel.reference_proxy.mapFromSource(
@@ -1042,30 +1066,27 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", role="Rhiannon", source="character:centurion")
         self.assertEqual(panel.candidate_voice_label.text(), "Centurion")
         self.assertFalse(panel.candidate_voice_label.isHidden())
-        self.assertEqual(dialog.reference_source_label.text(), "Recordings: Centurion")
-        self.assertFalse(dialog.reference_source_label.isHidden())
-        dialog.source_toggle.click()
-        self.assertTrue(dialog.reference_source_label.isHidden())
-        self.assertFalse(dialog.characters.isHidden())
-        self.assertEqual(dialog.characters.currentText(), "Centurion")
-        dialog.source_toggle.click()
-        self.assertFalse(dialog.reference_source_label.isHidden())
+        self.assertIn("Recordings: Centurion", dialog.voice_heading.toolTip())
+        self.assertFalse(dialog.voice_heading.isHidden())
+        dialog._open_voice_menu()
+        self.assertFalse(dialog.voice_heading.isHidden())
+        self.assertFalse(dialog.voice_heading.isHidden())
+        self.assertEqual(dialog._selected_character, "Centurion")
+        dialog._open_voice_menu()
+        self.assertFalse(dialog.voice_heading.isHidden())
         self.select(dialog, "automatic", role="Rhiannon")
-        self.assertEqual(
-            dialog.reference_source_label.text(), "Voice: automatic matching"
-        )
+        self.assertEqual(dialog.voice_heading.text(), "Automatic")
         self.assertFalse(panel.candidate_voice_label.isHidden())
 
     def test_narrator_fallback_identifies_the_actual_saved_donor(self):
         self.bind_narrator()
         dialog = self.editor()
         self.select(dialog, "narrator", role="Shopkeeper")
-        self.assertEqual(
-            dialog.reference_source_label.text(), "Narrator voice: Rhiannon"
-        )
-        self.assertFalse(dialog.reference_source_label.isHidden())
-        self.assertTrue(dialog.source_controls.isHidden())
-        self.assertFalse(dialog.source_toggle.isHidden())
+        self.assertEqual(dialog.voice_heading.text(), "Narrator")
+        self.assertIn("Recordings: Rhiannon", dialog.voice_heading.toolTip())
+        self.assertFalse(dialog.voice_heading.isHidden())
+        self.assertFalse(dialog.voice_menu.isVisible())
+        self.assertFalse(dialog.voice_heading.isHidden())
         self.assertEqual(self.library.binding("Shopkeeper"), None)
 
     def test_role_change_discards_pending_narrator_reference(self):
@@ -1208,6 +1229,69 @@ class GameNarratorTest(unittest.TestCase):
             app.setStyleSheet(previous_style)
             app.setPalette(previous_palette)
 
+    def test_voice_menu_reserves_space_for_actions_when_discovery_finishes(self):
+        dialog = self.recording_draft_editor()
+        dialog.show()
+        self.application.processEvents()
+        self.open_voice_menu(dialog)
+        self.assertTrue(dialog.find_game_voices.isVisible())
+        bounds = dialog.voice_menu.geometry()
+        for text in ("", "cent", "missing-voice", ""):
+            dialog.voice_search.setText(text)
+            self.application.processEvents()
+            results = dialog.voice_results.currentWidget()
+            self.assertLess(
+                results.mapToGlobal(results.rect().bottomLeft()).y(),
+                dialog.use_narrator.mapToGlobal(
+                    dialog.use_narrator.rect().topLeft()
+                ).y(),
+            )
+            self.assertEqual(dialog.voice_menu.geometry(), bounds)
+        dialog.voice_menu.close()
+
+    def test_portrait_loading_preserves_voice_menu_and_recording_draft(self):
+        from vntts.role_portrait import role_portraits
+
+        dialog = self.recording_draft_editor()
+        dialog.show()
+        self.application.processEvents()
+        self.open_voice_menu(dialog)
+        dialog.voice_search.setText("cent")
+        dialog.voice_choices.setFocus()
+        before = (
+            dialog.selected_role,
+            dialog._voice_source_choice(),
+            dialog.voice_panel.selected_recording,
+            dialog.voice_panel.preview_text.toPlainText(),
+            self.library.bindings(),
+            dialog.voice_search.text(),
+            dialog.voice_choices.currentRow(),
+            dialog.voice_choices.verticalScrollBar().value(),
+        )
+        selected = dialog.voice_panel.current_selection
+        with patch.object(dialog, "_source_changed") as changed:
+            role_portraits().changed.emit()
+        changed.assert_not_called()
+        self.assertEqual(
+            (
+                dialog.selected_role,
+                dialog._voice_source_choice(),
+                dialog.voice_panel.selected_recording,
+                dialog.voice_panel.preview_text.toPlainText(),
+                self.library.bindings(),
+                dialog.voice_search.text(),
+                dialog.voice_choices.currentRow(),
+                dialog.voice_choices.verticalScrollBar().value(),
+            ),
+            before,
+        )
+        self.assertEqual(dialog.voice_panel.current_selection, selected)
+        self.assertTrue(dialog.voice_choices.hasFocus())
+        QTest.keyClick(dialog.voice_choices, Qt.Key.Key_Escape)
+        self.assertFalse(dialog.voice_menu.isVisible())
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.voice_search.text(), "")
+
     def test_role_picker_keeps_the_editor_and_draft_until_activation(self):
         dialog = self.recording_draft_editor()
         dialog.show()
@@ -1219,7 +1303,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(dialog.role.isVisible())
         self.assertIs(dialog.role_heading.menu(), dialog.role_menu)
         self.assertFalse(dialog.role_heading.icon().isNull())
-        self.assertEqual(dialog.role_heading.x(), 0)
+        self.assertGreater(dialog.role_heading.x(), 0)
         self.assertEqual(
             dialog.editor_body.width(),
             dialog.contentsRect().width(),
@@ -1307,13 +1391,21 @@ class GameNarratorTest(unittest.TestCase):
             self.assertEqual(dialog.editor_body.width(), dashboard.voices_stack.width())
             self.assertEqual(panel.current_original.x(), panel.current_voice_label.x())
             self.assertEqual(panel.a_original.x(), panel.candidate_voice_label.x())
-            compact_size = dashboard.size()
-            dialog.source_toggle.click()
-            self.drain()
-            self.assertTrue(dialog.source_controls.isVisible())
-            self.assertEqual(dashboard.size(), compact_size)
-            dialog.source_toggle.click()
-            self.drain()
+            for width in (620, 860):
+                dashboard.resize(width, 500)
+                self.application.processEvents()
+                compact = geometry()
+                self.open_voice_menu(dialog)
+                self.assertEqual(geometry(), compact)
+                self.assertTrue(dialog.voice_search.hasFocus())
+                self.assertEqual(dialog.role_heading.y(), dialog.voice_heading.y())
+                self.assertGreater(
+                    dialog.voice_heading.x(), dialog.role_heading.geometry().right()
+                )
+                dialog.voice_menu.close()
+                self.assertEqual(geometry(), compact)
+            dashboard.resize(620, 500)
+            self.application.processEvents()
             hint = panel.preview_progress.text()
             for button in (
                 panel.a_original,
@@ -1456,7 +1548,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog.select_role("Kakania")
         self.drain()
         self.assertEqual(dialog._mode, "donor")
-        self.assertEqual(dialog.characters.currentData(), "character:rhiannon")
+        self.assertEqual(dialog._selected_donor, "character:rhiannon")
         self.assertEqual(panel.selected_recording, recording)
         self.assertEqual(
             panel.preview_text.toPlainText(), "Keep this comparison phrase."
@@ -1476,9 +1568,7 @@ class GameNarratorTest(unittest.TestCase):
         recording = panel.selected_recording
         before = self.library.bindings()
         dialog.select_role("Narrator")
-        dialog.characters.setCurrentIndex(
-            dialog.characters.findData("character:centurion")
-        )
+        dialog._choose("donor", "character:centurion")
         dialog.select_role("Kakania")
         self.drain()
         self.assertEqual(panel.selected_recording, recording)
@@ -1488,7 +1578,7 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         dialog.select_role("Kakania")
         self.drain()
-        self.assertEqual(dialog.characters.currentData(), "character:centurion")
+        self.assertEqual(dialog._selected_donor, "character:centurion")
         self.assertEqual(panel.current_selection[2], "character:centurion")
         self.assertEqual(self.library.bindings(), before)
 
@@ -1764,24 +1854,23 @@ class GameNarratorTest(unittest.TestCase):
         dialog.show()
         self.application.processEvents()
         panel = dialog.voice_panel
-        dialog.characters.setCurrentIndex(
-            dialog.characters.findData("character:rhiannon")
-        )
+        dialog._choose("donor", "character:rhiannon")
         self.assertTrue(dialog.runner.active)
         self.assertTrue(panel.isHidden())
         self.assertTrue(panel.reference_browser.isHidden())
-        self.assertEqual(dialog.reference_source_label.text(), "Loading references...")
+        self.assertIn("Loading references...", dialog.voice_heading.toolTip())
         self.assertTrue(panel.current_voice_box.isVisible())
         self.assertTrue(panel.current_reason.isVisible())
         self.assertTrue(panel.current_original.isEnabled())
         self.assertTrue(panel.current_play.isEnabled())
         self.drain()
-        dialog.characters.clear()
+        dialog._donor_choices.clear()
+        dialog._choose("donor")
         self.application.processEvents()
         self.assertTrue(panel.isHidden())
         self.assertTrue(panel.reference_browser.isHidden())
-        self.assertEqual(
-            dialog.reference_source_label.text(), "No reference recordings available"
+        self.assertIn(
+            "No reference recordings available", dialog.voice_heading.toolTip()
         )
         self.assertTrue(panel.current_voice_box.isVisible())
         self.assertTrue(panel.current_reason.isVisible())
@@ -1892,10 +1981,7 @@ class GameNarratorTest(unittest.TestCase):
         targets = [
             dialog.role.item(index).text() for index in range(dialog.role.count())
         ]
-        sources = [
-            dialog.characters.itemText(index)
-            for index in range(dialog.characters.count())
-        ]
+        sources = list(dialog._donor_choices.values())
         self.assertNotIn(donor["character"], targets)
         self.assertNotIn(library_ref["character"], targets)
         self.assertIn("Centurion", sources)
@@ -1944,10 +2030,7 @@ class GameNarratorTest(unittest.TestCase):
             }
 
         dialog = self.editor()
-        sources = [
-            dialog.characters.itemText(index)
-            for index in range(dialog.characters.count())
-        ]
+        sources = list(dialog._donor_choices.values())
         self.assertEqual(sources.count("Centurion"), 1)
         self.assertEqual(sources.count("Rhiannon"), 1)
         self.select(dialog, "donor", source="character:centurion")
@@ -1979,7 +2062,7 @@ class GameNarratorTest(unittest.TestCase):
 
         reopened = self.editor(settings=dialog.result_settings)
         self.assertEqual(reopened._mode, "donor")
-        self.assertEqual(reopened.characters.currentText(), "Centurion")
+        self.assertEqual(reopened._selected_character, "Centurion")
         self.assertEqual(table_sources(reopened.voice_panel), centurion_sources)
         self.assertEqual(reopened.voice_panel.current_selection[2], chosen)
         self.assertFalse(reopened.voice_panel.a_use.isEnabled())
@@ -2016,7 +2099,7 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.select(dialog, "donor", source="character:rhiannon")
         panel = dialog.voice_panel
-        self.assertEqual(dialog.characters.count(), 1)
+        self.assertEqual(len(dialog._donor_choices), 1)
         self.assertEqual(panel.reference_model.rowCount(), 3)
         sources = [
             panel.reference_proxy.index(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -2052,8 +2135,8 @@ class GameNarratorTest(unittest.TestCase):
             settings=self.settings.updated(voice_manifest=str(manifest))
         )
         self.select(dialog, "donor", source="character:rhiannon")
-        self.assertFalse(dialog.characters.isHidden())
-        self.assertEqual(dialog.reference_source_label.text(), "Recordings: Rhiannon")
+        self.assertFalse(dialog.voice_heading.isHidden())
+        self.assertEqual(dialog.voice_heading.text(), "Rhiannon")
         rows = dialog.voice_panel.reference_model
         self.assertEqual(
             {
@@ -2235,7 +2318,7 @@ class GameNarratorTest(unittest.TestCase):
         reopened.role.itemClicked.emit(character)
         self.drain()
         self.assertEqual(reopened._mode, "preset")
-        self.assertEqual(reopened.presets.currentData(), "preset:marius")
+        self.assertEqual(reopened._selected_preset, "preset:marius")
         self.assertIsNone(self.library.binding("Narrator"))
         self.importer.open_game_voice_references.assert_not_called()
 
@@ -2244,42 +2327,36 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", source="character:rhiannon")
         dialog.show()
         self.application.processEvents()
-        combo = dialog.characters
         selected = dialog.voice_panel.current_selection
         bindings = self.library.bindings()
         with patch.object(dialog, "_show_source", wraps=dialog._show_source) as show:
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "TURI")
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "TURI")
             self.application.processEvents()
-            self.assertEqual(combo.currentData(), "character:rhiannon")
+            self.assertEqual(dialog._selected_donor, "character:rhiannon")
             self.assertEqual(dialog.voice_panel.current_selection, selected)
-            self.assertFalse(
-                combo.view().isRowHidden(combo.findData("character:centurion"))
-            )
-            self.assertTrue(
-                combo.view().isRowHidden(combo.findData("character:rhiannon"))
-            )
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
-            self.assertEqual(combo.currentData(), "character:rhiannon")
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "no such voice")
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
-            self.assertEqual(combo.currentData(), "character:rhiannon")
+            self.assertFalse(self.voice_item(dialog, "character:centurion").isHidden())
+            self.assertTrue(self.voice_item(dialog, "character:rhiannon").isHidden())
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Escape)
+            self.assertEqual(dialog._selected_donor, "character:rhiannon")
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "no such voice")
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Return)
+            self.assertEqual(dialog._selected_donor, "character:rhiannon")
             show.assert_not_called()
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "TURI")
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Escape)
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "TURI")
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Return)
             self.drain()
-            self.assertEqual(combo.currentData(), "character:centurion")
+            self.assertEqual(dialog._selected_donor, "character:centurion")
             show.assert_called_once()
         self.assertEqual(self.library.bindings(), bindings)
 
     def test_searching_game_donor_prepares_only_after_keyboard_choice(self):
         self.importer.narrator_characters.return_value = ("Rhiannon", "Centurion")
         dialog = self.editor(settings=self.settings.updated(voice_manifest=None))
-        combo = dialog.characters
-        self.assertEqual(combo.currentIndex(), -1)
+        self.assertIsNone(dialog._selected_donor)
         self.assertIsNone(dialog.voice_panel.current_selection)
         self.importer.open_game_voice_references.assert_not_called()
         dialog.show()
@@ -2289,26 +2366,26 @@ class GameNarratorTest(unittest.TestCase):
         bindings = self.library.bindings()
         selected = dialog.voice_panel.current_selection
         with patch.object(dialog, "_prepare", wraps=dialog._prepare) as prepare:
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "TURI")
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "TURI")
             self.application.processEvents()
-            self.assertEqual(combo.currentIndex(), -1)
+            self.assertIsNone(dialog._selected_donor)
             self.assertEqual(dialog.voice_panel.current_selection, selected)
-            self.assertFalse(combo.view().isRowHidden(combo.findText("Centurion")))
-            self.assertTrue(combo.view().isRowHidden(combo.findText("Rhiannon")))
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
-            self.assertEqual(combo.currentIndex(), -1)
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "no such donor")
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            self.assertFalse(self.voice_item(dialog, "character:centurion").isHidden())
+            self.assertTrue(self.voice_item(dialog, "character:rhiannon").isHidden())
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Escape)
+            self.assertIsNone(dialog._selected_donor)
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "no such donor")
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Return)
             prepare.assert_not_called()
             self.importer.open_game_voice_references.assert_not_called()
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
-            combo.showPopup()
-            QTest.keyClicks(combo.lineEdit(), "TURI")
-            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Escape)
+            self.open_voice_menu(dialog)
+            QTest.keyClicks(dialog.voice_search, "TURI")
+            QTest.keyClick(dialog.voice_search, Qt.Key.Key_Return)
             self.drain()
-            self.assertEqual(combo.currentText(), "Centurion")
+            self.assertEqual(dialog._selected_character, "Centurion")
             prepare.assert_called_once()
             self.importer.open_game_voice_references.assert_called_once()
             self.assertEqual(
@@ -2769,10 +2846,10 @@ class GameNarratorTest(unittest.TestCase):
         panel.preview_text.setPlainText("Keep my comparison phrase.")
         self.drain()
         selected_source = panel.current_selection[2]
-        donor = dialog.characters.currentText()
+        donor = dialog._selected_character
         bindings = self.library.bindings()
         self.assertTrue(dialog.pocket_setup.isVisibleTo(dialog))
-        self.assertFalse(dialog.source_controls.isVisibleTo(dialog))
+        self.assertFalse(dialog.voice_menu.isVisible())
 
         readiness.return_value = True
         dialog.pocket_setup.refresh()
@@ -2780,7 +2857,7 @@ class GameNarratorTest(unittest.TestCase):
 
         self.assertEqual(dialog.selected_role, group.character)
         self.assertEqual(dialog._mode, "story")
-        self.assertEqual(dialog.characters.currentText(), donor)
+        self.assertEqual(dialog._selected_character, donor)
         self.assertEqual(panel.current_selection[2], selected_source)
         self.assertTrue(panel.current_selection[0].pocket_voice_cloning)
         self.assertEqual(panel.preview_text.toPlainText(), "Keep my comparison phrase.")
@@ -2808,7 +2885,7 @@ class GameNarratorTest(unittest.TestCase):
         readiness.return_value = True
         dialog.pocket_setup.refresh()
         self.drain()
-        self.assertEqual(dialog.characters.currentData(), "character:rhiannon")
+        self.assertEqual(dialog._selected_donor, "character:rhiannon")
         self.assertTrue(dialog.voice_panel.current_selection[0].pocket_voice_cloning)
         self.assertIsNone(dialog.result_settings)
         self.listen(dialog, original=True)
@@ -2889,7 +2966,7 @@ class GameNarratorTest(unittest.TestCase):
         )
         panel.preview_text.setPlainText("Keep my comparison phrase.")
         self.drain()
-        selected, donor = panel.current_selection, dialog.characters.currentText()
+        selected, donor = panel.current_selection, dialog._selected_character
         current, dirty, bindings = (
             panel._current_voice,
             dialog._settings_dirty,
@@ -2901,7 +2978,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog._update()
         self.assertEqual(panel.current_selection, selected)
         self.assertEqual(panel._current_voice, current)
-        self.assertEqual(dialog.characters.currentText(), donor)
+        self.assertEqual(dialog._selected_character, donor)
         self.assertEqual(panel.preview_text.toPlainText(), "Keep my comparison phrase.")
         self.assertEqual(dialog._settings_dirty, dirty)
         self.assertEqual(self.library.bindings(), bindings)
@@ -2949,7 +3026,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(dialog.voice_panel.isHidden())
         self.assertTrue(dialog.tts_model_label.isVisible())
         self.assertIn("story-model", dialog.tts_model_label.toolTip())
-        self.assertFalse(dialog.characters.isEnabled())
+        self.assertFalse(dialog.voice_heading.isEnabled())
         self.drain()
         self.assertEqual(dialog._installation_root, installation)
         self.importer.narrator_characters.assert_called_with(dialog.cancellation, None)
@@ -2966,7 +3043,7 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.drain()
         self.assertTrue(dialog.voice_panel.isHidden())
-        self.assertTrue(dialog.characters.isEnabled())
+        self.assertTrue(dialog.voice_heading.isEnabled())
 
     def test_discovery_uses_donor_speaker_identity_and_cancellation(self):
         manifest = write_player_candidate_manifest(
@@ -3008,7 +3085,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog.set_recovery_context("Aderyn", resume_live=True)
         self.drain()
         self.assertEqual(dialog._mode, "donor")
-        self.assertEqual(dialog.characters.currentIndex(), -1)
+        self.assertIsNone(dialog._selected_donor)
         self.assertEqual(
             sum(
                 dialog.role.item(index).text() == "Aderyn"
@@ -3044,7 +3121,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor(settings=self.settings.updated(voice_manifest=None))
         dialog.select_role("Shopkeeper")
         self.drain()
-        dialog.source_toggle.click()
+        dialog._open_voice_menu()
         self.drain()
         self.assertFalse(dialog.find_game_voices.isHidden())
         self.select(dialog, "donor", role="Shopkeeper", source="character:rhiannon")
@@ -3057,7 +3134,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(self.library.binding("Narrator"), original)
         self.importer.open_game_voice_references.assert_not_called()
 
-    def test_browsing_character_tab_preserves_preset_and_only_checks_cached_voices(
+    def test_browsing_voice_menu_preserves_preset_and_only_checks_cached_voices(
         self,
     ):
         self.library.select(
@@ -3066,27 +3143,27 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor(
             settings=self.settings.updated(speech_backend="pocket-tts")
         )
-        self.assertEqual(dialog.voice_tabs.currentIndex(), 1)
+        self.assertEqual(dialog._mode, "preset")
         self.assertTrue(dialog.voice_panel.a_original.isHidden())
         self.assertTrue(dialog.voice_panel.a_reason.isHidden())
         self.assertTrue(dialog.voice_panel.game_phrase_button.isHidden())
         selection = dialog.voice_panel.current_selection
-        dialog.voice_tabs.setCurrentIndex(0)
+        dialog._open_voice_menu()
         self.drain()
         self.importer.narrator_characters.assert_called_once_with(
             dialog.cancellation, None, cached_only=True
         )
         self.assertFalse(dialog.find_game_voices.isHidden())
-        self.assertEqual(dialog.characters.currentIndex(), -1)
+        self.assertIsNone(dialog._selected_donor)
         self.importer.narrator_characters.return_value = ("Everecho",)
         dialog.find_game_voices.click()
         self.drain()
         self.importer.narrator_characters.assert_called_with(dialog.cancellation, None)
-        self.assertGreaterEqual(dialog.characters.findText("Everecho"), 0)
+        self.assertIn("Everecho", dialog._donor_choices.values())
         self.assertTrue(dialog.find_game_voices.isHidden())
-        dialog.voice_tabs.setCurrentIndex(1)
+        dialog.voice_menu.close()
         self.assertEqual(dialog.voice_panel.current_selection, selection)
-        self.assertEqual(dialog.presets.currentData(), "preset:marius")
+        self.assertEqual(dialog._selected_preset, "preset:marius")
         self.assertFalse(dialog._settings_dirty)
         self.assertFalse(dialog.voice_panel.a_use.isEnabled())
 
@@ -3148,7 +3225,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", source="character:rhiannon")
         self.assertIn("XTTS", dialog.status.text())
         self.assertFalse(dialog.voice_panel.a_play.isEnabled())
-        self.assertEqual(dialog.presets.count(), 0)
+        self.assertEqual(len(dialog._preset_choices), 0)
         self.assertEqual(self.backend.requests, [])
 
     def test_editor_rollback_preserves_previous_accepted_editor_save(self):

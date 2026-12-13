@@ -7,10 +7,19 @@ from threading import Event
 from time import perf_counter
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QThreadPool, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QThreadPool,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QFont,
+    QIcon,
     QResizeEvent,
     QTextBlockFormat,
     QTextCharFormat,
@@ -44,6 +53,7 @@ from vntts.history import DialogueHistory, DialogueHistoryEntry
 from vntts.playback import ReplayAudio
 from vntts.playback_observer import observe_playback_start, playback_preparation_context
 from vntts.qt_dialogs import CloseGuardedDialog, confirm_export_destination
+from vntts.role_portrait import role_icon, role_portraits
 from vntts.support import record_background_operation
 
 _PREPARATION_LABELS = {
@@ -109,6 +119,8 @@ class DialogueHistoryDialog(CloseGuardedDialog):
         self.search_label = QLabel("&Find a line")
         self.search_label.setBuddy(self.search)
         self.entries = QListWidget()
+        self.entries.setIconSize(QSize(30, 30))
+        role_portraits().changed.connect(self._refresh_portraits)
         self.entries.setAccessibleName("History entries")
         self.entries.setWordWrap(False)
         self.entries.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -259,6 +271,7 @@ class DialogueHistoryDialog(CloseGuardedDialog):
                 self.entries.addItem(
                     f"{recorded_at:%H:%M:%S}  {entry.character}\n{preview}"
                 )
+            self._refresh_portraits()
             self.entries.setCurrentRow(selected_index)
         self.show_entry(selected_index)
         if not self.visible_entries:
@@ -267,6 +280,14 @@ class DialogueHistoryDialog(CloseGuardedDialog):
             scroll_bar.setValue(min(previous_scroll, scroll_bar.maximum()))
         else:
             scroll_bar.setValue(scroll_bar.maximum())
+
+    def _refresh_portraits(self) -> None:
+        icons: dict[str, QIcon] = {}
+        for row, entry in enumerate(self.visible_entries):
+            name = entry.character
+            if name not in icons:
+                icons[name] = role_icon(name, size=self.entries.iconSize().width())
+            self.entries.item(row).setIcon(icons[name])
 
     def current_entry(self) -> DialogueHistoryEntry | None:
         row = self.entries.currentRow()

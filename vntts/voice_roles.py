@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.role_portrait import role_portrait
+from vntts.role_portrait import role_icon, role_portraits
 from vntts.voice_library import VoiceBinding
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -272,6 +272,7 @@ class CharacterBrowser(QWidget):
         filters_layout.addWidget(self.search, 1)
         layout.addWidget(self.filters)
         self.characters = QListWidget()
+        role_portraits().changed.connect(self._refresh_portraits)
         self._character_delegate = _CharacterDelegate(self.characters)
         self.characters.setItemDelegate(self._character_delegate)
         self.characters.setMouseTracking(True)
@@ -336,14 +337,11 @@ class CharacterBrowser(QWidget):
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
         for entry in entries:
-            portrait = role_portrait(entry.name, None, None, size=36)
-            icon = QIcon(portrait)
-            icon.addPixmap(portrait, QIcon.Mode.Selected)
             item = QListWidgetItem(f"{entry.name} · {entry.voice_details}")
             details = [entry.voice_details]
             if entry.aliases:
                 details.append("Also known as " + ", ".join(entry.aliases))
-            item.setIcon(icon)
+            item.setIcon(role_icon(entry.name, size=36))
             item.setData(Qt.ItemDataRole.UserRole, entry)
             description = " · ".join([entry.name, *details])
             item.setToolTip(description + "\nOpen to listen to or change this voice")
@@ -354,6 +352,11 @@ class CharacterBrowser(QWidget):
         saved = sum(entry.saved for entry in entries)
         self.saved_choices.setText(f"Saved ({saved})")
         self._filter()
+
+    def _refresh_portraits(self) -> None:
+        for row in range(self.characters.count()):
+            item = self.characters.item(row)
+            item.setIcon(role_icon(item.data(Qt.ItemDataRole.UserRole).name, size=36))
 
     def _filter(self) -> None:
         query = self.search.text().strip().casefold()

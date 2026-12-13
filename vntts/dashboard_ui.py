@@ -59,7 +59,7 @@ from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
 from vntts.reading_status import READING_STATE_MESSAGES, reading_status
 from vntts.release_backends import SPEECH_MODEL_LABELS
-from vntts.role_portrait import role_portrait
+from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
 from vntts.speech_presentation import (
@@ -627,7 +627,11 @@ class ControlDashboard(QMainWindow):
         card_layout.setContentsMargins(18, 20, 18, 14)
         self.speaker.setStyleSheet("font-weight: 600;")
         card_layout.addStretch()
-        card_layout.addWidget(self.speaker)
+        speaker_row = QHBoxLayout()
+        self.speaker_portrait = SpeakerPortrait(32)
+        speaker_row.addWidget(self.speaker_portrait)
+        speaker_row.addWidget(self.speaker, 1)
+        card_layout.addLayout(speaker_row)
         card_layout.addWidget(self.dialogue, 1)
         card_layout.addStretch()
         self.line_audio_summary = QWidget()
@@ -1668,6 +1672,7 @@ class ControlDashboard(QMainWindow):
         self._dialogue_speaker = speaker
         self._dialogue_text = text
         self.speaker.setText(speaker or "Narrator")
+        self.speaker_portrait.set_speaker(self.speaker.text())
         self._update_dialogue_title()
         self._update_first_reading()
 
@@ -2246,7 +2251,11 @@ class CompactController(QWidget):
         header.addWidget(self.full_button)
         layout.addLayout(header)
         layout.addWidget(self.last_line)
-        layout.addWidget(self.speaker)
+        speaker_row = QHBoxLayout()
+        self.speaker_portrait = SpeakerPortrait(28)
+        speaker_row.addWidget(self.speaker_portrait, 0, Qt.AlignmentFlag.AlignTop)
+        speaker_row.addWidget(self.speaker, 1)
+        layout.addLayout(speaker_row)
         layout.addWidget(self.dialogue)
         layout.addWidget(self.action_reason)
         secondary = QHBoxLayout()
@@ -2356,6 +2365,7 @@ class CompactController(QWidget):
             self._sequence_expected_candidate_count = 0
             self.sequence_expected_button.hide()
         self.speaker.clear()
+        self.speaker_portrait.set_speaker("")
         self.dialogue.clear()
         self.speaker.hide()
         self.dialogue.hide()
@@ -2404,6 +2414,7 @@ class CompactController(QWidget):
         has_line = bool(self._last_text)
         current = state.speaking or state.output_interrupted
         self.speaker.setVisible(has_line)
+        self.speaker_portrait.set_speaker(self._last_speaker)
         self.dialogue.setVisible(has_line)
         self.last_line.setVisible(has_line and not current)
         if self.speaker.toPlainText() != self._last_speaker:

@@ -10,7 +10,13 @@ from vntts.json_types import decode_json
 
 PROGRESS_PREFIX = "R1999_PROGRESS "
 SOURCE_AUDIO_STAGES = ("duration", "semantics", "references", "portraits")
-STORY_IMPORT_STAGES = ("configuration", "banks", "story-assets", "artifacts")
+STORY_IMPORT_STAGES = (
+    "configuration",
+    "banks",
+    "story-assets",
+    "artifacts",
+    "portraits",
+)
 
 
 @dataclass(frozen=True)

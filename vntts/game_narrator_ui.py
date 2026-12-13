@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from PySide6.QtCore import (
     QEvent,
     QObject,
-    QSignalBlocker,
+    QPoint,
     QSize,
     Qt,
     QThreadPool,
@@ -33,7 +33,6 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -47,6 +46,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QTabBar,
     QVBoxLayout,
     QWidget,
@@ -94,11 +94,11 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
 )
 from vntts.qt_audio import QtPcmPlayer
-from vntts.role_portrait import role_portrait
-from vntts.searchable_combo import SearchableComboBox
-from vntts.section_button import FlatButton, SectionButton
+from vntts.role_portrait import role_portrait, role_portraits
+from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
 from vntts.speech_presentation import engine_model_label, speech_model_label
+from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable
 from vntts.voice_library import VoiceBinding, VoiceBindingRollback, VoiceLibrary
@@ -133,6 +133,22 @@ logger = logging.getLogger(__name__)
 _SAVE_HINT = "Reading skips old voice clips until you regenerate them."
 
 
+class _VoiceResults(QStackedWidget):
+    """Keep the popup still during searches and leave space for its actions."""
+
+    def __init__(self, choices: QListWidget, empty: QLabel) -> None:
+        super().__init__()
+        self.addWidget(choices)
+        self.addWidget(empty)
+        self.choices = choices
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        row = max(self.choices.sizeHintForRow(0), self.fontMetrics().height() + 16)
+        hint.setHeight(5 * row + 2 * self.choices.frameWidth())
+        return hint
+
+
 class GameNarratorDialog(QDialog):
     decoderProgress = Signal(str)
     playbackProgress = Signal(str)
@@ -148,12 +164,12 @@ class GameNarratorDialog(QDialog):
         editor_layout.setSpacing(8)
         heading = QHBoxLayout()
         heading.setSpacing(12)
+        heading.addWidget(QLabel("Character"))
         heading.addWidget(self.role_heading)
-        heading.addWidget(self.reference_source_label)
         heading.addStretch()
-        heading.addWidget(self.source_toggle)
+        heading.addWidget(QLabel("Voice"))
+        heading.addWidget(self.voice_heading)
         editor_layout.addLayout(heading)
-        editor_layout.addWidget(self.source_controls)
         editor_layout.addWidget(self.listening_comparison)
         editor_layout.addWidget(self.pocket_setup)
         editor_layout.addWidget(self.voice_panel.reference_browser)
@@ -385,19 +401,17 @@ class GameNarratorDialog(QDialog):
         self.role_search.installEventFilter(self)
         self.role_search.textChanged.connect(self._filter_roles)
         self.role_search.returnPressed.connect(self._open_matching_role)
-        self.own_recordings.clicked.connect(
-            lambda: self._choose("own", self._own_donor)
-        )
-        self.use_narrator.clicked.connect(lambda: self._choose("narrator"))
-        self.reset_automatic.clicked.connect(lambda: self._choose("automatic"))
-        self.source_toggle.toggled.connect(self.source_controls.setVisible)
-        self.source_toggle.toggled.connect(self._update)
-        self.source_toggle.toggled.connect(self._load_game_donors)
-        self.voice_tabs.currentChanged.connect(self._show_voice_tab)
-        self.presets.selection_changed.connect(self._preset_changed)
-        self.characters.selection_changed.connect(self._character_changed)
-        self.characters.popup_requested.connect(
-            lambda: self._load_game_donors(explicit=True)
+        self.voice_menu.aboutToShow.connect(self._open_voice_menu)
+        self.voice_menu.aboutToHide.connect(self._close_voice_menu)
+        self.voice_search.installEventFilter(self)
+        self.voice_search.textChanged.connect(self._filter_voices)
+        self.voice_search.returnPressed.connect(self._open_matching_voice)
+        self.voice_choices.installEventFilter(self)
+        self.voice_choices.itemClicked.connect(self._pick_voice)
+        self.voice_choices.itemActivated.connect(self._pick_voice)
+        self.use_narrator.clicked.connect(lambda: self._pick_voice_policy("narrator"))
+        self.reset_automatic.clicked.connect(
+            lambda: self._pick_voice_policy("automatic")
         )
         self.decoderProgress.connect(self._set_status)
         self.playbackProgress.connect(self.voice_panel.set_playback_progress)
@@ -405,17 +419,12 @@ class GameNarratorDialog(QDialog):
         self._initializing = True
         self.set_voice_context()
         self._initializing = False
-        for combo in (self.presets, self.characters):
-            combo.setSizeAdjustPolicy(
-                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-            )
-            combo.setMinimumContentsLength(10)
-            combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         make_text_copyable(self)
         self._initial_role_timer = QTimer(self)
         self._initial_role_timer.setSingleShot(True)
         self._initial_role_timer.timeout.connect(self._role_changed)
         self._initial_role_timer.start(0)
+        role_portraits().changed.connect(self._refresh_portraits)
 
     def _initialize_state(
         self,
@@ -517,14 +526,6 @@ class GameNarratorDialog(QDialog):
         role_layout.addWidget(self.no_roles, 1)
 
     def _build_voice_sources(self) -> None:
-        self.source_controls = QWidget()
-        self.source_controls.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
-        )
-        choices = QVBoxLayout(self.source_controls)
-        choices.setContentsMargins(0, 0, 0, 0)
-        # The secondary text actions already include their own vertical padding.
-        choices.setSpacing(0)
         self.context_note = QLabel()
         self.context_note.setWordWrap(True)
         self.context_note.hide()
@@ -538,57 +539,52 @@ class GameNarratorDialog(QDialog):
         heading_font.setPointSizeF(heading_font.pointSizeF() * 1.2)
         heading_font.setBold(True)
         self.role_heading.setFont(heading_font)
-        self.reference_source_label = QLabel()
-        self.reference_source_label.setWordWrap(True)
-        self.reference_source_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.reference_source_label.setAccessibleName("Source of displayed references")
-        self.source_toggle = SectionButton("Change voice")
-        self.source_toggle.setAccessibleName("Change voice")
-        self.source_controls.hide()
-        self._remember_known_installation()
-        picker = QHBoxLayout()
-        picker.setSpacing(8)
-        self.voice_tabs = QTabBar()
-        self.voice_tabs.setProperty("compactNav", True)
-        self.voice_tabs.setAccessibleName("Voice type")
-        self.voice_tabs.setExpanding(False)
-        self.voice_tabs.setDrawBase(False)
-        self.voice_tabs.addTab("Characters")
-        picker.addWidget(self.voice_tabs)
-        self.characters = SearchableComboBox("Find a character voice")
-        self.characters.setAccessibleName("Character voice")
-        picker.addWidget(self.characters, 1)
-        self.find_game_voices = QPushButton("Find game voices")
-        self.find_game_voices.setToolTip(
-            "Import the voice catalog from the installed game"
+        self._voice_heading_name = ""
+        self.voice_heading = QPushButton()
+        self.voice_heading.setAutoDefault(False)
+        self.voice_heading.setProperty("rolePicker", True)
+        self.voice_heading.setIconSize(QSize(26, 26))
+        self.voice_heading.setFont(heading_font)
+        self.voice_heading.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        self.find_game_voices.setAutoDefault(False)
-        self.find_game_voices.clicked.connect(lambda: self.discover())
-        self.find_game_voices.hide()
-        picker.addWidget(self.find_game_voices)
-        presets = built_in_speakers(
-            self.settings_value.speech_backend, self.settings_value.effective_tts_model
+        self.voice_heading.setMinimumWidth(0)
+        self.role_heading.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        if (
-            self.settings_value.speech_backend == "coqui-xtts"
-            and not self._engine_available()
-        ):
-            presets = ()
-        self.presets = SearchableComboBox("Find a built-in voice")
-        self.presets.setAccessibleName("Built-in voice")
-        for name in presets:
-            self.presets.addItem(built_in_speaker_label(name), f"preset:{name}")
-        if presets:
-            self.voice_tabs.addTab("Built-in")
-        self.presets.setCurrentIndex(-1)
-        self.presets.hide()
-        picker.addWidget(self.presets, 1)
-        choices.addLayout(picker)
-        self.voice_tabs.setVisible(bool(presets))
-
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        self.own_recordings = FlatButton("Own recordings")
+        self.role_heading.setMinimumWidth(0)
+        self.voice_menu = QMenu(self.voice_heading)
+        self.voice_menu.setProperty("rolePicker", True)
+        self.voice_menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.voice_menu.setAccessibleName("Choose a voice")
+        self.voice_heading.setMenu(self.voice_menu)
+        choices = QWidget()
+        choices.setMinimumWidth(304)
+        action = QWidgetAction(self.voice_menu)
+        action.setDefaultWidget(choices)
+        self.voice_menu.addAction(action)
+        layout = QVBoxLayout(choices)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        self.voice_search = QLineEdit()
+        self.voice_search.setPlaceholderText("Find a voice")
+        self.voice_search.setAccessibleName("Find a voice")
+        self.voice_search.setClearButtonEnabled(True)
+        layout.addWidget(self.voice_search)
+        self.voice_choices = QListWidget()
+        self.voice_choices.setProperty("rolePicker", True)
+        self.voice_choices.setAttribute(Qt.WidgetAttribute.WA_MacShowFocusRect, False)
+        self.voice_choices.setIconSize(QSize(28, 28))
+        self.voice_choices.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.voice_choices.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
+        self.voice_choices.setAccessibleName("Character and built-in voices")
+        self.no_voices = QLabel("No matching voices", wordWrap=True)
+        self.no_voices.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.voice_results = _VoiceResults(self.voice_choices, self.no_voices)
+        layout.addWidget(self.voice_results, 1)
+        layout.addWidget(section_divider())
         self.use_narrator = FlatButton("Use narrator")
         self.reset_automatic = FlatButton("Reset to automatic")
         self.use_narrator.setToolTip(
@@ -597,17 +593,171 @@ class GameNarratorDialog(QDialog):
         self.reset_automatic.setToolTip(
             "Remove the fixed voice and let the app match this character"
         )
-        for action in (self.own_recordings, self.use_narrator, self.reset_automatic):
-            actions.addWidget(action)
-        actions.addStretch()
-        choices.addLayout(actions)
+        for control in (self.use_narrator, self.reset_automatic):
+            control.setStyleSheet("text-align: left;")
+            layout.addWidget(control)
+        self.find_game_voices = FlatButton("Find game voices")
+        self.find_game_voices.setStyleSheet("text-align: left;")
+        self.find_game_voices.setToolTip(
+            "Import the voice catalog from the installed game"
+        )
+        self.find_game_voices.clicked.connect(self._discover_from_voice_menu)
+        self.find_game_voices.hide()
+        layout.addWidget(self.find_game_voices)
+        self._voice_focus_pending = False
+        self._donor_choices: dict[str, str] = {}
+        self._selected_donor: str | None = None
+        self._selected_preset: str | None = None
+        self._remember_known_installation()
+        presets = built_in_speakers(
+            self.settings_value.speech_backend, self.settings_value.effective_tts_model
+        )
+        if (
+            self.settings_value.speech_backend == "coqui-xtts"
+            and not self._engine_available()
+        ):
+            presets = ()
+        self._preset_choices = {
+            f"preset:{name}": built_in_speaker_label(name) for name in presets
+        }
 
-    def _show_voice_tab(self, index: int) -> None:
-        self.characters.setVisible(index == 0)
-        self.presets.setVisible(index == 1)
-        if index == 0:
-            self._load_game_donors()
-        self._update()
+    def _voice_icon(self, name: str) -> QIcon:
+        group = self._role_groups.get(normalize_character_name(name))
+        if group is not None and normalize_character_name(
+            group.character
+        ) != normalize_character_name(name):
+            group = None
+        pixmap = role_portrait(
+            name,
+            group.portrait_image if group else None,
+            group.portrait_image_sha256 if group else None,
+            size=44,
+            narrator=is_narrator(name),
+        )
+        icon = QIcon(pixmap)
+        icon.addPixmap(pixmap, QIcon.Mode.Selected)
+        return icon
+
+    def _populate_voice_menu(self) -> None:
+        self.voice_choices.clear()
+        own = self._own_donor if self._has_own_recordings() else None
+        choices = sorted(
+            self._donor_choices.items(),
+            key=lambda entry: (entry[0] != own, entry[1].casefold()),
+        )
+        selected = (
+            self._selected_preset if self._mode == "preset" else self._selected_donor
+        )
+        for key, name in (*choices, *self._preset_choices.items()):
+            label = f"{name}  ·  Own recordings" if key == own else name
+            item = QListWidgetItem(self._voice_icon(name), label)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setData(Qt.ItemDataRole.UserRole + 1, name)
+            self.voice_choices.addItem(item)
+            if key == selected and self._mode not in {"automatic", "narrator"}:
+                self.voice_choices.setCurrentItem(item)
+        if self.voice_choices.currentItem() is None:
+            self.voice_choices.setCurrentRow(-1)
+        self._filter_voices(self.voice_search.text())
+
+    def _open_voice_menu(self) -> None:
+        self._voice_focus_pending = True
+        self.voice_search.clear()
+        self._populate_voice_menu()
+        self._load_game_donors(explicit=True)
+        QTimer.singleShot(0, self.voice_menu, self._focus_voice_menu)
+
+    def _focus_voice_menu(self) -> None:
+        if not self.voice_menu.isVisible():
+            return
+        position = self.voice_heading.mapToGlobal(
+            QPoint(
+                self.voice_heading.width() - self.voice_menu.width(),
+                self.voice_heading.height(),
+            )
+        )
+        screen = self.voice_heading.screen().availableGeometry()
+        position.setX(
+            max(
+                screen.left(),
+                min(position.x(), screen.right() - self.voice_menu.width() + 1),
+            )
+        )
+        if position.y() + self.voice_menu.height() > screen.bottom() + 1:
+            position.setY(
+                self.voice_heading.mapToGlobal(QPoint()).y() - self.voice_menu.height()
+            )
+        position.setY(max(screen.top(), position.y()))
+        self.voice_menu.move(position)
+        item = self.voice_choices.currentItem()
+        if item is not None:
+            self.voice_choices.scrollToItem(
+                item, QListWidget.ScrollHint.PositionAtCenter
+            )
+        if self.voice_search.isEnabled():
+            self.voice_search.setFocus()
+            self._voice_focus_pending = False
+
+    def _close_voice_menu(self) -> None:
+        self._voice_focus_pending = False
+        self.voice_search.clear()
+
+    def _filter_voices(self, text: str) -> None:
+        query = text.casefold().strip()
+        visible = []
+        for row in range(self.voice_choices.count()):
+            item = self.voice_choices.item(row)
+            key = item.data(Qt.ItemDataRole.UserRole)
+            voice = self._catalog_registry.voices.get(
+                str(key).removeprefix("character:")
+            )
+            match = query in item.text().casefold() or bool(
+                voice and any(query in alias.casefold() for alias in voice.aliases)
+            )
+            item.setHidden(not match)
+            if match:
+                visible.append(item)
+        self.voice_results.setCurrentWidget(
+            self.voice_choices if visible else self.no_voices
+        )
+        if query:
+            if visible:
+                self.voice_choices.setCurrentItem(visible[0])
+            else:
+                self.voice_choices.setCurrentRow(-1)
+
+    def _open_matching_voice(self, *, focus_list: bool = False) -> None:
+        if not self.voice_choices.isEnabled():
+            return
+        item: QListWidgetItem | None = self.voice_choices.currentItem()
+        if item is None or item.isHidden():
+            item = next(
+                (
+                    self.voice_choices.item(row)
+                    for row in range(self.voice_choices.count())
+                    if not self.voice_choices.item(row).isHidden()
+                ),
+                None,
+            )
+        if item is not None:
+            if focus_list:
+                self.voice_choices.setCurrentItem(item)
+                self.voice_choices.setFocus()
+            else:
+                self._pick_voice(item)
+
+    def _pick_voice(self, item: QListWidgetItem) -> None:
+        source = str(item.data(Qt.ItemDataRole.UserRole))
+        self.voice_menu.close()
+        self._choose("preset" if source in self._preset_choices else "donor", source)
+
+    def _pick_voice_policy(self, mode: str) -> None:
+        self.voice_menu.close()
+        self._choose(mode)
+
+    def _discover_from_voice_menu(self) -> None:
+        self.voice_menu.close()
+        self.discover()
 
     def _open_role_menu(self) -> None:
         self.role.ensurePolished()
@@ -654,6 +804,31 @@ class GameNarratorDialog(QDialog):
         self.no_roles.setVisible(not found)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched in (self.voice_search, self.voice_choices) and isinstance(
+            event, QKeyEvent
+        ):
+            if event.type() == QEvent.Type.ShortcutOverride and event.key() in (
+                Qt.Key.Key_Escape,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Down,
+            ):
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Escape:
+                    self.voice_menu.close()
+                    self.voice_heading.setFocus()
+                    return True
+                if watched is self.voice_search and event.key() == Qt.Key.Key_Down:
+                    self._open_matching_voice(focus_list=True)
+                    return True
+                if watched is self.voice_choices and event.key() in (
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ):
+                    self._open_matching_voice()
+                    return True
         if (
             watched is self.role_search
             and event.type() == QEvent.Type.KeyPress
@@ -787,20 +962,20 @@ class GameNarratorDialog(QDialog):
 
     @property
     def _selected_character(self) -> str:
-        return self.characters.itemText(self.characters.currentIndex())
+        return self._donor_choices.get(self._selected_donor or "", "")
 
     def _add_role(self, name: str) -> None:
-        group = self._role_groups.get(normalize_character_name(name))
-        pixmap = role_portrait(
-            name,
-            group.portrait_image if group else None,
-            group.portrait_image_sha256 if group else None,
-            size=44,
-            narrator=is_narrator(name),
-        )
-        icon = QIcon(pixmap)
-        icon.addPixmap(pixmap, QIcon.Mode.Selected)
-        self.role.addItem(QListWidgetItem(icon, name))
+        self.role.addItem(QListWidgetItem(self._voice_icon(name), name))
+
+    def _refresh_portraits(self) -> None:
+        for row in range(self.role.count()):
+            item = self.role.item(row)
+            item.setIcon(self._voice_icon(item.text()))
+        self.role_heading.setIcon(self._voice_icon(self.selected_role))
+        self.voice_heading.setIcon(self._voice_icon(self._voice_heading_name))
+        for row in range(self.voice_choices.count()):
+            item = self.voice_choices.item(row)
+            item.setIcon(self._voice_icon(str(item.data(Qt.ItemDataRole.UserRole + 1))))
 
     def select_role(self, role: str) -> bool:
         """Select a trusted application-provided role without enabling free-form UI."""
@@ -963,11 +1138,7 @@ class GameNarratorDialog(QDialog):
         binding, source = self._saved_role_voice(role, narrator)
         if self._story_group() is not None and not narrator:
             return "story", f"character:{normalize_character_name(role)}"
-        if (
-            source
-            and source.startswith("preset:")
-            and self.presets.findData(source) >= 0
-        ):
+        if source and source.startswith("preset:") and source in self._preset_choices:
             return "preset", source
         if not narrator and source == "default":
             return "narrator", None
@@ -990,26 +1161,13 @@ class GameNarratorDialog(QDialog):
         self, mode: str, source: str | None = None, *, initial: bool = False
     ) -> None:
         self._mode = mode
-        preset = mode == "preset"
-        with (
-            QSignalBlocker(self.characters),
-            QSignalBlocker(self.presets),
-            QSignalBlocker(self.voice_tabs),
-        ):
-            self.characters.setCurrentIndex(
-                self.characters.findData(source) if source and not preset else -1
-            )
-            self.presets.setCurrentIndex(
-                self.presets.findData(source) if preset else -1
-            )
-            self.voice_tabs.setCurrentIndex(1 if preset else 0)
-        self.characters.setVisible(not preset)
-        self.presets.setVisible(preset)
+        self._selected_donor = (
+            source if mode != "preset" and source in self._donor_choices else None
+        )
+        self._selected_preset = (
+            source if mode == "preset" and source in self._preset_choices else None
+        )
         self._source_changed(initial=initial)
-
-    def _preset_changed(self) -> None:
-        if self.presets.currentData():
-            self._choose("preset", self.presets.currentData())
 
     def _remember_known_installation(self) -> None:
         selected = getattr(self.importer, "selected_installation_root", None)
@@ -1034,7 +1192,6 @@ class GameNarratorDialog(QDialog):
         self.cancel_button.setToolTip(self.cancel_button.accessibleName())
         if self.voice_library.binding(role) is None:
             self._choose("donor")
-            self.source_toggle.setChecked(True)
 
     def _role_changed(self) -> None:
         if self._initializing or self._closing or self._closed:
@@ -1051,9 +1208,6 @@ class GameNarratorDialog(QDialog):
         self.role_heading.setText(role.replace("&", "&&"))
         self.role_heading.setAccessibleName(f"Switch character, currently {role}")
         narrator = is_narrator(role)
-        self.source_toggle.setChecked(False)
-        self.source_toggle.setVisible(not narrator)
-        self.source_controls.setVisible(narrator)
         self._has_binding = self._saved_role_voice(role, narrator)[0] is not None
         self._show_role_context(role)
         self._load_current_voice()
@@ -1064,9 +1218,7 @@ class GameNarratorDialog(QDialog):
 
     def _voice_source_choice(self) -> VoiceSourceChoice:
         return self._mode, (
-            self.presets.currentData()
-            if self._mode == "preset"
-            else self.characters.currentData()
+            self._selected_preset if self._mode == "preset" else self._selected_donor
         )
 
     def _remember_recording_draft(self) -> None:
@@ -1442,13 +1594,13 @@ class GameNarratorDialog(QDialog):
                 self.discover(cached_only=True)
         elif mode == "narrator":
             self._show_narrator()
-        elif mode == "preset" and self.presets.currentData():
+        elif mode == "preset" and self._selected_preset:
             try:
                 self._show_source(
                     narrator_preview_plan(
                         self.settings_value,
                         None,
-                        self.presets.currentData(),
+                        self._selected_preset,
                         COMPARISON_PREVIEW_TEXT,
                     )
                 )
@@ -1654,15 +1806,9 @@ class GameNarratorDialog(QDialog):
             self.voice_panel.hide()
             self._set_status(f"{error}. Choose another voice or use the narrator.")
 
-    def _character_changed(self) -> None:
-        if not self._initializing:
-            self._choose("donor", self.characters.currentData())
-
     def _load_game_donors(self, *_args: object, explicit: bool = False) -> None:
         if (
             self._game_donor_names is not None
-            or self.source_controls.isHidden()
-            or self.voice_tabs.currentIndex() != 0
             or (self._suppress_auto_discovery and not explicit)
             or self._closing
             or self.runner.active
@@ -1677,7 +1823,7 @@ class GameNarratorDialog(QDialog):
         )
 
     def _populate_donors(self) -> None:
-        selected = self.characters.currentData()
+        selected = self._selected_donor
         donors = self._catalog_donors.copy()
         for key, bindings in self._saved_donors.items():
             donors.setdefault(key, voice_binding_label(bindings[0]) or bindings[0].role)
@@ -1690,16 +1836,14 @@ class GameNarratorDialog(QDialog):
             key = f"character:{normalize_character_name(name)}"
             self._game_donors[key] = name
             donors.setdefault(key, name)
-        with QSignalBlocker(self.characters):
-            self.characters.clear()
-            for key, name in sorted(
-                donors.items(), key=lambda item: item[1].casefold()
-            ):
-                if normalize_character_name(name) and not is_narrator(name):
-                    self.characters.addItem(name, key)
-            self.characters.setCurrentIndex(
-                self.characters.findData(selected) if selected else -1
-            )
+        self._donor_choices = {
+            key: name
+            for key, name in sorted(donors.items(), key=lambda item: item[1].casefold())
+            if normalize_character_name(name) and not is_narrator(name)
+        }
+        self._selected_donor = selected if selected in self._donor_choices else None
+        if self.voice_menu.isVisible():
+            self._populate_voice_menu()
 
     def discover(
         self, installation_root: Path | None = None, *, cached_only: bool = False
@@ -1721,8 +1865,8 @@ class GameNarratorDialog(QDialog):
     def _prepare(self) -> None:
         if self.runner.active:
             return
-        donor = self.characters.currentData()
-        local_bindings = self._saved_donors.get(donor, [])
+        donor = self._selected_donor
+        local_bindings = self._saved_donors.get(donor or "", [])
         binding, _ = self._saved_role_voice(
             self.selected_role, is_narrator(self.selected_role)
         )
@@ -1733,7 +1877,7 @@ class GameNarratorDialog(QDialog):
             "Loading recordings...",
             self._donor_recordings,
             self.settings_value,
-            self._game_donors.get(donor),
+            self._game_donors.get(donor or ""),
             self._catalog_manifest if donor in self._catalog_donors else None,
             donor,
             local_bindings,
@@ -1919,7 +2063,8 @@ class GameNarratorDialog(QDialog):
         self._operation = operation
         self._operation_context = self._source_context()
         self.cancellation.clear()
-        self._set_status(message)
+        if operation != "discover-donors":
+            self._set_status(message)
         self.runner.start(function, *arguments)
         self._update()
 
@@ -1935,7 +2080,8 @@ class GameNarratorDialog(QDialog):
         if error is not None:
             self._operation_failed(operation, error)
             return
-        self._set_status("")
+        if operation != "discover-donors":
+            self._set_status("")
         if operation in {"discover", "discover-cached", "discover-donors"}:
             self._discovery_finished(result, operation)
         elif operation == "recordings":
@@ -1957,7 +2103,7 @@ class GameNarratorDialog(QDialog):
             ):
                 self._prepare()
                 return
-            if self.characters.count() or self.presets.count():
+            if self._donor_choices or self._preset_choices:
                 self._set_status(
                     "Game voices unavailable. Local voices are still available."
                 )
@@ -2002,7 +2148,7 @@ class GameNarratorDialog(QDialog):
         elif not result and operation == "discover":
             self._set_status(
                 "No voiced characters found in the game. Local voices are still available."
-                if self.characters.count() or self.presets.count()
+                if self._donor_choices or self._preset_choices
                 else "No voiced characters found. Check Voice libraries."
             )
 
@@ -2185,62 +2331,47 @@ class GameNarratorDialog(QDialog):
             self.settings_value
         )
 
-    def _update_reference_source(self) -> None:
+    def _update_voice_heading(self) -> None:
         mode = self._mode
         names = (
             self.voice_panel.reference_source_names
             if not self.voice_panel.isHidden()
             else ()
         )
-        donor = {
-            "donor": self.characters,
-            "own": self.characters,
-            "saved": self.characters,
-            "story": self.characters,
-            "preset": self.presets,
-        }.get(mode)
-        if self.runner.active and self._operation_context == self._source_context():
-            text = "Loading references..."
-        elif mode == "preset" and names:
-            text = f"Built-in voice: {', '.join(names)}"
-        elif names:
-            group = self.voice_panel.current_group()
-            fallback_only = group.narrator_candidate is not None and not (
-                group.candidate_inventory or group.candidates
-            )
-            prefix = (
-                "Narrator voice"
-                if mode == "narrator" or fallback_only
-                else "Recordings"
-            )
-            text = f"{prefix}: {', '.join(names)}"
-        elif mode == "automatic":
-            text = "Voice: automatic matching"
+        if mode == "automatic":
+            label = "Automatic"
         elif mode == "narrator":
-            text = "Voice: narrator"
-        else:
-            text = "No reference recordings available"
-        self.reference_source_label.setText(text)
-        self.reference_source_label.setToolTip(text)
-        duplicate = (
-            not self.runner.active
-            and len(names) == 1
-            and donor is not None
-            and (
-                (
-                    donor is self.characters
-                    and normalize_character_name(names[0])
-                    == normalize_character_name(self.selected_role)
-                )
-                or (
-                    not self.source_controls.isHidden()
-                    and not donor.isHidden()
-                    and normalize_character_name(names[0])
-                    == normalize_character_name(donor.currentText())
-                )
+            label = "Narrator"
+        elif mode == "preset":
+            label = self._preset_choices.get(
+                self._selected_preset or "", "Choose voice…"
             )
-        )
-        self.reference_source_label.setVisible(not duplicate)
+        elif self._selected_character:
+            label = self._selected_character
+        elif names:
+            label = names[0]
+        elif mode == "saved":
+            binding, _source = self._saved_role_voice(
+                self.selected_role, is_narrator(self.selected_role)
+            )
+            label = (
+                voice_binding_label(binding) if binding else None
+            ) or "Choose voice…"
+        else:
+            label = "Choose voice…"
+        if label != self._voice_heading_name:
+            self._voice_heading_name = label
+            self.voice_heading.setText(label.replace("&", "&&"))
+            self.voice_heading.setIcon(self._voice_icon(label))
+        description = f"Switch voice, currently {label}"
+        if names:
+            description += f"\nRecordings: {', '.join(names)}"
+        if self.runner.active and self._operation_context == self._source_context():
+            description += "\nLoading references..."
+        elif not names and mode not in {"automatic", "narrator", "preset"}:
+            description += "\nNo reference recordings available"
+        self.voice_heading.setAccessibleName(f"Switch voice, currently {label}")
+        self.voice_heading.setToolTip(description)
 
     @property
     def _own_donor(self) -> str:
@@ -2251,12 +2382,11 @@ class GameNarratorDialog(QDialog):
     def _has_own_recordings(self) -> bool:
         return (
             not is_narrator(self.selected_role)
-            and self._story_group() is None
-            and self.characters.findData(self._own_donor) >= 0
+            and self._own_donor in self._donor_choices
         )
 
     def _update(self, *_args: object) -> None:
-        self._update_reference_source()
+        self._update_voice_heading()
         self._show_recording_view()
         selection = (
             None if self.voice_panel.isHidden() else self.voice_panel.current_selection
@@ -2291,29 +2421,26 @@ class GameNarratorDialog(QDialog):
         )
         self.pocket_setup.setEnabled(idle)
         narrator = is_narrator(self.selected_role)
-        self.own_recordings.setVisible(
-            self._has_own_recordings()
-            and self.characters.currentData() != self._own_donor
+        self.use_narrator.setVisible(not narrator)
+        self.reset_automatic.setVisible(not narrator)
+        self.find_game_voices.setVisible(self._game_donor_names == ())
+        # A local catalog lookup belongs in the popup. Expanding the editor's
+        # status area would move the button out from under the pointer.
+        finding = self.runner.active and self._operation == "discover-donors"
+        self.voice_search.setPlaceholderText(
+            "Finding character voices…" if finding else "Find a voice"
         )
-        self.use_narrator.setVisible(not narrator and self._mode != "narrator")
-        self.reset_automatic.setVisible(
-            not narrator
-            and self._mode != "automatic"
-            and (self._has_binding or self._settings_dirty)
-        )
-        self.find_game_voices.setVisible(
-            self.voice_tabs.currentIndex() == 0 and self._game_donor_names == ()
-        )
-        self.progress.setVisible(self.runner.active)
+        self.progress.setVisible(self.runner.active and not finding)
         for control in (
             self.role_heading,
             self.role,
             self.find_game_voices,
-            self.voice_tabs,
-            self.presets,
-            self.characters,
-            self.own_recordings,
+            self.voice_heading,
+            self.voice_search,
+            self.voice_choices,
             self.use_narrator,
             self.reset_automatic,
         ):
             control.setEnabled(idle)
+        if idle and self._voice_focus_pending and self.voice_menu.isVisible():
+            QTimer.singleShot(0, self.voice_menu, self._focus_voice_menu)

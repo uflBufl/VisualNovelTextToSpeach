@@ -1340,9 +1340,9 @@ def _voice_audition_story(
     QApplication.processEvents()
     panel = editor.voice_panel
     if editor.selected_role == "Narrator":
-        editor.voice_tabs.setCurrentIndex(0)
-        assert editor.characters.count() and editor.characters.currentIndex() == -1
-        assert editor.characters.isVisible() and not editor.source_controls.isHidden()
+        assert editor.voice_heading.isVisible()
+        assert editor.voice_heading.menu() is editor.voice_menu
+        assert editor._donor_choices and editor._selected_donor is None
         assert editor._mode == "preset" and panel.current_selection is not None
         assert not panel.a_use.isEnabled()
         return editor

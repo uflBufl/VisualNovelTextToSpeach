@@ -154,7 +154,7 @@ from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
 from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.release_backends import speech_model_profile, speech_model_selection
-from vntts.role_portrait import role_portrait
+from vntts.role_portrait import role_icon, role_portrait, role_portraits
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
@@ -1519,6 +1519,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._voice_list_job: str | None = None
         self._voice_rows: tuple[_VoiceRouteRow, ...] = ()
         self.voice_routes = _VoiceRouteList()
+        role_portraits().changed.connect(self._refresh_route_portraits)
         self.voice_routes.setIconSize(QSize(34, 34))
         self.voice_routes.setAccessibleName("Character voices for selected stories")
         self._summary_preview_rows: dict[str, QPushButton] = {}
@@ -2932,6 +2933,11 @@ class OfflineAudioPreparationDialog(QDialog):
             self.voice_routes.setFocus()
             self.voice_routes.scrollToItem(item)
 
+    def _refresh_route_portraits(self) -> None:
+        for index, row in enumerate(self._voice_rows):
+            if not row.portrait_image:
+                self.voice_routes.item(index).setIcon(role_icon(row.character, size=34))
+
     def _voice_route_row(
         self,
         group: VoiceGroup,
@@ -3558,7 +3564,7 @@ class OfflineAudioPreparationDialog(QDialog):
             discovery = ContentDiscovery((), (str(error),))
         assert isinstance(discovery, ContentDiscovery)
         self._set_discovery_loading(False)
-        self._apply_discovery(discovery)
+        self._apply_discovery(discovery, upgrade_portraits=not changed)
         if self._background_discovery and changed:
             self._start_import(None, automatic=True)
         else:
@@ -3658,7 +3664,9 @@ class OfflineAudioPreparationDialog(QDialog):
         else:
             self._selection_changed()
 
-    def _apply_discovery(self, discovery: ContentDiscovery) -> None:
+    def _apply_discovery(
+        self, discovery: ContentDiscovery, *, upgrade_portraits: bool = False
+    ) -> None:
         started = monotonic()
         self._record_story_stage("catalog-application", outcome="started")
         previous = self.current_content()
@@ -3702,7 +3710,7 @@ class OfflineAudioPreparationDialog(QDialog):
             discovery.errors[0] if not current and discovery.errors else ""
         )
         self.source_status.setVisible(bool(self.source_status.text()))
-        self._source_changed(current, refresh=True)
+        self._source_changed(current, refresh=True, upgrade_portraits=upgrade_portraits)
         if self._offer_game_source is None:
             self._offer_game_source = not self._content and not discovery.errors
         if self._offer_game_source:
@@ -3944,6 +3952,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "banks": ("Indexing game audio", "audio bank files"),
             "story-assets": ("Extracting story dialogue", "story assets"),
             "artifacts": ("Saving game indexes", ""),
+            "portraits": ("Preparing character portraits", "game archives"),
             "voice-durations": ("Indexing original audio lengths", "audio banks"),
             "catalog": ("Building the Stories catalog", "dialogue rows"),
         }
@@ -4664,7 +4673,11 @@ class OfflineAudioPreparationDialog(QDialog):
         self._render_progress_story_readiness()
 
     def _source_changed(
-        self, content: GameContent | None, *, refresh: bool = False
+        self,
+        content: GameContent | None,
+        *,
+        refresh: bool = False,
+        upgrade_portraits: bool = False,
     ) -> None:
         if not refresh and content is self._displayed_content:
             return
@@ -4676,6 +4689,7 @@ class OfflineAudioPreparationDialog(QDialog):
         started = monotonic()
         self._record_story_stage("catalog-validation", outcome="started")
         self._populate_stories(content)
+        role_portraits().set_source(content, upgrade=upgrade_portraits, refresh=refresh)
         self._record_story_stage(
             "catalog-validation",
             outcome="failed" if self._preparation_catalog_error else "complete",

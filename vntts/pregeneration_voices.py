@@ -48,6 +48,7 @@ from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _validated_source_audio_coverage,
 )
+from vntts.character_portraits import character_portraits
 from vntts.cleanup import attempt_cleanup
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import (
@@ -1165,7 +1166,11 @@ class VoicePlanStore:
         )
         # A selected-story snapshot contains the lines, but portraits stay
         # beside the original catalog.
-        content_root = resolve_data_reference(job.catalog_story_index).parent
+        catalog = resolve_data_reference(job.catalog_story_index)
+        portraits = character_portraits(catalog, job.catalog_story_index_sha256)
+        # Reverse: 1999 scene heads include bystanders and are not speaker IDs.
+        if portraits is None and "reverse1999" in (job.provider_id, job.game_id):
+            portraits = {}
         portrait_snapshots: dict[str, PortraitSnapshot] = {}
         grouped: dict[str, list[GroupValue]] = {}
         role_cache: dict[str, str] = {}
@@ -1183,11 +1188,14 @@ class VoicePlanStore:
             character = role_cache[role]
             evidence = _variant_evidence(record)
             bound_source = _bound_source_for_record(record, queue_bindings)
-            portrait_image, portrait_image_sha256 = _portrait_snapshot(
-                content_root,
-                evidence.portrait,
-                portrait_snapshots,
-            )
+            if portraits is not None:
+                portrait_image, portrait_image_sha256 = portraits.get(
+                    normalize_character_name(character), (None, None)
+                )
+            else:
+                portrait_image, portrait_image_sha256 = _portrait_snapshot(
+                    catalog.parent, evidence.portrait, portrait_snapshots
+                )
             identity = [
                 normalize_character_name(character),
                 normalize_character_name(character),

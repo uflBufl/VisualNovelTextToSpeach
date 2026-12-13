@@ -2351,6 +2351,43 @@ class VoicePlanStoreTest(unittest.TestCase):
             self.assertEqual(resolved.source_id, "preset:alba")
             self.assertEqual(second.audition_count, 1)
 
+    def test_character_map_takes_precedence_over_the_on_screen_bystander(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        job, jobs = self.create_fixture(root)
+        job = replace(job, provider_id="reverse1999")
+        portraits = Path(job.catalog_story_index).parent / "portraits"
+        portraits.mkdir()
+        Image.new("RGB", (32, 32), "purple").save(portraits / "10.png")
+        face = portraits / "story-27.png"
+        Image.new("RGB", (32, 32), "green").save(face)
+        digest = sha256_file(face)
+        catalog = portraits / "characters.json"
+        manifest = write_conflicting_manifest(root / "voices")
+
+        def group():
+            plan = VoicePlanStore(jobs).create(
+                job, AppSettings(), manifest_path=manifest
+            )
+            return next(g for g in plan.groups if g.character == "Rhiannon")
+
+        before = group()
+        self.assertIsNone(before.portrait_image)
+        catalog.write_text(
+            json.dumps(
+                {
+                    "schema": "r1999.story-portraits",
+                    "schema_version": 1,
+                    "story_index_sha256": job.catalog_story_index_sha256,
+                    "characters": {"Rhiannon": face.name},
+                    "portraits": {face.name: digest},
+                }
+            )
+        )
+        after = group()
+        self.assertEqual(after.portrait_image, str(face))
+        self.assertEqual(after.portrait_image_sha256, digest)
+        self.assertEqual(after.decision_context_sha256, before.decision_context_sha256)
+
     def test_exact_installed_portrait_is_checksum_bound_for_the_comparison(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

@@ -1482,7 +1482,8 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             "'stage':stage,'processed':n,'total':total,'state':'analyzing'}),flush=True); "
             "emit('configuration',0,0); emit('banks',0,0); emit('banks',0,13); "
             "emit('banks',6,13); emit('banks',3,13); emit('banks',8,12); "
-            "emit('duration',3,8); emit('story-assets',1,4); emit('banks',13,13)"
+            "emit('duration',3,8); emit('story-assets',1,4); emit('banks',13,13); "
+            "emit('artifacts',0,0); emit('portraits',0,2); emit('portraits',2,2)"
         )
         with TemporaryDirectory() as directory:
             output = Path(directory)
@@ -1502,6 +1503,9 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 ("banks", 0, 13),
                 ("banks", 6, 13),
                 ("story-assets", 1, 4),
+                ("artifacts", 0, 0),
+                ("portraits", 0, 2),
+                ("portraits", 2, 2),
                 ("catalog", 0, 0),
             ],
         )
