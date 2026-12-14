@@ -1482,9 +1482,107 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     }
 
                 self.assertEqual(takes(warm), takes(cold))
-            self.assertEqual(store.materialize(job, plan), first)
+            expected_queue = VoiceGenerationQueue.load(first.queue)
+            with (
+                patch.object(
+                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                ) as read,
+                patch.object(
+                    queue_module,
+                    "_generation_queue_routes",
+                    wraps=_generation_queue_routes,
+                ) as routes,
+            ):
+                self.assertEqual(store.materialize(job, plan), first)
+                snapshot, _ = store.resume_snapshot(first)
+                self.assertEqual(snapshot, expected_queue)
+                read.assert_not_called()
+                routes.assert_not_called()
+                self.assertEqual(
+                    store.load_for_review(job.job_id, first.identity), first
+                )
+                read.assert_called_once()
             for path, payload in baseline.items():
                 self.assertEqual(path.read_bytes(), payload)
+
+    def test_reopened_queue_checks_header_rows_and_fish_context(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            prepared = store.materialize(job, plan, defer_recordings=True)
+            self.assertEqual(
+                store.resume_snapshot(prepared)[0].path, prepared.queue.resolve()
+            )
+            loaded, digest = load_stable_generation_queue(prepared.queue)
+            self.assertEqual(
+                (loaded.path, digest), (prepared.queue.resolve(), prepared.queue_sha256)
+            )
+            header, *rows = [
+                json.loads(line) for line in prepared.queue.read_bytes().splitlines()
+            ]
+            document = load_generation_input_metadata(prepared.directory)
+
+            def reopen(metadata, first_row, separator=b"\n"):
+                prepared.queue.write_bytes(
+                    json.dumps(metadata, ensure_ascii=False, sort_keys=True).encode()
+                    + separator
+                    + b"".join(
+                        json.dumps(record, ensure_ascii=False, sort_keys=True).encode()
+                        + b"\n"
+                        for record in (first_row, *rows[1:])
+                    )
+                )
+                with patch.object(
+                    queue_module,
+                    "load_generation_input_metadata",
+                    return_value={
+                        **document,
+                        "queue_sha256": sha256_file(prepared.queue),
+                    },
+                ):
+                    return store.materialize(job, plan, defer_recordings=True)
+
+            prepared.queue.write_bytes(prepared.queue.read_bytes() + b" ")
+            with self.assertRaisesRegex(PregenerationQueueError, "queue changed"):
+                store.materialize(job, plan, defer_recordings=True)
+            with self.assertRaisesRegex(PregenerationQueueError, "schema version"):
+                reopen({**header, "schema_version": True}, rows[0])
+            with self.assertRaisesRegex(PregenerationQueueError, "action_counts"):
+                reopen({**header, "action_counts": {}}, rows[0])
+            with self.assertRaisesRegex(
+                PregenerationQueueError, "Fish scene queue context changed"
+            ):
+                reopen(
+                    header,
+                    {**rows[0], FISH_CONTEXT_INSTRUCTION_FIELD: "Changed context"},
+                )
+            updated = reopen(header, {**rows[0], "extra": "changed"})
+            snapshot, _ = store.resume_snapshot(updated)
+            self.assertEqual(snapshot.path, prepared.queue.resolve())
+            self.assertEqual(snapshot.items[0].document["extra"], "changed")
+            mixed = reopen(header, rows[0], b"\r")
+            self.assertEqual(store.resume_snapshot(mixed)[0], loaded)
+            legacy = header.copy()
+            source = legacy.pop("source_story_index")
+            legacy.pop("source_story_index_sha256")
+            reopen(legacy, rows[0])
+            with self.assertRaisesRegex(
+                PregenerationQueueError, "source_story_index_sha256"
+            ):
+                reopen({**legacy, "source_story_index": source}, rows[0])
+            reopen(legacy, rows[0], b"\r")
+            edit = replace(
+                plan,
+                groups=tuple(
+                    replace(group, control_sha256="b" * 64) for group in plan.groups
+                ),
+            )
+            edited = store.materialize(job, edit, defer_recordings=True)
+            rebound = VoiceGenerationQueue.load(edited.queue)
+            self.assertEqual(rebound.items, loaded.items)
+            self.assertEqual(
+                rebound.metadata["source_story_index_sha256"], edited.story_index_sha256
+            )
 
     @pocket_model_readiness(True)
     def test_voice_changes_admit_only_matching_history_and_keep_its_rows_for_undo(
@@ -1524,9 +1622,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 preview = store.materialize(job, plan, defer_recordings=True)
                 with (
                     patch.object(
-                        queue_module,
-                        "load_stable_generation_queue",
-                        wraps=load_stable_generation_queue,
+                        VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
                     ) as loaded,
                     patch.object(
                         queue_module,
@@ -1539,9 +1635,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 fresh = PregenerationInputStore(PregenerationJobStore(jobs.root))
                 cold = fresh.materialize(job, plan, defer_recordings=True)
                 with patch.object(
-                    queue_module,
-                    "load_stable_generation_queue",
-                    wraps=load_stable_generation_queue,
+                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
                 ) as cold_reads:
                     self.assertEqual(
                         changes,
@@ -1549,12 +1643,13 @@ class PregenerationInputStoreTest(unittest.TestCase):
                             job, cold, prepared_by=fresh
                         ),
                     )
-                if not changes.reused:
-                    cold_reads.assert_not_called()
+                cold_reads.assert_not_called()
                 return preview, changes, loaded.call_count
 
             _, changed, reads = forecast("Rhiannon", "centurion", "b")
-            self.assertEqual((changed.reused, reads), (2, 1))
+            # The historical recording uses the same dialogue with a different
+            # voice manifest, even before the first edit has a cached scan.
+            self.assertEqual((changed.reused, reads), (2, 0))
             _, changed, reads = forecast("Narrator", "rhiannon", "c")
             self.assertEqual((changed.reused, reads), (0, 0))
             _, changed, reads = forecast("Rhiannon", "rhiannon", "d")
@@ -1644,14 +1739,23 @@ class PregenerationInputStoreTest(unittest.TestCase):
             store.confirm(preview)
             self.assertFalse(preview.output_directory.exists())
             reopened = PregenerationInputStore(jobs)
-            self.assertEqual(
-                reopened.materialize(job, edited, defer_recordings=True), preview
-            )
-            self.assertTrue(reopened.was_confirmed(preview))
-            self.assertEqual(
-                publisher.inspect_changes(job, preview, prepared_by=reopened), expected
-            )
-            reopened.prepare_output(preview)
+            with patch.object(
+                CharacterVoiceRegistry,
+                "_from_validated_manifest",
+                wraps=CharacterVoiceRegistry._from_validated_manifest,
+            ) as build:
+                self.assertEqual(
+                    reopened.materialize(job, edited, defer_recordings=True), preview
+                )
+                self.assertTrue(reopened.was_confirmed(preview))
+                self.assertEqual(
+                    publisher.inspect_changes(job, preview, prepared_by=reopened),
+                    expected,
+                )
+                reopened.prepare_output(preview)
+                manifests = [call.args[-1] for call in build.call_args_list]
+                self.assertEqual(manifests.count(preview.voice_manifest.resolve()), 1)
+                self.assertIn(original.voice_manifest.resolve(), manifests)
             self.assertEqual(publisher.inspect_changes(job, preview), expected)
             self.assertEqual(
                 reopened.load_for_review(job.job_id, preview.identity), preview
@@ -1672,6 +1776,48 @@ class PregenerationInputStoreTest(unittest.TestCase):
             with self.assertRaises(PregenerationQueueError):
                 reopened.prepare_output(preview)
             self.assertEqual(source.read_bytes(), original_bytes)
+
+    def test_forecast_rechecks_active_manifest_and_references_before_reuse(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self.fixture(root)
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(original, PocketRenderer())
+            edit = replace(
+                plan,
+                groups=tuple(
+                    replace(group, control_sha256="b" * 64) for group in plan.groups
+                ),
+            )
+            preview = store.materialize(job, edit, defer_recordings=True)
+            publisher = OfflinePackPublisher()
+
+            def forecast():
+                return publisher.inspect_changes(job, preview, prepared_by=store)
+
+            self.assertEqual(forecast().reused, 4)
+            payload = preview.voice_manifest.read_bytes()
+            manifest = json.loads(payload)
+            voice = manifest["voices"][0]
+            voice["vntts.reference_transcript"] = "Changed transcript"
+            preview.voice_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(
+                PregenerationQueueError, "voice manifest changed"
+            ):
+                forecast()
+            preview.voice_manifest.write_bytes(payload)
+            reference = preview.directory / voice["references"][0]
+            outside = root / "outside.wav"
+            reference.rename(outside)
+            with self.assertRaises(PregenerationQueueError):
+                forecast()
+            symlink_or_skip(reference, outside)
+            with self.assertRaisesRegex(PregenerationQueueError, "symlinks"):
+                forecast()
+            with self.assertRaisesRegex(PregenerationQueueError, "symlinks"):
+                store.prepare_output(preview)
+            self.assertFalse(preview.output_directory.exists())
 
     def test_deferred_publication_refreshes_review_and_preserves_concurrent_work(self):
         with TemporaryDirectory() as directory:
@@ -2874,11 +3020,14 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     "narrator fallback roles changed",
                 ),
                 ("ready_items", -1, "ready items must be"),
+                ("fish_audio_events", 1, "Fish audio event policy changed"),
             ):
                 with self.subTest(field=field, value=value):
                     replace_metadata({**original, field: value})
                     with self.assertRaisesRegex(PregenerationQueueError, error):
                         PregenerationInputStore(jobs).materialize(job, plan)
+                    with self.assertRaisesRegex(PregenerationQueueError, error):
+                        store.materialize(job, plan, defer_recordings=True)
             replace_metadata(original)
             with patch(
                 "vntts.pregeneration_queue.load_stable_generation_queue",
@@ -3118,8 +3267,18 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     "vntts.pregeneration_queue._fish_context_snapshot",
                     side_effect=AssertionError("unchanged scene was reparsed"),
                 ),
+                patch.object(
+                    queue_module,
+                    "canonical_document_sha256",
+                    wraps=queue_module.canonical_document_sha256,
+                ) as digest,
             ):
                 self.assertEqual(store.materialize(job, plan), prepared)
+                self.assertFalse(
+                    any(
+                        "instructions" in call.args[0] for call in digest.call_args_list
+                    )
+                )
             self.assertIsNot(store.sequence_preparation(prepared), playback)
             sequence.write_bytes(sequence.read_bytes() + b" ")
             with self.assertRaisesRegex(

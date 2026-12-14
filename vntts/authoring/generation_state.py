@@ -188,14 +188,21 @@ def load_stable_generation_queue(
     except OSError as error:
         raise BulkGenerationError(str(error)) from error
     digest = hashlib.sha256(payload).hexdigest()
+    return load_generation_queue_snapshot(queue_path, payload), digest
+
+
+def load_generation_queue_snapshot(
+    queue_path: Path, payload: bytes
+) -> VoiceGenerationQueue:
+    """Parse captured queue bytes and keep the original source path."""
     try:
         with temporary_directory() as directory:
             snapshot = Path(directory) / "queue.jsonl"
             snapshot.write_bytes(payload)
             queue = VoiceGenerationQueue.load(snapshot)
+        return VoiceGenerationQueue(queue_path.resolve(), queue.metadata, queue.items)
     except (OSError, VoiceGenerationQueueError) as error:
         raise BulkGenerationError(str(error)) from error
-    return queue, digest
 
 
 def generation_state_file(path: str | Path) -> Path:

@@ -2,9 +2,11 @@
 
 ## Stories voice edits
 
-- [ ] Reuse verified dialogue rows when `_load_existing` reopens a saved voice choice whose queue differs only in the header. Check the actual bytes and validate the new metadata and Fish instructions. Keep full loading for changed rows and independent review. Compare repeated edits and undo with fresh preparation, including tampered queues.
-- [ ] Share the active generation input's voice registry between transcript checks in `PregenerationInputStore.materialize` and `_select_reusable_recordings`. Keep historical inputs separate and check for changed manifests and redirected references before reusing recordings.
 - [ ] On first-time Fish preparation, pass the newly published graph and its verified bytes from `prepare_sequence_for_prepared_story` to `_prepare_fish_generation_context` without reparsing them. Keep independent admission for existing files and reject changes before deriving scene instructions.
+
+## Stories recording review
+
+- [ ] Reuse one checked queue per approval in `accept_preparation_failure` and per batch in `generate_story_retakes`. Recheck file digests before publication. For playback, approval and retakes, inspect only the selected failures after reading current state. Test edited results, redirected or replaced WAVs, changed controls, cancellation and concurrent decisions under the generation lease.
 
 ## Live Reading OCR
 
