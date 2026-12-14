@@ -13,7 +13,14 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from time import perf_counter, process_time, time_ns
-from typing import NamedTuple, NotRequired, Protocol, TypeAlias, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    NamedTuple,
+    NotRequired,
+    Protocol,
+    TypeAlias,
+    TypedDict,
+)
 from uuid import uuid4
 
 from vntts_artifacts.story_index import (
@@ -107,6 +114,9 @@ from vntts.voices import (
     voice_binding_source_id,
     voice_source_discoveries,
 )
+
+if TYPE_CHECKING:
+    from vntts.game_content_importer import CoveringVoiceCatalog
 
 JsonObject: TypeAlias = dict[str, object]
 
@@ -1050,6 +1060,7 @@ class VoicePlanStore:
         *,
         manifest_path: str | Path | None = None,
         managed_catalog: bool = False,
+        covering_catalog: CoveringVoiceCatalog | None = None,
         cancellation: Cancellation | None = None,
         ignore_decisions: bool = False,
         reference_qualifier: Callable[[VoicePlan], Mapping[str, str]] | None = None,
@@ -1070,6 +1081,7 @@ class VoicePlanStore:
                 settings,
                 manifest_path=manifest_path,
                 managed_catalog=managed_catalog,
+                covering_catalog=covering_catalog,
                 cancellation=cancellation,
                 ignore_decisions=ignore_decisions,
                 rollback=rollback,
@@ -1117,6 +1129,7 @@ class VoicePlanStore:
         *,
         manifest_path: str | Path | None = None,
         managed_catalog: bool = False,
+        covering_catalog: CoveringVoiceCatalog | None = None,
         cancellation: Cancellation | None = None,
         ignore_decisions: bool = False,
         rollback: VoiceBindingRollback | None = None,
@@ -1139,8 +1152,19 @@ class VoicePlanStore:
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
         manifest_path = _selected_manifest(settings, manifest_path)
-        source = self._source_registry(manifest_path)
-        catalog = source.catalog if source else None
+        catalog: VoiceCatalog | None
+        if covering_catalog is not None:
+            if (
+                not managed_catalog
+                or manifest_path != covering_catalog.manifest
+                or not covering_catalog.applies_to(job, settings.speech_backend)
+            ):
+                raise PregenerationVoiceError("Covering voice catalog changed")
+            source = None
+            catalog = covering_catalog.catalog
+        else:
+            source = self._source_registry(manifest_path)
+            catalog = source.catalog if source else None
         source_registry = catalog.registry if catalog else CharacterVoiceRegistry()
         manifest_sha256 = catalog.sha256 if catalog else None
         manifest_document = source.document if source else {}
@@ -1170,18 +1194,24 @@ class VoicePlanStore:
             self._reference_measurements, library_snapshot
         )
         queue_bindings = _manifest_queue_bindings(manifest_document, registry)
-        managed_catalog = (
-            managed_catalog and PLAYER_VOICE_CANDIDATES_FIELD in manifest_document
+        player_catalog = (
+            covering_catalog is not None
+            or PLAYER_VOICE_CANDIDATES_FIELD in manifest_document
         )
-        candidate_variants = _manifest_candidate_variants(
-            manifest_document,
-            registry,
-            manifest_path,
-            job.story_index_sha256,
-            speech_backend=settings.speech_backend,
-            reference_facts=reference_facts,
-            verify_audio=not managed_catalog,
-            source=source,
+        managed_catalog = managed_catalog and player_catalog
+        candidate_variants = (
+            covering_catalog.variants
+            if covering_catalog is not None
+            else _manifest_candidate_variants(
+                manifest_document,
+                registry,
+                manifest_path,
+                job.story_index_sha256,
+                speech_backend=settings.speech_backend,
+                reference_facts=reference_facts,
+                verify_audio=not managed_catalog,
+                source=source,
+            )
         )
         if managed_catalog:
             reference_facts.remember_managed(
@@ -1193,7 +1223,7 @@ class VoicePlanStore:
         elif (
             manifest_path is not None
             and manifest_sha256 is not None
-            and PLAYER_VOICE_CANDIDATES_FIELD in manifest_document
+            and player_catalog
             and not _public_pocket_mode(settings)
         ):
             from vntts.reference_selection import make_reference_selector

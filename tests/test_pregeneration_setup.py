@@ -33,6 +33,7 @@ from tests.pocket_model_fixtures import (  # noqa: E402
 from tests.pregeneration_fixtures import fixture  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import (  # noqa: E402
+    write_story_episodes,
     write_story_index,
     write_synthetic_game_pack,
 )
@@ -4197,21 +4198,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     if live
                     else None
                 )
-                dialog._pack_result = Mock(
-                    spec=OfflinePackResult,
-                    imported=Mock(pack=Mock(extensions={})),
+                pack = OfflinePackResult(
+                    "id",
+                    Path(directory),
+                    Path(directory) / "game-pack.json",
+                    Mock(pack=Mock(extensions={})),
+                    len(ready),
+                    live,
+                    story_lines=3,
                     ready_line_ids=ready,
                 )
-
                 reading = Mock()
                 dialog.readingRequested.connect(reading)
-                dialog._show_generation_results(
-                    original=0,
-                    approved=len(ready),
-                    live_fallbacks=live,
-                    story_lines=3,
-                    omissions=0,
-                )
+                dialog._show_generation_results(pack)
 
                 parent = dialog.progress_story_readiness.topLevelItem(0)
                 reading.assert_not_called()
@@ -5028,6 +5027,83 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(store.catalog.has_plan(dialog.job().job_id))
             dialog.deleteLater()
 
+    def test_episode_switch_only_prompts_for_new_or_changed_voices(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = write_story_episodes(root, ("Rhiannon", "Rhiannon", "Guest"))
+        content = inspect_story_index(path)
+        self._voice_library.select("Narrator", route="voice", source_id="preset:alba")
+        self._voice_library.select("Rhiannon", route="voice", source_id="preset:marius")
+        self._voice_library.select("Guest", route="voice", source_id="preset:jean")
+
+        def open_chapters(*chapters, edit=False):
+            pool = ManualThreadPool()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            for index in range(dialog.stories.count()):
+                dialog.stories.item(index).setCheckState(
+                    0,
+                    Qt.CheckState.Checked
+                    if index + 1 in chapters
+                    else Qt.CheckState.Unchecked,
+                )
+            with patch.object(dialog.summary_voice_preview, "prepare") as previews:
+                (dialog.edit_story_voices if edit else dialog.continue_button).click()
+                self.run_next_task(pool)
+                self.run_next_task(pool)
+                self.assertIsNotNone(
+                    dialog.generation_input(), dialog.resume_status.text()
+                )
+                if not dialog.workflow.awaiting_confirmation:
+                    previews.assert_not_called()
+                    self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
+            return dialog, pool
+
+        first, _ = open_chapters(1, 2)
+        self.assertTrue(first.workflow.awaiting_confirmation)
+        first.input_store.confirm(first.generation_input())
+        first.close()
+        subset, pool = open_chapters(1)
+        self.assertFalse(subset.workflow.awaiting_confirmation)
+        subset.cancel_button.click()
+        self.run_next_task(pool)
+        subset.close()
+        expanded, pool = open_chapters(1, 2, 3)
+        self.assertTrue(expanded.workflow.awaiting_confirmation)
+        self.assertEqual(expanded.voice_routes.count(), 1)
+        self.assertEqual(
+            expanded.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Guest"
+        )
+        self.assertTrue(expanded.narrator_panel.isHidden())
+        self._voice_library.select("Guest", route="voice", source_id="preset:marius")
+        with patch.object(expanded.summary_voice_preview, "prepare"):
+            expanded.apply_narrator_settings(expanded.settings, voice_changed=True)
+            self.run_next_task(pool)
+            self.run_next_task(pool)
+        self.assertTrue(expanded.workflow.awaiting_confirmation)
+        self.assertEqual(expanded.voice_routes.count(), 1)
+        self.assertEqual(
+            expanded.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Guest"
+        )
+        expanded.input_store.confirm(expanded.generation_input())
+        expanded.close()
+        self._voice_library.select("Rhiannon", route="voice", source_id="preset:alba")
+        changed, _ = open_chapters(1, 3)
+        self.assertTrue(changed.workflow.awaiting_confirmation)
+        self.assertEqual(changed.voice_routes.count(), 1)
+        self.assertEqual(
+            changed.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Rhiannon"
+        )
+        changed.close()
+        editor, _ = open_chapters(1, 3, edit=True)
+        self.assertEqual(editor.voice_routes.count(), 2)
+        self.assertFalse(editor.narrator_panel.isHidden())
+        editor.close()
+
     def test_reopened_preparation_reuses_only_confirmed_unchanged_inputs(self):
         for reason in (
             "unchanged",
@@ -5638,7 +5714,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.addCleanup(dialog.deleteLater)
         dialog._show_generation_results(
-            original=1, approved=2, live_fallbacks=1, story_lines=5, omissions=1
+            OfflinePackResult(
+                "id",
+                Path("pack"),
+                Path("pack/game-pack.json"),
+                Mock(),
+                approved=2,
+                live_fallbacks=1,
+                story_lines=5,
+                omissions=1,
+                original_audio_lines=1,
+            )
         )
         self.assertTrue(dialog.continue_button.isHidden())
         self.assertEqual(dialog.cancel_button.text(), "Close")

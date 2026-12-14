@@ -28,6 +28,7 @@ from vntts.inline_notice import InlineNotice
 from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_failures import (
     PreparationFailure,
+    ReviewSource,
     accept_preparation_failure,
     inspect_preparation_failures,
     load_preparation_failure_audio,
@@ -35,6 +36,19 @@ from vntts.pregeneration_failures import (
 from vntts.pregeneration_queue import PregenerationInput
 from vntts.qt_audio import QtPcmPlayer
 from vntts.section_button import SectionButton
+
+
+def _inspect_sources(
+    sources: tuple[ReviewSource, ...],
+) -> tuple[PreparationFailure, ...]:
+    return tuple(
+        row
+        for source in sources
+        if source.line_ids is None or source.line_ids
+        for row in inspect_preparation_failures(
+            source.generation_input, line_ids=source.line_ids
+        )
+    )
 
 
 class PreparationFailuresPanel(QWidget):
@@ -107,7 +121,7 @@ class PreparationFailuresPanel(QWidget):
         super().__init__(parent)
         self.before_playback: Callable[[Callable[[], None]], None] | None = None
         self.line_location: Callable[[str], str] | None = None
-        self.generation_input: PregenerationInput | None = None
+        self.review_sources: tuple[ReviewSource, ...] = ()
         self.failures: tuple[PreparationFailure, ...] = ()
         self.player = player
         self._play_request = 0
@@ -201,8 +215,20 @@ class PreparationFailuresPanel(QWidget):
     def _can_use(self, item: PreparationFailure) -> bool:
         return self._can_retake(item) and item.acceptance_available
 
+    @property
+    def generation_input(self) -> PregenerationInput | None:
+        return self.review_sources[0].generation_input if self.review_sources else None
+
+    def _source_for(self, item: PreparationFailure) -> PregenerationInput:
+        return next(s.generation_input for s in self.review_sources if s.includes(item))
+
     def set_input(self, generation_input: PregenerationInput | None) -> None:
-        if self.generation_input == generation_input:
+        self.set_review_sources(
+            (ReviewSource(generation_input),) if generation_input else ()
+        )
+
+    def set_review_sources(self, sources: tuple[ReviewSource, ...]) -> None:
+        if self.review_sources == sources:
             return
         self.stop()
         self.inspector.cancel()
@@ -210,7 +236,7 @@ class PreparationFailuresPanel(QWidget):
         self._accepting = None
         self._refresh_pending = False
         self._refresh_on_show = False
-        self.generation_input = generation_input
+        self.review_sources = sources
         self._saved_fallbacks = None
         self._checked.clear()
         self.failures = ()
@@ -226,7 +252,7 @@ class PreparationFailuresPanel(QWidget):
             self._refresh_pending = True
             return
         self.reload.setEnabled(False)
-        self.inspector.start(inspect_preparation_failures, self.generation_input)
+        self.inspector.start(_inspect_sources, self.review_sources)
 
     def _inspected(self, result: object, error: Exception | None) -> None:
         refresh_pending = self._refresh_pending
@@ -439,7 +465,7 @@ class PreparationFailuresPanel(QWidget):
         self.notice.show_message("")
         self._accepting = item
         self._update_buttons()
-        self.acceptor.start(accept_preparation_failure, self.generation_input, item)
+        self.acceptor.start(accept_preparation_failure, self._source_for(item), item)
 
     def _accepted(self, _result: object, error: Exception | None) -> None:
         item, self._accepting = self._accepting, None
@@ -484,9 +510,9 @@ class PreparationFailuresPanel(QWidget):
             self.stop()
             return
         item = self._current()
-        generation_input = self.generation_input
-        if item is None or generation_input is None or item.audio_status != "available":
+        if item is None or not self.review_sources or item.audio_status != "available":
             return
+        generation_input = self._source_for(item)
         self.stop()
         request = self._play_request
         self._preparing = True

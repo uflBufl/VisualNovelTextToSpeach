@@ -9,19 +9,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.document_identity import is_lowercase_sha256
 from vntts.game_pack import import_game_pack
 from vntts.generation_database import recorded_line_ids, state_path
+from vntts.pregeneration_failures import ReviewSource, accepted_preparation_line_ids
 from vntts.pregeneration_pack import (
+    OfflinePackError,
     OfflinePackResult,
     StoryAudioCoverage,
     StoryAudioInspector,
     load_saved_pack,
 )
+from vntts.pregeneration_queue import PregenerationInputStore, PregenerationQueueError
 from vntts.pregeneration_setup import (
     GameContent,
     PregenerationJob,
     PregenerationJobStore,
+    PregenerationSetupError,
     load_verified_story_index_document,
 )
 from vntts.preparation_catalog import PreparationCatalogError, StoryAudioRow, StoryJob
@@ -108,6 +113,75 @@ def _reviewed_lines(result: OfflinePackResult, directory: Path) -> frozenset[str
     return frozenset()
 
 
+def reopen_saved_reviews(
+    result: OfflinePackResult,
+    selected: frozenset[str],
+    inputs: PregenerationInputStore,
+    manifests: dict[str, Path],
+    cancel: Event,
+) -> tuple[tuple[ReviewSource, ...], frozenset[str]]:
+    """Resolve each live line through the exact publication that supplied it."""
+    sources: list[ReviewSource] = []
+    accepted: set[str] = set()
+    remaining = selected
+    pack = result
+    seen = {pack.identity}
+    try:
+        while remaining and not cancel.is_set():
+            metadata = pack.imported.pack.extensions.get("vntts.self-service")
+            if not isinstance(metadata, dict):
+                break
+            job_id = metadata.get("job_id")
+            identity = metadata.get("generation_input_identity")
+            if not isinstance(job_id, str) or not isinstance(identity, str):
+                break
+            source = inputs.load_for_review(job_id, identity)
+            if source.queue_sha256 != metadata.get("source_queue_sha256"):
+                raise PregenerationQueueError("Saved review queue identity changed")
+            owned = remaining.intersection(
+                item.line_id for item in source.checked_queue().items
+            )
+            # Keep the publishing job first even if all issues were inherited.
+            sources.append(ReviewSource(source, owned))
+            if owned:
+                try:
+                    inputs.reuse_approved_recordings(
+                        source, line_ids=owned, cancellation=cancel
+                    )
+                except (OSError, ValueError, PregenerationQueueError) as error:
+                    if cancel.is_set():
+                        break
+                    # A busy source must not hide previously accepted recordings.
+                    logging.getLogger(__name__).warning(
+                        "Unable to reuse saved recordings: %s", error
+                    )
+                accepted.update(accepted_preparation_line_ids(source, line_ids=owned))
+            remaining -= owned
+            base = metadata.get("base_pack_identity")
+            if not remaining or not isinstance(base, str) or base in seen:
+                break
+            manifest = manifests.get(f"pack-{base[:24]}")
+            if manifest is None or cancel.is_set():
+                break
+            pack = load_saved_pack(manifest)
+            if pack.identity != base:
+                raise OfflinePackError("Saved base pack identity changed")
+            seen.add(base)
+            remaining &= pack.fallback_line_ids
+    except (
+        OSError,
+        ValueError,
+        BulkGenerationError,
+        OfflinePackError,
+        PregenerationSetupError,
+        PregenerationQueueError,
+    ) as error:
+        logging.getLogger(__name__).warning(
+            "Unable to reopen flagged recordings: %s", error
+        )
+    return tuple(sources), frozenset(accepted)
+
+
 def record_publication(
     store: PregenerationJobStore,
     content: GameContent,
@@ -120,13 +194,15 @@ def record_publication(
     if not result.line_routes:
         return
     try:
-        store.catalog.save_story_audio(
-            content.catalog_story_index_sha256,
-            _source(store, result.manifest),
-            job_id,
-            _pack_rows(content, result, reviewed or frozenset()),
-            published=reviewed is None,
-        )
+        checksum = content.catalog_story_index_sha256
+        source = _source(store, result.manifest)
+        rows = _pack_rows(content, result, reviewed or frozenset())
+        if reviewed is None:
+            store.catalog.save_story_audio(
+                checksum, source, job_id, rows, published=True
+            )
+        else:
+            store.catalog.update_reviewed_audio(checksum, source, job_id, rows)
     except OSError, ValueError:
         # The pack is already durable. A missing receipt triggers recovery on reopen.
         logging.getLogger(__name__).exception(

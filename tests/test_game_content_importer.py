@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import ExitStack
+from dataclasses import replace
 from functools import partial
 from io import StringIO
 from pathlib import Path
@@ -27,6 +28,7 @@ from tests.story_fixtures import (
     write_story_index,
 )
 from tests.symlink_support import symlink_or_skip
+from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.document_identity import canonical_document_sha256
@@ -77,6 +79,185 @@ class RunningProcess(FinishedProcess):
     def communicate(self, timeout=None):
         self.returncode = -15
         return "", ""
+
+
+class CoveringVoiceCatalogTest(unittest.TestCase):
+    def setUp(self):
+        from r1999extractor.player_voice_cache import (
+            CANDIDATE_ADMISSION_POLICY_VERSION,
+            player_voice_cache,
+        )
+        from r1999extractor.story_voice_candidates import REPORT_SCHEMA, REPORT_VERSION
+
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        claims = self.enterContext(ExitStack())
+        self.enterContext(
+            patch("vntts.voice_candidate_cache._candidate_claims", claims)
+        )
+        self.enterContext(patch("vntts.voice_candidate_cache._claimed_paths", set()))
+        indexes = self.root / "reverse1999"
+        story = write_story_index(indexes)
+        content = inspect_story_index(story, provider_id="reverse1999")
+        self.jobs = PregenerationJobStore(self.root / "jobs")
+
+        def selection(*ids):
+            job = self.jobs.create_or_resume(content, ids)
+            return self.jobs.create_or_resume(self.jobs.selected_content(job), ids)
+
+        self.chapter = selection("main-1")
+        self.full = selection("main-1", "rhiannon")
+        narrator = indexes / "narrator-index.jsonl"
+        metadata, original, *_ = map(json.loads, story.read_text().splitlines())
+        roles = ["Rhiannon", "Rhiannon child"]
+        write_story_index_document(
+            narrator,
+            metadata,
+            [
+                dict(original, line_id=f"source:{i}", voice_character=role, sequence=i)
+                for i, role in enumerate(roles, 1)
+            ],
+        )
+        self.bank = indexes / "english-bank-index.json"
+        self.bank.write_text("{}")
+        cache = player_voice_cache(
+            roles=roles,
+            data_directory=self.root,
+            target_story_index=self.full.story_index,
+            reference_admission_policy="audio-only",
+        )
+        self.manifest = write_player_candidate_manifest(
+            cache.manifest_path.parent,
+            self.full.story_index_sha256,
+            admission_policy="audio-only",
+            quality_scores=(99, 98, 97),
+        )
+        self.document = json.loads(self.manifest.read_bytes())
+        self.player = self.document["vntts.player.voice_candidates"]
+        variants = self.player["variants"]
+        variants[-1]["character"] = roles[-1]
+        self.report = {
+            "schema": REPORT_SCHEMA,
+            "schema_version": REPORT_VERSION,
+            "admission_policy_version": CANDIDATE_ADMISSION_POLICY_VERSION,
+            "story_index_sha256": sha256_file(narrator),
+            "bank_index_sha256": sha256_file(self.bank),
+            "roles": roles,
+            "reference_admission_policy": "audio-only",
+            "candidate_count": len(variants),
+            "candidates": [
+                {key: row[key] for key in ("character", "reference_sha256")}
+                for row in variants
+            ],
+        }
+        self.publish()
+        self.importer = Reverse1999GameImporter(output_root=self.root)
+        self.enterContext(
+            patch.object(
+                self.importer,
+                "command",
+                return_value=(sys.executable, "-m", "r1999extractor.bootstrap"),
+            )
+        )
+
+    def publish(self):
+        path = self.manifest.with_name("report.json")
+        path.write_text(json.dumps(self.report))
+        self.player["candidate_report_sha256"] = sha256_file(path)
+        self.manifest.write_text(json.dumps(self.document))
+
+    def lookup(self):
+        return self.importer.find_covering_voice_candidates(
+            self.chapter, iter((self.full,)), speech_backend="moss-tts"
+        )
+
+    def test_smaller_snapshot_keeps_all_alternatives_without_ranking_again(self):
+        from vntts.pregeneration_voices import PregenerationVoiceError, VoicePlanStore
+        from vntts.settings import AppSettings
+        from vntts.voice_library import VoiceLibrary
+        from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
+
+        library = VoiceLibrary(self.root / "library")
+        remember_voice_binding(
+            library,
+            CharacterVoiceRegistry.from_file(self.manifest),
+            "Rhiannon",
+            "character:playercandidaterhiannon1",
+        )
+        covering = self.lookup()
+        self.assertIsNotNone(covering)
+        self.assertNotEqual(
+            self.chapter.story_index_sha256, self.full.story_index_sha256
+        )
+        store = VoicePlanStore(self.jobs, voice_library=library)
+        settings = AppSettings(speech_backend="moss-tts")
+        with patch("vntts.reference_selection.make_reference_selector") as selector:
+            plan = store.create(
+                self.chapter,
+                settings,
+                manifest_path=covering.manifest,
+                managed_catalog=True,
+                covering_catalog=covering,
+            )
+            selector.return_value.assert_not_called()
+        self.assertEqual(plan.story_index_sha256, self.chapter.story_index_sha256)
+        (group,) = plan.groups
+        self.assertEqual(group.line_ids, ("reverse1999:2",))
+        self.assertEqual(group.resolution, "saved-voice-assignment")
+        self.assertEqual(len(group.candidate_inventory), 2)
+        self.assertNotIn("playercandidaterhiannon3", plan.prepared_registry().voices)
+        with self.assertRaises(PregenerationVoiceError):
+            store.create(
+                self.chapter,
+                settings,
+                manifest_path=covering.manifest,
+                managed_catalog=True,
+            )
+        self.bank.write_text('{"updated":true}')
+        self.assertIsNone(self.lookup())
+        with self.assertRaises(PregenerationVoiceError):
+            store.create(
+                self.chapter,
+                settings,
+                manifest_path=covering.manifest,
+                managed_catalog=True,
+                covering_catalog=covering,
+            )
+
+    def test_report_conflict_even_for_unpublished_audio_requires_fresh_catalog(self):
+        self.report["candidates"].append(
+            dict(self.report["candidates"][0], character="Rhiannon child")
+        )
+        self.report["candidate_count"] += 1
+        self.publish()
+        self.assertIsNone(self.lookup())
+
+    def test_unrelated_or_expanded_selection_and_different_policy_miss(self):
+        lookup = self.importer.find_covering_voice_candidates
+        self.assertIsNone(lookup(self.full, [self.chapter], speech_backend="moss-tts"))
+        self.assertIsNone(
+            lookup(self.chapter, [self.full], speech_backend="fish-s2-pro")
+        )
+        self.full = replace(self.full, source_story_index_sha256="b" * 64)
+        self.assertIsNone(self.lookup())
+
+    def test_damaged_reference_or_changed_report_misses(self):
+        wav = self.manifest.parent / self.document["voices"][0]["references"][0]
+        saved = wav.read_bytes()
+        wav.write_bytes(b"changed")
+        self.assertIsNone(self.lookup())
+        wav.write_bytes(saved)
+        self.manifest.with_name("report.json").write_text("{}")
+        self.assertIsNone(self.lookup())
+
+    def test_rebound_stale_report_or_missing_role_misses(self):
+        digest = self.report["story_index_sha256"]
+        self.report["story_index_sha256"] = "b" * 64
+        self.publish()
+        self.assertIsNone(self.lookup())
+        self.report["story_index_sha256"] = digest
+        self.player["variants"] = self.player["variants"][-1:]
+        self.publish()
+        self.assertIsNone(self.lookup())
 
 
 class Reverse1999GameImporterTest(unittest.TestCase):

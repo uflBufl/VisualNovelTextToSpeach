@@ -195,6 +195,40 @@ def write_verified_source_story(path: Path) -> None:
     write_story_index_document(path, metadata, [record])
 
 
+def write_story_episodes(root: Path, speakers: tuple[str, ...]) -> Path:
+    path = root / "story-index.jsonl"
+    write_story_index_document(
+        path,
+        {
+            "game": "Synthetic Game",
+            "language": "en",
+            "collections": [
+                {
+                    "collection_id": "story",
+                    "title": "Main",
+                    "kind": "main_story",
+                    "order": 1,
+                }
+            ],
+        },
+        [
+            {
+                "record_type": "line",
+                "line_id": f"line-{chapter}",
+                "chapter": str(chapter),
+                "sequence": 1,
+                "speaker": character,
+                "text": f"Chapter {chapter}.",
+                "kind": "dialogue",
+                "collection_id": "story",
+                "source_audio_status": "absent",
+            }
+            for chapter, character in enumerate(speakers, 1)
+        ],
+    )
+    return path
+
+
 def write_story_index(root: Path, *, generated_text: str = "Generate me.") -> Path:
     root.mkdir(parents=True, exist_ok=True)
     path = root / "story-index.jsonl"

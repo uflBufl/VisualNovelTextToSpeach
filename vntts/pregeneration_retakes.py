@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from vntts.pregeneration_contract import (
 from vntts.pregeneration_failures import (
     FailureReview,
     PreparationFailure,
+    ReviewSource,
     load_review_selection,
     store_approved_audio,
 )
@@ -64,6 +66,43 @@ def _check_cancelled(cancel: Event) -> None:
 
 
 def generate_story_retakes(
+    generator: OfflineGenerationWorker,
+    plans: VoicePlanStore,
+    sources: tuple[ReviewSource, ...],
+    selected: tuple[PreparationFailure, ...],
+    cancel: Event,
+    *,
+    progress: Callable[[str], None],
+) -> frozenset[str]:
+    """Run each batch against its original queue and synthesis settings."""
+    resolved: set[str] = set()
+    for source in sources:
+        rows = tuple(row for row in selected if source.includes(row))
+        if not rows:
+            continue
+        try:
+            resolved.update(
+                _retake_batch(
+                    generator,
+                    plans,
+                    source.generation_input,
+                    rows,
+                    cancel,
+                    progress=progress,
+                )
+            )
+        except OfflineGenerationCancelled:
+            raise
+        except OfflineGenerationError, ValueError, OSError:
+            if not resolved:
+                raise
+            # Earlier batches have already committed. Keep them visible.
+            logging.getLogger(__name__).exception("Could not finish story retakes")
+            break
+    return frozenset(resolved)
+
+
+def _retake_batch(
     generator: OfflineGenerationWorker,
     plans: VoicePlanStore,
     source: PregenerationInput,

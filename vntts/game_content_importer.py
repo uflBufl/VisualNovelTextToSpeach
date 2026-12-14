@@ -13,9 +13,9 @@ import sys
 import sysconfig
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from os import PathLike
 from pathlib import Path
@@ -95,6 +95,7 @@ from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.subprocess_utils import last_output_line, terminate_running_process
 from vntts.voice_candidate_cache import voice_candidate_cache_guard
 from vntts.voices import (
+    CharacterVoiceRegistry,
     is_narrator,
     load_voice_manifest,
     reference_admission_policy,
@@ -103,6 +104,7 @@ from vntts.voices import (
 
 if TYPE_CHECKING:
     from vntts.game_voice_inventory import GameVoiceReferenceSession
+    from vntts.pregeneration_voices import VoiceCatalog
 
 
 class GameContentImportError(PregenerationSetupError):
@@ -149,6 +151,37 @@ def _candidate_index_revisions(
         )
     except OSError, StoryIndexError:
         return None
+
+
+@dataclass(frozen=True)
+class CoveringVoiceCatalog:
+    """Admitted references for one selection, still bound to their original report."""
+
+    job: PregenerationJob
+    catalog: VoiceCatalog
+    variants: tuple[dict[str, object], ...]
+    original_index: Path
+    revisions: _CandidateRevisions
+
+    @property
+    def manifest(self) -> Path:
+        return self.catalog.manifest
+
+    def applies_to(self, job: PregenerationJob, backend: str) -> bool:
+        player = self.catalog.player_candidates
+        return (
+            self.job == job
+            and isinstance(player, dict)
+            and player["reference_admission_policy"]
+            == reference_admission_policy(backend)
+            and self.catalog.matches(self.manifest)
+            and sha256_file(self.manifest.with_name("report.json"))
+            == player["candidate_report_sha256"]
+            and _candidate_index_revisions(
+                self.manifest.parents[2], self.original_index
+            )
+            == self.revisions
+        )
 
 
 class NarratorReference(Protocol):
@@ -720,6 +753,93 @@ class Reverse1999GameImporter:
             target_story_index=job.story_index,
             scan_progress=scan_progress,
         )
+
+    def find_covering_voice_candidates(
+        self,
+        job: PregenerationJob,
+        confirmed_jobs: Iterable[PregenerationJob],
+        cancel_event: Cancellation | None = None,
+        *,
+        speech_backend: str = "",
+    ) -> CoveringVoiceCatalog | None:
+        """Reuse only an existing, complete extractor result for a larger selection."""
+        from vntts.pregeneration_voices import PregenerationVoiceError
+
+        command = self.command()
+        indexes = self.output_root.resolve() / "reverse1999"
+        references = indexes / "narrator-index.jsonl"
+        if (
+            job.provider_id != self.provider_id
+            or job.game != self.display_name
+            or not command
+            or not self._uses_bundled_command(command)
+            or not references.is_file()
+            or not (indexes / "voice-candidates").is_dir()
+        ):
+            return None
+        for original in confirmed_jobs:
+            self._raise_if_cancelled(
+                cancel_event, message="Voice preparation was cancelled"
+            )
+            if (
+                original.provider_id != job.provider_id
+                or original.game != job.game
+                or original.game_id != job.game_id
+                or original.catalog_story_index_sha256 != job.catalog_story_index_sha256
+                or original.catalog_story_index != job.catalog_story_index
+                or not set(job.selected_story_ids) < set(original.selected_story_ids)
+                or not set(job.selected_line_ids) < set(original.selected_line_ids)
+            ):
+                continue
+            target = Path(original.story_index).expanduser()
+            revisions = _candidate_index_revisions(indexes, target)
+            if revisions is None or revisions[1] is None:
+                continue
+            try:
+                available = _cached_playable_voice_roles(references)
+                requested = set(_candidate_roles(job, available=available))
+                if not requested:
+                    return None
+                roles = _candidate_roles(original, available=available)
+                if not requested.issubset(roles):
+                    continue
+                with voice_candidate_cache_guard(indexes / "voice-candidates") as cache:
+                    manifest = self._find_prepared_role_voice_catalog(
+                        cache.root,
+                        roles,
+                        target,
+                        reference_admission_policy(speech_backend),
+                    )
+                    if manifest is None:
+                        continue
+                    result = _covering_voice_catalog(
+                        job,
+                        original,
+                        manifest,
+                        revisions,
+                        roles,
+                        requested,
+                        speech_backend,
+                        cancel_event,
+                    )
+                    if (
+                        result is not None
+                        and _candidate_index_revisions(indexes, target) == revisions
+                    ):
+                        cache.claim(manifest)
+                        return result
+            except GameContentImportCancelled:
+                raise
+            except (
+                GameContentImportError,
+                PregenerationVoiceError,
+                OSError,
+                TypeError,
+                ValueError,
+            ):
+                # The larger selection is optional. Prepare the current one normally.
+                continue
+        return None
 
     def prepare_source_audio_semantics(
         self,
@@ -2032,19 +2152,115 @@ def _read_story_metadata(story_index: Path) -> dict[str, object]:
     return metadata
 
 
+def _covering_voice_catalog(
+    job: PregenerationJob,
+    original: PregenerationJob,
+    manifest: Path,
+    revisions: _CandidateRevisions,
+    roles: Sequence[str],
+    requested: set[str],
+    backend: str,
+    cancel_event: Cancellation | None,
+) -> CoveringVoiceCatalog | None:
+    from r1999extractor.player_voice_cache import CANDIDATE_ADMISSION_POLICY_VERSION
+    from r1999extractor.story_voice_candidates import REPORT_SCHEMA, REPORT_VERSION
+
+    from vntts.pregeneration_voices import validated_player_voice_catalog
+
+    catalog, variants = validated_player_voice_catalog(
+        manifest, speech_backend=backend, verify_audio=False
+    )
+    player = catalog.player_candidates
+    if (
+        not isinstance(player, dict)
+        or player["story_index_sha256"] != original.story_index_sha256
+        or player["candidate_report"] != "report.json"
+        or len(variants) != len(player["variants"])
+    ):
+        return None
+    payload = read_regular_bytes(manifest.with_name("report.json"))
+    if hashlib.sha256(payload).hexdigest() != player["candidate_report_sha256"]:
+        return None
+    report = decode_json(payload)
+    indexes = manifest.parents[2]
+    _, narrator, bank = revisions
+    if (
+        not isinstance(report, dict)
+        or report.get("schema") != REPORT_SCHEMA
+        or report.get("schema_version") != REPORT_VERSION
+        or report.get("admission_policy_version") != CANDIDATE_ADMISSION_POLICY_VERSION
+        or report.get("story_index_sha256")
+        != verified_index_sha256(indexes / "narrator-index.jsonl", narrator)
+        or report.get("bank_index_sha256")
+        != verified_index_sha256(indexes / "english-bank-index.json", bank)
+        or report.get("roles") != sorted(roles, key=str.casefold)
+        or report.get("reference_admission_policy")
+        != reference_admission_policy(backend)
+        or not isinstance(report.get("candidates"), list)
+        or report.get("candidate_count") != len(report["candidates"])
+    ):
+        return None
+    # Even unpublished variants can affect speaker and transcript conflicts. Removing
+    # a role must never change the evidence for any of the retained recordings.
+    retained: set[tuple[str, str]] = set()
+    removed: set[str] = set()
+    role_names = set(roles)
+    for row in report["candidates"]:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("character"), str)
+            or row["character"] not in role_names
+            or not is_lowercase_sha256(row.get("reference_sha256"))
+        ):
+            return None
+        if row["character"] in requested:
+            retained.add((row["character"], row["reference_sha256"]))
+        else:
+            removed.add(row["reference_sha256"])
+    if any(checksum in removed for _, checksum in retained):
+        return None
+    selected = tuple(row for row in variants if row["character"] in requested)
+    if {row["character"] for row in selected} != requested:
+        return None
+    voices = []
+    for row in selected:
+        Reverse1999GameImporter._raise_if_cancelled(
+            cancel_event, message="Voice preparation was cancelled"
+        )
+        voice = catalog.registry.voices[
+            normalize_character_name(str(row["voice_character"]))
+        ]
+        if (row["character"], row["reference_sha256"]) not in retained or sha256_file(
+            voice.references[0]
+        ) != row["reference_sha256"]:
+            return None
+        voices.append(voice)
+    return CoveringVoiceCatalog(
+        job,
+        replace(catalog, registry=CharacterVoiceRegistry(voices)),
+        selected,
+        Path(original.story_index).expanduser(),
+        revisions,
+    )
+
+
 def _candidate_roles(
-    job: PregenerationJob, reference_index: Path | None = None
+    job: PregenerationJob,
+    reference_index: Path | None = None,
+    *,
+    available: set[str] | None = None,
 ) -> tuple[str, ...]:
     story_index = Path(job.story_index).expanduser().resolve()
     try:
         document = load_verified_story_index_document(
             story_index, job.story_index_sha256
         )
-        available = (
-            _cached_playable_voice_roles(Path(reference_index))
-            if reference_index is not None and Path(reference_index).exists()
-            else _playable_voice_roles(document)
-        )
+        if available is None:
+            available = (
+                _cached_playable_voice_roles(Path(reference_index))
+                if reference_index is not None and Path(reference_index).exists()
+                else _playable_voice_roles(document)
+            )
     except (OSError, StoryIndexError, ValueError) as error:
         raise GameContentImportError(
             f"Unable to inspect selected character voices: {error}"
@@ -2225,6 +2441,7 @@ def _find_installation_parts(
 
 
 __all__ = [
+    "CoveringVoiceCatalog",
     "GameContentImportCancelled",
     "GameContentImportError",
     "ImporterAvailability",

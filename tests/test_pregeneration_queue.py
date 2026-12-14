@@ -41,6 +41,7 @@ from vntts.authoring.bulk_generation import (
     review_generation_item,
     run_bulk_generation,
 )
+from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_manifest import (
     validate_success_file_with_speech_quality,
@@ -55,6 +56,8 @@ from vntts.content_revision import reusable_file_signature
 from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, FISH_CONTEXT_VERSION
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import state_path as generation_state_path
+from vntts.pregeneration_contract import PlannedLiveFallback
+from vntts.pregeneration_failures import accepted_preparation_line_ids
 from vntts.pregeneration_pack import (
     OfflinePackError,
     OfflinePackPublisher,
@@ -694,6 +697,193 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 self.assertEqual(original.queue.read_bytes(), old_queue_bytes)
                 restarted = PregenerationInputStore(PregenerationJobStore(jobs.root))
                 self.assertEqual(restarted.materialize(next_job, next_plan), current)
+
+    @pocket_model_readiness(True)
+    def test_reopening_full_selection_replaces_only_failed_lines_with_approvals(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, manifest = self.fixture(
+                root, semantic_evidence=True, selected=("selected", "later")
+            )
+            store = PregenerationInputStore(jobs)
+            full = store.materialize(job, plan)
+            generate_prepared(
+                full,
+                PocketRenderer([RuntimeError("failed take")]),
+            )
+            target = generation_state_path(full.output_directory)
+            before = load_generation_state(target, full.queue)["items"]
+            key = next(k for k, item in before.items() if item["status"] == "failed")
+            chapter = jobs.create_or_resume(
+                inspect_story_index(root / "content/story-index.jsonl"), ("selected",)
+            )
+            chapter_plan = VoicePlanStore(
+                jobs, voice_library=VoiceLibrary(root / "library")
+            ).create(
+                chapter,
+                AppSettings(speech_backend="pocket-tts"),
+                manifest_path=manifest,
+            )
+            first = store.materialize(chapter, chapter_plan)
+            generate_prepared(first, PocketRenderer())
+            second = store.materialize(
+                chapter,
+                replace(
+                    chapter_plan,
+                    groups=tuple(
+                        replace(group, control_sha256="b" * 64)
+                        for group in chapter_plan.groups
+                    ),
+                ),
+            )
+            earlier, later = sorted((first, second), key=lambda p: p.directory)
+            review_generation_item(
+                generation_state_path(earlier.output_directory), key, "rejected"
+            )
+            restarted = PregenerationInputStore(PregenerationJobStore(jobs.root))
+            self.assertEqual(restarted.materialize(job, plan), full)
+            self.assertEqual(load_generation_state(target, full.queue)["items"], before)
+            source = generation_state_path(later.output_directory)
+            review_generation_item(source, key, "approved")
+            source_state = load_generation_state(source, later.queue)
+            source_recording = source_state["items"][key]
+            source_recording["story_retake"] = {
+                "schema_version": 1,
+                "queue_sha256": later.queue_sha256,
+                "audio_sha256": source_recording["file_sha256"],
+                "previous_result": before[key],
+                "result_sha256": canonical_document_sha256(before[key]),
+            }
+            generation_state.write_generation_state(source, source_state)
+            reopened = restarted.materialize(job, plan, defer_recordings=True)
+            forecast = OfflinePackPublisher().inspect_changes(
+                job, reopened, prepared_by=restarted
+            )
+            self.assertEqual(
+                (forecast.failed, forecast.new, forecast.reused), (0, 0, len(before))
+            )
+            self.assertEqual(load_generation_state(target, full.queue)["items"], before)
+            restarted.prepare_output(reopened)
+            after = load_generation_state(target, full.queue)["items"]
+            self.assertEqual(after[key]["status"], "approved")
+            self.assertEqual(after, before | {key: after[key]})
+            self.assertNotIn("story_retake", after[key])
+            self.assertEqual(
+                after[key]["reused_recording"]["previous_result"], before[key]
+            )
+            self.assertEqual(
+                accepted_preparation_line_ids(full), {before[key]["line_id"]}
+            )
+            self.assertTrue(
+                (full.output_directory / after[key]["path"]).samefile(
+                    later.output_directory / source_recording["path"]
+                )
+            )
+
+    def test_saved_gguf_automatic_fallback_uses_original_settings_and_selected_lines(
+        self,
+    ):
+        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, _, manifest = self.fixture(
+                root, backend="fish-s2-pro", selected=("selected", "later")
+            )
+            settings = AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF)
+            plans = VoicePlanStore(jobs, voice_library=VoiceLibrary(root / "library"))
+            store = PregenerationInputStore(jobs)
+            plan = plans.create(job, settings, manifest_path=manifest)
+            full = store.materialize(job, plan)
+
+            def generate(inputs, outcomes=(), *, voice_plan=plan):
+                renderer = SyntheticRenderer(outcomes)
+                renderer.name = voice_plan.synthesis_backend
+                renderer.model_name = voice_plan.recording_model
+                return run_bulk_generation(
+                    inputs.queue,
+                    inputs.output_directory,
+                    renderer,
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    generation_profile=voice_plan.synthesis_profile,
+                    retries=0,
+                    control_files={"voice_manifest": inputs.voice_manifest},
+                )
+
+            target = generate(full, [RuntimeError("failed take")] * 2).state
+            before = load_generation_state(target, full.queue)["items"]
+            keys = [k for k, item in before.items() if item["status"] == "failed"]
+            key, other = keys
+            authorize_live_fallback(
+                target,
+                full.queue,
+                key,
+                reason="automatic_recovery_exhausted",
+                model="pocket-tts",
+                planned=PlannedLiveFallback(
+                    key, "backend_diagnosis", canonical_document_sha256(before[key])
+                ),
+            )
+            saved = load_generation_state(target, full.queue)["items"]
+            self.assertEqual(saved[key]["model"], plan.recording_model)
+            chapter = jobs.create_or_resume(
+                inspect_story_index(root / "content/story-index.jsonl"), ("selected",)
+            )
+            selected = frozenset({saved[key]["line_id"]})
+            different = plans.create(
+                chapter,
+                settings.updated(tts_model=MODEL_GGUF_Q8),
+                manifest_path=manifest,
+            )
+            q8 = store.materialize(chapter, different)
+            wrong_model = generate(q8, voice_plan=different).state
+            review_generation_item(wrong_model, key, "approved")
+            self.assertFalse(store.reuse_approved_recordings(full, line_ids=selected))
+            self.assertEqual(load_generation_state(target, full.queue)["items"], saved)
+            part = store.materialize(
+                chapter, plans.create(chapter, settings, manifest_path=manifest)
+            )
+            source = generate(part).state
+            for candidate in keys:
+                review_generation_item(source, candidate, "approved")
+            restarted = PregenerationInputStore(PregenerationJobStore(jobs.root))
+            reopened = restarted.load_for_review(job.job_id, full.identity)
+            self.assertEqual(
+                restarted.reuse_approved_recordings(reopened, line_ids=selected),
+                selected,
+            )
+            after = load_generation_state(target, full.queue)["items"]
+            self.assertEqual(after[key]["status"], "approved")
+            self.assertEqual(after[other], saved[other])
+            self.assertEqual(accepted_preparation_line_ids(reopened), selected)
+            self.assertFalse(
+                restarted.reuse_approved_recordings(reopened, line_ids=selected)
+            )
+
+            def schedule_retry_before_lease(*args, **kwargs):
+                state = load_generation_state(target, full.queue)
+                state["items"][other]["fish_retry_pending"] = True
+                generation_state.write_generation_state(target, state)
+                return GenerationLease(*args, **kwargs)
+
+            retry_line = frozenset({saved[other]["line_id"]})
+            with patch(
+                "vntts.pregeneration_queue.GenerationLease",
+                side_effect=schedule_retry_before_lease,
+            ) as acquire:
+                self.assertFalse(
+                    restarted.reuse_approved_recordings(reopened, line_ids=retry_line)
+                )
+                acquire.assert_called_once()
+            self.assertFalse(
+                restarted.reuse_approved_recordings(reopened, line_ids=retry_line)
+            )
+            self.assertTrue(
+                load_generation_state(target, full.queue)["items"][other][
+                    "fish_retry_pending"
+                ]
+            )
 
     def test_reuse_identity_shares_semantic_parse_only_for_unchanged_files(self):
         with TemporaryDirectory() as directory:

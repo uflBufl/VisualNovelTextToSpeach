@@ -3191,6 +3191,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
         preview_service = Mock()
         preview_service.generate.return_value = generated_preview(root)
         input_store = Mock()
+        input_store.unconfirmed_voice_groups.return_value = None
         input_store.has_saved_confirmation.return_value = False
         input_store.materialize.return_value = Mock(ready_items=1, progress_items=1)
         pool = ManualThreadPool()

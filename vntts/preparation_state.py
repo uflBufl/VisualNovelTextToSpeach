@@ -69,6 +69,10 @@ class PreparationState:
     def inputs_fixed(self) -> bool:
         return self.audio_active or self.stage is PreparationStage.PUBLISHING_PACK
 
+    @property
+    def reuse_confirmation(self) -> bool:
+        return self._confirmation is _Confirmation.REUSE_IF_UNCHANGED
+
     def begin_matching(
         self, *, reuse_confirmation: bool = False, rematch: bool = False
     ) -> None:
@@ -106,15 +110,12 @@ class PreparationState:
         self.stage = PreparationStage.PREPARING_INPUTS
         if self._confirmation is _Confirmation.CONFIRMED:
             return False
-        return not (
-            self._confirmation is _Confirmation.REUSE_IF_UNCHANGED
-            and has_saved_confirmation()
-        )
+        return not (self.reuse_confirmation and has_saved_confirmation())
 
     def can_generate(self, was_confirmed: Callable[[], bool]) -> bool:
         """A saved choice must still match the newly prepared inputs."""
         return self._confirmation is _Confirmation.CONFIRMED or (
-            self._confirmation is _Confirmation.REUSE_IF_UNCHANGED and was_confirmed()
+            self.reuse_confirmation and was_confirmed()
         )
 
     def finish(self) -> None:

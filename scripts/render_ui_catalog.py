@@ -2550,7 +2550,7 @@ def _render_stories(
     from vntts.ocr import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
     from vntts.pregeneration_generation import OfflineGenerationProgress
-    from vntts.pregeneration_pack import OfflinePreparationChanges
+    from vntts.pregeneration_pack import OfflinePackResult, OfflinePreparationChanges
     from vntts.pregeneration_setup import (
         ContentDiscovery,
         GenerationResourceEstimate,
@@ -3434,11 +3434,16 @@ def _render_stories(
         dialog._stop_generation_progress()
         dialog._render_generation_progress(OfflineGenerationProgress(generated=34))
         dialog._show_generation_results(
-            original=dialog._job.estimate.original_audio_lines,
-            approved=34,
-            live_fallbacks=0,
-            story_lines=42,
-            omissions=0,
+            OfflinePackResult(
+                "example",
+                root,
+                root / "game-pack.json",
+                Mock(),
+                original_audio_lines=dialog._job.estimate.original_audio_lines,
+                approved=34,
+                live_fallbacks=0,
+                story_lines=42,
+            )
         )
         dialog.cancel_button.setFocus()
         return dialog

@@ -457,6 +457,23 @@ class PreparationCatalog:
                 ((source_id, *row) for row in rows),
             )
 
+    def update_reviewed_audio(
+        self, checksum: str, source: str, job_id: str, rows: Sequence[StoryAudioRow]
+    ) -> None:
+        # Source IDs order publications. Reviewing a pack never moves it ahead
+        # of newer episodes or rolls back another chapter's approved takes.
+        with self._connection(write=True) as db:
+            assert db is not None
+            db.executemany(
+                "UPDATE story_audio SET generated=?, live=?, prepared_narrator=? "
+                "WHERE source_id=(SELECT id FROM story_audio_sources "
+                "WHERE checksum=? AND source=? AND job_id=?) AND story_id=? AND live>?",
+                (
+                    (generated, live, narrator, checksum, source, job_id, key, live)
+                    for key, _, generated, live, _, _, _, narrator in rows
+                ),
+            )
+
     def invalidate_job_progress(self, job_id: str) -> None:
         """A running job can add recordings. Immutable published packs stay available."""
         with self._connection(write=True) as db:
@@ -871,6 +888,52 @@ class PreparationCatalog:
                     "Saved generation input catalog identity changed"
                 )
             return document
+
+    def story_voice_inputs(
+        self,
+        job_ids: Collection[str],
+        controls: str | None,
+    ) -> Iterator[tuple[dict[str, object], list[dict[str, str]]]]:
+        """Read compact cast identities without opening past queues or voice manifests."""
+        if not job_ids:
+            return
+        with self._connection() as db:
+            if db is None:
+                return
+            rows = db.execute(
+                "SELECT job_id, identity, payload FROM generation_inputs "
+                "WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY job_id",
+                (json.dumps(tuple(job_ids)),),
+            )
+            for job_id, inputs in groupby(rows, key=lambda row: row["job_id"]):
+                legacy_groups = None
+                for row in inputs:
+                    document = self._payload(row["payload"])
+                    if (
+                        (
+                            controls is not None
+                            and document.get("voice_plan_controls_sha256") != controls
+                        )
+                        or document.get("identity") != row["identity"]
+                        or document.get("job_id") != job_id
+                    ):
+                        continue
+                    groups = document.get("voice_groups")
+                    if groups is None:
+                        # Old inputs only have the latest plan. The caller must
+                        # prove its groups against the original input identity.
+                        if legacy_groups is None:
+                            legacy_groups = [
+                                dict(group)
+                                for group in db.execute(
+                                    "SELECT group_id, control_sha256, route, source_id "
+                                    "FROM voice_groups WHERE job_id = ? ORDER BY ordinal",
+                                    (job_id,),
+                                )
+                            ]
+                        groups = legacy_groups
+                    if isinstance(groups, list):
+                        yield document, groups
 
     def input_directories(
         self,

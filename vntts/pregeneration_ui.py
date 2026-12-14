@@ -1,6 +1,7 @@
 """Guided player UI for selecting content to prepare for offline speech."""
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,7 @@ from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
 from vntts.game_content_importer import (
+    CoveringVoiceCatalog,
     GameContentImportCancelled,
     Reverse1999GameImporter,
 )
@@ -92,7 +94,7 @@ from vntts.pregeneration_audition_ui import (
 )
 from vntts.pregeneration_failures import (
     PreparationFailure,
-    accepted_preparation_line_ids,
+    ReviewSource,
 )
 from vntts.pregeneration_failures_ui import PreparationFailuresPanel
 from vntts.pregeneration_generation import (
@@ -178,7 +180,9 @@ from vntts.story_audio_index import (
     StoryAudioState,
     record_interruption,
     record_publication,
+    reopen_saved_reviews,
 )
+from vntts.story_voice_confirmation import confirmed_covering_jobs
 from vntts.story_voice_preview_ui import StoryVoicePreview
 from vntts.support import record_background_operation, record_game_import
 from vntts.theme import set_style_flag
@@ -218,12 +222,13 @@ from vntts.voices import (
 class _SemanticVoicePlan:
     plan: VoicePlan
     job: PregenerationJob
+    unconfirmed: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
 class _SavedGenerationResults:
     pack: OfflinePackResult
-    review_input: PregenerationInput | None
+    review_sources: tuple[ReviewSource, ...]
     accepted_line_ids: frozenset[str] = frozenset()
 
 
@@ -805,6 +810,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._index_cancel = Event()
         self._audio_index = StoryAudioIndex()
         self.saved_pack_runner = LatestTaskRunner(self, thread_pool=thread_pool)
+        self._saved_pack_cancel = Event()
         self.saved_pack_runner.finished.connect(self._saved_pack_finished)
         self.import_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.import_runner.finished.connect(self._import_finished)
@@ -905,6 +911,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._job: PregenerationJob | None = None
         self._selection_error = ""
         self._voice_plan: VoicePlan | None = None
+        self._unconfirmed_groups: frozenset[str] | None = None
         self._voice_plan_before_edit: VoicePlan | None = None
         self._voice_change_rows: tuple[tuple[str, str], ...] = ()
         self._prepared_voice_manifest: str | Path | None = None
@@ -2364,6 +2371,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.workflow.awaiting_confirmation = False
         self._voice_plan = None
         self._voice_plan_before_edit = None
+        self._unconfirmed_groups = None
         self._generation_result = None
         self._recovery_result = None
         self._pack_result = None
@@ -2672,6 +2680,9 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _show_voice_confirmation(self, plan: VoicePlan) -> None:
         self._voice_plan = plan
+        if not self._unconfirmed_groups:
+            # A missing narrator or model can still require the full editor.
+            self._unconfirmed_groups = None
         self.continue_button.setDefault(True)
         self.cancel_button.setAutoDefault(True)
         self.step.setText("Choose voices")
@@ -2702,6 +2713,18 @@ class OfflineAudioPreparationDialog(QDialog):
         self.edit_story_voices.hide()
         self.voice_confirmation.show()
         self._populate_narrator_choices(choices)
+        self.narrator_panel.setVisible(
+            self._unconfirmed_groups is None
+            or (self._needs_narrator() and self.narrator_choice.currentData() is None)
+            or any(
+                is_narrator(group.character)
+                or group.route in {"narrator", "needs-audition"}
+                for group in self._review_groups(plan)
+            )
+        )
+        self.character_heading.setText(
+            "New or changed voices" if self._unconfirmed_groups else "Character voices"
+        )
         self.continue_button.setText("Generate audio")
         set_action_icon(self.continue_button, "wand-sparkles")
         self.continue_button.setAccessibleDescription(
@@ -2740,9 +2763,19 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voice_scope.set_title(scope)
         self.voice_scope.setAccessibleName(scope)
 
+    def _review_groups(self, plan: VoicePlan) -> tuple[VoiceGroup, ...]:
+        if not isinstance(plan.groups, (tuple, list)):
+            return ()
+        if self._unconfirmed_groups is None:
+            return plan.groups
+        return tuple(
+            group for group in plan.groups if group.group_id in self._unconfirmed_groups
+        )
+
     def _prepare_summary_previews(self, plan: VoicePlan) -> None:
         library = self._read_voice_routes_library()
-        labels = self._voice_selection_labels(plan.groups, library=library)
+        groups = self._review_groups(plan)
+        labels = self._voice_selection_labels(groups, library=library)
         self._narrator_choice_changed(library=library, labels=labels)
         if self.model_setup and not self.model_setup.is_ready_for_use(
             plan.synthesis_backend, model_name=plan.synthesis_model
@@ -2752,7 +2785,7 @@ class OfflineAudioPreparationDialog(QDialog):
         requests: list[tuple[VoicePlan, VoiceGroup, str, str]] = []
         narrator_requests: list[tuple[VoicePlan, VoiceGroup, str, str]] = []
         for group in sorted(
-            plan.groups,
+            groups,
             key=lambda group: (
                 not labels[group.group_id].startswith("automatic"),
                 -len(group.line_ids),
@@ -2779,17 +2812,18 @@ class OfflineAudioPreparationDialog(QDialog):
                     else narrator_group.sample_text
                 )
                 narrator_requests.append((narrator_plan, narrator_group, source, text))
-        try:
-            narrator_plan, narrator_group, source = self._summary_narrator_request()
-        except OSError, ValueError, PregenerationVoiceError:
-            pass
-        else:
-            text = (
-                COMPARISON_PREVIEW_TEXT
-                if narrator_plan.synthesis_language in {None, "en", "English"}
-                else narrator_group.sample_text
-            )
-            narrator_requests.append((narrator_plan, narrator_group, source, text))
+        if not self.narrator_panel.isHidden():
+            try:
+                narrator_plan, narrator_group, source = self._summary_narrator_request()
+            except OSError, ValueError, PregenerationVoiceError:
+                pass
+            else:
+                text = (
+                    COMPARISON_PREVIEW_TEXT
+                    if narrator_plan.synthesis_language in {None, "en", "English"}
+                    else narrator_group.sample_text
+                )
+                narrator_requests.append((narrator_plan, narrator_group, source, text))
         self.summary_voice_preview.prepare(requests + narrator_requests)
 
     def _render_voice_routes(
@@ -2806,10 +2840,10 @@ class OfflineAudioPreparationDialog(QDialog):
         selected_character = (
             previous.data(int(Qt.ItemDataRole.UserRole) + 1) if previous else None
         )
-        plan_groups = plan.groups if plan is not None else ()
+        plan_groups = self._review_groups(plan) if plan is not None else ()
         groups = tuple(
             group
-            for group in (plan_groups if isinstance(plan_groups, (tuple, list)) else ())
+            for group in plan_groups
             if normalize_character_name(group.character) != "narrator"
         )
         if library is None:
@@ -4583,15 +4617,8 @@ class OfflineAudioPreparationDialog(QDialog):
             )
         )
 
-    def _show_generation_results(
-        self,
-        *,
-        original: int,
-        approved: int,
-        live_fallbacks: int,
-        story_lines: int,
-        omissions: int,
-    ) -> None:
+    def _show_generation_results(self, pack: OfflinePackResult) -> None:
+        self._pack_result = pack
         self.progress_timer.stop()
         self.step.setText("Generation results")
         self.selection_panel.hide()
@@ -4604,17 +4631,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._show_phase("Audio saved", "", "")
         self.progress_bar.hide()
         self._render_progress_story_readiness()
-        reviewed = len(self._accepted_result_lines)
-        self.results_summary.update_counts(
-            total=story_lines
-            or (self._job.estimate.selected_lines if self._job is not None else 0),
-            original=original,
-            skipped=omissions,
-            generated=approved + reviewed,
-            fallback=live_fallbacks - reviewed,
-        )
-        if self._pack_result is not None:
-            self.failures_panel.set_saved_fallbacks(self._pack_result.fallback_line_ids)
+        self._update_result_counts(pack)
         self.continue_button.hide()
         self.play_ready_button.setVisible(self._pack_result is not None)
         self.play_ready_button.setEnabled(True)
@@ -4627,6 +4644,41 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setDefault(True)
         self.cancel_button.setFocus()
         self._emit_task_progress()
+
+    def _update_result_counts(self, pack: OfflinePackResult) -> None:
+        # A cumulative pack can cover more chapters than the user selected.
+        # Keep the whole pack for playback, publication and later reviews.
+        selected = self._progress_story_selections
+        if selected and pack.line_routes:
+            lines = {line for story in selected for line in story.line_ids}
+            routes = Counter(pack.line_routes.get(line) for line in lines)
+            total = len(lines)
+            original, skipped, generated = (
+                routes["original"],
+                routes["omitted"],
+                routes["generated"],
+            )
+            fallbacks = pack.fallback_line_ids.intersection(lines)
+        else:
+            total = pack.story_lines or (
+                self._job.estimate.selected_lines if self._job else 0
+            )
+            original, skipped, generated = (
+                pack.original_audio_lines,
+                pack.omissions,
+                pack.approved,
+            )
+            fallbacks = pack.fallback_line_ids
+        reviewed = len(self._accepted_result_lines & fallbacks)
+        self.results_summary.update_counts(
+            total=total,
+            original=original,
+            skipped=skipped,
+            generated=generated + reviewed,
+            fallback=(len(fallbacks) if pack.line_routes else pack.live_fallbacks)
+            - reviewed,
+        )
+        self.failures_panel.set_saved_fallbacks(fallbacks)
 
     def _failure_location(self, line_id: str) -> str:
         for selection in self._progress_story_selections:
@@ -4651,7 +4703,7 @@ class OfflineAudioPreparationDialog(QDialog):
             generate_story_retakes,
             self.generator,
             self.voice_plan_store,
-            source,
+            self.failures_panel.review_sources,
             selected,
             self.voice_cancel_event,
         )
@@ -4715,15 +4767,8 @@ class OfflineAudioPreparationDialog(QDialog):
             except (OSError, ValueError, PregenerationSetupError) as failure:
                 self._preparation_catalog_error = failure
             self._refresh_story_statuses()
-        reviewed = len(self._accepted_result_lines)
-        self.results_summary.update_counts(
-            total=pack.story_lines,
-            original=pack.original_audio_lines,
-            skipped=pack.omissions,
-            generated=pack.approved + reviewed,
-            fallback=pack.live_fallbacks - reviewed,
-        )
         self._render_progress_story_readiness()
+        self._update_result_counts(pack)
 
     def _source_changed(
         self,
@@ -5243,46 +5288,44 @@ class OfflineAudioPreparationDialog(QDialog):
         return common[-1] if common else None
 
     def _load_saved_selection(
-        self, content: GameContent, selected: tuple[str, ...], manifest: Path
+        self,
+        content: GameContent,
+        selected: tuple[str, ...],
+        manifest: Path,
+        cancel: Event,
+        manifests: dict[str, Path],
     ) -> _SavedGenerationResults:
         result = load_saved_pack(manifest)
-        inspector = StoryAudioInspector(content, self.job_store, selection_ids=selected)
+        inspector = StoryAudioInspector(
+            content, self.job_store, selection_ids=selected, cancel_event=cancel
+        )
         for selection_id in selected:
             coverage = inspector.inspect(selection_id, imported_pack=result.imported)
             if coverage.missing:
                 raise OfflinePackError(
                     "Saved audio no longer covers this selection. Generate audio for the missing stories."
                 )
-        metadata = result.imported.pack.extensions.get("vntts.self-service")
-        review_input = None
-        accepted: frozenset[str] = frozenset()
-        if result.live_fallbacks and isinstance(metadata, dict):
-            job_id, identity = (
-                metadata.get("job_id"),
-                metadata.get("generation_input_identity"),
+        if not result.fallback_line_ids:
+            return _SavedGenerationResults(result, ())
+        wanted = set(selected)
+        selected_fallbacks = result.fallback_line_ids.intersection(
+            line
+            for story in content.selections
+            if story.selection_id in wanted
+            for line in story.line_ids
+        )
+        sources, accepted = reopen_saved_reviews(
+            result, selected_fallbacks, self.input_store, manifests, cancel
+        )
+        if sources and accepted and not cancel.is_set():
+            record_publication(
+                self.job_store,
+                content,
+                sources[0].generation_input.directory.parent.name,
+                result,
+                reviewed=accepted,
             )
-            queue_digest = metadata.get("source_queue_sha256")
-            if isinstance(job_id, str) and isinstance(identity, str):
-                try:
-                    candidate = self.input_store.load_for_review(job_id, identity)
-                    if candidate.queue_sha256 != queue_digest:
-                        raise PregenerationQueueError(
-                            "Saved review queue identity changed"
-                        )
-                    review_input = candidate
-                    accepted = accepted_preparation_line_ids(
-                        candidate, line_ids=result.fallback_line_ids
-                    )
-                except (
-                    OSError,
-                    ValueError,
-                    PregenerationSetupError,
-                    PregenerationQueueError,
-                ) as error:
-                    logging.getLogger(__name__).warning(
-                        "Unable to reopen flagged recordings: %s", error
-                    )
-        return _SavedGenerationResults(result, review_input, accepted)
+        return _SavedGenerationResults(result, sources, accepted)
 
     def _saved_pack_finished(self, result: object, error: Exception | None) -> None:
         self.workflow.finish()
@@ -5305,16 +5348,16 @@ class OfflineAudioPreparationDialog(QDialog):
             self._refresh_story_statuses()
             self._selection_changed()
             return
-        self._pack_result = pack = result.pack
         self._accepted_result_lines = result.accepted_line_ids
-        self.failures_panel.set_input(result.review_input)
-        self._show_generation_results(
-            original=pack.original_audio_lines,
-            approved=pack.approved,
-            live_fallbacks=pack.live_fallbacks,
-            story_lines=pack.story_lines,
-            omissions=pack.omissions,
-        )
+        content = self.current_content()
+        if result.accepted_line_ids and content is not None:
+            try:
+                self._load_audio_index(content)
+            except (OSError, ValueError, PregenerationSetupError) as failure:
+                self._preparation_catalog_error = failure
+            self._refresh_story_statuses()
+        self.failures_panel.set_review_sources(result.review_sources)
+        self._show_generation_results(result.pack)
         self.failures_panel.refresh()
 
     def _story_type_group(
@@ -5912,11 +5955,18 @@ class OfflineAudioPreparationDialog(QDialog):
             )
             self._set_cancel_action("Cancel loading")
             self.cancel_button.setEnabled(True)
+            self._saved_pack_cancel = Event()
             self.saved_pack_runner.start(
                 self._load_saved_selection,
                 self.current_content(),
                 self.selected_story_ids(),
                 manifest,
+                self._saved_pack_cancel,
+                {
+                    path.parent.name: path
+                    for paths in self._audio_index.manifests.values()
+                    for path in paths
+                },
             )
             return
         self._save_selection(reuse_confirmation=True)
@@ -5993,15 +6043,36 @@ class OfflineAudioPreparationDialog(QDialog):
         job: PregenerationJob | None,
         ignore_decisions: bool = False,
         semantic_enabled: bool = False,
+        *,
+        review_changes_only: bool = False,
     ) -> None:
         queued_at = monotonic()
         self._record_story_stage("preparation-queued", outcome="queued")
+        story_ids: frozenset[str] = frozenset()
+        if job is not None and (
+            self.workflow.reuse_confirmation or review_changes_only
+        ):
+            content = self.current_content()
+            if (
+                content
+                and content.catalog_story_index_sha256 == job.catalog_story_index_sha256
+            ):
+                parents = {
+                    item.selection_id: item.parent_story_id or item.selection_id
+                    for item in content.selections
+                }
+                selected = {parents.get(key) for key in job.selected_story_ids}
+                if len(selected) == 1 and None not in selected:
+                    story_ids = frozenset(
+                        key for key, parent in parents.items() if parent in selected
+                    )
         self.voice_runner.start(
             self._create_voice_plan,
             job,
             ignore_decisions,
             semantic_enabled,
             queued_at=queued_at,
+            story_ids=story_ids,
         )
 
     def _create_voice_plan(
@@ -6011,6 +6082,7 @@ class OfflineAudioPreparationDialog(QDialog):
         semantic_enabled: bool = False,
         *,
         queued_at: float | None = None,
+        story_ids: frozenset[str] = frozenset(),
     ) -> VoicePlan | _SemanticVoicePlan:
         self._record_story_stage(
             "preparation-worker",
@@ -6026,6 +6098,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.decoderProgress.emit("Matching character voices...")
         self.voice_plan_store.validate_saved_voice_access(job, settings)
         manifest = self._prepared_voice_manifest
+        covering = None
         # A completed lookup with no game voices is also a result for this job.
         if self._prepared_voice_job != job.job_id or (
             manifest is not None
@@ -6036,19 +6109,31 @@ class OfflineAudioPreparationDialog(QDialog):
             )
         ):
             try:
-                manifest = self.importer.prepare_voice_candidates(
-                    job,
-                    self.voice_cancel_event,
-                    speech_backend=settings.speech_backend,
-                    progress=self.decoderProgress.emit,
-                    scan_progress=self.sourceAudioProgress.emit,
-                )
+                if semantic_enabled and len(story_ids) > len(job.selected_story_ids):
+                    covering = self.importer.find_covering_voice_candidates(
+                        job,
+                        confirmed_covering_jobs(self.job_store, job, story_ids),
+                        self.voice_cancel_event,
+                        speech_backend=settings.speech_backend,
+                    )
+                if isinstance(covering, CoveringVoiceCatalog):
+                    manifest = covering.manifest
+                else:
+                    covering = None
+                    manifest = self.importer.prepare_voice_candidates(
+                        job,
+                        self.voice_cancel_event,
+                        speech_backend=settings.speech_backend,
+                        progress=self.decoderProgress.emit,
+                        scan_progress=self.sourceAudioProgress.emit,
+                    )
             except GameContentImportCancelled as error:
                 raise PregenerationVoiceCancelled(
                     "Voice candidate preparation was cancelled"
                 ) from error
-            self._prepared_voice_job = job.job_id
-            self._prepared_voice_manifest = manifest
+            if covering is None:
+                self._prepared_voice_job = job.job_id
+                self._prepared_voice_manifest = manifest
         record_background_operation(
             "pregeneration-voice-plan-candidate-preparation",
             (monotonic() - started) * 1000,
@@ -6065,8 +6150,12 @@ class OfflineAudioPreparationDialog(QDialog):
                 or self.settings.voice_manifest
                 or find_default_voice_manifest()
             ),
-            managed_catalog=manifest is not None
-            and self.importer.owns_prepared_voice_catalog(Path(manifest)) is True,
+            managed_catalog=covering is not None
+            or (
+                manifest is not None
+                and self.importer.owns_prepared_voice_catalog(Path(manifest)) is True
+            ),
+            covering_catalog=covering,
             cancellation=self.voice_cancel_event,
             ignore_decisions=ignore_decisions,
             reference_qualifier=self._qualify_story_references,
@@ -6078,7 +6167,12 @@ class OfflineAudioPreparationDialog(QDialog):
             "complete",
             cpu_ms=(process_time() - cpu_started) * 1000,
         )
-        return _SemanticVoicePlan(plan, job)
+        unconfirmed = (
+            self.input_store.unconfirmed_voice_groups(job, plan, story_ids=story_ids)
+            if story_ids
+            else None
+        )
+        return _SemanticVoicePlan(plan, job, unconfirmed)
 
     def _prepare_selected_voice_job(
         self, job: PregenerationJob, semantic_enabled: bool
@@ -6201,7 +6295,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_progress_timing("")
         if self._recover_stale_voice_job(error):
             return
+        self._unconfirmed_groups = None
         if isinstance(plan, _SemanticVoicePlan):
+            self._unconfirmed_groups = plan.unconfirmed
             self._job = plan.job
             self._story_selection_drafts[plan.job.catalog_story_index_sha256] = set(
                 plan.job.selected_story_ids
@@ -6371,12 +6467,22 @@ class OfflineAudioPreparationDialog(QDialog):
             else "Applying your saved voice choices...",
             "You can cancel voice matching and keep your saved choices.",
         )
-        self._queue_voice_plan(self._job, ignore_decisions)
+        # Keep the partial review while editing one of its voices. Editing
+        # still needs a click to confirm, even if the new choice was used before.
+        self._queue_voice_plan(
+            self._job,
+            ignore_decisions,
+            review_changes_only=bool(self._unconfirmed_groups) and not ignore_decisions,
+        )
 
     def _start_generation_input(self, plan: VoicePlan) -> None:
         job = self._job
         show_confirmation = self.workflow.begin_inputs(
-            lambda: job is not None and self.input_store.has_saved_confirmation(job)
+            lambda: (
+                not self._unconfirmed_groups
+                if self._unconfirmed_groups is not None
+                else job is not None and self.input_store.has_saved_confirmation(job)
+            )
         )
         self.clear_reading_position()
         self._generation_input = None
@@ -6462,7 +6568,11 @@ class OfflineAudioPreparationDialog(QDialog):
         assert self._job is not None
         assert self._voice_plan is not None
         if self.workflow.can_generate(
-            lambda: self.input_store.was_confirmed(generation_input)
+            lambda: (
+                not self._unconfirmed_groups
+                if self._unconfirmed_groups is not None
+                else self.input_store.was_confirmed(generation_input)
+            )
         ):
             self._start_generation()
             return
@@ -6732,7 +6842,6 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_resume_error("Unable to save generated audio", error)
             return
         assert isinstance(result, OfflinePackResult)
-        self._pack_result = result
         status_error = None
         try:
             assert self._job is not None
@@ -6740,13 +6849,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self._populate_stories(self.current_content())
         except (OSError, PregenerationSetupError) as error:
             status_error = error
-        self._show_generation_results(
-            original=result.original_audio_lines,
-            approved=result.approved,
-            live_fallbacks=result.live_fallbacks,
-            story_lines=result.story_lines,
-            omissions=result.omissions,
-        )
+        self._show_generation_results(result)
         if status_error is not None:
             logging.getLogger(__name__).error(
                 "Saved audio status update failed: %s", status_error
@@ -6875,6 +6978,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
         self._stop_generation_progress()
         if action is StopAction.CANCEL_LOAD:
+            self._saved_pack_cancel.set()
             self.saved_pack_runner.cancel()
         if action in (StopAction.FINISH, StopAction.CANCEL_LOAD):
             self._finish_cancellation()

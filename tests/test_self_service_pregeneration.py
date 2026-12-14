@@ -43,6 +43,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import (
     write_content,  # noqa: E402
+    write_story_episodes,  # noqa: E402
     write_story_index,  # noqa: E402
 )
 from tests.voice_manifest_fixtures import (  # noqa: E402
@@ -364,15 +365,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 ),
                 SequenceUnavailableReason.NOT_READY,
             )
-            dialog._pack_result = pack
             dialog.workflow.finish()
-            dialog._show_generation_results(
-                original=0,
-                approved=pack.approved,
-                live_fallbacks=pack.live_fallbacks,
-                story_lines=pack.story_lines,
-                omissions=pack.omissions,
-            )
+            dialog._show_generation_results(pack)
             self.assertFalse(dialog.resume_status.text())
             dialog.reject()
 
@@ -1902,8 +1896,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             importer.prepare_source_audio_semantics.assert_called_once()
             plans.create.assert_called_once()
 
-    def _prepared_synthetic_live_fallback_pack(self, root):
-        content = inspect_story_index(write_story_index(root / "content"))
+    def _prepared_synthetic_live_fallback_pack(self, root, *, story=None):
+        content = inspect_story_index(story or write_story_index(root / "content"))
         jobs = PregenerationJobStore(root / "jobs")
         decisions = VoiceDecisionStore(root / "voice-decisions.json")
         voices = VoicePlanStore(jobs, decisions=decisions)
@@ -2220,6 +2214,189 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             reopened.deleteLater()
             active.deleteLater()
 
+    def test_chapter_success_replaces_failed_take_in_saved_full_story(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content, jobs, first, _, _ = self._prepared_synthetic_live_fallback_pack(root)
+        self.addCleanup(first.deleteLater)
+        full = first.pack_result()
+        original = full.manifest.read_bytes()
+        (failed,) = full.fallback_line_ids
+        chapter = next(s for s in content.selections if failed in s.line_ids)
+        other = next(s for s in content.selections if failed not in s.line_ids)
+        first.close()
+
+        def reopen(selected, *, regenerate=False):
+            pool = ManualThreadPool()
+            generator = InProcessPocketGenerator()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(jobs.root),
+                generator=generator,
+                recovery=OfflineRecoveryWorker(generator),
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.show()
+            while pool.tasks:
+                self._run_tasks(pool, 1)
+            for row in range(dialog.stories.count()):
+                item = dialog.stories.item(row)
+                item.setCheckState(
+                    0,
+                    Qt.CheckState.Checked
+                    if item.data(0, Qt.ItemDataRole.UserRole) in selected
+                    else Qt.CheckState.Unchecked,
+                )
+            self.assertEqual(set(dialog.selected_story_ids()), set(selected))
+            if regenerate:
+                dialog.edit_story_voices.click()
+            else:
+                self.assertEqual(dialog.continue_button.text(), "View results")
+                dialog.continue_button.click()
+            for _ in range(25):
+                if (
+                    dialog.workflow.awaiting_confirmation
+                    and dialog.continue_button.isEnabled()
+                ):
+                    self.assertTrue(regenerate)
+                    dialog.continue_button.click()
+                if not pool.tasks:
+                    break
+                self._run_tasks(pool, 1)
+            self.assertIsNotNone(dialog.pack_result(), dialog.resume_status.text())
+            self.assertEqual(generator.calls, int(regenerate))
+            return dialog
+
+        subset = reopen((other.selection_id,))
+        self.assertEqual(
+            subset.results_summary.total.text(), f"{other.line_count} lines"
+        )
+        self.assertEqual(subset.results_summary.counts["Fallback to live TTS"], 0)
+        self.assertFalse(subset.failures_panel.failures)
+        subset.close()
+        retry = reopen((chapter.selection_id,), regenerate=True)
+        self.assertIn(failed, retry.pack_result().ready_line_ids)
+        chapter_manifest = retry.pack_result().manifest
+        retry.close()
+        for _ in range(2):
+            combined = reopen((other.selection_id, chapter.selection_id))
+            self.assertEqual(combined.pack_result().manifest, full.manifest)
+            self.assertEqual(combined.results_summary.counts["Fallback to live TTS"], 0)
+            self.assertEqual(combined.results_summary.counts["Generated audio"], 2)
+            self.assertIn(failed, combined._ready_line_ids())
+            self.assertFalse(combined.failures_panel.failures)
+            self.assertTrue(combined.failures_panel.isHidden())
+            self.assertEqual(
+                combined._audio_index.entries[chapter.selection_id][0].live, 0
+            )
+            combined.close()
+        latest = reopen((chapter.selection_id,))
+        self.assertEqual(latest.pack_result().manifest, chapter_manifest)
+        self.assertEqual(latest.results_summary.counts["Generated audio"], 1)
+        latest.close()
+        self.assertEqual(full.manifest.read_bytes(), original)
+
+    def test_chapter_review_and_retake_leave_other_chapter_errors_untouched(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        with patch(
+            "tests.pregeneration_fixtures.SyntheticRenderer",
+            lambda _: SyntheticRenderer([SynthesisCompletion.LIMITED]),
+        ):
+            content, jobs, first, _, _ = self._prepared_synthetic_live_fallback_pack(
+                root
+            )
+        self.addCleanup(first.deleteLater)
+        failures = first.pack_result().fallback_line_ids
+        self.assertEqual(len(failures), 2)
+        first.close()
+        chapter, other = content.selections
+        jobs.save_selection(content, (chapter.selection_id,))
+        pool = ManualThreadPool()
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=jobs,
+            thread_pool=pool,
+        )
+        self.assertEqual(dialog.continue_button.text(), "View results")
+        dialog.continue_button.click()
+        while pool.tasks:
+            self._run_tasks(pool, 1)
+        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
+        (retaken,) = self._run_retakes(dialog, SyntheticRenderer())
+        self.assertIn(retaken.line_id, chapter.line_ids)
+        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+        self.assertEqual(dialog._audio_index.entries[chapter.selection_id][0].live, 0)
+        self.assertEqual(dialog._audio_index.entries[other.selection_id][0].live, 1)
+        dialog.close()
+
+    def test_cumulative_pack_reviews_and_retakes_use_each_original_queue(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        with patch(
+            "tests.pregeneration_fixtures.SyntheticRenderer",
+            lambda _: SyntheticRenderer([SynthesisCompletion.LIMITED]),
+        ):
+            content, jobs, first, _, _ = self._prepared_synthetic_live_fallback_pack(
+                root, story=write_story_episodes(root, ("Rhiannon", "Guest"))
+            )
+            self.addCleanup(first.deleteLater)
+            base = first.pack_result()
+            first.close()
+            chapter, other = content.selections
+            jobs.save_selection(content, (chapter.selection_id,))
+            pool = ManualThreadPool()
+            generator = InProcessPocketGenerator()
+            part = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=jobs,
+                base_pack=base.manifest,
+                generator=generator,
+                recovery=OfflineRecoveryWorker(generator),
+                thread_pool=pool,
+            )
+            self.addCleanup(part.deleteLater)
+            part.edit_story_voices.click()
+            while pool.tasks:
+                self._run_tasks(pool, 1)
+                if (
+                    part.workflow.awaiting_confirmation
+                    and part.continue_button.isEnabled()
+                ):
+                    part.continue_button.click()
+            combined = part.pack_result()
+            self.assertEqual(combined.fallback_line_ids, base.fallback_line_ids)
+            self.assertEqual(part.results_summary.counts["Fallback to live TTS"], 1)
+            part.close()
+
+        jobs.save_selection(content, (chapter.selection_id, other.selection_id))
+
+        def reopen():
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=jobs,
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            dialog.continue_button.click()
+            while pool.tasks:
+                self._run_tasks(pool, 1)
+            self.assertEqual(dialog.pack_result().manifest, combined.manifest)
+            return dialog
+
+        dialog = reopen()
+        self.assertEqual(len(dialog.failures_panel.review_sources), 2)
+        retaken = self._run_retakes(dialog, SyntheticRenderer())
+        self.assertEqual({row.line_id for row in retaken}, combined.fallback_line_ids)
+        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+        dialog.close()
+        saved = reopen()
+        self.assertEqual(saved.results_summary.counts["Generated audio"], 2)
+        self.assertFalse(saved.failures_panel.failures)
+        saved.close()
+
     def _open_retake_review(self, dialog):
         self.addCleanup(dialog.deleteLater)
         dialog.show()
@@ -2238,13 +2415,22 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
     def _run_retakes(self, dialog, renderer):
         panel, pool = self._open_retake_review(dialog)
         selected = panel.failures
+        batches = {
+            source.generation_input.identity: {
+                row.queue_id for row in selected if source.includes(row)
+            }
+            for source in panel.review_sources
+            if any(source.includes(row) for row in selected)
+        }
         renderer.name = renderer.model_name = "pocket-tts"
 
         def run(arguments, cancel_event, *, generation_input):
             parsed = create_generation_parser().parse_args(
                 arguments[arguments.index("generate") :]
             )
-            self.assertEqual(set(parsed.queue_ids), {row.queue_id for row in selected})
+            self.assertEqual(
+                set(parsed.queue_ids), batches.pop(generation_input.identity)
+            )
             self.assertNotEqual(parsed.output, panel.generation_input.output_directory)
             run_generation(
                 parsed,
@@ -2261,7 +2447,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.play_ready_button.isEnabled())
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            execute.assert_called_once()
+            self.assertTrue(execute.called)
+            self.assertFalse(batches)
         self.assertFalse(dialog.has_pending_work())
         self.assertTrue(dialog.play_ready_button.isEnabled())
         self.assertTrue(panel.table.isEnabled())

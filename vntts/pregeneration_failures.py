@@ -55,7 +55,7 @@ from vntts.path_safety import (
     contained_regular_file,
     read_regular_bytes,
 )
-from vntts.pregeneration_queue import PregenerationInput
+from vntts.pregeneration_queue import RECORDING_REVIEW_RECEIPTS, PregenerationInput
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,17 @@ class PreparationFailure:
     recognized_speech: str = ""
     live_fallback: bool = False
     controls_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ReviewSource:
+    """The original generation that owns these lines in a saved story."""
+
+    generation_input: PregenerationInput
+    line_ids: frozenset[str] | None = None
+
+    def includes(self, row: PreparationFailure) -> bool:
+        return self.line_ids is None or row.line_id in self.line_ids
 
 
 @dataclass(frozen=True)
@@ -203,11 +214,22 @@ class FailureReview:
 
 def inspect_preparation_failures(
     generation_input: PregenerationInput,
+    *,
+    line_ids: frozenset[str] | None = None,
 ) -> tuple[PreparationFailure, ...]:
     path = generation_database.state_path(generation_input.output_directory)
     if not path.exists() and not path.is_symlink():
         return ()
-    review = FailureReview(generation_input)
+    selected = None
+    if line_ids is not None:
+        selected = frozenset(
+            item.queue_id
+            for item in generation_input.checked_queue().items
+            if item.line_id in line_ids
+        )
+        if not selected:
+            return ()
+    review = FailureReview(generation_input, selected)
     return tuple(
         current.row
         for key in review.by_id
@@ -441,7 +463,7 @@ def accepted_preparation_line_ids(
     *,
     line_ids: frozenset[str] | None = None,
 ) -> frozenset[str]:
-    """Return verified manual approvals and new takes for this exact input queue."""
+    """Return verified approvals, retakes and reused recordings for this exact queue."""
     path = generation_database.state_path(generation_input.output_directory)
     if not path.exists() and not path.is_symlink():
         return frozenset()
@@ -464,9 +486,10 @@ def accepted_preparation_line_ids(
         result = items.get(item.queue_id)
         if not isinstance(result, dict) or result.get("status") != "approved":
             continue
-        receipt = result.get("accepted_failure")
-        if receipt is None:
-            receipt = result.get("story_retake")
+        receipt = next(
+            (result[field] for field in RECORDING_REVIEW_RECEIPTS if field in result),
+            None,
+        )
         if receipt is None:
             continue
         if (
