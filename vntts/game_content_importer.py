@@ -48,8 +48,8 @@ from vntts.authoring.asr_model import (
 )
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
-    _source_audio_duration_seconds,
     _validated_source_audio_coverage,
+    _verified_source_audio_timing,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.content_revision import ContentRevision, SourceSignature, source_signature
@@ -942,7 +942,7 @@ class Reverse1999GameImporter:
                 return False
             if (
                 measured.source_audio_status == "available"
-                and _source_audio_duration_seconds(
+                and _verified_source_audio_timing(
                     measured.document,
                     completion_contract=str(
                         timed.metadata.get("source_audio_completion") or ""
@@ -1186,7 +1186,7 @@ class Reverse1999GameImporter:
         )
         if any(
             has_full_main_story_source_audio(record.document)
-            and _source_audio_duration_seconds(
+            and _verified_source_audio_timing(
                 record.document,
                 completion_contract=str(
                     document.metadata.get("source_audio_completion") or ""

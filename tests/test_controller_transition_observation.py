@@ -774,8 +774,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         self.accept(controller, lines[-1], 4)
 
-    def sequence_playback_harness(self):
-        controller, lines = self.controller()
+    def sequence_playback_harness(self, texts=None):
+        controller, lines = self.controller(texts)
         controller.settings = controller.settings.updated(
             capture_mode="window", auto_advance_enabled=True
         )
@@ -804,8 +804,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         return controller, lines, harness
 
-    def expected_prefix_harness(self):
-        controller, lines, harness = self.sequence_playback_harness()
+    def expected_prefix_harness(self, texts=None):
+        controller, lines, harness = self.sequence_playback_harness(texts)
         controller._declared_generated_sequence_line_locked = lambda event, **_kwargs: (
             None
             if event is None
@@ -990,6 +990,125 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(
                             result, (lines[1], "expected-complete-edit-distance")
                         )
+
+    def test_growing_silent_cue_waits_for_a_fresh_stable_frame_and_advances_once(self):
+        controller, lines, harness = self.expected_prefix_harness()
+        events = controller.live_sequence_plan.events
+        events["event-2"] = replace(events["event-2"], kind="silent", line_id=None)
+
+        def symbols(speaker, text):
+            harness.push(
+                speaker, text, background=text, fingerprint=text, expected=(None, "")
+            )
+
+        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+            harness.start()
+            try:
+                symbols("Ada", ".")
+                silent = controller.story_cursor.snapshot()
+                self.assertEqual(silent.current_event_id, "event-2")
+                harness.timer_scheduler.fire_next("_run_auto_advance")
+                symbols("", "...")
+                controller._auto_advance_dialog.assert_not_called()
+                symbols("Ada", "...")
+                self.assertEqual(controller.story_cursor.snapshot(), silent)
+                harness.timer_scheduler.fire_next("_run_auto_advance")
+                symbols("Ada", "...")
+                symbols("Ada", "...")
+                controller._auto_advance_dialog.assert_called_once_with(
+                    focus_verified=True
+                )
+                self.assertFalse(harness.speech_executor.jobs)
+                self.assertEqual(harness.played, [])
+                harness.push("Ada", lines[2].text, background="next")
+                self.assertEqual(controller.story_cursor.current_event_id, "event-3")
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
+
+    def test_consecutive_silent_events_do_not_change_owner_before_dispatch(self):
+        controller, _lines, _harness = self.expected_prefix_harness()
+        cursor = controller.story_cursor
+        for event_id in ("event-2", "event-3"):
+            cursor.plan.events[event_id] = replace(
+                cursor.plan.events[event_id], kind="silent", line_id=None
+            )
+        controller._dialog_observed("Ada", ".")
+        first = cursor.snapshot()
+        self.assertEqual(first.current_event_id, "event-2")
+        controller._dialog_observed("", "...")
+        self.assertEqual(cursor.snapshot(), first)
+        cursor.dispatch_advance()
+        controller._dialog_observed("Ada", "?!")
+        self.assertEqual(cursor.current_event_id, "event-3")
+
+    def test_admitted_line_can_finish_when_its_words_also_start_the_next_line(self):
+        controller, lines, harness = self.expected_prefix_harness(
+            (
+                "The train arrives before sunrise.",
+                "The door was open.",
+                "The door was open! We saw it.",
+            )
+        )
+        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+            harness.start()
+            try:
+                harness.push(
+                    "Ada",
+                    "The door",
+                    background="typing",
+                    expected=("Ada", lines[1].text),
+                )
+                occurrence = controller.story_cursor.occurrence_id
+                harness.finish_playback()
+                for speaker, text in (
+                    ("Ada", "The door was"),
+                    ("Ada", "The door was open!"),
+                    ("Bob", lines[1].text),
+                ):
+                    uncertain = OCRResult(
+                        speaker, text, 42, "fixture", 1, speaker_confidence=95
+                    )
+                    self.assertIsNone(
+                        controller._resolve_story_ocr_result(uncertain).line
+                    )
+                    controller._dialog_observed(speaker, text)
+                    self.assertEqual(
+                        controller.sequence_prefix_confirmation_event_id, "event-2"
+                    )
+                    self.assertFalse(controller._sequence_auto_advance_dialog())
+                controller._auto_advance_dialog.assert_not_called()
+                confirmed = controller._resolve_story_ocr_result(
+                    OCRResult(
+                        "Ada", lines[1].text, 42, "fixture", 1, speaker_confidence=95
+                    )
+                )
+                self.assertEqual(confirmed.line, lines[1])
+                self.assertTrue(confirmed.ocr_result.source_text_confirmed)
+                self.assertEqual(
+                    controller.sequence_prefix_confirmation_event_id, "event-2"
+                )
+                harness.push(
+                    "Ada", lines[1].text, background="full", fingerprint="full"
+                )
+                self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
+                self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.push(
+                    "Ada", lines[1].text, background="full", fingerprint="full"
+                )
+                controller._auto_advance_dialog.assert_called_once_with(
+                    focus_verified=True
+                )
+                self.assertEqual(harness.played, [lines[1].text])
+                controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+                harness.push(
+                    "Ada", lines[2].text, background="next", fingerprint="next"
+                )
+                self.assertEqual(controller.story_cursor.current_event_id, "event-3")
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
 
     def test_fresh_exact_text_confirms_the_same_accepted_prefix_occurrence(self):
         controller, lines, harness = self.expected_prefix_harness()

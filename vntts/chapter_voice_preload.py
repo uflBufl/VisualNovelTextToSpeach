@@ -14,6 +14,10 @@ from typing import TYPE_CHECKING, TypeAlias
 from weakref import finalize
 
 from durable_file import atomic_output_path
+from r1999extractor.source_audio_duration import (
+    SourceAudioTiming,
+    classify_source_audio_completeness,
+)
 from r1999extractor.source_audio_policy import (
     apply_main_story_source_audio_policy,
     effective_source_audio,
@@ -1735,9 +1739,9 @@ def _source_audio_status(entry: Mapping[str, object]) -> str:
     }.get(str(entry.get("audio_status") or "").strip(), "unknown")
 
 
-def _source_audio_duration_seconds(
+def _verified_source_audio_timing(
     entry: Mapping[str, object], *, completion_contract: str | None = None
-) -> float | None:
+) -> tuple[SourceAudioTiming, float] | None:
     value = entry.get("source_audio_duration_seconds")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -1776,31 +1780,37 @@ def _source_audio_duration_seconds(
         return None
     # Cue timing can extend beyond the first WEM's independently verified duration.
     wait = entry.get("source_audio_wait_seconds", value)
-    return (
-        float(wait)
-        if isinstance(wait, int | float)
-        and not isinstance(wait, bool)
-        and math.isfinite(wait)
-        and wait >= value
-        else None
+    if (
+        isinstance(wait, bool)
+        or not isinstance(wait, int | float)
+        or not math.isfinite(wait)
+        or wait < value
+    ):
+        return None
+    timing = SourceAudioTiming(
+        value, media_id, media_sha256, sample_rate, sample_count, decoder
     )
+    return timing, float(wait)
 
 
 def _source_audio_completeness(
     entry: Mapping[str, object],
-    *,
-    completion_contract: str | None = None,
-    duration_seconds: float | None = None,
-    semantic_coverage: str | None = None,
+    timing: SourceAudioTiming,
+    semantic_coverage: str | None,
 ) -> str:
-    if (
-        duration_seconds is None
-        or completion_contract != VERIFIED_SOURCE_AUDIO_COMPLETION
-    ):
-        return "unknown"
     if has_full_main_story_source_audio(entry):
         return "full"
-    return semantic_coverage or "unknown"
+    if semantic_coverage is not None:
+        return semantic_coverage
+    # The extractor skips ASR when the measured clip cannot fit the dialogue.
+    if entry.get("source_audio_completeness") == "partial":
+        verdict, reason = classify_source_audio_completeness(entry.get("text"), timing)
+        if (
+            verdict == "partial"
+            and entry.get("source_audio_completeness_reason") == reason
+        ):
+            return "partial"
+    return "unknown"
 
 
 def _source_audio_extension(
@@ -1818,20 +1828,18 @@ def _source_audio_extension(
         str(entry.get("source_audio_id") or entry.get("source_voice_id") or "").strip()
         or None
     )
-    duration_seconds = _source_audio_duration_seconds(
+    verified = _verified_source_audio_timing(
         entry,
         completion_contract=completion_contract,
     )
-    completeness = _source_audio_completeness(
-        entry,
-        completion_contract=completion_contract,
-        duration_seconds=duration_seconds,
-        semantic_coverage=semantic_coverage,
-    )
+    if verified is None:
+        return _source_audio_status(entry), source_audio_id, None, "unknown", False
+    timing, wait = verified
+    completeness = _source_audio_completeness(entry, timing, semantic_coverage)
     return (
         _source_audio_status(entry),
         source_audio_id,
-        duration_seconds,
+        wait,
         completeness,
         completeness in {"full", "partial"},
     )

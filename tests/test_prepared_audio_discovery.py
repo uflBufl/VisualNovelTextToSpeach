@@ -28,6 +28,7 @@ from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     GeneratedAudioRoute,
+    LiveTTSRoute,
 )
 from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import read_regular_bytes
@@ -604,21 +605,57 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertEqual(refreshed.preloader.line_for_id(line_id).speaker, "Bea")
             self.assertEqual(snapshot.preloader.line_for_id(line_id).speaker, "Ada")
 
+    @staticmethod
+    def duration_only_source(root):
+        pack, line_id, _text, _hash, _wav = write_synthetic_game_pack(root)
+        story = pack.with_name("story-index.jsonl")
+        metadata, row = map(json.loads, story.read_text().splitlines())
+        metadata["source_audio_completion"] = "verified-media-duration-seconds"
+        row.update(
+            source_audio_status="available",
+            source_audio_id="partial-voice",
+            source_media_ids=[7],
+            available_media_ids=[7],
+            source_audio_duration_media_id=7,
+            source_audio_duration_media_sha256="a" * 64,
+            source_audio_duration_sample_rate=24000,
+            source_audio_duration_sample_count=12000,
+            source_audio_duration_decoder="test",
+            source_audio_duration_seconds=0.5,
+            source_audio_completeness="partial",
+            source_audio_completeness_reason="duration-too-short-for-displayed-text",
+        )
+        story.write_text("".join(json.dumps(item) + "\n" for item in (metadata, row)))
+        document = json.loads(pack.read_text())
+        document["components"]["story_index"]["sha256"] = sha256_file(story)
+        pack.write_text(json.dumps(document))
+        return discover_prepared_audio(game_pack=pack).sources[0], line_id
+
+    def test_indexed_catalog_retains_duration_only_cue(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, line_id = self.duration_only_source(root)
+            partial = source.preloader.line_for_id(line_id)
+            self.assertEqual(partial.source_audio_completeness, "partial")
+            self.assertTrue(partial.source_audio_authoritative)
+            self.assertFalse(partial.has_original_speech)
+            with (
+                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch(
+                    "vntts.pregeneration_setup._story_catalog_path",
+                    return_value=root / "catalog.sqlite3",
+                ),
+            ):
+                indexed = open_reading_catalog(source.story_index)
+                try:
+                    self.assertEqual(indexed.store.line_for_id(line_id), partial)
+                finally:
+                    indexed.store.catalog.close()
+
     def test_catalog_merge_preserves_qualified_partial_original_evidence(self):
         with TemporaryDirectory() as temporary:
-            pack, line_id, _text, _hash, _wav = write_synthetic_game_pack(
-                Path(temporary)
-            )
-            source = discover_prepared_audio(game_pack=pack).sources[0]
-            partial = replace(
-                source.preloader.dialogue[0],
-                source_audio_status="available",
-                source_audio_id="partial-voice",
-                source_audio_completeness="partial",
-                source_audio_authoritative=True,
-                source_audio_duration_seconds=1.25,
-            )
-            source = replace(source, preloader=type(source.preloader)((partial,)))
+            source, line_id = self.duration_only_source(Path(temporary))
+            partial = source.preloader.line_for_id(line_id)
             raw = replace(
                 partial,
                 source_audio_completeness="unknown",
@@ -633,7 +670,35 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             snapshot = PreparedAudioSnapshot((source,), catalogs=(catalog,))
             self.assertIs(snapshot.preloader.line_for_id(line_id), partial)
-            self.assertFalse(partial.has_original_speech)
+            for library, override, admission, route_type in (
+                (source.library, False, line_id, GeneratedAudioRoute),
+                (None, False, line_id, LiveTTSRoute),
+                (source.library, False, None, LiveTTSRoute),
+                (source.library, True, line_id, LiveTTSRoute),
+                (source.library, True, None, LiveTTSRoute),
+            ):
+                with self.subTest(
+                    route=route_type, override=override, admission=admission
+                ):
+                    reader = GeneratedAudioFallbackBackend(
+                        Mock(),
+                        library,
+                        snapshot.preloader,
+                        audio_output=FakeAudioOutput(),
+                    )
+                    if override:
+                        reader.voice_override = lambda _speaker: True
+                    route = reader.prepare_route(
+                        partial.speaker,
+                        partial.text,
+                        first_observed_at=10.0,
+                        line_id=admission,
+                        resolve_unidentified=False,
+                    )
+                    self.assertIsInstance(route, route_type)
+                    self.assertAlmostEqual(route.source_audio_lead_deadline, 10.85)
+                    if admission is None or override:
+                        self.assertIsNone(route.trace.line_id)
 
     def test_original_iteration_queries_only_originals_and_applies_current_metadata(
         self,

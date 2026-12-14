@@ -1065,33 +1065,16 @@ class GeneratedAudioFallbackBackend:
         voice_overridden = self.voice_override is not None and self.voice_override(
             character
         )
-        line, match_result = self._resolve_route_line(
+        source_line, match_result = self._resolve_route_line(
             character, text, line_id, resolve_unidentified, voice_overridden
         )
-        if (
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and not line.has_original_speech
-            and self.library is not None
-            and self.library.runtime_progress
-        ):
-            self.progress_line_observed(line.line_id, line.text_sha256)
-        omission_line = line
-        if omission_line is None and voice_overridden:
-            omission_line = self._resolve_without_advancing(character, text)
-        fallback_reasons: list[str] = []
-        artifact_preflight_state = "not-applicable"
-        if voice_overridden:
-            fallback_reasons.append("manual-voice-override")
-            artifact_preflight_state = "skipped-manual-voice-override"
-        elif match_result != "exact":
-            fallback_reasons.append(f"story-line-{match_result}")
         source_audio_completion = (
-            float(line.source_audio_duration_seconds)
-            if line is not None
-            and line.source_audio_duration_seconds is not None
-            and (not line.has_original_speech or line.has_full_source_audio)
+            float(source_line.source_audio_duration_seconds)
+            if source_line is not None
+            and source_line.source_audio_duration_seconds is not None
+            and (
+                not source_line.has_original_speech or source_line.has_full_source_audio
+            )
             else None
         )
         source_audio_wait = (
@@ -1106,26 +1089,26 @@ class GeneratedAudioFallbackBackend:
             else None
         )
         source_audio_partial = bool(
-            line is not None
-            and line.source_audio_status == "available"
-            and line.source_audio_authoritative
-            and line.source_audio_completeness == "partial"
+            source_line is not None
+            and source_line.source_audio_status == "available"
+            and source_line.source_audio_authoritative
+            and source_line.source_audio_completeness == "partial"
         )
-        if line is not None and line.has_original_speech:
+        if source_line is not None and source_line.has_original_speech:
             trace = AudioRouteTrace(
                 None,
                 "game",
                 match_result,
                 None,
                 None,
-                line.line_id,
+                source_line.line_id,
                 "source-audio-declared-available",
             )
             return SourceAudioRoute(
                 PreparedSourceAudioPassThrough(
-                    line.line_id,
-                    line.text_sha256,
-                    line.source_audio_id,
+                    source_line.line_id,
+                    source_line.text_sha256,
+                    source_line.source_audio_id,
                     source_audio_wait,
                     "first-text-observation+indexed-duration+postroll"
                     if source_audio_deadline is not None
@@ -1139,16 +1122,39 @@ class GeneratedAudioFallbackBackend:
         # A partial verdict does not place trailing/interleaved game cues before speech.
         source_audio_leading = (
             source_audio_partial
-            and line is not None
-            and _allows_partial_source_audio_lead(line.text)
+            and source_line is not None
+            and _allows_partial_source_audio_lead(source_line.text)
         )
         native_audio_events_available = (
             source_audio_partial
-            and line is not None
-            and fish_audio_event_text(line.text) != line.text
+            and source_line is not None
+            and fish_audio_event_text(source_line.text) != source_line.text
         )
         lead_seconds = (source_audio_wait or 0.0) if source_audio_leading else 0.0
         lead_deadline = source_audio_deadline if source_audio_leading else None
+        # Game timing is independent of permission to select a prepared recording.
+        synthesis_admitted = line_id is not None or resolve_unidentified
+        line = source_line if synthesis_admitted and not voice_overridden else None
+        omission_line = line
+        if voice_overridden:
+            omission_line = source_line or self._resolve_without_advancing(
+                character, text
+            )
+        if (
+            line is not None
+            and line.line_id
+            and line.text_sha256
+            and self.library is not None
+            and self.library.runtime_progress
+        ):
+            self.progress_line_observed(line.line_id, line.text_sha256)
+        fallback_reasons: list[str] = []
+        artifact_preflight_state = "not-applicable"
+        if voice_overridden:
+            fallback_reasons.append("manual-voice-override")
+            artifact_preflight_state = "skipped-manual-voice-override"
+        elif match_result != "exact":
+            fallback_reasons.append(f"story-line-{match_result}")
         if line is not None and line.source_audio_status != "unknown":
             if source_audio_partial:
                 artifact_preflight_state = "source-audio-partial-cue"
@@ -1287,7 +1293,6 @@ class GeneratedAudioFallbackBackend:
             and line.text_sha256
             and self.library is not None
             and self.library.runtime_progress
-            and not voice_overridden
             and not generated_cue_conflict
             and live_fallback is None
         ):
@@ -1443,13 +1448,7 @@ class GeneratedAudioFallbackBackend:
         resolve_unidentified: bool,
         voice_overridden: bool,
     ) -> tuple[ChapterDialogue | None, str]:
-        if not resolve_unidentified and line_id is None:
-            # Only known game speech can bypass admission's synthesis identity.
-            line = self._resolve_without_advancing(character, text)
-            if line is None or not line.has_original_speech:
-                return None, "unresolved-at-admission"
-            match_result = "exact"
-        elif line_id is not None:
+        if line_id is not None:
             line = self.line_resolver.line_for_id(line_id)
             if (
                 line is None
@@ -1460,13 +1459,19 @@ class GeneratedAudioFallbackBackend:
                 )
             ):
                 return None, "line-id-mismatch"
+            if voice_overridden and not line.has_original_speech:
+                return line, "manual-voice-override"
+            match_result = "exact"
+        elif voice_overridden or not resolve_unidentified:
+            line = self._resolve_without_advancing(character, text)
+            if line is None or not line.has_original_speech:
+                return (
+                    line,
+                    "skipped" if voice_overridden else "unresolved-at-admission",
+                )
             match_result = "exact"
         else:
-            if voice_overridden:
-                line = self._resolve_without_advancing(character, text)
-                match_result = "exact" if line is not None else "skipped"
-            else:
-                line, match_result = self._resolve_line(character, text)
+            line, match_result = self._resolve_line(character, text)
         if (
             line is not None
             and line.has_original_speech
@@ -1476,10 +1481,6 @@ class GeneratedAudioFallbackBackend:
             measured = self.source_audio_resolver(line)
             if measured.has_full_source_audio:
                 line = measured
-        if voice_overridden and line is not None and not line.has_original_speech:
-            return None, "manual-voice-override" if line_id is not None else "skipped"
-        if voice_overridden and line is None and line_id is None:
-            return None, "skipped"
         return line, match_result
 
     def _resolve_line(

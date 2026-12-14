@@ -1657,12 +1657,30 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         self.assertEqual(line.source_audio_completeness, "unknown")
         self.assertFalse(line.source_audio_authoritative)
 
-        document["dialogue"][0]["source_audio_duration_media_sha256"] = "bad"
+        row = document["dialogue"][0]
+        row["source_audio_completeness_reason"] = (
+            "duration-too-short-for-displayed-text"
+        )
+        row["source_audio_wait_seconds"] = 3.0
+        partial = ChapterVoicePreloader.from_document(document).dialogue[0]
+        self.assertEqual(partial.source_audio_completeness, "partial")
+        self.assertEqual(partial.source_audio_duration_seconds, 3.0)
+
+        row["text"] = "Yes."
+        row["text_sha256"] = hashlib.sha256(row["text"].encode()).hexdigest()
+        plausible = ChapterVoicePreloader.from_document(document).dialogue[0]
+        self.assertEqual(plausible.source_audio_completeness, "unknown")
+        self.assertFalse(plausible.source_audio_authoritative)
+
+        row["text"] = line.text
+        row["text_sha256"] = line.text_sha256
+        row["source_audio_duration_media_sha256"] = "bad"
         invalid = ChapterVoicePreloader.from_document(document).resolve_exact(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
         self.assertIsNone(invalid.source_audio_duration_seconds)
+        self.assertFalse(invalid.source_audio_authoritative)
 
     def test_exact_resolution_rejects_partial_or_ambiguous_text(self):
         document = dialogue_document()

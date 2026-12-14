@@ -33,6 +33,7 @@ from vntts.chapter_voice_preload import (
     ChapterVoicePreloader,
     StoryMatchingCancelled,
     StoryObservationMatch,
+    _normalize_exact_text,
     _story_position,
 )
 from vntts.chapter_voice_preload import _normalize as _normalize_story_text
@@ -405,25 +406,37 @@ def _diagnostic_route_metrics(value: object) -> _DiagnosticRouteMetrics | None:
     return None
 
 
-def _unique_silent_sequence_successor(
-    cursor: _StoryCursor,
+def _sequence_speaker_matches(character: str, line: ChapterDialogue) -> bool:
+    speaker = _normalize_story_text(character)
+    return speaker in {"", "narrator", _normalize_story_text(line.speaker)}
+
+
+def _exact_sequence_observation(
+    line: ChapterDialogue, character: str, text: str
+) -> bool:
+    # A successor can start with the same words. Keep punctuation for this check.
+    return _sequence_speaker_matches(character, line) and (
+        _normalize_exact_text(text) == _normalize_exact_text(line.text)
+    )
+
+
+def _silent_sequence_successor(
+    cursor: _StoryCursor, text: str, *, shadow: bool
 ) -> LiveSequenceEvent | None:
+    if not is_symbol_only_text(text):
+        return None
+    # Shadow tracking also follows an unambiguous path without playing audio.
     current = cursor.current_event
-    visited = set()
-    while (
-        current is not None
-        and current.event_id not in visited
+    if (
+        shadow
+        and cursor.state != StoryCursorState.PLAYING
+        and current is not None
         and current.control in {"automatic", "passive"}
-        and len(current.successors) == 1
     ):
-        visited.add(current.event_id)
-        candidate = cursor.plan.events[current.successors[0]]
-        if candidate.kind in {"speech", "silent"}:
-            return candidate if candidate.kind == "silent" else None
-        if candidate.kind in {"choice", "wait"} or candidate.control == "manual":
-            return None
-        current = candidate
-    return None
+        event = cursor.deterministic_upcoming_visible_event()
+    else:
+        event = cursor.deterministic_visual_successor()
+    return event if event is not None and event.kind == "silent" else None
 
 
 @dataclass(frozen=True)
@@ -2506,11 +2519,19 @@ class AppController:
             line_ids: tuple[str, ...] | None
             backend = self.speech_backend
             expected_prefix = self._expected_sequence_prefix_line_locked()
-            sequence_line = (
-                expected_prefix or self._sequence_ocr_confirmation_line_locked()
-                if bounded and (not confident or "*" in result.text)
-                else None
-            )
+            sequence_line = None
+            if bounded:
+                admitted = self._admitted_sequence_line_locked()
+                if admitted is not None and _exact_sequence_observation(
+                    admitted, speaker, result.text
+                ):
+                    confirmation_line_id = admitted.line_id
+                elif not confident or "*" in result.text:
+                    sequence_line = (
+                        admitted
+                        or expected_prefix
+                        or self._dispatched_sequence_line_locked()
+                    )
             chapter_line_ids = self._chapter_sequence_line_ids_locked()
             fully_observed_line_id = self._fully_observed_line_id()
             if plan is not None and settings.live_sequence_mode != "off":
@@ -3637,6 +3658,25 @@ class AppController:
             return None, match
         return line, match
 
+    def _confirm_current_sequence_observation_locked(
+        self, cursor: _StoryCursor, character: str, text: str
+    ) -> tuple[StoryCursorSnapshot, ChapterDialogue | None, str] | None:
+        """Recheck the owned occurrence before considering any successor."""
+        event = cursor.current_event
+        if event is None or self.settings.live_sequence_mode != "audio-auto":
+            return None
+        if event.kind == "silent":
+            # Punctuation and the nameplate can change as the same cue appears.
+            if cursor.can_auto_advance and is_symbol_only_text(text):
+                return cursor.snapshot(), None, "expected-silent-symbols"
+            return None
+
+        line = self._admitted_sequence_line_locked()
+        if line is None or not _exact_sequence_observation(line, character, text):
+            return None
+        self._confirm_sequence_prefix_locked(event, line)
+        return cursor.snapshot(), line, "expected-owned-exact"
+
     def _observe_live_sequence(
         self,
         character: str,
@@ -3655,6 +3695,11 @@ class AppController:
                 or self.settings.live_sequence_mode == "off"
             ):
                 return None
+            confirmed = self._confirm_current_sequence_observation_locked(
+                cursor, character, text
+            )
+            if confirmed is not None:
+                return confirmed
             owner_preloader = self.chapter_voice_preloader
             previous_event_id = cursor.current_event_id
             confirming_dispatch = cursor.state == StoryCursorState.WAITING_TRANSITION
@@ -3663,20 +3708,12 @@ class AppController:
                 StoryCursorState.ANCHORING,
             }
             candidate_events = () if initial else cursor.bounded_visible_successors()
-            silent_event = None if initial else cursor.deterministic_visual_successor()
-            if (
-                not initial
-                and silent_event is None
-                and self.settings.live_sequence_mode == "shadow"
-                and cursor.state != StoryCursorState.PLAYING
-            ):
-                silent_event = _unique_silent_sequence_successor(cursor)
             silent_event = (
-                silent_event
-                if silent_event is not None
-                and silent_event.kind == "silent"
-                and is_symbol_only_text(text)
-                else None
+                None
+                if initial
+                else _silent_sequence_successor(
+                    cursor, text, shadow=self.settings.live_sequence_mode == "shadow"
+                )
             )
             current = cursor.current_event
             candidate_event_ids = tuple(
@@ -3728,15 +3765,11 @@ class AppController:
             else:
                 if expected is not None:
                     observed = _normalize_story_text(text)
-                    speaker = _normalize_story_text(character)
                     evidence = compare_text(
                         prepare_text(text), preloader.matching_shape(expected), limit=0
                     )
                     prefix_matches = evidence.complete or evidence.prefix_distance == 0
-                    speaker_matches = bool(
-                        speaker in {"", "narrator"}
-                        or speaker == _normalize_story_text(expected.speaker)
-                    )
+                    speaker_matches = _sequence_speaker_matches(character, expected)
                     with self.story_cursor_lock:
                         if self._story_matching_owner_locked() != owner:
                             lease.stale = True
@@ -3935,48 +3968,42 @@ class AppController:
         observation_match: StoryObservationMatch,
         resolved_event: LiveSequenceEvent | None,
     ) -> ChapterDialogue | None:
-        line, match_result = observation_match.line, observation_match.method
-        prefix_match = observation_match.prefix
-        pending_prefix_continuation = bool(
-            prefix_match
-            and resolved_event is not None
-            and resolved_event.event_id == cursor.current_event_id
-            and self.sequence_prefix_confirmation_event_id == resolved_event.event_id
-        )
+        line = observation_match.line
+        if self.settings.live_sequence_mode != "audio-auto" or line is None:
+            return line
+        if not observation_match.prefix:
+            if observation_match.complete and resolved_event is not None:
+                self._confirm_sequence_prefix_locked(resolved_event, line)
+            return line
+
         if (
-            self.settings.live_sequence_mode == "audio-auto"
-            and line is not None
-            and prefix_match
-            and not pending_prefix_continuation
-            and (
-                cursor.state != StoryCursorState.WAITING_TRANSITION
-                or (
-                    match_result != "expected-owned-prefix"
-                    and not self._reserve_generated_prefix(line)
-                )
-            )
+            resolved_event is not None
+            and resolved_event.event_id == cursor.current_event_id
+            and resolved_event.event_id == self.sequence_prefix_confirmation_event_id
         ):
-            line = None
-        elif self.settings.live_sequence_mode == "audio-auto" and line is not None:
-            if prefix_match:
-                self.sequence_prefix_confirmation_event_id = (
-                    None if resolved_event is None else resolved_event.event_id
-                )
-            elif (
-                observation_match.complete
-                and resolved_event is not None
-                and self.sequence_prefix_confirmation_event_id
-                == resolved_event.event_id
-            ):
-                self.sequence_prefix_confirmation_event_id = None
-                record_full_text = getattr(
-                    self.live_reader,
-                    "record_canonical_full_text",
-                    None,
-                )
-                if callable(record_full_text) and line.line_id is not None:
-                    record_full_text(line_id=line.line_id)
+            return line
+        # Only a dispatched transition can start another line on partial text.
+        if cursor.state != StoryCursorState.WAITING_TRANSITION:
+            return None
+        if (
+            observation_match.method != "expected-owned-prefix"
+            and not self._reserve_generated_prefix(line)
+        ):
+            return None
+        self.sequence_prefix_confirmation_event_id = (
+            None if resolved_event is None else resolved_event.event_id
+        )
         return line
+
+    def _confirm_sequence_prefix_locked(
+        self, event: LiveSequenceEvent, line: ChapterDialogue
+    ) -> None:
+        if self.sequence_prefix_confirmation_event_id != event.event_id:
+            return
+        self.sequence_prefix_confirmation_event_id = None
+        record_full_text = getattr(self.live_reader, "record_canonical_full_text", None)
+        if callable(record_full_text) and line.line_id is not None:
+            record_full_text(line_id=line.line_id)
 
     def _report_sequence_prefix_gate_locked(
         self, reason: str, **details: object
@@ -4014,10 +4041,13 @@ class AppController:
             event, report_gate=report_gate
         )
 
-    def _sequence_ocr_confirmation_line_locked(self) -> ChapterDialogue | None:
+    def _dispatched_sequence_line_locked(self) -> ChapterDialogue | None:
         successor = self._dispatched_sequence_successor_locked()
-        if successor is not None:
-            return self._canonical_sequence_line_locked(successor.event_id)
+        if successor is None:
+            return None
+        return self._canonical_sequence_line_locked(successor.event_id)
+
+    def _admitted_sequence_line_locked(self) -> ChapterDialogue | None:
         cursor = self.story_cursor
         if (
             cursor is not None
