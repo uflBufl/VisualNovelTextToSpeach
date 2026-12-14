@@ -1241,6 +1241,8 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
     def test_fish_catalogue_prepares_shared_setup_and_checks_installed_assets(self):
+        from vntts.fish_model import MODEL_GGUF
+
         setup = ModelSetup()
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = ManualThreadPool()
@@ -1250,7 +1252,7 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("platform.machine", return_value="AMD64"),
             patch(
                 "vntts.speech_catalog.speech_catalog_entries",
-                return_value={"fish-s2-pro": ("Fish S2 Pro", None)},
+                return_value={MODEL_GGUF: ("Fish S2 Pro", MODEL_GGUF)},
             ),
             patch(
                 "vntts.speech_catalog.configured_speech_ready", return_value=False
@@ -1261,11 +1263,11 @@ class ModelDownloadUITest(unittest.TestCase):
         ):
             self.assertEqual(setup.ready_models(), {})
             ready.return_value = True
-            self.assertEqual(setup.ready_models(), {"fish-s2-pro": "Fish S2 Pro"})
+            self.assertEqual(setup.ready_models(), {MODEL_GGUF: "Fish S2 Pro"})
             ready.return_value = False
             owner = QDialog()
             panel = ModelCatalogPanel(setup, owner)
-            card = panel.cards["fish-s2-pro"]
+            card = panel.cards[MODEL_GGUF]
             labels = card.findChildren(QLabel)
             self.assertEqual(
                 [label.text() for label in card.memory.findChildren(QLabel)],
@@ -1273,7 +1275,7 @@ class ModelDownloadUITest(unittest.TestCase):
             )
             card.info.click()
             self.assertFalse(card.details.isHidden())
-            self.assertIn("NVIDIA CUDA (MLX)", card.details.text())
+            self.assertIn("NVIDIA CUDA (audio.cpp)", card.details.text())
             self.assertIn(
                 "Clones a voice from a recording with an optional transcript.",
                 card.details.text(),
@@ -1296,12 +1298,13 @@ class ModelDownloadUITest(unittest.TestCase):
                 & Qt.TextInteractionFlag.LinksAccessibleByKeyboard
             )
             with patch.object(setup, "open_dialog"):
-                panel.cards["fish-s2-pro"].download.click()
-            self.assertEqual(setup.backend, "fish-s2-pro")
+                panel.cards[MODEL_GGUF].download.click()
+            self.assertEqual(setup.backend, MODEL_GGUF)
             with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
-            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", None))
+            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
 
+    @patch("sys.platform", "darwin")
     def test_fish_quantization_cards_have_independent_readiness_and_actions(self):
         from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
@@ -1368,51 +1371,83 @@ class ModelDownloadUITest(unittest.TestCase):
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
 
     def test_fish_gguf_setup_uses_its_own_download_and_assignment_for_both_roles(self):
-        from vntts.fish_model import MODEL_GGUF
-        from vntts.release_backends import FISH_GGUF_CHOICE
+        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
 
         setup = self.make_setup()
         owner = QDialog()
         self.addCleanup(owner.close)
-        label = SPEECH_MODEL_LABELS[FISH_GGUF_CHOICE]
+        entries = {
+            model: (SPEECH_MODEL_LABELS[model], model)
+            for model in (MODEL_GGUF, MODEL_GGUF_Q8)
+        }
+        installed = set()
         with (
+            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch("platform.machine", return_value="AMD64"),
+            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
-                return_value={FISH_GGUF_CHOICE: (label, MODEL_GGUF)},
+                "vntts.speech_catalog.configured_speech_ready",
+                side_effect=lambda backend, model: model in installed,
             ),
-            patch(
-                "vntts.speech_catalog.configured_speech_ready", return_value=False
-            ) as ready,
             patch(
                 "vntts.speech_catalog.configured_speech_removable", return_value=False
             ),
             patch("vntts.fish_gguf_installation.fish_gguf_assets_size") as size,
             patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
+            patch("vntts.speech_catalog.remove_configured_speech") as remove,
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
-            card = panel.cards[FISH_GGUF_CHOICE]
-            self.assertEqual(card.variant.text(), "GGUF Q4_K, fast")
-            self.assertTrue(card.details.isHidden())
-            self.assertTrue(
-                any(
-                    "free space" in label.text() and label.isVisibleTo(panel)
-                    for label in card.findChildren(QLabel)
-                )
-            )
-            with patch.object(setup, "open_dialog"):
-                panel.cards[FISH_GGUF_CHOICE].download.click()
-            self.assertEqual(setup.backend, FISH_GGUF_CHOICE)
-            self.assertIs(setup._inspect(setup.backend), size.return_value)
-            setup._download(Event())
-            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
-            ready.return_value = True
-            panel.refresh()
-            self.assertEqual(setup.ready_models(), {FISH_GGUF_CHOICE: label})
             selected = Mock()
             panel.model_selected.connect(selected)
-            for role in (panel.LIVE, panel.STORY):
-                panel._choices[role, FISH_GGUF_CHOICE, None].click()
-                selected.assert_called_with(role, FISH_GGUF_CHOICE, None)
+            for model, variant in ((MODEL_GGUF_Q8, "Q8_0"), (MODEL_GGUF, "Q4_K")):
+                card = panel.cards[model]
+                self.assertIn(variant, card.variant.text())
+                self.assertTrue(card.details.isHidden())
+                self.assertTrue(
+                    any(
+                        "free space" in label.text() and label.isVisibleTo(panel)
+                        for label in card.findChildren(QLabel)
+                    )
+                )
+                with patch.object(setup, "open_dialog"):
+                    card.download.click()
+                self.assertEqual(setup.backend, model)
+                self.assertIs(setup._inspect(setup.backend), size.return_value)
+                size.assert_called_with(model)
+                setup._download(Event())
+                self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", model))
+                installed.add(model)
+                panel.refresh()
+                self.assertEqual(set(setup.ready_models()), installed)
+                for role in (panel.LIVE, panel.STORY):
+                    panel._choices[role, model, None].click()
+                    selected.assert_called_with(role, model, None)
+                setup._remove(model, model)
+                remove.assert_called_with("fish-s2-pro", model)
+
+    def test_windows_fish_setup_uses_q4_for_legacy_mlx_requests(self):
+        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF
+        from vntts.release_backends import packaged_speech_backend_available
+
+        setup = self.make_setup()
+        with (
+            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch("platform.machine", return_value="AMD64"),
+            patch(
+                "vntts.model_download_ui.packaged_speech_backend_available",
+                packaged_speech_backend_available,
+            ),
+            patch("vntts.fish_model.fish_assets_size") as size,
+            patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
+        ):
+            setup.request_ready(
+                "fish-s2-pro", Mock(), model_name=MODEL_4BIT_REPO, configured_model=True
+            )
+            self.assertEqual(setup.backend, MODEL_GGUF)
+            setup._inspect(setup.backend)
+            size.assert_called_once_with(MODEL_GGUF)
+            setup._download(Event())
+            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
 
     def test_fish_quantization_progress_uses_selected_variant(self):
         from vntts.release_backends import FISH_4BIT_CHOICE

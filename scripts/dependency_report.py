@@ -8,7 +8,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BINARY_PACKAGES = (
     "mlx",
-    "mlx-cuda-12",
     "numpy",
     "onnxruntime",
     "pyside6",
@@ -21,7 +20,7 @@ BINARY_PACKAGES = (
 RUNTIME_PLATFORMS: dict[str, tuple[str, ...]] = {
     "moss-soundeffect-v2": ("linux",),
     "moss-tts": ("darwin",),
-    "fish-s2-pro": ("darwin", "win32"),
+    "fish-s2-pro": ("darwin",),
     "chatterbox-nano-mlx": ("darwin",),
     "qwen-tts": ("win32",),
     "zonos3-mini": ("darwin",),

@@ -37,6 +37,8 @@ from vntts.speech_catalog import (
 
 class FishModelTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("sys.platform", "darwin"))
+        self.enterContext(patch("platform.machine", return_value="arm64"))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.files = {
             "config.json": b"{}",
@@ -146,18 +148,12 @@ class FishModelTest(unittest.TestCase):
             ),
             patch("vntts.speech_worker.resolve_speech_runtime_paths") as runtime,
             patch("vntts.speech_catalog.fish_model_directory") as model,
-            patch("vntts.speech_catalog.is_windows_x64", return_value=False) as windows,
         ):
             self.assertTrue(configured_speech_ready("fish-s2-pro"))
-            model.assert_called_once_with(None, verify=False)
-            windows.return_value = True
-            runtime.return_value = self.root, self.root / "python.exe", self.root
+            model.assert_called_once_with(MODEL_REPO, verify=False)
+            model.side_effect = TTSConfigurationError("weights missing")
             self.assertFalse(configured_speech_ready("fish-s2-pro"))
-            include = self.root / "nvidia/cuda_runtime/include"
-            include.mkdir(parents=True)
-            for name in ("cuda_fp8.h", "cuda_fp8.hpp"):
-                (include / name).touch()
-            self.assertTrue(configured_speech_ready("fish-s2-pro"))
+            model.side_effect = None
             runtime.side_effect = TTSConfigurationError("runtime missing")
             self.assertFalse(configured_speech_ready("fish-s2-pro"))
 
@@ -274,9 +270,7 @@ class FourBitFishInstallTest(unittest.TestCase):
                 return_value=True,
             )
         )
-        self.enterContext(
-            patch("vntts.speech_catalog.is_windows_x64", return_value=False)
-        )
+        self.enterContext(patch("sys.platform", "darwin"))
         self.download = self.enterContext(
             patch(
                 "vntts.model_download_worker.download_model_snapshot",
@@ -353,20 +347,14 @@ class FourBitFishInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(TTSConfigurationError, "4-bit"):
             fish_model_directory(MODEL_4BIT_IDENTITY)
 
-    def test_windows_load_uses_hard_links_and_handles_unsupported_filesystems(self):
+    def test_load_copies_files_when_symlinks_are_unavailable(self):
         model = self.install()
-        with patch("vntts.fish_model.os") as platform:
-            platform.name = "nt"
-            with fish_load_directory(model) as view:
-                self.assertTrue((view / "config.json").samefile(model / "config.json"))
-            with (
-                patch.object(Path, "hardlink_to", side_effect=OSError("unsupported")),
-                fish_load_directory(model) as view,
-            ):
-                self.assertFalse((view / "config.json").samefile(model / "config.json"))
-                self.assertEqual(
-                    (view / CODEC_FILE).read_bytes(), self.files[CODEC_FILE]
-                )
+        with (
+            patch.object(Path, "symlink_to", side_effect=OSError("unsupported")),
+            fish_load_directory(model) as view,
+        ):
+            self.assertFalse((view / "config.json").samefile(model / "config.json"))
+            self.assertEqual((view / CODEC_FILE).read_bytes(), self.files[CODEC_FILE])
         self.assertFalse(view.exists())
 
     def test_complete_local_copy_needs_no_download_or_temporary_view(self):

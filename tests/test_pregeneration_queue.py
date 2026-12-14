@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from vntts_artifacts import write_story_index_document
@@ -3169,8 +3170,21 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
 
     def test_gguf_keeps_audio_events_without_building_unsupported_scene_prompts(self):
-        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_IDENTITY
+        from vntts.fish_model import (
+            MODEL_GGUF,
+            MODEL_GGUF_IDENTITY,
+            MODEL_GGUF_Q8,
+            MODEL_GGUF_Q8_IDENTITY,
+        )
 
+        for source, identity in (
+            (MODEL_GGUF, MODEL_GGUF_IDENTITY),
+            (MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY),
+        ):
+            with self.subTest(model=source):
+                self._check_gguf_events_without_context(source, identity)
+
+    def _check_gguf_events_without_context(self, source, identity):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             story_path = write_content(root / "content")
@@ -3186,10 +3200,10 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
             plan = VoicePlanStore(jobs, voice_library=library).create(
                 job,
-                AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF),
+                AppSettings(speech_backend="fish-s2-pro", tts_model=source),
                 manifest_path=manifest,
             )
-            self.assertEqual(plan.synthesis_model, MODEL_GGUF_IDENTITY)
+            self.assertEqual(plan.synthesis_model, identity)
             with patch(
                 "vntts.pregeneration_queue._prepare_fish_generation_context"
             ) as prepare:
@@ -3199,6 +3213,10 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertFalse(prepared.audio_event_omission_queue_ids)
 
     def _fish_inputs(self, root, *, one_word=False, evidence=False):
+        # Scene instructions are an MLX feature. Keep the host filesystem native.
+        self.enterContext(
+            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+        )
         story_path = write_content(root / "content")
         story = load_story_index_document(story_path)
         bundle = root / "source-bundle.json"

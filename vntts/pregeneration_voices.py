@@ -3539,8 +3539,8 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
     if settings.speech_backend == "fish-s2-pro":
         from vntts.fish_model import (
             MODEL_4BIT_REPO,
-            MODEL_GGUF,
             MODEL_REPO,
+            fish_gguf_requested,
             fish_model_identity,
             fish_model_source,
         )
@@ -3549,7 +3549,9 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         model = fish_model_source(settings.effective_tts_model)
         identity = fish_model_identity(model)
         controls["model"] = (
-            identity if model in {MODEL_REPO, MODEL_4BIT_REPO, MODEL_GGUF} else model
+            identity
+            if model in {MODEL_REPO, MODEL_4BIT_REPO} or fish_gguf_requested(model)
+            else model
         )
         controls["model_identity"] = identity
     if settings.speech_backend == "zonos3-mini":

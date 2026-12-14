@@ -10,11 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from vntts.fish_backend import (
-    FishTTSVoiceRouterBackend,
-    _encode_cuda_reference,
-    load_fish_cuda,
-)
+from vntts.fish_backend import FishTTSVoiceRouterBackend
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_backend import MossTTSVoiceRouterBackend, TTSSynthesisError
 from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
@@ -22,32 +18,30 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class FishBackendTests(unittest.TestCase):
-    @contextmanager
-    def windows_gpu(self):
-        mlx = SimpleNamespace(
-            cuda=SimpleNamespace(is_available=MagicMock(return_value=True)),
-            gpu="gpu",
-            is_available=MagicMock(return_value=True),
-            set_default_device=MagicMock(),
-        )
-        load_fish_cuda.cache_clear()
-        self.addCleanup(load_fish_cuda.cache_clear)
+    def test_windows_rejects_mlx_before_loading_weights(self):
         with (
-            patch("vntts.fish_backend.is_windows_x64", return_value=True),
-            patch("vntts.fish_cuda.prepare_fish_cuda", return_value=True) as prepare,
-            patch.dict(
-                sys.modules, {"mlx": SimpleNamespace(core=mlx), "mlx.core": mlx}
-            ),
+            patch("platform.system", return_value="Windows"),
+            patch("platform.machine", return_value="AMD64"),
+            patch("vntts.fish_backend.fish_model_directory") as weights,
+            self.assertRaisesRegex(TTSConfigurationError, "Apple Silicon"),
         ):
-            yield mlx, prepare
+            FishTTSVoiceRouterBackend(CharacterVoiceRegistry())
+        weights.assert_not_called()
 
-    def test_windows_uses_cuda_for_the_same_local_weights_and_serializes_batches(self):
+    def test_apple_silicon_loads_local_weights_and_reports_startup_stages(self):
+        mlx = SimpleNamespace(metal=SimpleNamespace(is_available=lambda: True))
         model = SimpleNamespace(sample_rate=44100)
         loader = MagicMock(return_value=model)
         with (
-            self.windows_gpu() as (mlx, prepare),
+            patch("platform.system", return_value="Darwin"),
+            patch("platform.machine", return_value="arm64"),
             patch.dict(
-                sys.modules, {"mlx_audio.tts.utils": SimpleNamespace(load_model=loader)}
+                sys.modules,
+                {
+                    "mlx": SimpleNamespace(core=mlx),
+                    "mlx.core": mlx,
+                    "mlx_audio.tts.utils": SimpleNamespace(load_model=loader),
+                },
             ),
             patch(
                 "vntts.fish_backend.fish_model_directory", return_value=Path("fish")
@@ -62,41 +56,10 @@ class FishBackendTests(unittest.TestCase):
                 persistent_audio_cache_directory=Path(directory),
             )
             self.assertEqual(stages, ["verify-weights", "stage-files", "load-model"])
-            self.assertEqual(backend.device, "cuda")
+            self.assertEqual(backend.device, "metal")
             self.assertIs(backend._mlx, mlx)
-            prepare.assert_called_once_with()
-            mlx.is_available.assert_called_once_with(mlx.gpu)
-            mlx.set_default_device.assert_called_once_with(mlx.gpu)
             resolve.assert_called_once_with("local-fish")
             loader.assert_called_once_with(Path("fish"), lazy=False)
-            requests = [
-                SynthesisRequest("Ada", text, seed=3) for text in ("One.", "Two.")
-            ]
-            with patch.object(backend, "render") as render:
-                render.return_value.collect.side_effect = ["first", "second"]
-                self.assertEqual(backend.render_batch(requests), ["first", "second"])
-                self.assertEqual(
-                    [call.args[0] for call in render.call_args_list],
-                    [
-                        replace(item, cache_policy=SynthesisCachePolicy.BYPASS)
-                        for item in requests
-                    ],
-                )
-
-    def test_windows_refuses_unavailable_driver_backend_or_gpu_before_loading(self):
-        for missing in ("driver", "backend", "gpu"):
-            with (
-                self.subTest(missing=missing),
-                self.windows_gpu() as (mlx, prepare),
-                patch("vntts.fish_backend.fish_model_directory") as weights,
-            ):
-                prepare.return_value = missing != "driver"
-                mlx.cuda.is_available.return_value = missing != "backend"
-                mlx.is_available.return_value = missing != "gpu"
-                with self.assertRaisesRegex(TTSConfigurationError, "NVIDIA"):
-                    FishTTSVoiceRouterBackend(CharacterVoiceRegistry())
-                weights.assert_not_called()
-                mlx.set_default_device.assert_not_called()
 
     @contextmanager
     def batch_backend(self):
@@ -170,72 +133,6 @@ class FishBackendTests(unittest.TestCase):
                 persistent_audio_cache_directory=Path(directory) / "cache",
             )
             yield backend, model, mlx
-
-    def test_reference_blocks_preserve_boundary_context_and_pad_only_the_end(self):
-        frame = 2048
-        sizes = []
-
-        def prefix(x):
-            sizes.append(x.shape[-1])
-            # Causal context reaches across a block boundary.
-            return x + np.pad(x, [(0, 0), (0, 0), (938, 0)])[..., :-938]
-
-        def pool(stride):
-            return lambda x: x[..., stride - 1 :: stride]
-
-        attention = MagicMock(side_effect=lambda x: x.cumsum(axis=-1))
-        codec = SimpleNamespace(
-            frame_length=frame,
-            encoder=SimpleNamespace(
-                block=[prefix, pool(2), pool(4), pool(8), attention]
-            ),
-            quantizer=lambda x: SimpleNamespace(codes=x[..., ::32]),
-        )
-        with self.batch_backend() as (_, _, mx):
-            mx.pad, mx.concatenate = np.pad, np.concatenate
-            for samples in (512, frame * 16, frame * 16 + 1, frame * 47 - 19):
-                with self.subTest(samples=samples):
-                    audio = np.arange(samples)
-                    padded = np.pad(
-                        audio[None, None, :], [(0, 0), (0, 0), (0, -samples % frame)]
-                    )
-                    expected = prefix(padded)[..., 63::64].cumsum(axis=-1)[0, :, ::32]
-                    sizes.clear()
-                    attention.reset_mock()
-                    actual = _encode_cuda_reference(codec, audio, None)
-                    np.testing.assert_array_equal(actual, expected)
-                    attention.assert_called_once()
-                    self.assertLessEqual(max(sizes), 17 * frame)
-
-    def test_cancel_during_reference_encoding_does_not_cache_partial_voice(self):
-        with self.batch_backend() as (backend, model, mx):
-            backend.device = "cuda"
-            cancelled = Event()
-            mx.pad, mx.concatenate = np.pad, np.concatenate
-            mx.eval.side_effect = lambda _: cancelled.set()
-            model.codec.frame_length = 2048
-            model.codec.encoder.block = [lambda x: x[..., ::64]] + [lambda x: x] * 3
-            request = SynthesisRequest("Ada", "Try again.", cancellation=cancelled)
-            with patch.object(
-                sys.modules["mlx_audio.utils"],
-                "load_audio",
-                return_value=np.ones(72000),
-            ):
-                self.assertIs(
-                    backend.render(request).collect().completion,
-                    SynthesisCompletion.CANCELLED,
-                )
-                self.assertFalse(backend.prompt_audio_codes)
-                model.codec.quantizer.assert_not_called()
-                model._generate_stream.assert_not_called()
-                mx.eval.assert_called_once()
-                cancelled.clear()
-                mx.eval.side_effect = None
-                model.codec.quantizer.side_effect = lambda x: SimpleNamespace(codes=x)
-                self.assertTrue(backend.prime("Ada"))
-                self.assertFalse(backend.prime("Ada"))
-                model.codec.quantizer.assert_called_once()
-                model._prepare_reference_prompt.assert_not_called()
 
     def test_batch_keeps_conditioning_instructions_results_and_scalar_caches_separate(
         self,

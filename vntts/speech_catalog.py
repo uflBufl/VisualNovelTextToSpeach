@@ -30,6 +30,7 @@ from vntts.fish_model import (
     fish_model_directory,
     fish_model_snapshots,
     fish_model_source,
+    fish_runtime_source,
     prepare_four_bit_model,
 )
 from vntts.fish_model import (
@@ -51,7 +52,7 @@ from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
 from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
-    FISH_GGUF_CHOICE,
+    FISH_GGUF_CHOICES,
     POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
     SPEECH_MODEL_LABELS,
@@ -59,11 +60,7 @@ from vntts.release_backends import (
     speech_model_choice,
     speech_model_selection,
 )
-from vntts.runtime_platform import (
-    is_windows_x64,
-    runtime_project_name,
-    uses_chatterbox_mlx,
-)
+from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.services.tts_engine import TTSConfigurationError
 
 if TYPE_CHECKING:
@@ -221,7 +218,7 @@ def speech_model_throughput(
     backend: str, model_name: str | None
 ) -> SpeechModelThroughput | None:
     if backend == "fish-s2-pro":
-        if fish_model_bits(model_name) == 4:
+        if fish_gguf_requested(model_name) or fish_model_bits(model_name) == 4:
             return None
         model_name = DEFAULT_FISH
     elif model_name is None:
@@ -325,36 +322,42 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             ),
         )
     if backend == "fish-s2-pro":
+        model_name = fish_runtime_source(model_name)
         if fish_gguf_requested(model_name):
-            from vntts.fish_gguf_installation import DOWNLOAD_BYTES, REQUIRED_BYTES
+            from vntts.fish_gguf_installation import (
+                fish_gguf_download_bytes,
+                fish_gguf_required_bytes,
+            )
 
+            setup = (
+                "Setup converts weights locally and needs"
+                if model_name == MODEL_GGUF
+                else "Setup needs"
+            )
             return SpeechModelDetails(
                 "80+ languages",
                 "NVIDIA CUDA (audio.cpp)",
-                f"~{DOWNLOAD_BYTES / 1e9:.1f} GB download",
+                f"~{fish_gguf_download_bytes(model_name) / 1e9:.1f} GB download",
                 "None",
                 "Included",
                 voice_notes="Clones a voice from a recording with an optional transcript.",
                 setup_notice=(
                     "Scene context is unavailable in this version of audio.cpp. "
-                    f"Setup converts weights locally and needs {REQUIRED_BYTES / 1e9:g} GB of free space."
+                    f"{setup} {fish_gguf_required_bytes(model_name) / 1e9:g} GB of free space."
                 ),
                 attribution="Built with Fish Audio",
                 license_url=FISH_LICENSE_URL,
             )
-        cuda = is_windows_x64()
         four_bit = fish_model_bits(model_name) == 4
         files = MODEL_4BIT_FILES if four_bit else FISH_MODEL_FILES
         return SpeechModelDetails(
             "80+ languages",
-            "NVIDIA CUDA (MLX)" if cuda else "Apple Silicon (MLX)",
+            "Apple Silicon (MLX)",
             f"~{sum(files.values()) / 1e9:.1f} GB",
             "None",
             "Included",
             voice_notes="Clones a voice from a recording with an optional transcript.",
-            memory=None
-            if cuda or four_bit
-            else SpeechModelMemory(7.4, "unified memory"),
+            memory=None if four_bit else SpeechModelMemory(7.4, "unified memory"),
             attribution="Built with Fish Audio",
             license_url=FISH_LICENSE_URL,
         )
@@ -414,22 +417,22 @@ def speech_catalog_entries(
                 selected = speech_model_selection(choice, source)[1]
                 if selected:
                     models[choice] = selected
-    entries = {}
+    entries: dict[str, tuple[str, str | None]] = {}
     for backend in SPEECH_BACKEND_LABELS:
-        if packaged_speech_backend_available(backend):
+        if backend == "fish-s2-pro":
+            if packaged_speech_backend_available(FISH_4BIT_CHOICE):
+                for choice in (backend, FISH_4BIT_CHOICE):
+                    entries[choice] = (SPEECH_MODEL_LABELS[choice], models[choice])
+            for choice in FISH_GGUF_CHOICES:
+                if packaged_speech_backend_available(choice):
+                    entries[choice] = (SPEECH_MODEL_LABELS[choice], choice)
+        elif packaged_speech_backend_available(backend):
             entries[backend] = (SPEECH_MODEL_LABELS[backend], models.get(backend))
-            if backend == "fish-s2-pro":
-                entries[FISH_4BIT_CHOICE] = (
-                    SPEECH_MODEL_LABELS[FISH_4BIT_CHOICE],
-                    models[FISH_4BIT_CHOICE],
-                )
-            elif backend == "pocket-tts":
+            if backend == "pocket-tts":
                 entries[POCKET_18M_MODEL] = (
                     SPEECH_MODEL_LABELS[POCKET_18M_MODEL],
                     POCKET_18M_MODEL,
                 )
-    if packaged_speech_backend_available(FISH_GGUF_CHOICE):
-        entries[FISH_GGUF_CHOICE] = (SPEECH_MODEL_LABELS[FISH_GGUF_CHOICE], MODEL_GGUF)
     return entries
 
 
@@ -623,6 +626,8 @@ def _coqui_ready(model: str) -> bool:
 
 
 def configured_speech_ready(backend: str | None, model_name: str | None = None) -> bool:
+    if backend == "fish-s2-pro":
+        model_name = fish_runtime_source(model_name)
     if backend is None or not packaged_speech_backend_available(
         speech_model_choice(backend, model_name)
     ):
@@ -632,15 +637,11 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
             if fish_gguf_requested(model_name):
                 from vntts.fish_gguf_installation import fish_gguf_ready
 
-                return fish_gguf_ready()
+                return fish_gguf_ready(model_name)
 
             from vntts.speech_worker import resolve_speech_runtime_paths
 
-            paths = resolve_speech_runtime_paths(backend)
-            if is_windows_x64():
-                from vntts.fish_cuda import require_fish_cuda_headers
-
-                require_fish_cuda_headers(paths[2])
+            resolve_speech_runtime_paths(backend)
             fish_model_directory(model_name, verify=False)
             return True
         if backend == "zonos3-mini":
@@ -764,6 +765,8 @@ def prepare_configured_speech(
     cancelled: Event,
     progress: Callable[[AssetProgress], None],
 ) -> None:
+    if backend == "fish-s2-pro":
+        model_name = fish_runtime_source(model_name)
     if backend == "zonos3-mini":
         from vntts.runtime_installation import ensure_speech_runtime
         from vntts.zonos_model import MODEL_REPO, zonos_model_files
@@ -795,6 +798,7 @@ def prepare_configured_speech(
         from vntts.fish_gguf_installation import ensure_fish_gguf
 
         ensure_fish_gguf(
+            model_name,
             cancellation=cancelled,
             asset_progress=progress,
             allow_download=True,
@@ -831,12 +835,11 @@ def prepare_configured_speech(
                 cancellation=cancelled,
                 progress=lambda text: progress(AssetProgress("runtime", text)),
             )
-            source = fish_model_source(model_name)
-            if source == DEFAULT_FISH:
-                _prepare_remote(source, cancelled, progress, whole_model=True)
-            elif source == MODEL_4BIT_REPO:
+            if model_name == DEFAULT_FISH:
+                _prepare_remote(model_name, cancelled, progress, whole_model=True)
+            elif model_name == MODEL_4BIT_REPO:
                 prepare_four_bit_model(hub_cache(), cancelled, progress)
-            fish_model_directory(source)
+            fish_model_directory(model_name)
         elif backend == "moss-tts":
             ensure_speech_runtime(
                 backend,
@@ -914,7 +917,7 @@ def configured_speech_removable(backend: str, model_name: str | None = None) -> 
     if backend == "fish-s2-pro" and fish_gguf_requested(model_name):
         from vntts.fish_gguf_installation import fish_gguf_removable
 
-        return fish_gguf_removable()
+        return fish_gguf_removable(fish_model_source(model_name))
     if backend == "coqui-xtts":
         return _owned_coqui_path(model_name) is not None
     if backend == "moss-tts" and moss_cpp_requested(model_name):
@@ -961,7 +964,7 @@ def remove_configured_speech(backend: str, model_name: str | None = None) -> Non
     if backend == "fish-s2-pro" and fish_gguf_requested(model_name):
         from vntts.fish_gguf_installation import remove_fish_gguf
 
-        remove_fish_gguf()
+        remove_fish_gguf(fish_model_source(model_name))
         return
     if backend == "moss-tts" and moss_cpp_requested(model_name):
         from vntts.authoring.advisory_lock import exclusive_advisory_lock

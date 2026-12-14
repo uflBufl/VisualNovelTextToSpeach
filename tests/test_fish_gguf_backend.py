@@ -18,7 +18,13 @@ import soundfile as sf
 from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
 from vntts.fish_gguf_installation import FishGgufPaths
 from vntts.fish_gguf_server import RATE, _launch_owned_process
-from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF, MODEL_GGUF_IDENTITY
+from vntts.fish_model import (
+    MODEL_GGUF,
+    MODEL_GGUF_IDENTITY,
+    MODEL_GGUF_Q8,
+    MODEL_GGUF_Q8_IDENTITY,
+    MODEL_IDENTITY,
+)
 from vntts.services.tts_engine import (
     TTSConfigurationError,
     TTSInputError,
@@ -106,6 +112,7 @@ class FishGgufBackendTests(unittest.TestCase):
         self.platform = self.enterContext(
             patch("vntts.fish_gguf_backend.is_windows_x64", return_value=True)
         )
+        self.enterContext(patch("vntts.fish_model.is_windows_x64", return_value=True))
         self.paths = self.enterContext(
             patch(
                 "vntts.fish_gguf_backend.fish_gguf_paths",
@@ -198,6 +205,7 @@ class FishGgufBackendTests(unittest.TestCase):
         self.assertEqual(len(result.pcm), 4096)
         self.assertEqual(self.sampler.call_count, 2)
         self.assertEqual(self.metrics.call_args.kwargs["device_free_bytes"], 1992)
+        self.assertEqual(self.metrics.call_args.kwargs["fish_model_bits"], 4)
         self.assertGreater(self.metrics.call_args.kwargs["real_time_factor"], 0)
         self.assertEqual(self.metrics.call_args.kwargs["audio_ms"], 93)
         self.assertNotIn("My reference.", repr(self.metrics.call_args_list))
@@ -232,6 +240,68 @@ class FishGgufBackendTests(unittest.TestCase):
         backend.shutdown()
         self.assertIsNotNone(process.poll())
         self.assertIn("not running", speech_runtime_label(backend))
+
+    def test_retained_worker_restarts_and_does_not_reuse_audio_across_precisions(self):
+        runtime = RetainedWorkerRuntime("fish-s2-pro")
+        self.addCleanup(runtime.shutdown)
+        options = self.options.copy()
+        del options["model_name"]
+        q4 = runtime(self.registry, **options)
+        self.assertEqual(q4.model_identity, MODEL_GGUF_IDENTITY)
+        request = SynthesisRequest("Ada", "Same line", seed=3)
+        q4_key = q4.synthesis_key(request)
+        q4.render(request).collect()
+        process = q4.process
+        self.assertEqual(self.paths.call_args.args, (MODEL_GGUF,))
+        for alias in (MODEL_IDENTITY, MODEL_GGUF, MODEL_GGUF_IDENTITY):
+            self.assertIs(
+                runtime(self.registry, **options, model_name=alias).process, process
+            )
+        q8 = runtime(self.registry, **options, model_name=MODEL_GGUF_Q8_IDENTITY)
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(q8.model_identity, MODEL_GGUF_Q8_IDENTITY)
+        self.assertNotEqual(q4_key, q8.synthesis_key(request))
+        q8_path = self.root / "q8.gguf"
+        self.paths.return_value = FishGgufPaths(self.root / "server.exe", q8_path)
+        with patch("vntts.fish_gguf_backend.record_background_operation") as startup:
+            q8.render(request).collect()
+        self.assertEqual(self.paths.call_args.args, (MODEL_GGUF_Q8,))
+        self.assertEqual(len(self.requests()), 2)
+        self.assertEqual(
+            {model["path"] for model in self.launches[-1]["models"]}, {str(q8_path)}
+        )
+        self.assertEqual(startup.call_args.kwargs["fish_model_bits"], 8)
+        self.assertEqual(self.metrics.call_args.kwargs["fish_model_bits"], 8)
+        self.assertIs(
+            runtime(self.registry, **options, model_name=MODEL_GGUF_Q8).process,
+            q8.process,
+        )
+
+    def test_q8_preview_installs_and_hands_off_only_the_selected_model(self):
+        self.options["model_name"] = MODEL_GGUF_Q8
+        backend = self.backend(allow_download=True)
+        with patch(
+            "vntts.fish_gguf_backend.ensure_fish_gguf",
+            return_value=self.paths.return_value,
+        ) as install:
+            backend.render(SynthesisRequest("Ada", "Preview", preview=True)).collect()
+        self.assertEqual(install.call_args.args, (MODEL_GGUF_Q8,))
+        self.paths.assert_not_called()
+        process = backend.process
+        handoff = FishWorkerHandoff(backend)
+        self.assertIs(
+            handoff.claim(
+                self.registry,
+                self.root / "stories",
+                {"model_name": MODEL_GGUF_Q8_IDENTITY},
+            ),
+            backend,
+        )
+        self.assertIs(backend.process, process)
+        self.assertIsNone(
+            FishWorkerHandoff(backend).claim(self.registry, self.root, {})
+        )
+        self.assertIsNotNone(process.poll())
 
     def test_device_confirmation_belongs_to_the_worker_that_generated_audio(self):
         runtime = RetainedWorkerRuntime("fish-s2-pro")
@@ -367,7 +437,7 @@ class FishGgufBackendTests(unittest.TestCase):
         process = backend.process
         self.assertIsNone(
             FishWorkerHandoff(backend).claim(
-                self.registry, self.root, {"model_name": MODEL_4BIT_REPO}
+                self.registry, self.root, {"model_name": MODEL_GGUF_Q8}
             )
         )
         self.assertIsNotNone(process.poll())

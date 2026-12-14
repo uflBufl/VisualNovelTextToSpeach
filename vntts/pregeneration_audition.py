@@ -56,7 +56,11 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
-from vntts.fish_model import fish_gguf_requested, fish_model_identity, fish_model_source
+from vntts.fish_model import (
+    fish_gguf_requested,
+    fish_model_identity,
+    fish_runtime_source,
+)
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.pcm_wav import pcm16_mono_layout
@@ -222,7 +226,7 @@ def _normalized_model_settings(
 ) -> tuple[str | None, str | None, str]:
     """Normalize synthesis settings without inspecting installed model files."""
     return (
-        fish_model_source(model) if backend == "fish-s2-pro" else model,
+        fish_runtime_source(model) if backend == "fish-s2-pro" else model,
         speech_model_language(backend, language),
         speech_model_profile(backend, profile) if backend == "fish-s2-pro" else profile,
     )
@@ -1416,6 +1420,9 @@ def preview_identity(
     profile: str,
 ) -> str:
     """Bind preview and advisory evidence to the exact synthesis inputs."""
+    if backend == "fish-s2-pro":
+        model = fish_runtime_source(model)
+    native_fish = backend == "fish-s2-pro" and fish_gguf_requested(model)
     document = {
         "version": 2,
         "references": candidate.reference_sha256s,
@@ -1435,13 +1442,15 @@ def preview_identity(
         source_runtime_project,
     )
 
-    runtime_project = source_runtime_project(backend)
+    runtime_project = None if native_fish else source_runtime_project(backend)
     if runtime_project is not None:
         document["runtime_recipe"] = [
             sha256_file(runtime_project / name)
             for name in ("pyproject.toml", "uv.lock")
         ]
-    runtime_variable = RUNTIME_ENVIRONMENT_VARIABLES.get(backend)
+    runtime_variable = (
+        None if native_fish else RUNTIME_ENVIRONMENT_VARIABLES.get(backend)
+    )
     document["runtime_override"] = (
         os.environ.get(runtime_variable, "") if runtime_variable else None
     )

@@ -40,19 +40,14 @@ from vntts.audio_output import (
     stream_underflowed,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.fish_backend import (
-    FISH_NARRATOR,
-    FishTTSVoiceRouterBackend,
-    load_fish_cuda,
-)
+from vntts.fish_backend import FISH_NARRATOR, FishTTSVoiceRouterBackend
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
-from vntts.fish_cuda_memory import fish_cuda_memory_metrics
 from vntts.fish_model import (
     fish_gguf_requested,
     fish_model_bits,
     fish_model_identity,
-    fish_model_source,
+    fish_runtime_source,
 )
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
@@ -74,11 +69,7 @@ from vntts.runtime_paths import (
     is_bundled_path,
     resolve_speech_runtime_root,
 )
-from vntts.runtime_platform import (
-    is_windows_x64,
-    runtime_project_name,
-    uses_chatterbox_mlx,
-)
+from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.services.tts_engine import (
     SpeechRuntimeError,
@@ -901,9 +892,7 @@ def _backend_runtime_metadata(backend: object) -> FrameDocument:
             if selected.type != mlx_module.gpu:
                 return metadata
             metadata["device"] = "gpu"
-            if device == "cuda":
-                metadata["device"] = "cuda"
-            elif mlx_module.metal.is_available():
+            if mlx_module.metal.is_available():
                 metadata["device"] = "metal"
         except AttributeError, OSError, RuntimeError, TypeError, ValueError:
             return metadata
@@ -1005,33 +994,13 @@ def worker_main(
         )
 
         def report_stage(stage: str) -> None:
-            _write_frame(
-                protocol_out,
-                {
-                    "type": "fish-startup",
-                    "stage": stage,
-                    "memory": fish_cuda_memory_metrics(),
-                },
-            )
+            _write_frame(protocol_out, {"type": "fish-startup", "stage": stage})
 
         if trace_fish:
             report_stage("launch")
         checking_runtime = True
         with redirect_stdout(sys.stderr):
-            names = required_modules[backend_name]
-            if (
-                backend_name == "fish-s2-pro"
-                and is_windows_x64()
-                and "mlx.core" in names
-            ):
-                load_fish_cuda()
-                if trace_fish:
-                    report_stage("cuda")
-                if document["type"] == "runtime_probe":
-                    from vntts.fish_cuda import probe_fish_cuda_kernel
-
-                    probe_fish_cuda_kernel()
-            modules = _module_health(runtime_site, names)
+            modules = _module_health(runtime_site, required_modules[backend_name])
             if trace_fish:
                 report_stage("imports")
         checking_runtime = False
@@ -1090,9 +1059,6 @@ def worker_main(
         if not _is_worker_backend(candidate):
             raise TTSConfigurationError("Speech worker backend is malformed")
         backend = candidate
-        fish_cuda = (
-            backend_name == "fish-s2-pro" and getattr(backend, "device", None) == "cuda"
-        )
         _write_frame(
             protocol_out,
             {
@@ -1128,16 +1094,6 @@ def worker_main(
                     clear_voice_memory_caches(backend)
                 registry_document = next_registry
                 backend.narrator_reference = narrator_reference
-                if fish_cuda and command_type in {"render", "render-batch"}:
-                    # Preserve a baseline even if synthesis never emits a chunk.
-                    _write_frame(
-                        protocol_out,
-                        {
-                            "type": "fish-memory",
-                            "request_id": request_id,
-                            "memory": fish_cuda_memory_metrics(),
-                        },
-                    )
                 if command_type in {"render", "synthesis-key"}:
                     request = _synthesis_request_from_document(
                         command, backend_name, cancelled
@@ -1160,7 +1116,6 @@ def worker_main(
                         _observe_worker_preparation(command, protocol_out),
                     ):
                         source = command.get("pocket_voice_source")
-                        prepare_started = monotonic() if fish_cuda else 0.0
                         if source is None:
                             rendered = backend.render(request)
                         else:
@@ -1179,20 +1134,6 @@ def worker_main(
                                 )
                             render = getattr(backend, "render_with_voice_source")
                             rendered = render(request, (voice_key, reference))
-                        if fish_cuda:
-                            _write_frame(
-                                protocol_out,
-                                {
-                                    "type": "fish-request-prepared",
-                                    "request_id": request_id,
-                                    "reference_audio_ms": getattr(
-                                        backend, "last_reference_audio_ms", None
-                                    ),
-                                    "elapsed_ms": (monotonic() - prepare_started)
-                                    * 1000,
-                                    "memory": fish_cuda_memory_metrics(),
-                                },
-                            )
                         for chunk in rendered:
                             pcm = np.asarray(chunk.pcm, dtype=np.float32, order="C")
                             _write_frame(
@@ -1204,11 +1145,6 @@ def worker_main(
                                     "index": chunk.index,
                                     "elapsed_ms": chunk.elapsed_ms,
                                     "shape": list(pcm.shape),
-                                    **(
-                                        {"memory": fish_cuda_memory_metrics()}
-                                        if fish_cuda and chunk.index == 0
-                                        else {}
-                                    ),
                                 },
                                 pcm.tobytes(order="C"),
                             )
@@ -1218,11 +1154,6 @@ def worker_main(
                             "type": "result",
                             "request_id": request_id,
                             "result": _result_document(rendered.result),
-                            **(
-                                {"memory": fish_cuda_memory_metrics()}
-                                if fish_cuda
-                                else {}
-                            ),
                         },
                     )
                 elif command_type == "render-batch":
@@ -1244,7 +1175,6 @@ def worker_main(
                     ]
                     with redirect_stdout(sys.stderr):
                         results = getattr(backend, "render_batch")(requests)
-                    memory = {"memory": fish_cuda_memory_metrics()} if fish_cuda else {}
                     for lane, result in enumerate(results):
                         pcm = np.asarray(result.pcm, dtype=np.float32, order="C")
                         _write_frame(
@@ -1255,7 +1185,6 @@ def worker_main(
                                 "lane": lane,
                                 "shape": list(pcm.shape),
                                 "result": _result_document(result),
-                                **memory,
                             },
                             pcm.tobytes(order="C"),
                         )
@@ -1318,11 +1247,6 @@ def worker_main(
                         "error": str(error).splitlines()[0] if fatal else str(error),
                         "error_type": type(error).__name__,
                         "traceback": "".join(traceback.format_exception(error)),
-                        **(
-                            {"memory": fish_cuda_memory_metrics()}
-                            if fish_cuda and not fatal
-                            else {}
-                        ),
                     },
                 )
                 if fatal:
@@ -1350,20 +1274,6 @@ class _WorkerStartup:
     finished: threading.Event = field(default_factory=threading.Event)
 
 
-def _fish_memory_details(document: FrameDocument) -> dict[str, int]:
-    # The isolated runtime does not ship the desktop support dependencies.
-    from vntts.support import fish_memory_fields
-
-    memory = document.get("memory")
-    if not isinstance(memory, dict):
-        return {}
-    return {
-        key: value
-        for key in fish_memory_fields
-        if type(value := memory.get(key)) is int and 0 <= value < 2**64
-    }
-
-
 @dataclass
 class _FishStartupTrace:
     model_bits: int
@@ -1376,7 +1286,6 @@ class _FishStartupTrace:
         stage = document.get("stage")
         if stage not in (
             "launch",
-            "cuda",
             "imports",
             "verify-weights",
             "stage-files",
@@ -1392,7 +1301,6 @@ class _FishStartupTrace:
             operation_id=self.operation_id,
             worker_pid=getattr(process, "pid", None),
             fish_model_bits=self.model_bits,
-            **_fish_memory_details(document),
         )
         self.last_stage = now
 
@@ -1420,7 +1328,6 @@ class _FishRenderTrace:
             "worker_pid": getattr(self.process, "pid", None),
             "fish_model_bits": self.model_bits,
             "batch_size": len(self.requests),
-            **_fish_memory_details(document),
         }
         if len(self.requests) == 1 or result is not None:
             details["lane"] = lane
@@ -1442,14 +1349,6 @@ class _FishRenderTrace:
             if fresh and audio_ms > 0:
                 details["real_time_factor"] = round(elapsed_ms / audio_ms, 5)
             operation, outcome = "fish-synthesis", result.completion.value
-        elif kind == "fish-memory":
-            operation, outcome = "fish-synthesis-start", "started"
-        elif kind == "fish-request-prepared":
-            operation, outcome = "fish-request-prepare", "complete"
-            elapsed_ms = _required_float(document, "elapsed_ms")
-            duration = document.get("reference_audio_ms")
-            if type(duration) is int and 0 <= duration < 2**64:
-                details["reference_audio_ms"] = duration
         elif kind == "chunk":
             operation, outcome = "fish-first-chunk", "complete"
             details["first_chunk_ready_at_ms"] = round(elapsed_ms, 3)
@@ -1458,9 +1357,7 @@ class _FishRenderTrace:
             operation, outcome = "fish-synthesis", str(kind)
             error = str(document.get("error", "")).lower()
             if "out of memory" in error or "out_of_memory" in error:
-                details["reason"] = (
-                    "cuda-out-of-memory" if "cuda" in error else "out-of-memory"
-                )
+                details["reason"] = "out-of-memory"
         record_background_operation(operation, elapsed_ms, outcome, **details)
 
 
@@ -2240,9 +2137,7 @@ class IsolatedSpeechBackend:
                 kind = document.get("type")
                 if kind in {"result", "error"}:
                     self._consumed_render_request = (process, request_id)
-                if kind == "fish-memory":
-                    trace.record(document)
-                elif kind == "batch-lane":
+                if kind == "batch-lane":
                     lane = _required_integer(document, "lane")
                     if not 0 <= lane < len(requests) or lane in results:
                         raise TTSConfigurationError(
@@ -2482,12 +2377,7 @@ class IsolatedSpeechBackend:
             if document.get("request_id") not in {None, request_id}:
                 continue
             message_type = document.get("type")
-            if (
-                message_type in {"fish-memory", "fish-request-prepared"}
-                and trace is not None
-            ):
-                trace.record(document)
-            elif message_type == "preparation-phase":
+            if message_type == "preparation-phase":
                 phase = document.get("phase")
                 if (
                     report_preparation is not None
@@ -2878,7 +2768,7 @@ class IsolatedSpeechBackend:
             or process is None
             or process.poll() is not None
             or self.model_name
-            != fish_model_source(cast(str | None, options.get("model_name")))
+            != fish_runtime_source(cast(str | None, options.get("model_name")))
             or (self.runtime_root, self.interpreter, self.runtime_site)
             != resolve_speech_runtime_paths(self.name)
         ):
@@ -3149,8 +3039,6 @@ class IsolatedSpeechBackend:
                     "chunk",
                     "batch-lane",
                     "preparation-phase",
-                    "fish-memory",
-                    "fish-request-prepared",
                     "result",
                 }
             ):
@@ -3385,7 +3273,7 @@ class RetainedWorkerRuntime:
             # Each request carries the current voices. Changing a transcript
             # invalidates voice caches in the worker, not the model weights.
             stable_options.pop("narrator_reference", None)
-            stable_options["model_name"] = fish_model_source(
+            stable_options["model_name"] = fish_runtime_source(
                 cast(str | None, options.get("model_name"))
             )
             return json.dumps(stable_options, sort_keys=True, separators=(",", ":"))
@@ -3475,13 +3363,12 @@ def create_zonos_worker_backend(
 def create_fish_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
 ) -> IsolatedSpeechBackend | FishGgufVoiceRouterBackend:
-    if fish_gguf_requested(options.get("model_name")):
+    model_name = fish_runtime_source(cast(str | None, options.get("model_name")))
+    options["model_name"] = model_name
+    if fish_gguf_requested(model_name):
         from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
 
         return FishGgufVoiceRouterBackend(registry, **options)
-    options["model_name"] = fish_model_source(
-        cast(str | None, options.get("model_name"))
-    )
     return _isolated_backend_constructor("fish-s2-pro", registry, **options)
 
 

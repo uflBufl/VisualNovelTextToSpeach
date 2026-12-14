@@ -36,11 +36,6 @@ for required_path in (
     speech_runtimes_directory / "runtime-manifest.json",
     speech_runtimes_directory / "qwen-tts" / "python.exe",
     speech_runtimes_directory / "qwen-tts-runtime-manifest.json",
-    speech_runtimes_directory / "fish-s2-pro" / "python.exe",
-    speech_runtimes_directory / "fish-s2-pro-runtime-manifest.json",
-    speech_runtimes_directory
-    / "fish-s2-pro/third-party-licenses/fish-audio/LICENSE.md",
-    speech_runtimes_directory / "fish-s2-pro/third-party-licenses/fish-audio/Notice",
     decoder_directory / "vgmstream-cli.exe",
     decoder_directory / "licenses" / "COPYING",
     capture_worker,
@@ -52,6 +47,10 @@ datas = [(str(english_language_data), "tesseract/tessdata")]
 datas.extend(stage_recognition_assets(project_root / "build" / "ocr-assets"))
 datas.append((str(decoder_directory / "licenses"), "vgmstream/licenses"))
 datas.append((str(speech_runtimes_directory), "speech-runtimes"))
+datas.extend(
+    (str(project_root / "backends/fish-s2-pro" / name), "third-party-licenses/fish-audio")
+    for name in ("LICENSE.md", "Notice")
+)
 datas.extend(
     (str(source), str(Path("espeak-ng") / source.relative_to(espeak_directory).parent))
     for source in espeak_directory.rglob("*")

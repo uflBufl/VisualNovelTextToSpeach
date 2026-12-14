@@ -48,18 +48,18 @@ class SyncSpeechRuntimesTest(unittest.TestCase):
         self.project("qwen-tts")
         with patch.object(sync.sys, "platform", "win32"):
             self.assertEqual(sync.main(), 0)
-        self.assertEqual(self.run.call_count, 2)
-        for call, project in zip(self.run.call_args_list, (pocket, fish), strict=True):
-            command = call.args[0]
-            self.assertEqual(command[:4], ["uv", "sync", "--project", str(project)])
-            self.assertIn("--locked", command)
-            self.assertIn("--inexact", command)
-            self.assertEqual(command[command.index("--python") + 1], "3.14")
-            self.assertTrue(call.kwargs["check"])
-            self.assertEqual(
-                call.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(project / ".venv")
-            )
-            self.assertNotIn("VIRTUAL_ENV", call.kwargs["env"])
+        self.run.assert_called_once()
+        call = self.run.call_args
+        command = call.args[0]
+        self.assertEqual(command[:4], ["uv", "sync", "--project", str(pocket)])
+        self.assertIn("--locked", command)
+        self.assertIn("--inexact", command)
+        self.assertEqual(command[command.index("--python") + 1], "3.14")
+        self.assertTrue(call.kwargs["check"])
+        self.assertEqual(
+            call.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(pocket / ".venv")
+        )
+        self.assertNotIn("VIRTUAL_ENV", call.kwargs["env"])
         self.assertEqual(os.environ["UV_PROJECT_ENVIRONMENT"], "app")
         self.install.assert_not_called()
 

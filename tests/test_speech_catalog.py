@@ -437,7 +437,7 @@ class SpeechCatalogTest(unittest.TestCase):
             patch("platform.machine", return_value="AMD64"),
         ):
             details = speech_model_details("fish-s2-pro", None)
-            self.assertEqual(details.hardware, "NVIDIA CUDA (MLX)")
+            self.assertEqual(details.hardware, "NVIDIA CUDA (audio.cpp)")
             self.assertIsNone(details.memory)
             self.assertIsNone(speech_model_throughput("fish-s2-pro", DEFAULT_FISH))
             self.assertEqual(details.attribution, "Built with Fish Audio")

@@ -22,7 +22,11 @@ from vntts.native_capture import (
 )
 from vntts.ocr import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
-from vntts.release_backends import FISH_GGUF_CHOICE, packaged_speech_backend_available
+from vntts.release_backends import (
+    FISH_GGUF_CHOICES,
+    SPEECH_MODEL_LABELS,
+    packaged_speech_backend_available,
+)
 from vntts.runtime_preparation import (
     Cancellation,
     CancellationToken,
@@ -210,7 +214,7 @@ class OnboardingDiagnostics:
                 allow_download=allow_moss_download,
             )
         elif (
-            settings.live_model_choice != FISH_GGUF_CHOICE
+            settings.live_model_choice not in FISH_GGUF_CHOICES
             and settings.speech_backend
             in {
                 "pocket-tts",
@@ -441,19 +445,17 @@ class OnboardingDiagnostics:
                 "warning",
                 f"Found {executable.name} and {model.name}; render test still required",
             )
-        if settings.live_model_choice == FISH_GGUF_CHOICE:
+        choice = settings.live_model_choice
+        if choice in FISH_GGUF_CHOICES:
             from vntts.fish_gguf_installation import fish_gguf_paths
 
+            name = SPEECH_MODEL_LABELS[choice]
             try:
-                fish_gguf_paths(cancellation=cancellation)
+                fish_gguf_paths(choice, cancellation=cancellation)
             except (OSError, ValueError) as error:
                 check_runtime_cancelled(cancellation)
-                return DiagnosticResult(
-                    "Fish S2 Pro GGUF", "error", str(error), "settings"
-                )
-            return DiagnosticResult(
-                "Fish S2 Pro GGUF", "ok", "audio.cpp and model verified"
-            )
+                return DiagnosticResult(name, "error", str(error), "settings")
+            return DiagnosticResult(name, "ok", "audio.cpp and model verified")
         if not packaged_speech_backend_available(settings.speech_backend):
             check_runtime_cancelled(cancellation)
             logging.getLogger(__name__).error(

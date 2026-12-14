@@ -31,7 +31,7 @@ def _error(status, message, kind="server_error"):
 
 class FishServerTest(unittest.TestCase):
     def setUp(self):
-        self.server = FishServer(startup_timeout=1, request_timeout=5)
+        self.server = FishServer(model_bits=8, startup_timeout=1, request_timeout=5)
         self.server._ids = {"streaming": "stream", "offline": "whole"}
         self.process = self.server.process = Mock(pid=321)
         self.cancel = Event()
@@ -75,6 +75,7 @@ class FishServerTest(unittest.TestCase):
                 self.render({"reference_text": transcript}, streaming=True)
             details = self.record.call_args.kwargs
             self.assertEqual(details["http_status"], 500)
+            self.assertEqual(details["fish_model_bits"], 8)
             self.assertEqual(details["failure_reason"], "missing_reference_text")
             self.assertEqual(details["queue_id_sha256"], "b" * 64)
             self.assertIs(details["reference_transcript_present"], False)

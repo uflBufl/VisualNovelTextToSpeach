@@ -6,9 +6,6 @@ import stat
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
-from importlib.machinery import EXTENSION_SUFFIXES
-from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -23,7 +20,6 @@ from vntts.release_runtime import (
     QWEN_PROBE_MODULES,
     _find_managed_interpreter,
     _probe_relocated_runtime,
-    _probe_script,
     _promote_windows_runtime,
     _prune_managed_runtime,
     _prune_runtime_entrypoints,
@@ -36,74 +32,6 @@ from vntts.release_runtime import (
 
 
 class ReleaseRuntimeTest(unittest.TestCase):
-    def test_windows_fish_probe_keeps_origins_when_driver_is_unavailable(self):
-        model_name = "mlx_audio.tts.models.fish_qwen3_omni.fish_speech"
-        with TemporaryDirectory() as directory:
-            site = Path(directory)
-            model = site / "mlx_audio/tts/models/fish_qwen3_omni/fish_speech.py"
-            model.parent.mkdir(parents=True)
-            model.write_text("raise AssertionError('MLX import needs a GPU')")
-            core = site / "mlx" / ("core" + EXTENSION_SUFFIXES[0])
-            core.parent.mkdir()
-            core.touch()
-            output = StringIO()
-            with (
-                patch("sys.platform", "win32"),
-                patch("sysconfig.get_path", return_value=str(site)),
-                patch(
-                    "vntts.fish_cuda.prepare_fish_cuda", return_value=False
-                ) as prepare,
-                patch(
-                    "importlib.import_module",
-                    return_value=SimpleNamespace(
-                        __file__=str(site / "numpy/__init__.py")
-                    ),
-                ) as load,
-                redirect_stdout(output),
-            ):
-                exec(
-                    _probe_script(
-                        ("mlx.core", model_name, "numpy"), backend="fish-s2-pro"
-                    ),
-                    {},
-                )
-            report = json.loads(output.getvalue())
-            self.assertEqual(report["status"], "hardware-unavailable")
-            self.assertIn("unavailable_cuda", report)
-            self.assertEqual(report["modules"]["mlx.core"], str(core))
-            self.assertEqual(report["modules"][model_name], str(model))
-            load.assert_called_once_with("numpy")
-            prepare.assert_called_once_with()
-
-    def test_windows_fish_probe_does_not_hide_dll_errors(self):
-        with (
-            patch("sys.platform", "win32"),
-            patch(
-                "vntts.fish_cuda.prepare_fish_cuda",
-                side_effect=ImportError("CUDA DLL is missing"),
-            ),
-            self.assertRaisesRegex(ImportError, "CUDA DLL is missing"),
-        ):
-            exec(_probe_script(backend="fish-s2-pro"), {})
-
-    def test_windows_fish_probe_imports_mlx_when_driver_is_available(self):
-        output = StringIO()
-        with (
-            patch("sys.platform", "win32"),
-            patch("vntts.fish_cuda.prepare_fish_cuda", return_value=True) as prepare,
-            patch("vntts.fish_cuda.probe_fish_cuda_kernel") as probe,
-            patch(
-                "importlib.import_module",
-                return_value=SimpleNamespace(__file__="runtime/mlx/core.pyd"),
-            ) as load,
-            redirect_stdout(output),
-        ):
-            exec(_probe_script(("mlx.core",), backend="fish-s2-pro"), {})
-        self.assertEqual(json.loads(output.getvalue())["status"], "passed")
-        load.assert_called_once_with("mlx.core")
-        prepare.assert_called_once_with()
-        probe.assert_called_once_with()
-
     def _promotion_fixture(self, root):
         managed = root / "_python"
         distribution = managed / "cpython"
@@ -785,88 +713,27 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 "mlx_audio.tts.models.fish_qwen3_omni.fish_speech",
                 probe.call_args.kwargs["probe_modules"],
             )
-            with self.assertRaisesRegex(ValueError, "Apple Silicon or Windows x64"):
+
+    def test_fish_python_stage_rejects_non_apple_hosts_before_staging(self):
+        run = Mock()
+        for host, machine in (
+            ("win32", "AMD64"),
+            ("win32", "ARM64"),
+            ("darwin", "x86_64"),
+            ("linux", "x86_64"),
+        ):
+            with (
+                self.subTest(host=host, machine=machine),
+                patch("vntts.release_runtime.platform.machine", return_value=machine),
+                self.assertRaisesRegex(ValueError, "requires Apple Silicon"),
+            ):
                 stage_speech_runtime(
-                    project,
-                    destination,
+                    Path("project"),
+                    Path("destination"),
                     backend="fish-s2-pro",
-                    platform_name="linux",
+                    platform_name=host,
                     run=run,
                 )
-
-    def test_fish_windows_stage_uses_shared_lock_and_keeps_notices(self):
-        with (
-            TemporaryDirectory() as directory,
-            patch("vntts.release_runtime.platform.machine", return_value="AMD64"),
-            patch(
-                "vntts.release_runtime._probe_relocated_runtime", return_value={}
-            ) as probe,
-        ):
-            root = Path(directory).resolve()
-            project = root / "project"
-            recipe = project / "backends/fish-s2-pro"
-            recipe.mkdir(parents=True)
-            (recipe / "uv.lock").write_text("locked")
-            (recipe / "LICENSE.md").write_text("Fish Audio Research License")
-            (recipe / "Notice").write_text("Built with Fish Audio")
-            (project / "pyproject.toml").write_text("[project]")
-            destination = root / "speech-runtimes"
-            existing = destination / "pocket-tts/python.exe"
-            existing.parent.mkdir(parents=True)
-            existing.write_bytes(b"existing runtime")
-            commands = []
-
-            def run(command, **_options):
-                commands.append(command)
-                if command[1:3] == ["python", "install"]:
-                    distribution = destination / "_python/cpython-3.14-test"
-                    (distribution / "Lib/site-packages").mkdir(parents=True)
-                    (distribution / "python.exe").write_bytes(b"interpreter")
-                elif command[1] == "export":
-                    Path(command[command.index("--output-file") + 1]).write_text(
-                        "mlx-cuda-12==0.32.5", encoding="utf-8"
-                    )
-                return SimpleNamespace(stdout="")
-
-            manifest = stage_speech_runtime(
-                project,
-                destination,
-                backend="fish-s2-pro",
-                append=True,
-                platform_name="win32",
-                run=run,
-            )
-            self.assertEqual(existing.read_bytes(), b"existing runtime")
-            self.assertTrue((destination / "fish-s2-pro/python.exe").is_file())
-            self.assertEqual(json.loads(manifest.read_text())["python_request"], "3.14")
-            export = next(command for command in commands if command[1] == "export")
-            self.assertEqual(Path(export[export.index("--project") + 1]), recipe)
-            self.assertIn("--frozen", export)
-            sync = next(
-                command for command in commands if command[1:3] == ["pip", "sync"]
-            )
-            self.assertNotIn("--index", sync)
-            notices = destination / "fish-s2-pro/third-party-licenses/fish-audio"
-            for name in ("LICENSE.md", "Notice"):
-                self.assertEqual(
-                    (notices / name).read_bytes(), (recipe / name).read_bytes()
-                )
-            self.assertFalse(list(destination.rglob("*.safetensors")))
-            self.assertEqual(probe.call_args.kwargs["backend"], "fish-s2-pro")
-
-    def test_fish_windows_stage_rejects_arm_before_touching_destination(self):
-        run = Mock()
-        with (
-            patch("vntts.release_runtime.platform.machine", return_value="ARM64"),
-            self.assertRaisesRegex(ValueError, "Windows x64"),
-        ):
-            stage_speech_runtime(
-                Path("project"),
-                Path("destination"),
-                backend="fish-s2-pro",
-                platform_name="win32",
-                run=run,
-            )
         run.assert_not_called()
 
     def test_runtime_paths_are_platform_specific(self):

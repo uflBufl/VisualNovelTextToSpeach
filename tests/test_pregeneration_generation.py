@@ -383,12 +383,17 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self.worker.backend_reservation.assert_not_called()
 
     def test_native_fish_pair_is_opt_in_for_gguf_only(self):
-        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_GGUF_IDENTITY
+        from vntts.fish_model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_GGUF_IDENTITY,
+            MODEL_GGUF_Q8_IDENTITY,
+        )
 
         for model, option, expected in (
             (MODEL_GGUF_IDENTITY, "", 1),
             (MODEL_GGUF_IDENTITY, "2", 2),
             (MODEL_GGUF_IDENTITY, "4", 1),
+            (MODEL_GGUF_Q8_IDENTITY, "2", 2),
             (MODEL_4BIT_IDENTITY, "2", 1),
         ):
             plan = replace(

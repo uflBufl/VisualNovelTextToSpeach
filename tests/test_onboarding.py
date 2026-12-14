@@ -401,25 +401,37 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                     run.assert_not_called()
 
     def test_fish_gguf_diagnostics_verify_native_files_without_python_or_download(self):
-        from vntts.fish_model import MODEL_GGUF
+        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+        from vntts.release_backends import SPEECH_MODEL_LABELS
         from vntts.services.tts_engine import TTSConfigurationError
 
-        settings = AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF)
         diagnostics = OnboardingDiagnostics()
-        with (
-            patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
-            patch("vntts.onboarding.resolve_speech_runtime_paths") as resolve,
-            patch("vntts.fish_gguf_installation.fish_gguf_paths") as paths,
-            patch.object(diagnostics, "run", return_value=()),
-        ):
-            diagnostics.prepare_and_run(settings, cancellation=None, progress=Mock())
-            self.assertEqual(diagnostics._check_model(settings).status, "ok")
-            paths.assert_called_once_with(cancellation=None)
-            paths.side_effect = TTSConfigurationError("Missing GGUF")
-            result = diagnostics._check_model(settings)
-            self.assertEqual((result.status, result.remediation), ("error", "settings"))
-            prepare.assert_not_called()
-            resolve.assert_not_called()
+        for source, model in ((None, MODEL_GGUF), (MODEL_GGUF_Q8, MODEL_GGUF_Q8)):
+            with (
+                self.subTest(source=source),
+                patch("sys.platform", "win32"),
+                patch("platform.machine", return_value="AMD64"),
+                patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+                patch("vntts.onboarding.resolve_speech_runtime_paths") as resolve,
+                patch("vntts.fish_gguf_installation.fish_gguf_paths") as paths,
+                patch.object(diagnostics, "run", return_value=()),
+            ):
+                settings = AppSettings(speech_backend="fish-s2-pro", tts_model=source)
+                diagnostics.prepare_and_run(
+                    settings, cancellation=None, progress=Mock()
+                )
+                result = diagnostics._check_model(settings)
+                self.assertEqual(
+                    (result.name, result.status), (SPEECH_MODEL_LABELS[model], "ok")
+                )
+                paths.assert_called_once_with(model, cancellation=None)
+                paths.side_effect = TTSConfigurationError("Missing GGUF")
+                result = diagnostics._check_model(settings)
+                self.assertEqual(
+                    (result.status, result.remediation), ("error", "settings")
+                )
+                prepare.assert_not_called()
+                resolve.assert_not_called()
 
     def test_qwen_setup_and_diagnostics_select_the_same_runtime(self):
         settings = AppSettings(speech_backend="qwen-tts")

@@ -82,7 +82,7 @@ from vntts.qwen_backend import (
 from vntts.qwen_model import ensure_qwen_runtime, qwen_assets_status
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
-    FISH_GGUF_CHOICE,
+    FISH_GGUF_CHOICES,
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
@@ -107,7 +107,7 @@ POCKET_CLONING_MODELS = {
 }
 MOSS_BACKEND = "moss-tts"
 COQUI_BACKEND = "coqui-xtts"
-FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, FISH_GGUF_CHOICE)
+FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, *FISH_GGUF_CHOICES)
 MODEL_NAMES = {
     POCKET_BACKEND: "Pocket TTS built-in voices",
     POCKET_CLONING: "Pocket TTS voice cloning",
@@ -122,10 +122,20 @@ MODEL_NAMES = {
 }
 
 
+def _setup_choice(backend: str, model_name: str | None) -> str:
+    if backend == "fish-s2-pro":
+        from vntts.fish_model import fish_runtime_source
+
+        model_name = fish_runtime_source(model_name)
+    return speech_model_choice(backend, model_name)
+
+
 def _configured_selection(
     backend: str, model_name: str | None
 ) -> tuple[str, str | None]:
     engine, default_model = speech_model_selection(backend)
+    if backend in FISH_GGUF_CHOICES:
+        return engine, default_model
     return engine, model_name if model_name is not None else default_model
 
 
@@ -337,6 +347,9 @@ class ModelSetup(QObject):
         self.changed.emit()
 
     def _supports_backend(self, backend: str | None) -> bool:
+        if backend == "fish-s2-pro":
+            # The generic engine key doubles as the MLX 8-bit picker entry.
+            return packaged_speech_backend_available(FISH_4BIT_CHOICE)
         return (
             backend in self.models
             or backend in POCKET_CLONING_MODELS
@@ -392,7 +405,7 @@ class ModelSetup(QObject):
         self, backend: str | None, *, model_name: str | None = None
     ) -> bool:
         if backend in {POCKET_BACKEND, "fish-s2-pro"}:
-            backend = speech_model_choice(backend, model_name)
+            backend = _setup_choice(backend, model_name)
         if backend in POCKET_CLONING_MODELS:
             return POCKET_BACKEND in self.models and pocket_model_ready(
                 POCKET_CLONING_MODELS[backend]
@@ -453,7 +466,7 @@ class ModelSetup(QObject):
         if self._closing or (owner is not None and not isValid(owner)):
             return
         if backend in {POCKET_BACKEND, "fish-s2-pro"}:
-            backend = speech_model_choice(backend, model_name)
+            backend = _setup_choice(backend, model_name)
         if backend is not None and not packaged_speech_backend_available(
             POCKET_BACKEND if backend in POCKET_CLONING_MODELS else backend
         ):
@@ -800,7 +813,7 @@ class ModelSetup(QObject):
         if self._closing:
             return
         if backend is not None:
-            self.select_backend(backend)
+            self.select_backend(_setup_choice(backend, None))
         if not temporary and self._ready and not self._model_ready(self.backend):
             self._ready = self._checked = False
             self._snapshot = None
@@ -938,7 +951,7 @@ class ModelSetup(QObject):
             self.changed.emit()
 
     def download_backend(self, backend: str, model_name: str | None = None) -> None:
-        backend = speech_model_choice(backend, model_name)
+        backend = _setup_choice(backend, model_name)
         if self._operation in {"download", "remove"} or self._pending is not None:
             self.open_dialog()
             return

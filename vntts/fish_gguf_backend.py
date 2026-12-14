@@ -19,7 +19,12 @@ import soxr
 from vntts.fish_backend import FISH_NARRATOR, FishVoiceRouterBase, _FishChunk
 from vntts.fish_gguf_installation import ensure_fish_gguf, fish_gguf_paths
 from vntts.fish_gguf_server import DEVICE, RATE, SPEAKER_TAG, FishServer
-from vntts.fish_model import MODEL_GGUF_IDENTITY, fish_gguf_requested
+from vntts.fish_model import (
+    MODEL_GGUF,
+    fish_model_bits,
+    fish_model_identity,
+    fish_runtime_source,
+)
 from vntts.pcm_samples import decode_pcm16
 from vntts.runtime_platform import is_windows_x64
 from vntts.runtime_preparation import (
@@ -47,7 +52,7 @@ _FRAME = 2048
 _MAX_REFERENCE_SAMPLES = (5 * 1024**2 - 44) // 2
 
 
-def _reference(path: Path) -> tuple[str, int]:
+def _reference(path: Path) -> str:
     # The native API accepts inline WAV. Keep the request independent of file
     # paths, the source codec, and the server's working directory.
     with sf.SoundFile(path) as source:
@@ -64,14 +69,11 @@ def _reference(path: Path) -> tuple[str, int]:
             audio = soxr.resample(audio, source.samplerate, RATE)
     output = io.BytesIO()
     sf.write(output, audio, RATE, format="WAV", subtype="PCM_16")
-    return base64.b64encode(output.getvalue()).decode("ascii"), round(
-        len(audio) * 1000 / RATE
-    )
+    return base64.b64encode(output.getvalue()).decode("ascii")
 
 
 class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
     display_name = "Fish S2 Pro GGUF"
-    model_identity = MODEL_GGUF_IDENTITY
     device = DEVICE
     starts_on_demand = True
 
@@ -80,7 +82,8 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             raise TTSConfigurationError(
                 "Fish S2 Pro GGUF requires Windows x64 with NVIDIA CUDA"
             )
-        options.pop("model_name", None)
+        self._model_source = fish_runtime_source(options.pop("model_name", MODEL_GGUF))
+        self.model_identity = fish_model_identity(self._model_source)
         options.pop("defer_startup", None)
         self.startup_progress: Callable[[str], None] | None = options.pop(
             "startup_progress", None
@@ -90,6 +93,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
         )
         self._allow_download = options.pop("allow_download", False)
         self._server = FishServer(
+            model_bits=fish_model_bits(self._model_source),
             startup_timeout=options.pop("startup_timeout", 150),
             request_timeout=options.pop("request_timeout", 240),
         )
@@ -126,7 +130,9 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
         cache_root: Path,
         options: Mapping[str, object],
     ) -> bool:
-        if self._closed or not fish_gguf_requested(options.get("model_name")):
+        if self._closed or self._model_source != fish_runtime_source(
+            cast(str | None, options.get("model_name"))
+        ):
             return False
         with self.model_lock:
             self.registry = registry
@@ -166,13 +172,10 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             if len(self.prompt_audio_codes) >= 4:
                 self.prompt_audio_codes.pop(next(iter(self.prompt_audio_codes)))
             self.prompt_audio_codes[key] = reference
-        encoded, self.last_reference_audio_ms = cast(
-            tuple[str, int], self.prompt_audio_codes[key]
-        )
         # v0.9.8 has no Fish system instruction field. Never put scene
         # dialogue in the spoken input or pass it as the reference transcript.
         return conditioning.voice_key, (
-            encoded,
+            self.prompt_audio_codes[key],
             conditioning.reference_transcript or "",
         )
 
@@ -206,12 +209,13 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
 
         if self._allow_download:
             paths = ensure_fish_gguf(
+                self._model_source,
                 cancellation=startup_cancelled,
                 progress=self.startup_progress,
                 allow_download=True,
             )
         else:
-            paths = fish_gguf_paths(cancellation=startup_cancelled)
+            paths = fish_gguf_paths(self._model_source, cancellation=startup_cancelled)
         if self.startup_progress:
             self.startup_progress("Starting Fish S2 Pro GGUF...")
         self._server.start(paths, startup_cancelled)
@@ -219,7 +223,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             "fish-gguf-startup",
             (monotonic() - started) * 1000,
             "complete",
-            fish_model_bits=4,
+            fish_model_bits=self._server.model_bits,
         )
 
     @staticmethod

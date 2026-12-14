@@ -39,7 +39,7 @@ class DependencyCompatibilityTest(unittest.TestCase):
                 if platform == "darwin":
                     expected.append(("sync", str(zonos)))
                 expected.append(("lock", str(fish)))
-                if platform in {"darwin", "win32"}:
+                if platform == "darwin":
                     expected.append(("sync", str(fish)))
                 self.assertEqual(commands, expected)
 

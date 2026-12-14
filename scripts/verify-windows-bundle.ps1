@@ -38,6 +38,12 @@ if (-not (Test-Path $BundledEnglishData -PathType Leaf)) {
 if (-not $BundledEspeak -or -not $BundledEspeakData) {
     throw "Bundled eSpeak-NG executable or voice data is missing."
 }
+foreach ($Name in "LICENSE.md", "Notice") {
+    $FishNotice = Join-Path $BundleDirectory "_internal\third-party-licenses\fish-audio\$Name"
+    if (-not (Test-Path -LiteralPath $FishNotice -PathType Leaf)) {
+        throw "Bundled Fish Audio $Name is missing."
+    }
+}
 
 $ReportPath = Join-Path $env:TEMP "vntts-package-self-test.json"
 $EnvironmentNames = @(
@@ -53,7 +59,6 @@ $EnvironmentNames = @(
     "VNTTS_CHATTERBOX_RUNTIME"
     "VNTTS_MOSS_RUNTIME"
     "VNTTS_QWEN_RUNTIME"
-    "VNTTS_FISH_RUNTIME"
     "VNTTS_MOSS_DELAY_RUNTIME"
     "HF_HOME"
     "HF_HUB_CACHE"
@@ -82,7 +87,6 @@ try {
     $env:VNTTS_CHATTERBOX_RUNTIME = $null
     $env:VNTTS_MOSS_RUNTIME = $null
     $env:VNTTS_QWEN_RUNTIME = $null
-    $env:VNTTS_FISH_RUNTIME = $null
     $env:VNTTS_MOSS_DELAY_RUNTIME = $null
     $env:HF_HOME = $null
     $env:HF_HUB_CACHE = $null

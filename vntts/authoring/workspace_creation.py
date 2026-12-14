@@ -500,34 +500,24 @@ def _resume_run_config(
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         if backend == "fish-s2-pro":
             from vntts.fish_model import (
-                MODEL_4BIT_IDENTITY,
                 MODEL_4BIT_REPO,
                 MODEL_GGUF,
-                MODEL_GGUF_IDENTITY,
-                MODEL_IDENTITY,
+                MODEL_GGUF_Q8,
                 MODEL_REPO,
                 fish_model_identity,
+                fish_model_source,
+                fish_runtime_source,
             )
 
-            if model not in (
-                None,
-                backend,
-                MODEL_REPO,
-                MODEL_IDENTITY,
-                MODEL_4BIT_REPO,
-                MODEL_4BIT_IDENTITY,
-                MODEL_GGUF,
-                MODEL_GGUF_IDENTITY,
-            ) and not (model is not None and Path(model).expanduser().is_dir()):
+            source = fish_model_source(None if model == backend else model)
+            pinned = (MODEL_REPO, MODEL_4BIT_REPO, MODEL_GGUF, MODEL_GGUF_Q8)
+            if source not in pinned and not Path(source).expanduser().is_dir():
                 raise AuthoringWorkbenchError(
-                    f"Fish S2 Pro uses {MODEL_REPO}, {MODEL_4BIT_REPO} or {MODEL_GGUF}"
+                    f"Fish S2 Pro uses {', '.join(pinned)} or a local MLX directory"
                 )
             label = "Fish S2 Pro"
-            pinned_model = (
-                model
-                if model is not None and Path(model).expanduser().is_dir()
-                else fish_model_identity(None if model == backend else model)
-            )
+            source = fish_runtime_source(source)
+            pinned_model = fish_model_identity(source) if source in pinned else source
         else:
             from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
 

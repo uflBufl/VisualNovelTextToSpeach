@@ -1,6 +1,5 @@
 """Pinned Fish S2 Pro variants and local MLX weight admission."""
 
-import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import lru_cache
@@ -15,13 +14,22 @@ from vntts.huggingface_assets import (
     with_model_download_progress,
 )
 from vntts.path_safety import copy_regular_file, open_regular_binary
-from vntts.release_backends import FISH_GGUF_CHOICE
+from vntts.release_backends import FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE
+from vntts.runtime_platform import is_windows_x64
 from vntts.services.tts_engine import TTSConfigurationError
 
 MODEL_GGUF = FISH_GGUF_CHOICE
+MODEL_GGUF_Q8 = FISH_GGUF_Q8_CHOICE
 GGUF_REVISION = "d10b30545a7488e023baf7e34833c26a431734d7"
 GGUF_VERSION = "0.9.8"
 MODEL_GGUF_IDENTITY = f"{MODEL_GGUF}@{GGUF_REVISION}:audio.cpp-{GGUF_VERSION}:clone-v1"
+MODEL_GGUF_Q8_IDENTITY = (
+    f"{MODEL_GGUF_Q8}@{GGUF_REVISION}:audio.cpp-{GGUF_VERSION}:clone-v1"
+)
+_GGUF_IDENTITIES = {
+    MODEL_GGUF: MODEL_GGUF_IDENTITY,
+    MODEL_GGUF_Q8: MODEL_GGUF_Q8_IDENTITY,
+}
 MODEL_REPO = "mlx-community/fish-audio-s2-pro-8bit"
 MODEL_REVISION = "c8d4481b3f7cbfe64d855c8b7cda7739502fc3ff"
 MODEL_IDENTITY = f"{MODEL_REPO}@{MODEL_REVISION}:mlx-audio-0.6.10:clone-v1"
@@ -80,16 +88,25 @@ def _digest(path: Path, _identity: tuple[int, ...]) -> str:
 
 
 def fish_gguf_requested(source: object) -> bool:
-    return source in (MODEL_GGUF, MODEL_GGUF_IDENTITY)
+    return isinstance(source, str) and fish_model_source(source) in _GGUF_IDENTITIES
 
 
 def fish_model_source(source: str | None) -> str:
     """Use one source key for the pinned model and preserve explicit paths."""
-    if source == MODEL_GGUF_IDENTITY:
-        return MODEL_GGUF
+    for model, identity in _GGUF_IDENTITIES.items():
+        if source == identity:
+            return model
     if source == MODEL_4BIT_IDENTITY:
         return MODEL_4BIT_REPO
     return MODEL_REPO if not source or source == MODEL_IDENTITY else source
+
+
+def fish_runtime_source(source: str | None) -> str:
+    """Resolve active synthesis separately from recorded model identities."""
+    model = fish_model_source(source)
+    if is_windows_x64() and model not in _GGUF_IDENTITIES:
+        return MODEL_GGUF
+    return model
 
 
 def local_fish_bits(source: str | None) -> int | None:
@@ -97,7 +114,7 @@ def local_fish_bits(source: str | None) -> int | None:
     if not source or fish_model_source(source) in {
         MODEL_REPO,
         MODEL_4BIT_REPO,
-        MODEL_GGUF,
+        *_GGUF_IDENTITIES,
     }:
         return None
     try:
@@ -116,8 +133,8 @@ def fish_model_bits(source: str | None) -> int:
 
 
 def fish_model_identity(source: str | None) -> str:
-    if fish_gguf_requested(source):
-        return MODEL_GGUF_IDENTITY
+    if identity := _GGUF_IDENTITIES.get(fish_model_source(source)):
+        return identity
     return MODEL_4BIT_IDENTITY if fish_model_bits(source) == 4 else MODEL_IDENTITY
 
 
@@ -221,25 +238,13 @@ def fish_load_directory(directory: Path) -> Iterator[Path]:
     if not _split_snapshot(directory):
         yield directory
         return
-    # MLX resolves its tokenizer and codec alongside model.safetensors. Never
-    # replace files in a Hub snapshot or require symlink privileges on Windows.
-    # Keep hard links on the model volume even when the Windows portable
-    # installation and the system temp directory are on different drives.
-    parent = directory.parents[2].parent if os.name == "nt" else None
-    try:
-        staging = TemporaryDirectory(prefix="vntts-fish-", dir=parent)
-    except PermissionError:
-        staging = TemporaryDirectory(prefix="vntts-fish-")
-    with staging as temp:
+    # MLX resolves the tokenizer and codec alongside model.safetensors.
+    with TemporaryDirectory(prefix="vntts-fish-") as temp:
         root = Path(temp)
         for name, path in _model_files(directory, MODEL_4BIT_FILES):
             try:
-                if os.name == "nt":
-                    (root / name).hardlink_to(path.resolve())
-                else:
-                    (root / name).symlink_to(path.resolve())
+                (root / name).symlink_to(path.resolve())
             except OSError:
-                # A portable model cache can live on a different volume.
                 copy_regular_file(path.resolve(), root / name)
         yield root
 
@@ -282,7 +287,7 @@ def fish_assets_size(source: str | None = None) -> SnapshotSize:
     if fish_gguf_requested(source):
         from vntts.fish_gguf_installation import fish_gguf_assets_size
 
-        return fish_gguf_assets_size()
+        return fish_gguf_assets_size(source)
 
     from vntts.pocket_model import asset_path, cache_roots
     from vntts.speech_catalog import hub_cache

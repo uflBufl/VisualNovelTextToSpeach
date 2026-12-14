@@ -46,6 +46,7 @@ class SpeechPresentationTest(unittest.TestCase):
         settings.tts_speaker_wav = "voices/speaker.wav"
         self.assertEqual(narrator_voice_label(settings), "Reference: speaker.wav")
 
+    @patch("sys.platform", "darwin")
     def test_fish_labels_show_selected_quantization_and_exact_repository(self):
         from vntts.fish_model import (
             MODEL_4BIT_IDENTITY,
@@ -66,6 +67,32 @@ class SpeechPresentationTest(unittest.TestCase):
                 )
         for identity, bits in ((MODEL_IDENTITY, 8), (MODEL_4BIT_IDENTITY, 4)):
             self.assertEqual(readable_model_name(identity), f"Fish S2 Pro ({bits}-bit)")
+
+    def test_windows_live_fish_labels_do_not_relabel_recorded_mlx_audio(self):
+        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_GGUF, MODEL_GGUF_Q8
+        from vntts.release_backends import SPEECH_MODEL_LABELS
+
+        with (
+            patch("sys.platform", "win32"),
+            patch("platform.machine", return_value="AMD64"),
+        ):
+            for model, choice in (
+                (None, MODEL_GGUF),
+                (MODEL_4BIT_IDENTITY, MODEL_GGUF),
+                (MODEL_GGUF_Q8, MODEL_GGUF_Q8),
+            ):
+                self.assertEqual(
+                    speech_model_label("fish-s2-pro", model),
+                    SPEECH_MODEL_LABELS[choice],
+                )
+                self.assertIn(
+                    f"Model: {choice}", engine_model_label("fish-s2-pro", model)
+                )
+            recorded = playback_details(
+                f"Generated audio (line 1)\nRecorded with: fish-s2-pro; model: {MODEL_4BIT_IDENTITY}",
+                "Narrator",
+            )
+            self.assertEqual(recorded.model, "Fish S2 Pro (4-bit)")
 
     def test_compact_compute_retains_device_and_cpu_fallback_warning(self):
         raw = (

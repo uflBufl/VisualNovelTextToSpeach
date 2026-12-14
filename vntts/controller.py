@@ -64,6 +64,7 @@ from vntts.dialog_capture import (
     report_runtime_error,
 )
 from vntts.fish_context import fish_context_instructions
+from vntts.fish_model import fish_gguf_requested
 from vntts.game_reading_content import GameReadingContent
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
@@ -1472,7 +1473,9 @@ class AppController:
                             voice_label=f"{voice.source_character or voice.character}; voice ID: {voice.speaker}",
                         )
                     break
-        if backend.name == "fish-s2-pro":
+        if backend.name == "fish-s2-pro" and not fish_gguf_requested(
+            getattr(backend, "model_name", None)
+        ):
             instruction = self._fish_context_instruction(text, line_id)
             if instruction is not None:
                 return cast(_ContextualSpeechBackend, backend).prepare_playback(

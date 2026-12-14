@@ -9,6 +9,7 @@ from tests.test_live_sequence import plan_input, write_story
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.fish_context import fish_context_instructions
+from vntts.fish_model import MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     LiveFallbackDecision,
@@ -70,6 +71,22 @@ class FishReadingContextTests(unittest.TestCase):
                 [unittest.mock.call(line.speaker, line.text, instruction=expected)] * 2,
             )
             controller.error_handler.assert_not_called()
+
+    def test_gguf_reading_skips_scene_lookup_for_both_precisions(self):
+        with TemporaryDirectory() as temporary:
+            controller, backend, _, _, preloader = self.controller(Path(temporary))
+            line = preloader.line_for_id("synthetic:chapter-1:3")
+            controller._fish_context_instruction = Mock()
+            for model in (MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
+                backend.model_name = model
+                backend.prepare_playback.reset_mock()
+                controller._prepare_live_dialogue(
+                    backend, line.speaker, line.text, line.line_id
+                )
+                backend.prepare_playback.assert_called_once_with(
+                    line.speaker, line.text
+                )
+            controller._fish_context_instruction.assert_not_called()
 
     def test_generic_and_partial_text_and_other_engines_stay_contextless(self):
         with TemporaryDirectory() as temporary:

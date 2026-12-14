@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_GGUF_CHOICES,
     packaged_speech_backend_available,
     speech_backend_options,
     speech_model_choice,
@@ -71,7 +72,7 @@ class ReleaseBackendsTest(unittest.TestCase):
                         supported,
                     )
 
-    def test_fish_supports_apple_silicon_and_windows_x64_with_bundled_runtime(self):
+    def test_windows_uses_native_fish_and_apple_silicon_requires_mlx_runtime(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "speech-runtimes/fish-s2-pro").mkdir(parents=True)
@@ -92,9 +93,22 @@ class ReleaseBackendsTest(unittest.TestCase):
                     self.assertEqual(
                         packaged_speech_backend_available("fish-s2-pro"), supported
                     )
-                    self.assertFalse(
-                        packaged_speech_backend_available("fish-s2-pro", root / "empty")
+                    native = system == "win32" and supported
+                    self.assertEqual(
+                        packaged_speech_backend_available(
+                            "fish-s2-pro", root / "empty"
+                        ),
+                        native,
                     )
+                    self.assertEqual(
+                        packaged_speech_backend_available(FISH_4BIT_CHOICE, root),
+                        supported and not native,
+                    )
+                    for choice in FISH_GGUF_CHOICES:
+                        self.assertEqual(
+                            packaged_speech_backend_available(choice, root / "empty"),
+                            native,
+                        )
                     self.assertEqual(
                         packaged_speech_backend_available("fish-s2-pro", root),
                         supported,
@@ -108,12 +122,14 @@ class ReleaseBackendsTest(unittest.TestCase):
                     }
                     self.assertEqual("fish-s2-pro" in available, supported)
 
+    @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_selection_drops_stale_custom_model_and_uses_own_profile(self):
         self.assertEqual(
             speech_model_selection("fish-s2-pro", "old-model"), ("fish-s2-pro", None)
         )
         self.assertEqual(speech_model_profile("fish-s2-pro", "expressive"), "stable")
 
+    @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_quantization_choices_share_backend_and_preserve_identity(self):
         from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_REPO
 
@@ -127,6 +143,7 @@ class ReleaseBackendsTest(unittest.TestCase):
         for model in (None, MODEL_REPO, "old-model"):
             self.assertEqual(speech_model_choice("fish-s2-pro", model), "fish-s2-pro")
 
+    @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_selection_preserves_matching_local_copy_and_drops_stale_models(self):
         from vntts.fish_model import MODEL_4BIT_FILES, MODEL_4BIT_REPO, MODEL_FILES
 

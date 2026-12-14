@@ -15,8 +15,14 @@ from vntts.fish_backend import FishTTSVoiceRouterBackend
 from vntts.fish_model import (
     MODEL_4BIT_IDENTITY,
     MODEL_4BIT_REPO,
+    MODEL_GGUF,
+    MODEL_GGUF_IDENTITY,
+    MODEL_GGUF_Q8,
+    MODEL_GGUF_Q8_IDENTITY,
     MODEL_IDENTITY,
     MODEL_REPO,
+    fish_model_bits,
+    fish_model_identity,
 )
 from vntts.pregeneration_audition import BackendConfig, preview_identity
 from vntts.pregeneration_queue import _generation_controls_match
@@ -27,6 +33,7 @@ from vntts.speech_worker import RetainedWorkerRuntime, create_fish_worker_backen
 from vntts.voices import CharacterVoiceRegistry
 
 
+@patch("sys.platform", "darwin")
 class FishVariantTests(unittest.TestCase):
     def test_precision_separates_audio_and_reference_conditioning_cache_keys(self):
         registry = CharacterVoiceRegistry()
@@ -170,3 +177,74 @@ class FishVariantTests(unittest.TestCase):
                 )
                 self.assertEqual(config["model"], expected)
                 self.assertEqual(config["generation_profile"], "stable")
+
+
+@patch("sys.platform", "win32")
+@patch("platform.machine", lambda: "AMD64")
+class WindowsFishVariants(unittest.TestCase):
+    def test_distinct_gguf_recordings_workspace_and_preview_controls(self):
+        from vntts.release_backends import speech_model_choice
+
+        candidate = VoiceCandidate("actor", "Actor", "Actor", ("a" * 64,))
+        previews = set()
+        with TemporaryDirectory() as directory:
+            plan, _, _ = ambiguous_fixture(Path(directory))
+            for model, identity, bits in (
+                (MODEL_GGUF, MODEL_GGUF_IDENTITY, 4),
+                (MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY, 8),
+            ):
+                controls = _synthesis_controls(
+                    AppSettings(speech_backend="fish-s2-pro", tts_model=model)
+                )
+                self.assertEqual(controls["model"], identity)
+                self.assertEqual(controls["model_identity"], identity)
+                fish = replace(
+                    plan,
+                    synthesis_backend="fish-s2-pro",
+                    synthesis_model=identity,
+                    synthesis_profile="stable",
+                )
+                for recorded in (
+                    MODEL_GGUF_IDENTITY,
+                    MODEL_GGUF_Q8_IDENTITY,
+                    MODEL_IDENTITY,
+                    MODEL_4BIT_IDENTITY,
+                ):
+                    self.assertEqual(
+                        _generation_controls_match(
+                            {
+                                "provider": "fish-s2-pro",
+                                "generation_profile": "stable",
+                                "model": recorded,
+                            },
+                            fish,
+                        ),
+                        recorded == identity,
+                    )
+                for source in (model, identity):
+                    self.assertEqual(fish_model_bits(source), bits)
+                    self.assertEqual(fish_model_identity(source), identity)
+                    self.assertEqual(speech_model_choice("fish-s2-pro", source), model)
+                    config = _resume_run_config(
+                        "fish-s2-pro",
+                        source,
+                        None,
+                        MissingVoicePolicy(),
+                        FailureRepairPolicy(),
+                        (),
+                    )
+                    self.assertEqual(config["model"], identity)
+                    previews.add(
+                        preview_identity(
+                            candidate,
+                            "Hello.",
+                            backend="fish-s2-pro",
+                            model=source,
+                            language=None,
+                            profile="stable",
+                        )
+                    )
+        self.assertEqual(len(previews), 2)
+        self.assertEqual(
+            speech_model_choice("fish-s2-pro", MODEL_IDENTITY), "fish-s2-pro"
+        )

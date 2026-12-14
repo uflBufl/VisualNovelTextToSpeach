@@ -1295,19 +1295,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 startup_stage(stage)
             return FakeWorkerBackend(registry)
 
-        with (
-            patch("vntts.speech_worker.is_windows_x64", return_value=True),
-            patch("vntts.speech_worker.load_fish_cuda"),
-            patch("vntts.speech_worker._module_health", return_value={}),
-            patch(
-                "vntts.speech_worker.fish_cuda_memory_metrics",
-                return_value={
-                    "cuda_pool_used_bytes": 1000,
-                    "device_free_bytes": "Private value",
-                    "uuid": "Private device",
-                },
-            ),
-        ):
+        with patch("vntts.speech_worker._module_health", return_value={}):
             self.assertEqual(
                 worker_main(
                     input_stream=incoming,
@@ -1345,7 +1333,6 @@ class FishBatchWorkerTests(unittest.TestCase):
                 f"fish-startup-{stage}"
                 for stage in (
                     "launch",
-                    "cuda",
                     "imports",
                     "verify-weights",
                     "stage-files",
@@ -1357,7 +1344,6 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.assertEqual(len({e["operation_id"] for e in events}), 1)
         self.assertEqual(events[0]["fish_model_bits"], 4)
         self.assertEqual(events[0]["worker_pid"], 76)
-        self.assertEqual(events[-2]["cuda_pool_used_bytes"], 1000)
         self.assertNotIn("Private", json.dumps(log.report()))
 
     def make_backend(self, **options):
@@ -1390,15 +1376,13 @@ class FishBatchWorkerTests(unittest.TestCase):
             result.pcm.tobytes(),
         )
 
-    def test_cuda_stream_reports_memory_and_synthesis_before_and_after_first_pcm(self):
+    def test_fish_stream_reports_first_pcm_and_synthesis_timings(self):
         from vntts.support import PerformanceLog
 
         backend = self.make_backend()
         backend.process.pid = 76
         worker = FakeWorkerBackend(backend.registry)
-        worker.device = "cuda"
         worker.sample_rate = 1000
-        worker.last_reference_audio_ms = 8765
         request = SynthesisRequest(
             "Private voice", "Private line", queue_id_sha256="b" * 64
         )
@@ -1435,39 +1419,19 @@ class FishBatchWorkerTests(unittest.TestCase):
 
         with (
             patch("vntts.support.performance_log", log),
-            patch(
-                "vntts.speech_worker.fish_cuda_memory_metrics",
-                side_effect=[
-                    {"device_free_bytes": 2048, "device_total_bytes": 8192},
-                    {"cuda_pool_reserved_bytes": 5312},
-                    {"mlx_active_bytes": 5120, "device_free_bytes": 1024},
-                    {
-                        "mlx_peak_bytes": 6144,
-                        "mlx_cache_bytes": 512,
-                        "uuid": "Private device",
-                        "device_free_bytes": "Private value",
-                    },
-                ],
-            ),
             patch.object(backend, "_next_frame", side_effect=receive),
         ):
             stream = backend.render(request)
             self.assertEqual(next(stream).index, 0)
-            start, prepared, first = log.snapshot()
-            self.assertEqual(start["device_free_bytes"], 2048)
-            self.assertEqual(prepared["operation"], "fish-request-prepare")
-            self.assertEqual(prepared["reference_audio_ms"], 8765)
-            self.assertEqual(prepared["cuda_pool_reserved_bytes"], 5312)
-            self.assertEqual(prepared["operation_id"], start["operation_id"])
+            (first,) = log.snapshot()
             self.assertEqual(first["operation"], "fish-first-chunk")
             self.assertEqual(first["elapsed_ms"], 12.5)
-            self.assertEqual(first["mlx_active_bytes"], 5120)
             self.assertEqual(stream.collect().completion, SynthesisCompletion.COMPLETE)
 
         report = log.report()
         final = report["events"][-1]
         self.assertEqual(final["operation"], "fish-synthesis")
-        self.assertEqual(final["operation_id"], start["operation_id"])
+        self.assertEqual(final["operation_id"], first["operation_id"])
         self.assertEqual(final["worker_pid"], 76)
         self.assertEqual(final["fish_model_bits"], 8)
         self.assertEqual(final["queue_id_sha256"], "b" * 64)
@@ -1475,8 +1439,6 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.assertEqual(final["elapsed_ms"], 20.0)
         self.assertEqual(final["audio_ms"], 2.0)
         self.assertEqual(final["real_time_factor"], 10.0)
-        self.assertEqual(final["mlx_peak_bytes"], 6144)
-        self.assertEqual(final["mlx_cache_bytes"], 512)
         self.assertNotIn("Private", json.dumps(report))
         self.assertNotIn(b"queue_id_sha256", backend.process.stdin.getvalue())
 
@@ -1487,18 +1449,16 @@ class FishBatchWorkerTests(unittest.TestCase):
         backend = self.make_backend()
         error = {
             "type": "error",
-            "error": "CUDA out of memory while processing Private line",
-            "memory": {"device_free_bytes": 0},
+            "error": "Out of memory while processing Private line",
         }
         with (
             patch("vntts.support.performance_log", log),
             patch.object(backend, "_next_frame", return_value=(error, b"")),
-            self.assertRaisesRegex(TTSSynthesisError, "CUDA out of memory"),
+            self.assertRaisesRegex(TTSSynthesisError, "Out of memory"),
         ):
             backend.render(SynthesisRequest("Ada", "Private line")).collect()
         (event,) = log.snapshot()
-        self.assertEqual(event["reason"], "cuda-out-of-memory")
-        self.assertEqual(event["device_free_bytes"], 0)
+        self.assertEqual(event["reason"], "out-of-memory")
         self.assertNotIn("Private", json.dumps(log.report()))
 
     def test_cached_audio_has_no_synthesis_speed(self):
@@ -1531,7 +1491,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.assertEqual(final["cache_state"], "hit")
         self.assertNotIn("real_time_factor", final)
 
-    def test_memory_snapshot_does_not_extend_chunk_deadline(self):
+    def test_preparation_progress_does_not_extend_chunk_deadline(self):
         from vntts.support import PerformanceLog
 
         backend = self.make_backend(request_timeout=1)
@@ -1541,7 +1501,7 @@ class FishBatchWorkerTests(unittest.TestCase):
 
         def receive(*args, **kwargs):
             now[0] += 0.6
-            return {"type": "fish-memory", "memory": {}}, b""
+            return {"type": "preparation-phase", "phase": "preparing-voice"}, b""
 
         with (
             patch("vntts.support.performance_log", log),
@@ -2113,17 +2073,6 @@ class SpeechWorkerTest(unittest.TestCase):
                 else:
                     self.assertNotIn("accelerator", metadata)
                     mlx.device_info.assert_not_called()
-
-    def test_mlx_cuda_metadata_preserves_selected_device_and_card(self):
-        mlx = SimpleNamespace(
-            cpu="cpu",
-            gpu="gpu",
-            default_device=lambda: SimpleNamespace(type="gpu"),
-            device_info=lambda _device: {"device_name": "NVIDIA test card"},
-        )
-        metadata = _backend_runtime_metadata(SimpleNamespace(_mlx=mlx, device="cuda"))
-        self.assertEqual(metadata["device"], "cuda")
-        self.assertEqual(metadata["accelerator"], {"name": "NVIDIA test card"})
 
     def test_missing_mlx_device_details_do_not_fail_worker_startup(self):
         failures = (
@@ -3122,58 +3071,6 @@ print("worker-import-ready")
                             cache_policy=SynthesisCachePolicy.BYPASS,
                         )
                     )
-
-    def test_windows_fish_probe_requires_cuda_before_mlx_imports(self):
-        incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
-            incoming,
-            {"type": "runtime_probe", "backend": "fish-s2-pro", "runtime_site": "."},
-        )
-        incoming.seek(0)
-        with (
-            patch("vntts.speech_worker.is_windows_x64", return_value=True),
-            patch(
-                "vntts.speech_worker.load_fish_cuda",
-                side_effect=TTSConfigurationError("NVIDIA driver missing"),
-            ),
-            patch("vntts.speech_worker._module_health") as modules,
-            patch("sys.stderr", new_callable=StringIO),
-        ):
-            self.assertEqual(
-                worker_main(input_stream=incoming, output_stream=outgoing), 1
-            )
-        modules.assert_not_called()
-        outgoing.seek(0)
-        error, _ = _read_frame(outgoing)
-        self.assertEqual(error["type"], "fatal")
-        self.assertIn("NVIDIA driver", error["error"])
-
-    def test_windows_fish_probe_reports_kernel_failure_before_loading_model(self):
-        incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
-            incoming,
-            {"type": "runtime_probe", "backend": "fish-s2-pro", "runtime_site": "."},
-        )
-        incoming.seek(0)
-        with (
-            patch("vntts.speech_worker.is_windows_x64", return_value=True),
-            patch("vntts.speech_worker.load_fish_cuda") as load,
-            patch(
-                "vntts.fish_cuda.probe_fish_cuda_kernel",
-                side_effect=RuntimeError("Failed to compile kernel: cuda_fp8.hpp"),
-            ),
-            patch("vntts.speech_worker._module_health") as modules,
-            patch("sys.stderr", new_callable=StringIO),
-        ):
-            self.assertEqual(
-                worker_main(input_stream=incoming, output_stream=outgoing), 1
-            )
-        load.assert_called_once_with()
-        modules.assert_not_called()
-        outgoing.seek(0)
-        error, _ = _read_frame(outgoing)
-        self.assertEqual(error["type"], "fatal")
-        self.assertIn("Failed to compile kernel: cuda_fp8.hpp", error["error"])
 
     def test_runtime_probe_preserves_packaged_dll_error_before_system_fallback(self):
         def load_failed(_site, _names):

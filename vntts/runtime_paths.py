@@ -158,6 +158,8 @@ def resolve_speech_runtime_root(
     backend: str, configured: PathInput | None
 ) -> tuple[Path, Path | None]:
     """Select an explicit, bundled or source runtime before inspecting its layout."""
+    if backend == "fish-s2-pro" and sys.platform == "win32":
+        raise TTSConfigurationError("Fish S2 Pro on Windows requires a GGUF model.")
     bundle_root = get_bundle_root() if not configured else None
     if configured:
         selected = Path(configured)

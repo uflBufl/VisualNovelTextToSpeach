@@ -1625,7 +1625,7 @@ class PerformanceLogTest(unittest.TestCase):
                     wraps=support_module.atomic_output_path,
                 ) as rewrite:
                     log.record("scan", 150, "complete")
-                    log.record("fish-startup-cuda", 1, "complete", operation_id="cold")
+                    log.record("fish-gguf-startup", 1, "complete", operation_id="cold")
                     log.record(
                         "fish-first-chunk", 250, "complete", operation_id="first"
                     )

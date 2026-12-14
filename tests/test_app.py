@@ -7874,76 +7874,70 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.original_settings, original)
             download.assert_not_called()
 
-    def test_settings_fish_variants_switch_from_catalog_and_model_menus(self):
-        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF
-        from vntts.release_backends import (
-            FISH_4BIT_CHOICE,
-            FISH_GGUF_CHOICE,
-            SPEECH_MODEL_LABELS,
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
+    @patch("platform.machine", lambda: "arm64")
+    def test_settings_mlx_variants_switch_from_catalog_and_model_menus(self):
+        from vntts.fish_model import MODEL_4BIT_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        self._check_fish_model_menus(
+            "fish-s2-pro", None, FISH_4BIT_CHOICE, MODEL_4BIT_REPO
         )
 
-        ready = {
-            choice: SPEECH_MODEL_LABELS[choice]
-            for choice in ("fish-s2-pro", FISH_4BIT_CHOICE, FISH_GGUF_CHOICE)
-        }
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32"))
+    @patch("vntts.release_backends.sys", SimpleNamespace(platform="win32"))
+    @patch("platform.machine", lambda: "AMD64")
+    def test_settings_gguf_variants_switch_from_catalog_and_model_menus(self):
+        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+
+        self._check_fish_model_menus(
+            MODEL_GGUF, MODEL_GGUF, MODEL_GGUF_Q8, MODEL_GGUF_Q8
+        )
+
+    def _check_fish_model_menus(self, first, first_model, second, second_model):
+        from vntts.release_backends import SPEECH_MODEL_LABELS
+
+        ready = {choice: SPEECH_MODEL_LABELS[choice] for choice in (first, second)}
         original = AppSettings(
             speech_backend="fish-s2-pro",
             offline_speech_backend="fish-s2-pro",
             live_model_selected=True,
         )
-        with (
-            patch(
-                "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
-            ),
-            patch(
-                "vntts.model_download_ui.ModelSetup.is_ready_for_use", return_value=True
-            ),
-            patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
-                return_value=True,
-            ),
+        with patch(
+            "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
         ):
             dialog = SettingsDialog(original)
             self.addCleanup(delete_dialog, dialog)
-            dialog.model_catalog._choices[
-                "Live reading", FISH_4BIT_CHOICE, None
-            ].click()
-            self.assertEqual(dialog.speech_backend.currentData(), FISH_4BIT_CHOICE)
-            self.assertEqual(dialog.settings().effective_tts_model, MODEL_4BIT_REPO)
-            self.assertEqual(dialog.settings().offline_model_choice, "fish-s2-pro")
+            choices = dialog.model_catalog._choices
+            self.assertEqual(
+                {
+                    choice
+                    for role, choice, _ in choices
+                    if role == "Live reading" and choice.startswith("fish-")
+                },
+                set(ready),
+            )
+            choices["Live reading", second, None].click()
+            self.assertEqual(dialog.speech_backend.currentData(), second)
+            self.assertEqual(dialog.settings().effective_tts_model, second_model)
+            self.assertEqual(dialog.settings().offline_model_choice, first)
             dialog.navigation.select("Speech")
             dialog.offline_speech_backend.setCurrentIndex(
-                dialog.offline_speech_backend.findData(FISH_4BIT_CHOICE)
+                dialog.offline_speech_backend.findData(second)
             )
-            dialog.speech_backend.setCurrentIndex(
-                dialog.speech_backend.findData("fish-s2-pro")
-            )
+            dialog.speech_backend.setCurrentIndex(dialog.speech_backend.findData(first))
             selected = dialog.settings()
             self.assertEqual(selected.speech_backend, "fish-s2-pro")
-            self.assertIsNone(selected.effective_tts_model)
+            self.assertEqual(selected.effective_tts_model, first_model)
             self.assertEqual(selected.offline_speech_backend, "fish-s2-pro")
-            self.assertEqual(selected.offline_tts_model, MODEL_4BIT_REPO)
+            self.assertEqual(selected.offline_tts_model, second_model)
             dialog.navigation.select("Models")
-            self.assertTrue(
-                dialog.model_catalog._choices[
-                    "Live reading", "fish-s2-pro", None
-                ].isChecked()
-            )
-            self.assertTrue(
-                dialog.model_catalog._choices[
-                    "Story preparation", FISH_4BIT_CHOICE, None
-                ].isChecked()
-            )
-            dialog.model_catalog._choices[
-                "Story preparation", FISH_GGUF_CHOICE, None
-            ].click()
-            self.assertEqual(dialog.settings().offline_tts_model, MODEL_GGUF)
-            self.assertIsNone(dialog.settings().effective_tts_model)
-            dialog.speech_backend.setCurrentIndex(
-                dialog.speech_backend.findData(FISH_GGUF_CHOICE)
-            )
-            self.assertEqual(dialog.settings().effective_tts_model, MODEL_GGUF)
-            self.assertEqual(dialog.settings().speech_backend, "fish-s2-pro")
+            self.assertTrue(choices["Live reading", first, None].isChecked())
+            self.assertTrue(choices["Story preparation", second, None].isChecked())
+            choices["Story preparation", first, None].click()
+            self.assertEqual(dialog.settings().offline_tts_model, first_model)
+            self.assertEqual(dialog.settings().effective_tts_model, first_model)
 
     def test_settings_catalog_reveals_new_model_without_switching_saved_choice(self):
         from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS

@@ -93,6 +93,7 @@ def _serve():
 
 class FishWorkerHandoffTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("vntts.fish_model.is_windows_x64", return_value=False))
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.log = PerformanceLog()
         self.enterContext(patch("vntts.support.performance_log", self.log))

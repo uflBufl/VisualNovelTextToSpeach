@@ -3,7 +3,7 @@ import sys
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import suppress
 from contextvars import copy_context
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import TIMEOUT_MAX, Event, Lock, Thread
@@ -296,9 +296,6 @@ class _MossVoiceConditioning:
     cache_identity: str
     reference_transcript: str | None = None
     instruction: str | None = None
-    cancelled: Callable[[], bool] | None = field(
-        default=None, compare=False, repr=False
-    )
 
 
 @dataclass(frozen=True)
@@ -2802,11 +2799,7 @@ class MossTTSVoiceRouterBackend:
     ) -> _MossVoiceConditioning:
         conditioning = self._resolve_conditioning(request.voice)
         if self.name == "fish-s2-pro":
-            return replace(
-                conditioning,
-                instruction=request.instruction,
-                cancelled=request.cancellation_requested,
-            )
+            return replace(conditioning, instruction=request.instruction)
         if request.instruction is not None:
             raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
         return conditioning

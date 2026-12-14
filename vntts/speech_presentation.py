@@ -7,7 +7,7 @@ from pathlib import Path
 
 from vntts.pocket_model import pocket_model_ready
 from vntts.release_backends import (
-    FISH_GGUF_CHOICE,
+    FISH_GGUF_CHOICES,
     SPEECH_BACKEND_LABELS,
     SPEECH_MODEL_LABELS,
     speech_model_choice,
@@ -75,9 +75,9 @@ def _engine_model_identity(
 
         model = MODEL_REPO
     elif backend == "fish-s2-pro":
-        from vntts.fish_model import fish_model_source
+        from vntts.fish_model import fish_runtime_source
 
-        model = fish_model_source(model)
+        model = fish_runtime_source(model)
     elif backend == "qwen-tts":
         from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
 
@@ -168,7 +168,7 @@ def readable_model_name(model: object | None) -> str:
         "xtts_v2": "XTTS v2",
         "fish-audio-s2-pro-8bit": "Fish S2 Pro (8-bit)",
         "fishaudio-s2-pro-MLX-4bit": "Fish S2 Pro (4-bit)",
-        FISH_GGUF_CHOICE: SPEECH_MODEL_LABELS[FISH_GGUF_CHOICE],
+        **{choice: SPEECH_MODEL_LABELS[choice] for choice in FISH_GGUF_CHOICES},
     }
     if str(model).startswith("openmoss-cpp:"):
         return "OpenMOSS"

@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cache
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
 
@@ -18,7 +17,6 @@ from vntts.fish_model import (
     fish_model_directory,
     fish_model_identity,
 )
-from vntts.runtime_platform import is_windows_x64
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
     MossTTSPreparedSpeech,
@@ -45,26 +43,6 @@ FISH_MODEL_IDENTITY = MODEL_IDENTITY
 _FISH_MAX_DECODE_BATCH_FRAMES = 384
 
 
-@cache
-def load_fish_cuda() -> None:
-    """Initialize the worker GPU before importing MLX Audio or opening weights."""
-    from vntts.fish_cuda import prepare_fish_cuda
-
-    if not prepare_fish_cuda():
-        raise TTSConfigurationError("Fish S2 Pro requires an NVIDIA driver on Windows")
-    import mlx.core as mx
-
-    # cuda.is_available() reports the compiled backend even with zero devices.
-    if not mx.cuda.is_available() or not mx.is_available(mx.gpu):
-        raise TTSConfigurationError(
-            "Fish S2 Pro requires an NVIDIA CUDA GPU and a compatible driver on Windows"
-        )
-    mx.set_default_device(mx.gpu)
-    from vntts.fish_cuda_memory import configure_fish_cuda_memory
-
-    configure_fish_cuda_memory(mx)
-
-
 class _FishGeneration(Protocol):
     audio: object
     sample_rate: int
@@ -84,48 +62,7 @@ class _FishCodes(Protocol):
 
 
 class _FishCodec(Protocol):
-    frame_length: int
-    encoder: Any
-
-    def quantizer(self, features: object) -> Any: ...
-
     def reset_streaming_state(self) -> None: ...
-
-
-def _encode_cuda_reference(
-    codec: _FishCodec, audio: Any, cancelled: Callable[[], bool] | None
-) -> object | None:
-    """Bound the high-resolution activations of the pinned Fish S1 DAC."""
-    import mlx.core as mx
-
-    # load_audio supplies mono samples. Match DAC.encode's right padding once.
-    frame = codec.frame_length
-    waveform = mx.pad(audio[None, None, :], [(0, 0), (0, 0), (0, -audio.size % frame)])
-    layers = codec.encoder.block
-    # The initial causal conv and the next three conv blocks downsample by
-    # 2 * 4 * 8. One 2048-sample frame covers their entire left context
-    # (6 + 80 + 2*82 + 8*86 samples) and keeps all strides aligned.
-    block_size = 16 * frame
-    parts = []
-    for start in range(0, waveform.shape[-1], block_size):
-        if cancelled and cancelled():
-            return None
-        overlap = frame if start else 0
-        part = waveform[..., start - overlap : start + block_size]
-        for layer in layers[:4]:
-            part = layer(part)
-        part = part[..., overlap // 64 :]
-        mx.eval(part)  # Release this block's intermediates before the next one.
-        parts.append(part)
-    if cancelled and cancelled():
-        return None
-    # Run attention and quantization once over the complete feature sequence.
-    features = mx.concatenate(parts, axis=-1)
-    for layer in layers[4:]:
-        features = layer(features)
-    codes: object = codec.quantizer(features).codes[0]
-    mx.eval(codes)
-    return codes
 
 
 class _FishModel(Protocol):
@@ -177,8 +114,6 @@ class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
     name = "fish-s2-pro"
     display_name = "Fish S2 Pro"
     _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {"stable": {}}
-
-    last_reference_audio_ms: int | None = None
 
     def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
         narrator_reference = self.narrator_reference
@@ -240,7 +175,6 @@ class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
         )
 
     def _prepare_request(self, request: SynthesisRequest) -> MossTTSPreparedSpeech:
-        self.last_reference_audio_ms = None
         prepared = super()._prepare_request(request)
         return replace(prepared, max_tokens=min(prepared.max_tokens, 512))
 
@@ -311,21 +245,15 @@ class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
     ) -> None:
         from platform import machine, system
 
-        cuda = is_windows_x64()
-        if not cuda and (system() != "Darwin" or machine() != "arm64"):
-            raise TTSConfigurationError(
-                "Fish S2 Pro requires Apple Silicon or Windows x64 with NVIDIA CUDA"
-            )
+        if system() != "Darwin" or machine() != "arm64":
+            raise TTSConfigurationError("Fish S2 Pro MLX requires Apple Silicon")
         model_source = model_name
 
         def load_fish_model(model_name: str, *, lazy: bool) -> Any:
-            if cuda:
-                load_fish_cuda()
-
             import mlx.core as mx
             from mlx_audio.tts.utils import load_model
 
-            if not cuda and not mx.metal.is_available():
+            if not mx.metal.is_available():
                 raise TTSConfigurationError("Fish S2 Pro requires an Apple Silicon GPU")
             if asset_progress is not None:
                 asset_progress("Verifying local Fish S2 Pro weights...")
@@ -351,8 +279,7 @@ class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
         )
         self._fish_model = cast(_FishModel, self.model)
         self.narrator_speaker = FISH_NARRATOR
-        self.device = "cuda" if cuda else "metal"
-        self.last_reference_audio_ms: int | None = None
+        self.device = "metal"
 
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: _MossVoiceConditioning
@@ -365,25 +292,11 @@ class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
                 audio = load_audio(
                     str(conditioning.source), sample_rate=self.sample_rate
                 )
-                if self.device == "cuda":
-                    self.last_reference_audio_ms = round(
-                        audio.size * 1000 / self.sample_rate
-                    )
-                    tokens = _encode_cuda_reference(
-                        self._fish_model.codec, audio, conditioning.cancelled
-                    )
-                    if tokens is None:
-                        return conditioning.voice_key, None
-                    transcripts = [conditioning.reference_transcript or ""]
-                    codes = [tokens]
-                else:
-                    transcripts, codes = self._fish_model._prepare_reference_prompt(
-                        audio, conditioning.reference_transcript
-                    )
-                    if len(transcripts) != 1 or len(codes) != 1:
-                        raise ValueError(
-                            "Fish S2 Pro requires one encoded voice reference"
-                        )
+                transcripts, codes = self._fish_model._prepare_reference_prompt(
+                    audio, conditioning.reference_transcript
+                )
+                if len(transcripts) != 1 or len(codes) != 1:
+                    raise ValueError("Fish S2 Pro requires one encoded voice reference")
                 self.prompt_audio_codes[key] = transcripts, codes
             transcripts, codes = cast(
                 tuple[list[str], list[object]], self.prompt_audio_codes[key]
@@ -413,8 +326,6 @@ class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
             replace(request, cache_policy=SynthesisCachePolicy.BYPASS)
             for request in requests
         ]
-        if self.device == "cuda":
-            return [self.render(request).collect() for request in requests]
         prepared = [self._prepare_request(request) for request in requests]
         text_budgets = [self._text_token_budget(item.text) for item in prepared]
         max_tokens = max(item.max_tokens for item in prepared)

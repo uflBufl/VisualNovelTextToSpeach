@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, current_thread
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import soundfile
@@ -1125,6 +1126,7 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertEqual(invalid_profile.speech_backend, "coqui-xtts")
         self.assertEqual(invalid_profile.tts_profile, "stable")
 
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
     def test_self_service_uses_fish_profile_for_selected_offline_engine(self):
         settings = resolve_pregeneration_settings(
             AppSettings(
@@ -1137,6 +1139,7 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertIsNone(settings.effective_tts_model)
         self.assertEqual(settings.tts_profile, "stable")
 
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
     def test_fish_voice_plan_pins_model_for_reuse_and_generation(self):
         from vntts.fish_model import (
             MODEL_4BIT_IDENTITY,

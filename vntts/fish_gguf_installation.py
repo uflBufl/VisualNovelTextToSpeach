@@ -1,4 +1,4 @@
-"""Install the Windows audio.cpp CUDA runtime and convert pinned Fish S2 Pro weights."""
+"""Install the shared Windows audio.cpp CUDA runtime and pinned Fish GGUF models."""
 
 import hashlib
 import json
@@ -19,7 +19,13 @@ from durable_file import atomic_write_bytes
 
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
-from vntts.fish_model import GGUF_REVISION, GGUF_VERSION
+from vntts.fish_model import (
+    GGUF_REVISION,
+    GGUF_VERSION,
+    MODEL_GGUF,
+    MODEL_GGUF_Q8,
+    fish_model_source,
+)
 from vntts.huggingface_assets import AssetProgress, SnapshotSize
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.runtime_platform import is_windows_x64
@@ -50,8 +56,6 @@ Q8_URL = (
 Q8_NAME = "fish-q8.gguf"
 Q8_SHA = "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a"
 Q8_BYTES = 6317915552
-DOWNLOAD_BYTES = Q8_BYTES + sum(size for _, size in ARCHIVES.values())
-REQUIRED_BYTES = 16_000_000_000
 Q4_BYTES = range(4_300_000_001, 4_750_000_000)
 SERVER = "audiocpp_server.exe"
 CONVERTER = "audiocpp_gguf.exe"
@@ -89,10 +93,30 @@ def _root() -> Path:
     return root
 
 
-def _paths(root: Path) -> FishGgufPaths:
+def _is_q8(model_name: str | None) -> bool:
+    source = fish_model_source(model_name)
+    if source not in (MODEL_GGUF, MODEL_GGUF_Q8):
+        raise TTSConfigurationError("Unknown Fish GGUF model.")
+    return source == MODEL_GGUF_Q8
+
+
+def fish_gguf_download_bytes(model_name: str | None = MODEL_GGUF) -> int:
+    """Both variants use the original Q8 file and the same runtime archives."""
+    return Q8_BYTES + sum(size for _, size in ARCHIVES.values())
+
+
+def fish_gguf_required_bytes(model_name: str | None = MODEL_GGUF) -> int:
+    """Fresh setup includes the unpacked runtime and, for Q4, conversion space."""
+    return 12_000_000_000 if _is_q8(model_name) else 16_000_000_000
+
+
+def _paths(root: Path, model_name: str | None = MODEL_GGUF) -> FishGgufPaths:
+    variant, filename = (
+        ("q8_0", Q8_NAME) if _is_q8(model_name) else ("q4_k", "fish-q4.gguf")
+    )
     return FishGgufPaths(
         root / f"audio-v{GGUF_VERSION}" / SERVER,
-        root / f"s2-pro-{GGUF_REVISION[:8]}-q4_k-{GGUF_VERSION}" / "fish-q4.gguf",
+        root / f"s2-pro-{GGUF_REVISION[:8]}-{variant}-{GGUF_VERSION}" / filename,
     )
 
 
@@ -110,18 +134,18 @@ def _size(path: Path) -> int:
 
 
 def _model_present(model: Path) -> bool:
-    return (
-        not _alias(model.parent)
-        and _size(model) in Q4_BYTES
-        and _size(model.with_suffix(".sha256")) == 64
-    )
+    if _alias(model.parent):
+        return False
+    if model.name == Q8_NAME:
+        return _size(model) == Q8_BYTES
+    return _size(model) in Q4_BYTES and _size(model.with_suffix(".sha256")) == 64
 
 
-def fish_gguf_ready() -> bool:
+def fish_gguf_ready(model_name: str | None = MODEL_GGUF) -> bool:
     """Cheap catalog check only. Native startup verifies the bytes before use."""
     try:
         root = _root()
-        paths = _paths(root)
+        paths = _paths(root, model_name)
         return (
             is_windows_x64()
             and not _alias(paths.server.parent)
@@ -133,14 +157,17 @@ def fish_gguf_ready() -> bool:
         return False
 
 
-def fish_gguf_assets_size() -> SnapshotSize:
+def fish_gguf_assets_size(model_name: str | None = MODEL_GGUF) -> SnapshotSize:
     root = _root()
     probe = _probe_cache()
     sizes = {name: size for name, (_, size) in ARCHIVES.items()} | {Q8_NAME: Q8_BYTES}
+    have_weights = _model_present(_paths(root, MODEL_GGUF_Q8).model) or (
+        not _is_q8(model_name) and _model_present(_paths(root).model)
+    )
     cached = files = 0
     for name, size in sizes.items():
         if (
-            (name == Q8_NAME and _model_present(_paths(root).model))
+            (name == Q8_NAME and have_weights)
             or _size(root / name) == size
             or (probe and _size(probe / name) == size)
         ):
@@ -154,10 +181,28 @@ def fish_gguf_assets_size() -> SnapshotSize:
     return SnapshotSize(GGUF_REVISION, total, cached, total - cached, len(sizes), files)
 
 
-def fish_gguf_removable() -> bool:
+def _removal_paths(root: Path, model_name: str | None) -> tuple[Path, ...]:
+    """Keep downloads owned by another installed or interrupted variant."""
+    q8 = _is_q8(model_name)
+    selected = _paths(root, model_name).model.parent
+    sibling = _paths(root, MODEL_GGUF if q8 else MODEL_GGUF_Q8).model
+    if _alias(selected):
+        raise TTSConfigurationError("Unsafe Fish GGUF model directory.")
+    if not sibling.parent.exists():
+        # Older interrupted Q4 installs may only have shared downloads.
+        if selected.is_dir() or (not q8 and root.is_dir() and any(root.iterdir())):
+            return (root,)
+        return ()
+    if not selected.is_dir():
+        return ()
+    if _model_present(sibling):
+        return selected, root / Q8_NAME, root / (Q8_NAME + ".part")
+    return (selected,)
+
+
+def fish_gguf_removable(model_name: str | None = MODEL_GGUF) -> bool:
     try:
-        root = _root()
-        return root.is_dir() and any(root.iterdir())
+        return bool(_removal_paths(_root(), model_name))
     except OSError, TTSConfigurationError:
         return False
 
@@ -176,10 +221,13 @@ def _locked() -> Iterator[Path]:
         raise TTSConfigurationError(f"Fish GGUF setup failed. {error}") from error
 
 
-def remove_fish_gguf() -> None:
+def remove_fish_gguf(model_name: str | None = MODEL_GGUF) -> None:
     with _locked() as root:
-        if root.exists():
-            shutil.rmtree(root)
+        if paths := _removal_paths(root, model_name):
+            directory, *downloads = paths
+            for path in downloads:
+                path.unlink(missing_ok=True)
+            shutil.rmtree(directory)
 
 
 def _transfer(
@@ -223,7 +271,9 @@ class _Setup:
             self.progress(message)
         check_runtime_cancelled(self.cancellation)
 
-    def download(self, path: Path, url: str, digest: str, size: int) -> None:
+    def download(
+        self, path: Path, url: str, digest: str, size: int, working: int
+    ) -> None:
         partial = path.with_suffix(path.suffix + ".part")
         if _alias(partial) or (
             partial.exists() and (not partial.is_file() or partial.stat().st_nlink != 1)
@@ -236,7 +286,6 @@ class _Setup:
             raise TTSConfigurationError(_INSTALL)
         if _size(partial) >= size:
             partial.unlink()
-        working = Q4_BYTES.stop + 128 * 1024**2 if path.name == Q8_NAME else 0
         _require_space(path.parent, size - _size(partial) + working)
 
         def report(_line: str) -> None:
@@ -274,18 +323,21 @@ class _Setup:
             raise TTSConfigurationError(f"Fish GGUF SHA-256 mismatch for {path.name}.")
         partial.replace(path)
 
-    def source(self, path: Path, url: str, digest: str, size: int) -> Path:
+    def source(
+        self, path: Path, url: str, digest: str, size: int, *, conversion: bool = False
+    ) -> Path:
         self.report(f"Verifying {path.name}...")
         if _size(path) == size and _digest(path, self.cancellation) == digest:
             return path
         probe = _probe_cache()
         if probe and _size(probe / path.name) == size:
             candidate = probe / path.name
-            if path.name == Q8_NAME:
+            if conversion:
                 if _digest(candidate, self.cancellation) == digest:
                     return candidate
             else:
-                # Only keep copies of verified archives. Never launch from logs.
+                # Never run from logs or link installed files back into the probe.
+                _require_space(path.parent, size)
                 with TemporaryDirectory(dir=path.parent) as tmp:
                     copy = Path(tmp) / path.name
                     with open_regular_binary(candidate) as src, copy.open("xb") as dst:
@@ -293,7 +345,8 @@ class _Setup:
                     if valid:
                         copy.replace(path)
                         return path
-        self.download(path, url, digest, size)
+        working = Q4_BYTES.stop + 128 * 1024**2 if conversion else 0
+        self.download(path, url, digest, size, working)
         return path
 
 
@@ -437,6 +490,8 @@ def _extract_sidecars(source: Path) -> None:
 def _valid_model(model: Path, cancellation: Cancellation) -> bool:
     if not _model_present(model):
         return False
+    if model.name == Q8_NAME:
+        return _digest(model, cancellation) == Q8_SHA
     return _digest(model, cancellation).encode("ascii") == read_regular_bytes(
         model.with_suffix(".sha256")
     )
@@ -468,7 +523,9 @@ def _convert(paths: FishGgufPaths, setup: _Setup) -> None:
     model = paths.model
     root = model.parent.parent
     _require_space(root, Q4_BYTES.stop + 128 * 1024**2)
-    raw = setup.source(root / Q8_NAME, Q8_URL, Q8_SHA, Q8_BYTES)
+    raw = _paths(root, MODEL_GGUF_Q8).model
+    if not _valid_model(raw, setup.cancellation):
+        raw = setup.source(root / Q8_NAME, Q8_URL, Q8_SHA, Q8_BYTES, conversion=True)
     setup.report("Converting Fish Q8_0 to Q4_K. This can take several minutes...")
     with TemporaryDirectory(dir=root) as tmp:
         staging = Path(tmp)
@@ -502,18 +559,19 @@ def _convert(paths: FishGgufPaths, setup: _Setup) -> None:
                 raise TTSConfigurationError("Expected a GGUFv3 Fish Q4_K model.")
         signature = _digest(result, setup.cancellation)
         check_runtime_cancelled(setup.cancellation)
-        model.parent.mkdir(exist_ok=True)
         result.replace(model)
         atomic_write_bytes(model.with_suffix(".sha256"), signature.encode("ascii"))
     if raw.parent == root:
         raw.unlink()
 
 
-def fish_gguf_paths(*, cancellation: Cancellation = None) -> FishGgufPaths:
+def fish_gguf_paths(
+    model_name: str | None = MODEL_GGUF, *, cancellation: Cancellation = None
+) -> FishGgufPaths:
     """Verify an installed runtime and model without installing or downloading."""
     check_runtime_cancelled(cancellation)
     with _locked() as root:
-        paths = _paths(root)
+        paths = _paths(root, model_name)
         if not _valid_model(paths.model, cancellation):
             raise TTSConfigurationError(_INSTALL)
         _runtime(
@@ -526,6 +584,7 @@ def fish_gguf_paths(*, cancellation: Cancellation = None) -> FishGgufPaths:
 
 
 def ensure_fish_gguf(
+    model_name: str | None = MODEL_GGUF,
     *,
     cancellation: Cancellation = None,
     progress: ProgressCallback | None = None,
@@ -535,16 +594,27 @@ def ensure_fish_gguf(
     setup = _Setup(cancellation, progress, asset_progress, allow_download)
     setup.report("Checking Fish S2 Pro GGUF...")
     with _locked() as root:
-        paths = _paths(root)
+        paths = _paths(root, model_name)
+        q8 = _is_q8(model_name)
         if _alias(paths.model.parent):
             raise TTSConfigurationError("Unsafe Fish GGUF model directory.")
         if not root.exists() and allow_download:
-            size = fish_gguf_assets_size()
-            _require_space(root.parent, REQUIRED_BYTES - (size.cached_bytes or 0))
-        root.mkdir(exist_ok=True)
+            required = fish_gguf_required_bytes(model_name)
+            probe = _probe_cache()
+            if not q8 and probe and _size(probe / Q8_NAME) == Q8_BYTES:
+                # Conversion can read the probe in place. Installed files need copies.
+                required -= Q8_BYTES
+            _require_space(root.parent, required)
+        paths.model.parent.mkdir(parents=True, exist_ok=True)
         _runtime(root, paths.server.parent, setup, install=True)
-        setup.report("Checking Fish Q4_K weights...")
+        setup.report(f"Checking Fish {'Q8_0' if q8 else 'Q4_K'} weights...")
         if not _valid_model(paths.model, cancellation):
-            _convert(paths, setup)
+            if q8:
+                # The original GGUF already embeds its own config and tokenizer.
+                raw = setup.source(root / Q8_NAME, Q8_URL, Q8_SHA, Q8_BYTES)
+                check_runtime_cancelled(cancellation)
+                raw.replace(paths.model)
+            else:
+                _convert(paths, setup)
         setup.report("Fish S2 Pro GGUF is ready.")
         return paths

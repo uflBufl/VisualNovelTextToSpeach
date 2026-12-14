@@ -25,22 +25,27 @@ POCKET_DEFAULT_MODEL = "english_2026-10"
 POCKET_18M_MODEL = "english_18m_2026-10"
 FISH_4BIT_CHOICE = "fish-s2-pro-4bit"
 FISH_GGUF_CHOICE = "fish-s2-pro-gguf-q4-k"
+FISH_GGUF_Q8_CHOICE = "fish-s2-pro-gguf-q8-0"
+FISH_GGUF_CHOICES = (FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE)
 SPEECH_MODEL_LABELS = {
     **SPEECH_BACKEND_LABELS,
     POCKET_18M_MODEL: "Pocket TTS 18M",
     "fish-s2-pro": "Fish S2 Pro (8-bit)",
     FISH_4BIT_CHOICE: "Fish S2 Pro (4-bit)",
-    FISH_GGUF_CHOICE: "Fish S2 Pro (GGUF Q4_K, fast)",
+    FISH_GGUF_CHOICE: "Fish S2 Pro (GGUF Q4_K, 4-bit)",
+    FISH_GGUF_Q8_CHOICE: "Fish S2 Pro (GGUF Q8_0, 8-bit)",
 }
 
 
 def speech_model_choice(backend: str, model_name: str | None) -> str:
     """Key of a concrete model in installed-model pickers and preparation."""
     if backend == "fish-s2-pro":
-        from vntts.fish_model import fish_gguf_requested, fish_model_bits
+        from vntts.fish_model import fish_model_bits, fish_model_source
 
-        if fish_gguf_requested(model_name):
-            return FISH_GGUF_CHOICE
+        # Also used to label archived audio. Keep its original model identity.
+        source = fish_model_source(model_name)
+        if source in FISH_GGUF_CHOICES:
+            return source
         return FISH_4BIT_CHOICE if fish_model_bits(model_name) == 4 else backend
     return (
         POCKET_18M_MODEL
@@ -54,9 +59,11 @@ def speech_model_selection(
 ) -> tuple[str, str | None]:
     if choice == POCKET_18M_MODEL:
         return "pocket-tts", POCKET_18M_MODEL
-    if choice == FISH_GGUF_CHOICE:
-        return "fish-s2-pro", FISH_GGUF_CHOICE
+    if choice in FISH_GGUF_CHOICES:
+        return "fish-s2-pro", choice
     if choice in {"fish-s2-pro", FISH_4BIT_CHOICE}:
+        if is_windows_x64():
+            return "fish-s2-pro", FISH_GGUF_CHOICE
         from vntts.fish_model import MODEL_4BIT_REPO, local_fish_bits
 
         four_bit = choice == FISH_4BIT_CHOICE
@@ -88,9 +95,11 @@ def packaged_speech_backend_available(
     backend: str, bundle_root: PathInput | None = None
 ) -> bool:
     """Check a backend or a concrete picker choice before offering setup."""
-    if backend == FISH_GGUF_CHOICE:
+    if backend in FISH_GGUF_CHOICES:
         # The native runtime is installed with the model, including in frozen builds.
         return is_windows_x64()
+    if backend == "fish-s2-pro" and is_windows_x64():
+        return True
     if backend in {FISH_4BIT_CHOICE, POCKET_18M_MODEL}:
         backend = speech_model_selection(backend)[0]
     bundle_root = get_bundle_root() if bundle_root is None else bundle_root
@@ -98,11 +107,10 @@ def packaged_speech_backend_available(
         return (
             sys.platform == "darwin"
             and platform.machine().casefold() == "arm64"
-            or backend == "fish-s2-pro"
-            and is_windows_x64()
-        ) and (
-            bundle_root is None
-            or find_bundled_speech_runtime(backend, bundle_root) is not None
+            and (
+                bundle_root is None
+                or find_bundled_speech_runtime(backend, bundle_root) is not None
+            )
         )
     if bundle_root is None:
         return backend in SPEECH_BACKEND_LABELS and (

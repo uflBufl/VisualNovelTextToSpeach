@@ -143,7 +143,10 @@ def _stream_pcm(response: http.client.HTTPResponse) -> Iterator[bytes]:
 class FishServer:
     """The backend serializes render calls. Shutdown may run on another thread."""
 
-    def __init__(self, *, startup_timeout: float, request_timeout: float) -> None:
+    def __init__(
+        self, *, model_bits: int, startup_timeout: float, request_timeout: float
+    ) -> None:
+        self.model_bits = model_bits
         self.process: subprocess.Popen[bytes] | None = None
         self._job: _WindowsKillOnCloseJob | None = None
         self._lock = Lock()
@@ -422,6 +425,6 @@ class FishServer:
                 real_time_factor=round(elapsed_ms / audio_ms, 5) if audio_ms else None,
                 **memory,
                 first_audio_ms=first_ms,
-                fish_model_bits=4,
+                fish_model_bits=self.model_bits,
                 cache_state="hit" if previous == mode else "miss",
             )

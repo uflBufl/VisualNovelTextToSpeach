@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 from vntts import fish_gguf_installation as fish
 from vntts.document_identity import sha256_file
+from vntts.fish_model import MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY
 from vntts.huggingface_assets import AssetProgress
 from vntts.runtime_preparation import RuntimePreparationCancelled, run_runtime_command
 from vntts.services.tts_engine import TTSConfigurationError
@@ -66,7 +67,7 @@ class FishGgufInstallationTest(unittest.TestCase):
             )
         )
         self.disk_usage = self.enterContext(patch.object(fish.shutil, "disk_usage"))
-        self.disk_usage.return_value.free = fish.REQUIRED_BYTES
+        self.disk_usage.return_value.free = fish.fish_gguf_required_bytes()
         self.command = self.enterContext(
             patch.object(fish, "run_runtime_command", side_effect=self.convert)
         )
@@ -162,8 +163,102 @@ class FishGgufInstallationTest(unittest.TestCase):
         self.command.assert_not_called()
         self.assertFalse(fish.fish_gguf_ready())
 
+    def test_q8_keeps_embedded_sidecars_and_supplies_q4_offline(self) -> None:
+        updates: list[AssetProgress] = []
+        q8 = fish.ensure_fish_gguf(
+            MODEL_GGUF_Q8_IDENTITY, asset_progress=updates.append
+        )
+        self.command.assert_not_called()
+        self.assertTrue(any("Q8_0" in event.asset for event in updates))
+        self.assertFalse(any("Converting" in event.asset for event in updates))
+        self.assertEqual(q8.model.read_bytes(), _gguf())
+        self.assertFalse(q8.model.samefile(self.raw))
+        self.assertTrue(fish.fish_gguf_ready(MODEL_GGUF_Q8))
+        self.assertTrue(fish.fish_gguf_removable(MODEL_GGUF_Q8))
+        self.assertFalse(fish.fish_gguf_ready())
+        self.assertFalse(fish.fish_gguf_removable())
+        self.enterContext(patch.object(fish, "_probe_cache", return_value=None))
+        fish.remove_fish_gguf()
+        self.assertEqual(fish.fish_gguf_paths(MODEL_GGUF_Q8), q8)
+        self.assertEqual(fish.fish_gguf_assets_size().remaining_bytes, 0)
+        with patch.object(Path, "hardlink_to", side_effect=OSError):
+            q4 = fish.ensure_fish_gguf()
+        self.command.assert_called_once()
+        self.assertEqual(q4.server, q8.server)
+        self.assertEqual(q4.model.read_bytes(), Q4)
+        self.assertEqual(fish.fish_gguf_paths(MODEL_GGUF_Q8), q8)
+        fish.remove_fish_gguf(MODEL_GGUF_Q8_IDENTITY)
+        self.assertFalse(q8.model.exists())
+        self.assertFalse(fish.fish_gguf_removable(MODEL_GGUF_Q8))
+        self.assertEqual(fish.fish_gguf_paths(), q4)
+        self.assertEqual(fish.fish_gguf_assets_size().remaining_bytes, 0)
+        self.assertEqual(
+            fish.fish_gguf_assets_size(MODEL_GGUF_Q8).remaining_bytes, fish.Q8_BYTES
+        )
+        fish.remove_fish_gguf()
+        self.assertFalse(self.root.exists())
+
+    def test_q4_first_reuses_runtime_and_downloads_only_original_for_q8(self) -> None:
+        q4 = fish.ensure_fish_gguf()
+        self.assertEqual(
+            q4.model.parent.name,
+            f"s2-pro-{fish.GGUF_REVISION[:8]}-q4_k-{fish.GGUF_VERSION}",
+        )
+        self.assertFalse(fish.fish_gguf_removable(MODEL_GGUF_Q8))
+        fish.remove_fish_gguf(MODEL_GGUF_Q8)
+        self.assertEqual(fish.fish_gguf_paths(), q4)
+        self.enterContext(patch.object(fish, "_probe_cache", return_value=None))
+        size = fish.fish_gguf_assets_size(MODEL_GGUF_Q8)
+        self.assertEqual(size.total_bytes, fish.fish_gguf_download_bytes(MODEL_GGUF_Q8))
+        self.assertEqual(size.remaining_bytes, fish.Q8_BYTES)
+
+        def download(args: list[str], **kwargs: Any) -> None:
+            self.assertTrue(args[0].endswith("curl.exe"))
+            self.assertEqual(args[-1], fish.Q8_URL)
+            Path(args[args.index("--output") + 1]).write_bytes(_gguf())
+            kwargs["stderr_progress"]("progress")
+
+        self.disk_usage.return_value.free = fish.Q8_BYTES
+        self.command.reset_mock()
+        self.command.side_effect = download
+        updates: list[AssetProgress] = []
+        q8 = fish.ensure_fish_gguf(
+            MODEL_GGUF_Q8, allow_download=True, asset_progress=updates.append
+        )
+        self.command.assert_called_once()
+        self.assertTrue(
+            any(event.completed_bytes == fish.Q8_BYTES for event in updates)
+        )
+        self.assertFalse((self.root / fish.Q8_NAME).exists())
+        self.assertEqual(fish.fish_gguf_paths(), q4)
+        fish.remove_fish_gguf()
+        self.assertFalse(q4.model.exists())
+        self.assertFalse(fish.fish_gguf_removable())
+        self.assertEqual(fish.fish_gguf_paths(MODEL_GGUF_Q8_IDENTITY), q8)
+        fish.remove_fish_gguf(MODEL_GGUF_Q8)
+        self.assertFalse(self.root.exists())
+
+    def test_q8_pin_is_required_for_native_load_and_conversion(self) -> None:
+        q8 = fish.ensure_fish_gguf(MODEL_GGUF_Q8)
+        q8.model.write_bytes(bytes(fish.Q8_BYTES))
+        q8.model.with_suffix(".sha256").write_text(
+            sha256_file(q8.model), encoding="ascii"
+        )
+        with self.assertRaises(TTSConfigurationError):
+            fish.fish_gguf_paths(MODEL_GGUF_Q8)
+        with patch.object(fish, "_probe_cache", return_value=None):
+            with self.assertRaises(TTSConfigurationError):
+                fish.ensure_fish_gguf()
+            with self.assertRaises(TTSConfigurationError):
+                fish.ensure_fish_gguf(MODEL_GGUF_Q8)
+        fish.ensure_fish_gguf(MODEL_GGUF_Q8)
+        self.assertEqual(
+            fish.fish_gguf_paths(MODEL_GGUF_Q8).model.read_bytes(), _gguf()
+        )
+        self.command.assert_not_called()
+
     def test_check_free_space_before_starting_a_fresh_download(self) -> None:
-        self.disk_usage.return_value.free = fish.REQUIRED_BYTES - 1
+        self.disk_usage.return_value.free = fish.fish_gguf_required_bytes() - 1
         with (
             patch.object(fish, "_probe_cache", return_value=None),
             self.assertRaisesRegex(TTSConfigurationError, "free space"),
@@ -171,6 +266,14 @@ class FishGgufInstallationTest(unittest.TestCase):
             fish.ensure_fish_gguf(allow_download=True)
         self.command.assert_not_called()
         self.assertFalse(self.root.exists())
+        q8_required = fish.fish_gguf_required_bytes(MODEL_GGUF_Q8)
+        self.assertLess(q8_required, fish.fish_gguf_required_bytes())
+        self.disk_usage.return_value.free = q8_required - 1
+        with self.assertRaisesRegex(TTSConfigurationError, "free space"):
+            fish.ensure_fish_gguf(MODEL_GGUF_Q8, allow_download=True)
+        self.disk_usage.return_value.free = q8_required
+        fish.ensure_fish_gguf(MODEL_GGUF_Q8, allow_download=True)
+        self.command.assert_not_called()
 
     def test_archive_replaced_after_copy_is_rejected_before_extraction(self) -> None:
         def tamper(message: str) -> None:
@@ -257,6 +360,56 @@ class FishGgufInstallationTest(unittest.TestCase):
         self.assertEqual(paths.model.read_bytes(), Q4)
         self.assertFalse(partial.exists())
         self.assertFalse((self.root / fish.Q8_NAME).exists())
+
+    def test_interrupted_q8_download_can_be_removed_or_resumed_without_q4(self) -> None:
+        q4 = fish.ensure_fish_gguf()
+        self.enterContext(patch.object(fish, "_probe_cache", return_value=None))
+        partial = self.root / (fish.Q8_NAME + ".part")
+
+        def resume(args: list[str], **kwargs: Any) -> None:
+            self.assertEqual(args[-1], fish.Q8_URL)
+            if not partial.exists():
+                partial.write_bytes(_gguf()[:8])
+                raise RuntimePreparationCancelled()
+            self.assertEqual(partial.read_bytes(), _gguf()[:8])
+            with partial.open("ab") as output:
+                output.write(_gguf()[8:])
+
+        self.command.side_effect = resume
+        for remove in (MODEL_GGUF_Q8, fish.MODEL_GGUF):
+            with self.assertRaises(RuntimePreparationCancelled):
+                fish.ensure_fish_gguf(MODEL_GGUF_Q8, allow_download=True)
+            self.assertTrue(fish.fish_gguf_removable(MODEL_GGUF_Q8))
+            self.assertFalse(fish.fish_gguf_ready(MODEL_GGUF_Q8))
+            self.assertEqual(
+                fish.fish_gguf_assets_size(MODEL_GGUF_Q8).remaining_bytes,
+                fish.Q8_BYTES - 8,
+            )
+            fish.remove_fish_gguf(remove)
+            if remove == MODEL_GGUF_Q8:
+                self.assertFalse(partial.exists())
+                self.assertEqual(fish.fish_gguf_paths(), q4)
+        self.assertTrue(partial.exists())
+        self.assertFalse(q4.model.exists())
+        q8 = fish.ensure_fish_gguf(MODEL_GGUF_Q8, allow_download=True)
+        self.assertEqual(q8.model.read_bytes(), _gguf())
+        self.assertFalse(partial.exists())
+
+    def test_q8_model_directory_alias_cannot_redirect_install_or_removal(self) -> None:
+        q4 = fish.ensure_fish_gguf()
+        directory = fish._paths(self.root, MODEL_GGUF_Q8).model.parent
+        try:
+            directory.symlink_to(self.cache, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        self.assertFalse(fish.fish_gguf_ready(MODEL_GGUF_Q8))
+        self.assertFalse(fish.fish_gguf_removable(MODEL_GGUF_Q8))
+        with self.assertRaises(TTSConfigurationError):
+            fish.ensure_fish_gguf(MODEL_GGUF_Q8)
+        with self.assertRaises(TTSConfigurationError):
+            fish.remove_fish_gguf(MODEL_GGUF_Q8)
+        self.assertEqual(fish.fish_gguf_paths(), q4)
+        self.assertEqual(self.raw.read_bytes(), _gguf())
 
     def test_bad_download_never_reaches_converter(self) -> None:
         self.raw.write_bytes(bytes(len(_gguf())))

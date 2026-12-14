@@ -6,6 +6,7 @@ import weakref
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts_artifacts.generated_audio import (
@@ -1056,6 +1057,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         pack.write_text(json.dumps(binding))
         return pack, line_id, text, text_hash, generated_wav
 
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
     def test_newest_take_wins_within_selected_model_and_missing_take_falls_back(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1088,6 +1090,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 sources[1].library.index.entries[0].audio,
             )
 
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
     def test_selected_stories_model_wins_before_other_playable_recordings(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1140,6 +1143,47 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             fish.library.index.entries[0].audio.unlink()
             broken = PreparedAudioSnapshot((moss, fish)).library_for(current)
             self.assertEqual(broken.find(line_id, digest).provider, "moss-tts")
+
+    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32"))
+    @patch("platform.machine", lambda: "AMD64")
+    def test_windows_prefers_selected_gguf_but_can_still_play_mlx(self):
+        from vntts.fish_model import (
+            MODEL_GGUF,
+            MODEL_GGUF_IDENTITY,
+            MODEL_GGUF_Q8,
+            MODEL_GGUF_Q8_IDENTITY,
+            MODEL_IDENTITY,
+        )
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            voices = VoiceLibrary(root / "library")
+            sources = []
+            for name, model in (
+                ("mlx", MODEL_IDENTITY),
+                ("q4", MODEL_GGUF_IDENTITY),
+                ("q8", MODEL_GGUF_Q8_IDENTITY),
+            ):
+                pack, line_id, _, digest, _ = self._recorded_pack(
+                    root / name, voices, "fish-s2-pro", model
+                )
+                sources.append(discover_prepared_audio(game_pack=pack).sources[0])
+
+            for choice, expected in ((None, 1), (MODEL_GGUF, 1), (MODEL_GGUF_Q8, 2)):
+                settings = AppSettings(
+                    offline_speech_backend="fish-s2-pro", offline_tts_model=choice
+                )
+                current = CurrentVoiceSnapshot.capture(voices, settings)
+                library = PreparedAudioSnapshot(tuple(sources)).library_for(current)
+                self.assertIs(
+                    library.reserve(line_id, digest).entry,
+                    sources[expected].library.index.entries[0],
+                )
+                legacy = PreparedAudioSnapshot((sources[0],)).library_for(current)
+                self.assertIs(
+                    legacy.reserve(line_id, digest).entry,
+                    sources[0].library.index.entries[0],
+                )
 
     def test_automatic_pack_routes_survive_generation_control_changes(self):
         with TemporaryDirectory() as temporary:

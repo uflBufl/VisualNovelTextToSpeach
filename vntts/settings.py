@@ -20,6 +20,7 @@ from vntts.release_backends import (
     speech_model_profile,
     speech_model_selection,
 )
+from vntts.runtime_platform import is_windows_x64
 from vntts.versioned_json import load_versioned_json, write_versioned_json
 
 if TYPE_CHECKING:
@@ -373,6 +374,24 @@ class AppSettings:
             object.__setattr__(self, "offline_tts_profile", self.tts_profile)
         elif not self.offline_tts_profile:
             object.__setattr__(self, "offline_tts_profile", self.tts_profile)
+        if is_windows_x64() and "fish-s2-pro" in (
+            self.speech_backend,
+            self.offline_speech_backend,
+        ):
+            from vntts.fish_model import fish_runtime_source
+
+            # Migrate active preferences only. Existing recordings keep their
+            # original model identity, including those made with Windows MLX.
+            if self.speech_backend == "fish-s2-pro":
+                object.__setattr__(
+                    self, "tts_model", fish_runtime_source(self.tts_model)
+                )
+            if self.offline_speech_backend == "fish-s2-pro":
+                object.__setattr__(
+                    self,
+                    "offline_tts_model",
+                    fish_runtime_source(self.offline_tts_model),
+                )
 
     @classmethod
     def from_mapping(

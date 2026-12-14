@@ -1540,20 +1540,6 @@ performance_operation_id: ContextVar[str | None] = ContextVar(
     "performance_operation_id", default=None
 )
 
-fish_memory_fields = (
-    "device_total_bytes",
-    "device_free_bytes",
-    "cuda_pool_reserved_bytes",
-    "cuda_pool_used_bytes",
-    "cuda_pool_peak_reserved_bytes",
-    "cuda_pool_peak_used_bytes",
-    "mlx_active_bytes",
-    "mlx_cache_bytes",
-    "mlx_cache_limit_bytes",
-    "mlx_peak_bytes",
-    "mlx_memory_limit_bytes",
-)
-
 performance_fields = (
     "operation_id",
     "worker_pid",
@@ -1563,10 +1549,10 @@ performance_fields = (
     "lane",
     "first_chunk_ms",
     "chunk_count",
-    "reference_audio_ms",
     "audio_ms",
     "real_time_factor",
-    *fish_memory_fields,
+    "device_total_bytes",
+    "device_free_bytes",
     "task_started_at_ms",
     "waiting_for_worker_at_ms",
     "loading_model_at_ms",
@@ -1747,14 +1733,10 @@ class PerformanceLog(RuntimeSupportLog):
             "correlated_threshold_ms": 0,
             "fish_timing_note": (
                 "Startup stages are consecutive host-observed intervals. "
-                "Scalar Fish synthesis and first chunk times exclude startup and "
-                "request preparation. On CUDA, reference_audio_ms is the duration "
-                "of newly encoded voice input. "
+                "Scalar MLX synthesis and first chunk times exclude startup and "
+                "request preparation. "
                 "Real-time factor is synthesis time divided by audio duration. "
-                "Batched lanes can share elapsed time. MLX counters cover the worker "
-                "allocator, including host buffers. Peak is since worker startup. "
-                "CUDA pool used bytes are part of reserved bytes. Pool and MLX "
-                "counters overlap. "
+                "Batched lanes can share elapsed time. "
                 "Device memory is the driver view, including other applications "
                 "when reported by NVML. Missing counters are unavailable."
             ),

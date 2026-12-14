@@ -83,6 +83,7 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(restored.offline_speech_backend, "moss-tts")
             self.assertEqual(restored.offline_tts_model, "custom.gguf")
 
+    @patch("sys.platform", "darwin")
     def test_fish_quantization_roundtrips_and_switches_independent_preferences(self):
         from vntts.fish_model import MODEL_4BIT_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
@@ -105,6 +106,40 @@ class SettingsTest(unittest.TestCase):
         default = restored.with_live_model("fish-s2-pro")
         self.assertIsNone(default.effective_tts_model)
         self.assertEqual(default.offline_model_choice, FISH_4BIT_CHOICE)
+
+    @patch("sys.platform", "win32")
+    @patch("platform.machine", lambda: "AMD64")
+    def test_windows_fish_migrates_both_preferences_and_roundtrips_q8(self):
+        from vntts.fish_model import (
+            MODEL_4BIT_REPO,
+            MODEL_GGUF,
+            MODEL_GGUF_Q8,
+            MODEL_GGUF_Q8_IDENTITY,
+            MODEL_IDENTITY,
+        )
+        from vntts.pregeneration_voices import resolve_pregeneration_settings
+
+        old = AppSettings.from_mapping(
+            {
+                "speech_backend": "fish-s2-pro",
+                "tts_model": MODEL_IDENTITY,
+                "offline_speech_backend": "fish-s2-pro",
+                "offline_tts_model": MODEL_4BIT_REPO,
+            }
+        )
+        self.assertEqual(old.live_model_choice, MODEL_GGUF)
+        self.assertEqual(old.offline_model_choice, MODEL_GGUF)
+        saved = old.with_live_model(MODEL_GGUF_Q8)
+        restored = AppSettings.from_mapping(asdict(saved))
+        self.assertEqual(restored.effective_tts_model, MODEL_GGUF_Q8)
+        self.assertEqual(
+            resolve_pregeneration_settings(restored).effective_tts_model, MODEL_GGUF
+        )
+        offline = old.updated(offline_tts_model=MODEL_GGUF_Q8_IDENTITY)
+        self.assertEqual(offline.live_model_choice, MODEL_GGUF)
+        self.assertEqual(
+            resolve_pregeneration_settings(offline).effective_tts_model, MODEL_GGUF_Q8
+        )
 
     def test_retired_reference_preference_is_ignored(self):
         for former_choice in (True, False):
