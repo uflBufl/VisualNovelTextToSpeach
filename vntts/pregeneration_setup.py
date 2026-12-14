@@ -31,10 +31,7 @@ from vntts.application_directories import (
     resolve_data_reference,
 )
 from vntts.authoring.generation_lease import BulkGenerationError
-from vntts.authoring.generation_state import (
-    load_generation_state_from_snapshot,
-    load_stable_generation_queue,
-)
+from vntts.authoring.generation_state import load_generation_state_from_snapshot
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_evidence_payload,
@@ -1040,19 +1037,20 @@ def estimate_generation_resources(
 ) -> GenerationResourceEstimate:
     """Estimate remaining PCM WAV storage from the exact private queue."""
     try:
-        queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-        if queue_sha256 != generation_input.queue_sha256:
+        try:
+            queue = generation_input.checked_queue()
+        except ValueError as error:
             raise PregenerationSetupError(
                 "Generation queue changed before estimating storage"
-            )
+            ) from error
         state_path = generation_state_path(generation_input.output_directory)
         state = (
-            load_generation_state_from_snapshot(state_path, queue, queue_sha256)
+            load_generation_state_from_snapshot(
+                state_path, queue, generation_input.queue_sha256
+            )
             if state_path.is_file()
             else {"items": {}}
         )
-    except PregenerationSetupError:
-        raise
     except (
         BulkGenerationError,
         OSError,

@@ -39,7 +39,7 @@ from vntts.authoring.generation_lease import (
 )
 from vntts.authoring.generation_state import (
     generation_item_status,
-    load_generation_state,
+    generation_state_items,
 )
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
@@ -75,6 +75,7 @@ from vntts.pregeneration_queue import PregenerationInput, _recording_fingerprint
 from vntts.pregeneration_setup import (
     PregenerationSetupError,
     estimate_generation_resources,
+    generation_resources_from_snapshot,
     load_verified_story_index_document,
 )
 from vntts.pregeneration_voices import VoicePlan
@@ -373,8 +374,10 @@ class OfflineGenerationWorker:
         self._incremental_progress: (
             tuple[str, _IncrementalGenerationProgress] | None
         ) = None
-        self._disk_checked_inputs: ContextVar[set[str] | None] = ContextVar(
-            "disk_checked_inputs", default=None
+        # Cache the audited byte estimate until the first write. None marks a
+        # successful space check for the rest of this generation session.
+        self._disk_requirements: ContextVar[dict[str, int | None] | None] = ContextVar(
+            "disk_requirements", default=None
         )
         self._backend_session: _GenerationBackendSession | None = None
         self._backend_session_lock = Lock()
@@ -415,7 +418,7 @@ class OfflineGenerationWorker:
         self, generation_input: PregenerationInput, voice_plan: VoicePlan
     ) -> Iterator[FishBatchPrefetch | None]:
         """Keep MLX startup outside the per-line durable recovery boundary."""
-        token = self._disk_checked_inputs.set(set())
+        token = self._disk_requirements.set({})
         try:
             with (
                 self._reserve_backend(
@@ -432,7 +435,7 @@ class OfflineGenerationWorker:
                     else None
                 )
         finally:
-            self._disk_checked_inputs.reset(token)
+            self._disk_requirements.reset(token)
 
     @contextmanager
     def _backend_generation_session(
@@ -514,18 +517,33 @@ class OfflineGenerationWorker:
     ) -> OfflineGenerationResult:
         self._check_generation_session(generation_input, voice_plan)
         try:
-            return self._generate(
-                generation_input, voice_plan, cancel_event, queue_ids=queue_ids
-            )
-        except BaseException:
-            checked = self._disk_checked_inputs.get()
-            if checked is not None:
-                checked.discard(generation_input.identity)
-            raise
+            with self._generation_attempt(generation_input):
+                return self._generate(
+                    generation_input, voice_plan, cancel_event, queue_ids=queue_ids
+                )
         finally:
             if self._backend_session is not None:
                 self._backend_session.fish_prefetch.next_queue_ids = ()
                 self._backend_session.fish_prefetch.priority_pending = None
+
+    @contextmanager
+    def _generation_attempt(self, source: PregenerationInput) -> Iterator[None]:
+        try:
+            yield
+        except BaseException:
+            requirements = self._disk_requirements.get()
+            if requirements is not None:
+                requirements.pop(source.identity, None)
+            raise
+
+    def _check_space(self, source: PregenerationInput) -> None:
+        requirements = self._disk_requirements.get()
+        if requirements is None or source.identity not in requirements:
+            _ensure_remaining_disk_space(source)
+        elif (remaining := requirements[source.identity]) is not None:
+            _check_disk_space(source, remaining)
+        if requirements is not None:
+            requirements[source.identity] = None
 
     def _generate(
         self,
@@ -541,11 +559,7 @@ class OfflineGenerationWorker:
                 current = self.inspect(generation_input)
                 if current.total == generation_input.progress_items:
                     return current
-        checked = self._disk_checked_inputs.get()
-        if checked is None or generation_input.identity not in checked:
-            _ensure_remaining_disk_space(generation_input)
-            if checked is not None:
-                checked.add(generation_input.identity)
+        self._check_space(generation_input)
         output = _generation_output(generation_input)
         selected = None if queue_ids is None else _queue_ids(queue_ids)
         projection_ids = set(generation_input.audio_event_projection_queue_ids)
@@ -652,16 +666,36 @@ class OfflineGenerationWorker:
         output = _generation_output(generation_input)
         if generation_result.output.resolve() != output.resolve():
             raise OfflineGenerationError("Offline repair output identity changed")
-        _ensure_remaining_disk_space(generation_input)
+        with self._generation_attempt(generation_input):
+            return self._repair(
+                generation_input,
+                voice_plan,
+                generation_result,
+                action=action,
+                queue_ids=_queue_ids(queue_ids),
+                cancel_event=cancel_event,
+            )
+
+    def _repair(
+        self,
+        generation_input: PregenerationInput,
+        voice_plan: VoicePlan,
+        generation_result: OfflineGenerationResult,
+        *,
+        action: str,
+        queue_ids: tuple[str, ...],
+        cancel_event: _Cancellation | None,
+    ) -> OfflineGenerationResult:
+        output = generation_input.output_directory
         option, retries = _repair_option(action)
-        queue_ids = _queue_ids(queue_ids)
+        self._check_space(generation_input)
         projection_ids = set(generation_input.audio_event_projection_queue_ids)
         current = generation_result
         resumed_items = (
-            _state_items(
-                load_generation_state(
+            generation_state_items(
+                generation_input.load_state(
                     generation_result.state,
-                    generation_input.queue,
+                    selected_queue_ids=frozenset(queue_ids),
                     validate_files=False,
                 )
             )
@@ -712,10 +746,8 @@ class OfflineGenerationWorker:
         """Admit saved state before returning its transactional progress summary."""
         output = _generation_output(generation_input)
         try:
-            load_generation_state(
-                generation_state_path(output),
-                generation_input.queue,
-                validate_files=False,
+            generation_input.load_state(
+                generation_state_path(output), validate_files=False
             )
         except (BulkGenerationError, OSError, ValueError) as error:
             raise OfflineGenerationError(
@@ -727,8 +759,8 @@ class OfflineGenerationWorker:
         self,
         generation_input: PregenerationInput,
         cancel_event: _Cancellation | None = None,
-    ) -> None:
-        """Audit saved Stories audio before resuming its per-line generation."""
+    ) -> dict[str, object] | None:
+        """Share the saved audio audit with session scheduling and the disk check."""
 
         def check_cancelled() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -737,19 +769,31 @@ class OfflineGenerationWorker:
                 )
 
         check_cancelled()
-        _preflight_generation_authority(generation_input)
-        state = generation_state_path(_generation_output(generation_input))
-        if not state.is_file():
-            return
+        path = generation_state_path(_generation_output(generation_input))
+        if not path.is_file():
+            return None
         try:
-            recover_unavailable_generation_audio(
-                state, generation_input.queue, check_cancelled=check_cancelled
+            queue = generation_input.checked_queue()
+            state = recover_unavailable_generation_audio(
+                path,
+                queue,
+                generation_input.queue_sha256,
+                check_cancelled=check_cancelled,
             )
         except (BulkGenerationError, OSError, ValueError) as error:
             raise OfflineGenerationError(
                 f"Unable to resume offline generation: {error}"
             ) from error
         self.refresh_progress(generation_input)
+        requirements = self._disk_requirements.get()
+        if requirements is not None and generation_input.identity not in requirements:
+            estimate = generation_resources_from_snapshot(
+                queue,
+                generation_state_items(state),
+                generation_input.audio_event_omission_queue_ids,
+            )
+            requirements[generation_input.identity] = estimate.remaining_disk_bytes
+        return state
 
     def inspect_progress(
         self, generation_input: PregenerationInput
@@ -1195,9 +1239,13 @@ def _ensure_remaining_disk_space(generation_input: PregenerationInput) -> None:
         # The worker will still validate malformed inputs. Without their
         # queue text there is no honest storage estimate to enforce here.
         return
-    if estimate.remaining_disk_bytes == 0:
+    _check_disk_space(generation_input, estimate.remaining_disk_bytes)
+
+
+def _check_disk_space(generation_input: PregenerationInput, remaining: int) -> None:
+    if remaining == 0:
         return
-    required = estimate.remaining_disk_bytes + 1_048_576
+    required = remaining + 1_048_576
     free = shutil.disk_usage(generation_input.directory.parent).free
     if free < required:
         raise OfflineGenerationError(
@@ -1388,26 +1436,6 @@ def _load_result(
         cancelled=progress.cancelled,
         live_fallbacks=progress.live_fallbacks,
     )
-
-
-def _state_items(
-    state: Mapping[str, object],
-) -> dict[str, Mapping[str, object]]:
-    raw_items = state.get("items")
-    if not isinstance(raw_items, Mapping):
-        raise OfflineGenerationError("Offline generation state items are invalid")
-    result: dict[str, Mapping[str, object]] = {}
-    for queue_id, item in raw_items.items():
-        if not isinstance(queue_id, str) or not isinstance(item, Mapping):
-            raise OfflineGenerationError("Offline generation state items are invalid")
-        result[queue_id] = {
-            str(key): value for key, value in item.items() if isinstance(key, str)
-        }
-        if len(result[queue_id]) != len(item):
-            raise OfflineGenerationError(
-                "Offline generation state item keys are invalid"
-            )
-    return result
 
 
 def _queue_ids(values: object) -> tuple[str, ...]:

@@ -192,8 +192,8 @@ from vntts.authoring.generation_state import (
     completed_generation_attempts,
     generation_item_status,
     generation_state_file,
+    load_generation_state_from_snapshot,
     load_stable_generation_queue,
-    read_generation_state_document,
     validate_success_item,
     write_generation_state,
 )
@@ -220,9 +220,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.generation_state import (
     state_nonnegative_int as _nonnegative_int,
-)
-from vntts.authoring.generation_state import (
-    validate_generation_state_document as _validate_state_document,
 )
 from vntts.authoring.generation_state import (
     validate_generation_state_document as validate_generation_state_document,
@@ -3507,9 +3504,8 @@ def _load_or_create_state(
     except (OSError, ValueError) as error:
         raise BulkGenerationError(str(error)) from error
     if state_path.is_file():
-        state = read_generation_state_document(state_path)
-        _validate_state_document(
-            state, output_directory, queue, queue_sha256, validate_files=False
+        state = load_generation_state_from_snapshot(
+            state_path, queue, queue_sha256, validate_files=False
         )
         validate_authoring_publication_authority(state_path, state)
         return state
@@ -3528,11 +3524,14 @@ def _load_or_create_state(
 
 
 def recover_unavailable_generation_audio(
-    state_path: Path, queue_path: Path, *, check_cancelled: Callable[[], None]
-) -> None:
-    """Make unavailable saved WAVs resumable without changing valid outcomes."""
+    state_path: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    *,
+    check_cancelled: Callable[[], None],
+) -> JsonDocument:
+    """Audit the checked queue and return the committed state used to resume."""
     check_cancelled()
-    queue, queue_sha256 = load_stable_generation_queue(queue_path)
     output = state_path.parent
     with _GenerationLease(
         output, queue_sha256, process_checker=process_is_alive
@@ -3565,6 +3564,7 @@ def recover_unavailable_generation_audio(
         if changed:
             lease.assert_owned()
             write_generation_state(state_path, state, changed_items=tuple(changed))
+        return state
 
 
 _validate_success_file = validate_success_file

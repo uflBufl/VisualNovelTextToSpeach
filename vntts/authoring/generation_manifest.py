@@ -48,8 +48,16 @@ class AudioQuality:
     peak: float
 
 
-_audio_quality_cache = BoundedCache[tuple[str, bool], AudioQuality](256)
-_speech_quality_cache = BoundedCache[tuple[str, bool, int], SpeechQuality](256)
+# Consecutive audits walk a whole story in the same order. Keep room for
+# long stories so the first recordings don't evict the last ones on every
+# pass. Only scalar measurements are retained, never WAV bytes or samples.
+_QUALITY_CACHE_ENTRIES = 2048
+_audio_quality_cache = BoundedCache[tuple[str, bool], AudioQuality](
+    _QUALITY_CACHE_ENTRIES
+)
+_speech_quality_cache = BoundedCache[tuple[str, bool, int], SpeechQuality](
+    _QUALITY_CACHE_ENTRIES
+)
 
 
 class GenerationControlSnapshot(TypedDict):

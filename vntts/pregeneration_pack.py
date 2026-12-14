@@ -681,6 +681,15 @@ def _story_audio_route(
     return "missing"
 
 
+def _checked_pack_queue(
+    generation_input: PregenerationInput, before: str
+) -> VoiceGenerationQueue:
+    try:
+        return generation_input.checked_queue()
+    except ValueError as error:
+        raise OfflinePackError(f"Generation queue changed before {before}") from error
+
+
 def _load_publication_sources(
     generation_input: PregenerationInput, generation_result: OfflineGenerationResult
 ) -> tuple[StoryIndexDocument, JsonObject, str]:
@@ -805,12 +814,13 @@ class OfflinePackPublisher:
         if snapshot is not None:
             queue, state_items = snapshot
         else:
-            queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-            if queue_sha256 != generation_input.queue_sha256:
-                raise OfflinePackError("Generation queue changed before confirmation")
+            queue = _checked_pack_queue(generation_input, before="confirmation")
             state = (
                 load_generation_state_from_snapshot(
-                    state_path, queue, queue_sha256, validate_files=False
+                    state_path,
+                    queue,
+                    generation_input.queue_sha256,
+                    validate_files=False,
                 )
                 if state_path.exists()
                 else {"items": {}}
@@ -1304,13 +1314,11 @@ def _load_terminal_generation(
     JsonRecords,
 ]:
     try:
-        queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-        if queue_sha256 != generation_input.queue_sha256:
-            raise OfflinePackError("Generation queue changed before publication")
+        queue = _checked_pack_queue(generation_input, before="publication")
         state = load_generation_state_from_snapshot(
             generation_result.state,
             queue,
-            queue_sha256,
+            generation_input.queue_sha256,
             state_document=state_document,
         )
         voice_document, voices = load_voice_manifest(

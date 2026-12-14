@@ -454,9 +454,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 )
                 with (
                     patch.object(
-                        bulk_module,
+                        state_module,
                         "_validate_state_document",
-                        wraps=bulk_module._validate_state_document,
+                        wraps=state_module._validate_state_document,
                     ) as validate_state,
                     patch.object(
                         generation_database,
@@ -2842,7 +2842,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             (output / before["items"][item["queue_id"]]["path"]).unlink()
 
             recover_unavailable_generation_audio(
-                repaired.state, queue, check_cancelled=lambda: None
+                repaired.state,
+                *state_module.load_stable_generation_queue(queue),
+                check_cancelled=lambda: None,
             )
 
             state = load_generation_state(repaired.state, queue)
@@ -4639,54 +4641,42 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             },
         }
         history = bulk_module._failure_repair_history(result)
-        report = {
-            "state": "/tmp/state.json",
-            "state_sha256": "a" * 64,
-            "queue": "/tmp/queue.jsonl",
-            "queue_sha256": "b" * 64,
-            "failure_count": 1,
-            "records": [
-                {
-                    "queue_id": "game:1:hash",
-                    "line_id": "game:1",
-                    "source_result_sha256": "e" * 64,
-                    "speaker": "Narrator",
-                    "text": "The first warning is clear. The second is clear.",
-                    "requested_voice_character": "Narrator",
-                    "synthesis_voice_character": "Narrator",
-                    "provider": "moss-tts",
-                    "model": "moss-local",
-                    "generation_profile": "stable",
-                    "synthesis_control_digest": "c" * 64,
-                    "attempts": 3,
-                    "attempts_by_provider": {"moss-tts": 3},
-                    "seed": 2,
-                    "last_error": "speech silence",
-                    "failure": {
-                        "kind": "speech_silence",
-                        "speech_quality": {
-                            "leading_silence_seconds": 0.0,
-                            "trailing_silence_seconds": 0.0,
-                            "longest_internal_silence_seconds": 3.0,
-                        },
-                        "text_features": {"sentence_boundary_count": 2},
-                    },
-                    "failure_repair": result["failure_repair"],
-                    "failure_repair_history": history,
-                }
-            ],
+        record = {
+            "queue_id": "game:1:hash",
+            "line_id": "game:1",
+            "source_result_sha256": "e" * 64,
+            "speaker": "Narrator",
+            "text": "The first warning is clear. The second is clear.",
+            "requested_voice_character": "Narrator",
+            "synthesis_voice_character": "Narrator",
+            "provider": "moss-tts",
+            "model": "moss-local",
+            "generation_profile": "stable",
+            "synthesis_control_digest": "c" * 64,
+            "attempts": 3,
+            "attempts_by_provider": {"moss-tts": 3},
+            "seed": 2,
+            "last_error": "speech silence",
+            "failure": {
+                "kind": "speech_silence",
+                "speech_quality": {
+                    "leading_silence_seconds": 0.0,
+                    "trailing_silence_seconds": 0.0,
+                    "longest_internal_silence_seconds": 3.0,
+                },
+                "text_features": {"sentence_boundary_count": 2},
+            },
+            "failure_repair": result["failure_repair"],
+            "failure_repair_history": history,
         }
-        with patch.object(
-            failure_module, "generation_failure_report", return_value=report
-        ):
-            plan = generation_failure_repair_plan("state.json", "queue.jsonl")
+        action, reason, _ = failure_module.failure_repair_action(record)
 
         self.assertEqual(
             history,
             ["bounded_seed_retry", "sentence_boundary_segmentation"],
         )
-        self.assertEqual(plan["records"][0]["action"], "reference_comparison")
-        self.assertIn("earlier sentence-boundary repair", plan["records"][0]["reason"])
+        self.assertEqual(action, "reference_comparison")
+        self.assertIn("earlier sentence-boundary repair", reason)
 
     def test_short_ratio_failure_with_only_trailing_silence_is_edge_repairable(self):
         self.assertTrue(

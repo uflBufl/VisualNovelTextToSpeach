@@ -1,9 +1,10 @@
 # TODO
 
-## Stories generation recovery
+## Stories generation performance
 
-- [ ] In `OfflineRecoveryWorker.recover(queue_id=...)`, avoid building the entire failure report for each line. Read the selected failure from a consistent database snapshot, retaining state and result digests, controls and waveform ledger checks. Compare actions with the full planner for cancelled attempts, pending retries and live fallback. Keep full reports for explicit batch review.
-- [ ] Reuse the checked queue when ordering work, resuming generation, estimating storage and inspecting or publishing a pack. Profile repeated state reads in `_saved_generation_state` and `_generation_queue_statuses`. Preserve file checks at publication and the worker boundary. Verify resume and cancellation on a copied story with unfinished lines.
+- [ ] Speed up cold WAV validation in the shared `vntts-artifacts` reader. Replace the Python peak scan with a zero-copy PCM16 min/max reduction where NumPy is available. Preserve the dependency-free path, empty input, negative full scale, byte order, truncation checks and exact peak values. Update the pinned revision and compare cold resume on copied Fish and MOSS stories.
+- [ ] Avoid building the full ready-line list in `_preflight_generation_authority` and `_load_result`. Share progress validation with the UI reader, request only the required fields, and compare cancellation counts, invalid state rejection and resume behavior.
+- [ ] When another line has an outstanding failure, profile the snapshot reads for successful peers in `_generate_and_recover`. Skip planning only with evidence from the same commit, retaining fresh decisions for failed lines, pending Fish retries and cancellation.
 
 ## Live Reading OCR
 

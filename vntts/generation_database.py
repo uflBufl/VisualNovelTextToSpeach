@@ -527,7 +527,12 @@ def _progress_counts(
 
 
 @measure_generation_phase("database-snapshot-read")
-def read_snapshot(payload: bytes) -> dict[str, object]:
+def read_snapshot(
+    payload: bytes,
+    *,
+    selected_queue_ids: frozenset[str] | None = None,
+    allowed_queue_ids: frozenset[str] | None = None,
+) -> dict[str, object]:
     """Decode an immutable byte snapshot used by review authority checks."""
     if len(payload) < 100 or not payload.startswith(b"SQLite format 3\x00"):
         raise ValueError("Invalid generation database snapshot header")
@@ -537,7 +542,11 @@ def read_snapshot(payload: bytes) -> dict[str, object]:
             connection.execute("PRAGMA trusted_schema=OFF")
             connection.execute("PRAGMA query_only=ON")
             _verify(connection, snapshot=True)
-            return _read(connection)
+            return _read(
+                connection,
+                selected_queue_ids=selected_queue_ids,
+                allowed_queue_ids=allowed_queue_ids,
+            )
     except sqlite3.Error as error:
         raise ValueError(
             f"Unable to read generation database snapshot: {error}"

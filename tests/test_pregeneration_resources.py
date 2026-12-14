@@ -1,6 +1,7 @@
 import os
 import stat
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -100,6 +101,11 @@ class PregenerationResourcesTest(unittest.TestCase):
             self.assertEqual(
                 estimate.total_text_characters, sum(len(item["text"]) for item in items)
             )
+            with self.assertRaisesRegex(
+                PregenerationSetupError,
+                "Generation queue changed before estimating storage",
+            ):
+                estimate_generation_resources(generation_input)
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
@@ -116,40 +122,32 @@ class PregenerationResourcesTest(unittest.TestCase):
                 path: path.read_bytes() for path in root.rglob("*") if path.is_file()
             }
             expected = estimate_generation_resources(generation_input)
-            original_read = generation_state.read_regular_bytes
-            refused = []
-
-            def refuse_at_capture(path):
-                self.assertEqual(path, queue)
+            for prepared in (replace(generation_input), generation_input):
                 gate: RegularFileGate = {"path": queue, "armed": True}
                 with (
                     swap_at_acquisition(self, gate),
-                    self.assertRaisesRegex(OSError, "regular file") as caught,
+                    self.assertRaisesRegex(
+                        PregenerationSetupError,
+                        "Unable to estimate remaining offline audio storage.*regular file",
+                    ) as caught,
                 ):
-                    original_read(path)
-                refused.append(caught.exception)
-                raise caught.exception
+                    estimate_generation_resources(prepared)
 
-            with (
-                patch.object(generation_state, "read_regular_bytes", refuse_at_capture),
-                self.assertRaisesRegex(
-                    PregenerationSetupError,
-                    "Unable to estimate remaining offline audio storage",
-                ) as caught,
-            ):
-                estimate_generation_resources(generation_input)
-
-            self.assertEqual(len(refused), 1)
-            self.assertIsInstance(caught.exception.__cause__, BulkGenerationError)
-            self.assertIs(caught.exception.__cause__.__cause__, refused[0])
-            self.assertEqual(str(caught.exception.__cause__), str(refused[0]))
-            self.assertEqual(stat.S_IMODE(queue.stat().st_mode), mode)
-            self.assertEqual(set(root.rglob("*")), before_paths)
-            self.assertEqual(
-                {path: path.read_bytes() for path in root.rglob("*") if path.is_file()},
-                before,
-            )
-            self.assertEqual(estimate_generation_resources(generation_input), expected)
+                cause = caught.exception.__cause__
+                self.assertIsInstance(cause, BulkGenerationError)
+                self.assertIsInstance(cause.__cause__, OSError)
+                self.assertEqual(str(cause), str(cause.__cause__))
+                self.assertEqual(stat.S_IMODE(queue.stat().st_mode), mode)
+                self.assertEqual(set(root.rglob("*")), before_paths)
+                self.assertEqual(
+                    {
+                        path: path.read_bytes()
+                        for path in root.rglob("*")
+                        if path.is_file()
+                    },
+                    before,
+                )
+                self.assertEqual(estimate_generation_resources(prepared), expected)
             self.assertEqual(
                 {path: path.read_bytes() for path in root.rglob("*") if path.is_file()},
                 before,
@@ -266,9 +264,26 @@ class PregenerationResourcesTest(unittest.TestCase):
                 ) as disk,
                 patch.object(worker, "_execute", return_value=result) as execute,
             ):
+
+                def repair():
+                    worker.repair(
+                        inputs,
+                        plan,
+                        result,
+                        action="safe_resume",
+                        queue_ids=(items[1]["queue_id"],),
+                    )
+
                 with worker.generation_session(inputs, plan):
-                    worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
-                    worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                    worker.recover_unavailable_audio(inputs)
+                    disk.assert_not_called()
+                    with patch(
+                        "vntts.pregeneration_generation.estimate_generation_resources",
+                        side_effect=AssertionError,
+                    ):
+                        repair()
+                        worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
+                        repair()
                     self.assertEqual(disk.call_count, 1)
                 disk.return_value = SimpleNamespace(free=0)
                 with worker.generation_session(inputs, plan):
@@ -295,7 +310,16 @@ class PregenerationResourcesTest(unittest.TestCase):
                     OfflineGenerationError, "Not enough free disk space"
                 ):
                     worker.generate(inputs, plan, queue_ids=(items[1]["queue_id"],))
-                self.assertEqual(execute.call_count, 3)
+                disk.return_value = SimpleNamespace(free=10**12)
+                with worker.generation_session(inputs, plan):
+                    with self.assertRaisesRegex(OfflineGenerationError, "failed"):
+                        repair()
+                    disk.return_value = SimpleNamespace(free=0)
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "Not enough free disk space"
+                    ):
+                        repair()
+                self.assertEqual(execute.call_count, 5)
 
     def test_pack_stops_before_staging_when_audio_copy_will_not_fit(self):
         with TemporaryDirectory() as temporary_directory:

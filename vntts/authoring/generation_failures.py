@@ -9,7 +9,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TypeAlias, TypedDict
 
-from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
+from vntts_artifacts.voice_generation_queue import (
+    VoiceGenerationQueue,
+    VoiceGenerationQueueItem,
+)
 
 from vntts.authoring.authority import canonical_document_sha256 as _canonical_sha256
 from vntts.authoring.failure_repair import (
@@ -25,6 +28,7 @@ from vntts.authoring.generation_state import (
     completed_generation_attempts,
     generation_state_file,
     generation_state_snapshot,
+    load_generation_state_from_snapshot,
     load_stable_generation_queue,
 )
 from vntts.authoring.generation_state import generation_state_items as _state_items
@@ -33,9 +37,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.generation_state import required_state_text as _generation_text
 from vntts.authoring.generation_state import state_nonnegative_int as _nonnegative_int
-from vntts.authoring.generation_state import (
-    validate_generation_state_document as _validate_state_document,
-)
 from vntts.authoring.speech_quality import (
     MAX_INTERNAL_SILENCE_SECONDS,
     MAX_LEADING_SILENCE_SECONDS,
@@ -262,6 +263,35 @@ def failure_report_record(
     }
 
 
+def _failure_records(
+    state_path: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    *,
+    queue_id: str | None = None,
+) -> tuple[list[_FailureReportRecord], str]:
+    by_id = {item.queue_id: item for item in queue.items}
+    state, digest, _payload = generation_state_snapshot(
+        state_path,
+        selected_queue_ids=None if queue_id is None else frozenset({queue_id}),
+        allowed_queue_ids=None if queue_id is None else frozenset(by_id),
+    )
+    load_generation_state_from_snapshot(
+        state_path, queue, queue_sha256, state_document=state, validate_files=False
+    )
+    # A waveform ledger may require all records even for a single-line plan.
+    records: list[_FailureReportRecord] = []
+    for key, result in _state_items(state).items():
+        if queue_id is not None and key != queue_id:
+            continue
+        if result.get("status") != "failed":
+            continue
+        source_digest = _canonical_sha256(result) if "failure" in result else None
+        records.append(failure_report_record(by_id[key], result, source_digest))
+    records.sort(key=lambda value: value["queue_id"])
+    return records, digest
+
+
 def generation_failure_report(
     state_path: str | Path, queue_path: str | Path
 ) -> _GenerationFailureReport:
@@ -269,19 +299,7 @@ def generation_failure_report(
     state_path = generation_state_file(state_path)
     queue_path = Path(queue_path).expanduser().resolve()
     queue, queue_sha256 = load_stable_generation_queue(queue_path)
-    state_document, state_sha256, _payload = generation_state_snapshot(state_path)
-    state = _validate_state_document(
-        state_document, state_path.parent, queue, queue_sha256, validate_files=False
-    )
-    queue_by_id = {item.queue_id: item for item in queue.items}
-    records: list[_FailureReportRecord] = []
-    for queue_id, result in _state_items(state).items():
-        if result.get("status") != "failed":
-            continue
-        item = queue_by_id[queue_id]
-        source_digest = _canonical_sha256(result) if "failure" in result else None
-        records.append(failure_report_record(item, result, source_digest))
-    records.sort(key=lambda value: value["queue_id"])
+    records, state_sha256 = _failure_records(state_path, queue, queue_sha256)
 
     def counts(
         key: Callable[[_FailureReportRecord], object],
@@ -307,7 +325,7 @@ def generation_failure_report(
         "state": str(state_path),
         "state_sha256": state_sha256,
         "queue": str(queue_path),
-        "queue_sha256": _generation_text(state.get("queue_sha256"), "Queue SHA-256"),
+        "queue_sha256": queue_sha256,
         "failure_count": len(records),
         "cohorts": {
             "kind": counts(lambda value: value["failure"]["kind"]),
@@ -347,9 +365,26 @@ def generation_failure_repair_plan(
     state_path: str | Path, queue_path: str | Path
 ) -> JsonDocument:
     """Return deterministic exact-ID repair candidates without changing state."""
-    report = generation_failure_report(state_path, queue_path)
+    state_path = generation_state_file(state_path)
+    queue, queue_sha256 = load_stable_generation_queue(
+        Path(queue_path).expanduser().resolve()
+    )
+    return generation_queue_repair_plan(state_path, queue, queue_sha256)
+
+
+def generation_queue_repair_plan(
+    state_path: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    *,
+    queue_id: str | None = None,
+) -> JsonDocument:
+    """Plan repairs against a checked queue without grouping failures for a report."""
+    records, state_sha256 = _failure_records(
+        state_path, queue, queue_sha256, queue_id=queue_id
+    )
     planned: list[JsonDocument] = []
-    for record in report["records"]:
+    for record in records:
         action, reason, previous_strategy = failure_repair_action(record)
         planned.append(
             {
@@ -375,11 +410,11 @@ def generation_failure_repair_plan(
     return {
         "schema": "vntts.authoring-generation-failure-repair-plan",
         "schema_version": 1,
-        "state": report["state"],
-        "state_sha256": report["state_sha256"],
-        "queue": report["queue"],
-        "queue_sha256": report["queue_sha256"],
-        "failure_count": report["failure_count"],
+        "state": str(state_path),
+        "state_sha256": state_sha256,
+        "queue": str(queue.path),
+        "queue_sha256": queue_sha256,
+        "failure_count": len(records),
         "action_counts": dict(sorted(action_counts.items())),
         "records": planned,
     }

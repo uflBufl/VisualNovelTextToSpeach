@@ -583,7 +583,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 self.worker, "_run_subprocess", side_effect=AssertionError("subprocess")
             ),
             patch(
-                "vntts.pregeneration_generation.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 return_value={"items": {}},
             ),
             patch("vntts.pregeneration_generation._load_result", return_value=result),
@@ -887,7 +887,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             }
             replace_generation_state(output / "generation-state.sqlite3", state)
             with patch(
-                "vntts.pregeneration_generation.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 side_effect=AssertionError(
                     "Result counters must not re-audit saved evidence"
                 ),
@@ -927,14 +927,19 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             worker = OfflineGenerationWorker(command=("worker",))
             with (
                 patch(
-                    "vntts.pregeneration_generation.load_generation_state",
+                    "vntts.pregeneration_queue.PregenerationInput.load_state",
                     return_value=state,
-                ),
+                ) as load,
                 patch.object(worker, "_execute", return_value=result) as execute,
             ):
                 worker.repair(
                     inputs, plan, result, action="safe_resume", queue_ids=("one",)
                 )
+            load.assert_called_once_with(
+                result.state,
+                selected_queue_ids=frozenset({"one"}),
+                validate_files=False,
+            )
             arguments = execute.call_args.args[0]
             self.assertEqual(
                 arguments[arguments.index("--sentence-segment-failed") + 1], "one"
@@ -968,7 +973,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 worker = OfflineGenerationWorker(command=("worker",))
                 with (
                     patch(
-                        "vntts.pregeneration_generation.load_generation_state",
+                        "vntts.pregeneration_queue.PregenerationInput.load_state",
                         return_value={"items": {"one": saved}},
                     ),
                     patch.object(worker, "_execute", return_value=result) as execute,
@@ -1595,7 +1600,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             )
             # This input fixture has no authored queue; state loading is tested separately.
             with patch(
-                "vntts.pregeneration_recovery.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 return_value=generation_database.read_state(
                     output / "generation-state.sqlite3"
                 ),
@@ -1645,7 +1650,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 },
             )
             with patch(
-                "vntts.pregeneration_generation.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 return_value=state,
             ) as admit:
                 result = OfflineGenerationWorker(
@@ -1655,7 +1660,6 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
         popen.assert_not_called()
         admit.assert_called_once_with(
             output / "generation-state.sqlite3",
-            generation_input.queue,
             validate_files=False,
         )
         self.assertEqual(result.total, generation_input.progress_items)
@@ -1666,7 +1670,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             worker = OfflineGenerationWorker()
             with (
                 patch(
-                    "vntts.pregeneration_generation.load_generation_state",
+                    "vntts.pregeneration_queue.PregenerationInput.load_state",
                     side_effect=ValueError("Unknown saved queue item"),
                 ),
                 patch("vntts.pregeneration_generation._load_result") as counters,
@@ -1841,7 +1845,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 ),
                 patch("vntts.pregeneration_generation._load_result"),
                 patch(
-                    "vntts.pregeneration_generation._state_items",
+                    "vntts.pregeneration_generation.generation_state_items",
                     side_effect=AssertionError("full state conversion"),
                 ),
                 patch(
@@ -2304,7 +2308,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             }
 
             with patch(
-                "vntts.pregeneration_generation.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 return_value=state,
             ):
                 worker.repair(
@@ -2368,7 +2372,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             worker = OfflineGenerationWorker(command=("worker",), popen_factory=popen)
 
             with patch(
-                "vntts.pregeneration_generation.load_generation_state",
+                "vntts.pregeneration_queue.PregenerationInput.load_state",
                 return_value={
                     "items": {
                         "a": {"status": "generated", "review_status": "pending_review"}

@@ -20,6 +20,7 @@ from tests.pregeneration_fixtures import (
     fixture,
 )
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from vntts import generation_database
 from vntts.authoring import generation_manifest, generation_state
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.generation_failures import failure_record
@@ -100,6 +101,91 @@ def inputs(root):
 
 
 class OfflineRecoveryPlanTest(unittest.TestCase):
+    def test_scoped_plan_binds_one_item_to_the_same_snapshot_as_the_batch(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("tests.pregeneration_fixtures.authorize_live_fallback"):
+                _, source, result, items = fixture(root)
+            (root / "plan").mkdir()
+            _, _, voices = inputs(root / "plan")
+            full = plan_automatic_recovery(source, voices, result)
+            ready, failed = (item["queue_id"] for item in items)
+            source.checked_queue()
+            with (
+                patch(
+                    "vntts.pregeneration_recovery.generation_failure_repair_plan",
+                    side_effect=AssertionError,
+                ),
+                patch(
+                    "vntts.pregeneration_queue.load_stable_generation_queue",
+                    side_effect=AssertionError,
+                ),
+                patch.object(
+                    generation_database, "_object", wraps=generation_database._object
+                ) as decode,
+            ):
+                selected = plan_automatic_recovery(
+                    source, voices, result, queue_id=failed
+                )
+                self.assertEqual(selected, full)
+                self.assertEqual(
+                    decode.call_count, 2
+                )  # Metadata and the selected failure.
+                other = plan_automatic_recovery(source, voices, result, queue_id=ready)
+                self.assertEqual(other.failure_count, 0)
+                self.assertEqual(other.live_fallbacks, ())
+            self.assertEqual(selected.state_sha256, sha256_file(result.state))
+            self.assertEqual(selected.queue_sha256, source.queue_sha256)
+            self.assertEqual(selected.live_fallbacks[0].queue_id, failed)
+            state = generation_database.read_state(result.state)
+            state["items"]["unknown"] = {"status": "failed"}
+            generation_database.write_state(result.state, state)
+            with self.assertRaisesRegex(OfflineRecoveryError, "unknown queue IDs"):
+                plan_automatic_recovery(source, voices, result, queue_id=failed)
+
+    def test_scoped_plan_uses_captured_bytes_when_a_cancelled_result_changes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, source, result, items = fixture(root)
+            (root / "plan").mkdir()
+            _, _, voices = inputs(root / "plan")
+            key = items[1]["queue_id"]
+            original = generation_database.read_state(result.state)
+            cancelled = generation_database.read_state(result.state)
+            row = cancelled["items"][key]
+            row.pop("review_status")
+            row.pop("live_fallback")
+            row["status"] = "failed"
+            row["failure"] = {
+                "schema_version": 1,
+                "kind": "cancelled",
+                "completion": "cancelled",
+                "attempt_counted": False,
+                "error_type": "CancelledGenerationProcess",
+                "text_features": row["failure"]["text_features"],
+            }
+            generation_database.write_state(result.state, cancelled)
+            full = plan_automatic_recovery(source, voices, result)
+            capture = generation_database.snapshot_file
+
+            def replace_after_capture(path):
+                payload = capture(path)
+                generation_database.write_state(path, original)
+                return payload
+
+            with patch.object(
+                generation_database, "snapshot_file", side_effect=replace_after_capture
+            ):
+                plan = plan_automatic_recovery(source, voices, result, queue_id=key)
+            self.assertEqual(plan, full)
+            self.assertEqual(plan.cancelled_queue_ids, (key,))
+            self.assertEqual(
+                plan.automatic_batches, (OfflineRecoveryBatch("safe_resume", (key,)),)
+            )
+            fresh = plan_automatic_recovery(source, voices, result, queue_id=key)
+            self.assertNotEqual(fresh.state_sha256, plan.state_sha256)
+            self.assertEqual(fresh.failure_count, 0)
+
     def test_fish_recovery_groups_by_transformed_synthesis_text_length(self):
         with TemporaryDirectory() as directory:
             generation_input, _result, voice_plan = inputs(Path(directory))
@@ -853,6 +939,14 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 failed = state["items"][items[1]["queue_id"]]
                 self.assertTrue(failed["fish_retry_pending"])
                 self.assertEqual(failed["attempts"], 1)
+                pending = worker.generator.inspect(source)
+                self.assertEqual(pending.failed, 1)
+                self.assertEqual(
+                    plan_automatic_recovery(
+                        source, plan, pending, queue_id=items[1]["queue_id"]
+                    ),
+                    plan_automatic_recovery(source, plan, pending),
+                )
                 self.assertEqual(len(renderer.requests), 6)
                 result = worker.generate_and_recover(source, plan)
                 self.assertEqual(result.generation.generated, 6)
@@ -1606,7 +1700,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     return_value=(("a", "b"), {}, {}),
                 ),
                 patch(
-                    "vntts.pregeneration_recovery.load_generation_state",
+                    "vntts.pregeneration_queue.PregenerationInput.load_state",
                     return_value={
                         "items": {"a": {"status": "approved"}},
                         "active": None,
@@ -1634,7 +1728,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     return_value=(("a", "b"), {}, {}),
                 ),
                 patch(
-                    "vntts.pregeneration_recovery.load_generation_state",
+                    "vntts.pregeneration_queue.PregenerationInput.load_state",
                     return_value={
                         "items": {
                             "a": {"status": "approved"},
@@ -1725,16 +1819,13 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             generator.inspect.return_value = current
             generator.repair.return_value = completed
             planner = Mock(
-                side_effect=(
-                    OfflineRecoveryPlan(
-                        "1" * 64,
-                        "2" * 64,
-                        1,
-                        (OfflineRecoveryBatch("safe_resume", ("a",)),),
-                        (),
-                        cancelled_queue_ids=("a",),
-                    ),
-                    OfflineRecoveryPlan("1" * 64, "2" * 64, 0, (), ()),
+                return_value=OfflineRecoveryPlan(
+                    "1" * 64,
+                    "2" * 64,
+                    1,
+                    (OfflineRecoveryBatch("safe_resume", ("a",)),),
+                    (),
+                    cancelled_queue_ids=("a",),
                 )
             )
             worker = OfflineRecoveryWorker(generator, planner=planner)
@@ -1749,12 +1840,78 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 ),
             ):
                 result = worker.generate_and_recover(generation_input, voice_plan)
+        planner.assert_called_once_with(generation_input, voice_plan, current)
         generator.generate.assert_not_called()
         self.assertEqual(generator.repair.call_args.kwargs["action"], "safe_resume")
         self.assertEqual(generator.repair.call_args.kwargs["queue_ids"], ("a",))
         self.assertEqual(result.remaining_failed, 0)
         self.assertEqual(result.recovered, 0)
         self.assertEqual(result.generation, completed)
+
+    def test_audited_cancellation_resumes_even_with_another_active_line(self):
+        with TemporaryDirectory() as directory:
+            source, base, plan = inputs(Path(directory))
+            completed = replace(base, generated=3, failed=0)
+            generator = OfflineGenerationWorker(command=("worker",))
+            audit = {
+                "active": {"queue_id": "b"},
+                "items": {"a": {"status": "failed", "failure": {"kind": "cancelled"}}},
+            }
+            planner = Mock(
+                return_value=OfflineRecoveryPlan(
+                    "1" * 64,
+                    "2" * 64,
+                    1,
+                    (OfflineRecoveryBatch("safe_resume", ("a",)),),
+                    (),
+                    cancelled_queue_ids=("a",),
+                )
+            )
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(("a",), {}, {}),
+                ),
+                patch.object(
+                    OfflineGenerationWorker,
+                    "recover_unavailable_audio",
+                    return_value=audit,
+                ),
+                patch.object(generator, "inspect", side_effect=AssertionError),
+                patch.object(generator, "generate", side_effect=AssertionError),
+                patch.object(generator, "repair", return_value=completed) as repair,
+            ):
+                result = OfflineRecoveryWorker(
+                    generator, planner=planner
+                ).generate_and_recover(source, plan)
+            self.assertEqual(result.generation, completed)
+            self.assertEqual(repair.call_args.kwargs["action"], "safe_resume")
+            self.assertEqual(repair.call_args.kwargs["queue_ids"], ("a",))
+
+    def test_fallback_only_resume_does_not_require_audio_storage(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("tests.pregeneration_fixtures.authorize_live_fallback"):
+                _, source, _, items = fixture(root)
+            (root / "plan").mkdir()
+            _, _, plan = inputs(root / "plan")
+            generator = OfflineGenerationWorker(command=("worker",))
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(tuple(item["queue_id"] for item in items), {}, {}),
+                ),
+                patch(
+                    "vntts.pregeneration_generation.shutil.disk_usage",
+                    side_effect=AssertionError,
+                ),
+                patch.object(generator, "_execute", side_effect=AssertionError),
+            ):
+                result = OfflineRecoveryWorker(generator).generate_and_recover(
+                    source, plan
+                )
+            self.assertEqual(result.live_fallbacks, 1)
+            self.assertEqual(result.generation, generator.inspect(source))
 
     def test_terminal_generation_skips_failure_planning(self):
         with TemporaryDirectory() as temporary_directory:

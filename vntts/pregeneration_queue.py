@@ -208,11 +208,38 @@ class PregenerationInput:
         if queue is None:
             queue, digest = load_stable_generation_queue(self.queue)
         else:
-            digest = sha256_file(self.queue)
+            try:
+                digest = sha256_file(self.queue)
+            except OSError as error:
+                raise BulkGenerationError(str(error)) from error
         if digest != self.queue_sha256:
             raise ValueError("Preparation queue changed")
         self._queue_cache.queue = queue
         return queue
+
+    def load_state(
+        self,
+        path: Path,
+        *,
+        validate_files: bool,
+        selected_queue_ids: frozenset[str] | None = None,
+    ) -> dict[str, object]:
+        """Read current generation evidence against this input's admitted queue."""
+        queue = self.checked_queue()
+        state = None
+        if selected_queue_ids is not None:
+            state = read_state(
+                path,
+                selected_queue_ids=selected_queue_ids,
+                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+            )
+        return load_generation_state_from_snapshot(
+            path,
+            queue,
+            self.queue_sha256,
+            state_document=state,
+            validate_files=validate_files,
+        )
 
     @property
     def progress_items(self) -> int:

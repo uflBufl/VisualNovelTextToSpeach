@@ -43,6 +43,7 @@ from vntts.authoring.generation_state import (
     STATE_VERSION,
     generation_state_file,
     generation_state_snapshot,
+    load_generation_state_from_snapshot,
     write_generation_state,
 )
 from vntts.authoring.generation_state import generation_state_items as _state_items
@@ -60,9 +61,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.generation_state import (
     validate_failure_repair_record as _validate_failure_repair_record,
-)
-from vntts.authoring.generation_state import (
-    validate_generation_state_document as _validate_state_document,
 )
 from vntts.authoring.generation_state import (
     validate_live_fallback_evidence as _validate_live_fallback_evidence,
@@ -120,7 +118,9 @@ def authorize_live_fallback(
         process_checker=process_is_alive,
     ) as lease:
         state, state_sha256, _payload = generation_state_snapshot(state_path)
-        _validate_state_document(state, state_path.parent, queue, queue_sha256)
+        load_generation_state_from_snapshot(
+            state_path, queue, queue_sha256, state_document=state
+        )
         existing = _state_items(state).get(queue_id)
         if (
             reason
@@ -180,7 +180,6 @@ def authorize_live_fallback(
         proposed = _live_fallback_proposed_state(
             state, existing, queue_id, queue_item, requested, reason, decision
         )
-        _validate_state_document(proposed, state_path.parent, queue, queue_sha256)
         _commit_live_fallback(
             state_path,
             queue_path,
@@ -189,6 +188,7 @@ def authorize_live_fallback(
             evidence_sources,
             proposed,
             queue,
+            queue_id,
             lease,
         )
     return decision
@@ -270,10 +270,7 @@ def _live_fallback_proposed_state(
     reason: str,
     decision: JsonDocument,
 ) -> JsonDocument:
-    proposed, proposed_item = (
-        copy.deepcopy(state),
-        copy.deepcopy(existing) if existing else {},
-    )
+    proposed_item = existing.copy() if existing else {}
     if reason == "generated_audio_rejected":
         proposed_item["live_fallback"], proposed_item["updated_at"] = (
             decision,
@@ -304,8 +301,7 @@ def _live_fallback_proposed_state(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
-    _state_items(proposed)[queue_id] = proposed_item
-    return proposed
+    return {**state, "items": {**_state_items(state), queue_id: proposed_item}}
 
 
 def _commit_live_fallback(
@@ -316,14 +312,19 @@ def _commit_live_fallback(
     evidence_sources: Sequence[tuple[Path, str]],
     proposed: JsonDocument,
     queue: VoiceGenerationQueue,
+    queue_id: str,
     lease: GenerationLease,
 ) -> None:
     _assert_live_fallback_commit_sources(
         state_path, queue_path, state_sha256, queue_sha256, evidence_sources
     )
-    _validate_state_document(proposed, state_path.parent, queue, queue_sha256)
+    load_generation_state_from_snapshot(
+        state_path, queue, queue_sha256, state_document=proposed
+    )
     lease.assert_owned()
-    write_generation_state(state_path, proposed)
+    write_generation_state(
+        state_path, proposed, changed_items=(queue_id,), controls_unchanged=True
+    )
     try:
         lease.assert_owned()
     except BulkGenerationError as error:

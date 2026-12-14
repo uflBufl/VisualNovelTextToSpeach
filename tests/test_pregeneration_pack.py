@@ -1991,6 +1991,20 @@ class OfflinePackPublisherTest(unittest.TestCase):
             with self.assertRaises((OfflinePackError, GamePackError)):
                 inspect_story_audio(content, selection.selection_id, store)
 
+    def test_storage_forecast_and_publication_share_one_queue_parse(self):
+        with TemporaryDirectory() as directory:
+            job, prepared, result, _items = fixture(Path(directory))
+            publisher = OfflinePackPublisher()
+            with patch.object(
+                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+            ) as parse:
+                estimate = estimate_generation_resources(prepared)
+                self.assertEqual(
+                    publisher.inspect_changes(job, prepared).resources, estimate
+                )
+                publisher.publish(job, prepared, result)
+            parse.assert_called_once()
+
     def test_change_summary_uses_one_queue_snapshot(self):
         with TemporaryDirectory() as directory:
             job, generation_input, _result, items = fixture(Path(directory))
@@ -2014,6 +2028,10 @@ class OfflinePackPublisherTest(unittest.TestCase):
             self.assertNotEqual(
                 sha256_file(generation_input.queue), generation_input.queue_sha256
             )
+            with self.assertRaisesRegex(
+                OfflinePackError, "Generation queue changed before confirmation"
+            ):
+                OfflinePackPublisher().inspect_changes(job, generation_input)
 
     def test_terminal_generation_uses_the_validated_queue_snapshot(self):
         with TemporaryDirectory() as directory:
@@ -2046,6 +2064,12 @@ class OfflinePackPublisherTest(unittest.TestCase):
 
             validated_queue = state_loader.call_args.args[1]
             self.assertEqual(validated_queue.items[0].speaker, items[0]["speaker"])
+            with self.assertRaisesRegex(
+                OfflinePackError, "Generation queue changed before publication"
+            ):
+                _load_terminal_generation(
+                    generation_input, result, state_document=read_state(result.state)
+                )
 
     def test_change_summary_uses_verified_resume_and_exact_replacement_candidates(self):
         with TemporaryDirectory() as directory:

@@ -308,10 +308,20 @@ def decode_generation_state_snapshot(payload: bytes) -> StateObject:
     return generation_database.read_snapshot(payload)
 
 
-def generation_state_snapshot(state_path: Path) -> tuple[StateObject, str, bytes]:
+def generation_state_snapshot(
+    state_path: Path,
+    *,
+    selected_queue_ids: frozenset[str] | None = None,
+    allowed_queue_ids: frozenset[str] | None = None,
+) -> tuple[StateObject, str, bytes]:
+    """Bind the selected evidence and the full database digest to the same bytes."""
     try:
         payload = read_generation_state_payload(state_path)
-        state = decode_generation_state_snapshot(payload)
+        state = generation_database.read_snapshot(
+            payload,
+            selected_queue_ids=selected_queue_ids,
+            allowed_queue_ids=allowed_queue_ids,
+        )
         return state, hashlib.sha256(payload).hexdigest(), payload
     except (OSError, UnicodeError, ValueError) as error:
         raise BulkGenerationError(

@@ -124,6 +124,34 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
                         "q", result, path, analysis_version=invalid
                     )
 
+    def test_repeated_story_audit_rechecks_bytes_without_decoding_again(self):
+        recordings = {Path(f"{i}.wav"): pcm_wav(8192 + i) for i in range(768)}
+        results = {
+            path: {
+                "file_sha256": hashlib.sha256(payload).hexdigest(),
+                "quality": asdict(manifest.inspect_generated_wav(io.BytesIO(payload))),
+            }
+            for path, payload in recordings.items()
+        }
+
+        def audit():
+            for path, result in results.items():
+                manifest.validate_success_file_with_speech_quality(
+                    path.stem, result, path, analysis_version=2
+                )
+
+        with patch.object(manifest, "read_regular_bytes", recordings.__getitem__):
+            audit()
+            with patch.object(
+                manifest,
+                "inspect_generated_wav_with_samples",
+                side_effect=AssertionError,
+            ):
+                audit()
+                recordings[Path("0.wav")] = pcm_wav(-8192)
+                with self.assertRaisesRegex(BulkGenerationError, "checksum mismatch"):
+                    audit()
+
     def test_cached_quality_still_checks_current_bytes_metrics_and_truncation(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "audio.wav"

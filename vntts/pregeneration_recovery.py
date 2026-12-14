@@ -21,16 +21,15 @@ from vntts.authoring.bulk_generation import (
     _state_items,
     fish_generation_text,
     is_spoken_queue_item,
-    load_generation_state,
 )
 from vntts.authoring.generation_failures import (
     generation_failure_repair_plan,
+    generation_queue_repair_plan,
 )
 from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.generation_state import (
     LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED,
     generation_item_status,
-    load_stable_generation_queue,
 )
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.fish_batch import FISH_BASE_BATCH_SIZE
@@ -146,6 +145,8 @@ def plan_automatic_recovery(
     generation_input: PregenerationInput,
     voice_plan: VoicePlan,
     generation_result: OfflineGenerationResult,
+    *,
+    queue_id: str | None = None,
 ) -> OfflineRecoveryPlan:
     """Derive exact safe batches from current checksum-bound failure evidence."""
     validate_offline_generation_result(
@@ -157,10 +158,17 @@ def plan_automatic_recovery(
     if not isinstance(voice_plan, VoicePlan):
         raise OfflineRecoveryError("Offline voice plan is invalid")
     try:
-        document = generation_failure_repair_plan(
-            generation_result.state,
-            generation_input.queue,
-        )
+        if queue_id is None:
+            document = generation_failure_repair_plan(
+                generation_result.state, generation_input.queue
+            )
+        else:
+            document = generation_queue_repair_plan(
+                generation_result.state,
+                generation_input.checked_queue(),
+                generation_input.queue_sha256,
+                queue_id=queue_id,
+            )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
             f"Unable to inspect offline generation failures: {error}"
@@ -252,7 +260,8 @@ class OfflineRecoveryWorker:
         planner: Callable[
             [PregenerationInput, VoicePlan, OfflineGenerationResult],
             OfflineRecoveryPlan,
-        ] = plan_automatic_recovery,
+        ]
+        | None = None,
         terminalizer: _RecoveryTerminalizer | None = None,
     ) -> None:
         self.generator = generator or OfflineGenerationWorker()
@@ -298,18 +307,27 @@ class OfflineRecoveryWorker:
             raise OfflineRecoveryError("Offline voice plan is invalid")
         if generation_result.failed == 0 and generation_result.cancelled == 0:
             return OfflineRecoveryResult(generation_result, 0, 0, 0, ())
-        initial_failures = generation_result.failed
+        initial_failures = generation_result.failed if queue_id is None else None
         current = generation_result
         applied: set[tuple[str, str]] = set()
         terminalized = 0
         terminalization_attempted = False
-        scoped_initial_failures: int | None = None
-        while True:
-            plan = self.planner(generation_input, voice_plan, current)
-            if queue_id is not None and scoped_initial_failures is None:
+        remaining: Counter[str] = Counter()
+        remaining_failed = 0
+        while current.failed or current.cancelled:
+            if cancel_event is not None and cancel_event.is_set():
+                raise OfflineGenerationCancelled("Automatic recovery was cancelled")
+            plan = (
+                plan_automatic_recovery(
+                    generation_input, voice_plan, current, queue_id=queue_id
+                )
+                if self.planner is None
+                else self.planner(generation_input, voice_plan, current)
+            )
+            if queue_id is not None and initial_failures is None:
                 if not _plan_contains(plan, queue_id):
                     return OfflineRecoveryResult(current, 0, 0, 0, ())
-                scoped_initial_failures = int(queue_id not in plan.cancelled_queue_ids)
+                initial_failures = int(queue_id not in plan.cancelled_queue_ids)
             next_batch = _next_recovery_batch(plan, applied, queue_id)
             if next_batch is None:
                 decisions = tuple(
@@ -351,23 +369,7 @@ class OfflineRecoveryWorker:
                         and queue_id not in plan.cancelled_queue_ids
                     )
                 )
-                return OfflineRecoveryResult(
-                    generation=current,
-                    attempted_actions=len(applied),
-                    recovered=max(
-                        0,
-                        (
-                            initial_failures
-                            if queue_id is None
-                            else scoped_initial_failures or 0
-                        )
-                        - remaining_failed
-                        - terminalized,
-                    ),
-                    remaining_failed=remaining_failed,
-                    remaining_action_counts=tuple(sorted(remaining.items())),
-                    live_fallbacks=terminalized,
-                )
+                break
             current = self.generator.repair(
                 generation_input,
                 voice_plan,
@@ -376,9 +378,16 @@ class OfflineRecoveryWorker:
                 queue_ids=next_batch.queue_ids,
                 cancel_event=cancel_event,
             )
-            applied.update(
-                (queue_id, next_batch.action) for queue_id in next_batch.queue_ids
-            )
+            applied.update((key, next_batch.action) for key in next_batch.queue_ids)
+        assert initial_failures is not None
+        return OfflineRecoveryResult(
+            generation=current,
+            attempted_actions=len(applied),
+            recovered=max(0, initial_failures - remaining_failed - terminalized),
+            remaining_failed=remaining_failed,
+            remaining_action_counts=tuple(sorted(remaining.items())),
+            live_fallbacks=terminalized,
+        )
 
     @measure_generation_run()
     def generate_and_recover(
@@ -418,20 +427,9 @@ class OfflineRecoveryWorker:
                 generation_input, voice_plan, cancel_event
             )
             return OfflineRecoveryResult(generation, 0, 0, generation.failed, ())
-        recover_audio = getattr(type(self.generator), "recover_unavailable_audio", None)
-        if callable(recover_audio):
-            recover_audio(self.generator, generation_input, cancel_event)
-        current: OfflineGenerationResult | None
-        try:
-            current = self.generator.inspect(generation_input)
-        except OfflineGenerationError:
-            current, statuses = _saved_generation_state(
-                generation_input, validate_files=not callable(recover_audio)
-            )
-        else:
-            statuses = _generation_queue_statuses(
-                current, generation_input, validate_files=not callable(recover_audio)
-            )
+        current, statuses = _resume_generation(
+            self.generator, generation_input, cancel_event
+        )
         attempted = recovered = live_fallbacks = 0
         remaining: Counter[str] = Counter()
         pending = OrderedDict.fromkeys(queue_ids)
@@ -636,9 +634,7 @@ def _ordered_generation_queue_ids(
             != generation_input.voice_manifest_sha256
         ):
             raise OfflineRecoveryError("Offline voice manifest changed")
-        queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-        if queue_sha256 != generation_input.queue_sha256:
-            raise OfflineRecoveryError("Offline generation queue changed")
+        queue = generation_input.checked_queue()
         voices = CharacterVoiceRegistry.from_file(generation_input.voice_manifest)
         projections = set(generation_input.audio_event_projection_queue_ids)
         omissions = set(generation_input.audio_event_omission_queue_ids)
@@ -755,6 +751,27 @@ def _queue_status(item: Mapping[str, object]) -> object:
     return generation_item_status(item)
 
 
+def _resume_generation(
+    generator: _RecoveryGenerator,
+    source: PregenerationInput,
+    cancel_event: Event | None,
+) -> tuple[OfflineGenerationResult | None, dict[str, str]]:
+    recover_audio = getattr(type(generator), "recover_unavailable_audio", None)
+    if callable(recover_audio):
+        audited = recover_audio(generator, source, cancel_event)
+        if audited is not None:
+            return _resume_from_state(source, audited)
+    try:
+        current = generator.inspect(source)
+    except OfflineGenerationError:
+        return _saved_generation_state(
+            source, validate_files=not callable(recover_audio)
+        )
+    return current, _generation_queue_statuses(
+        current, source, validate_files=not callable(recover_audio)
+    )
+
+
 def _generation_queue_statuses(
     generation_result: OfflineGenerationResult,
     generation_input: PregenerationInput,
@@ -762,10 +779,8 @@ def _generation_queue_statuses(
     validate_files: bool = True,
 ) -> dict[str, str]:
     try:
-        state = load_generation_state(
-            generation_result.state,
-            generation_input.queue,
-            validate_files=validate_files,
+        state = generation_input.load_state(
+            generation_result.state, validate_files=validate_files
         )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
@@ -794,13 +809,20 @@ def _saved_generation_state(
     if not state_path.is_file():
         return None, {}
     try:
-        state = load_generation_state(
-            state_path, generation_input.queue, validate_files=validate_files
-        )
+        state = generation_input.load_state(state_path, validate_files=validate_files)
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
             f"Unable to resume offline generation: {error}"
         ) from error
+    result, statuses = _resume_from_state(generation_input, state)
+    return (None if state.get("active") is not None else result), statuses
+
+
+def _resume_from_state(
+    generation_input: PregenerationInput, state: dict[str, object]
+) -> tuple[OfflineGenerationResult, dict[str, str]]:
+    output = generation_input.output_directory
+    state_path = generation_state_path(output)
     items = _state_items(state)
     statuses: dict[str, str] = {}
     live_fallbacks = 0
@@ -811,7 +833,9 @@ def _saved_generation_state(
         statuses[queue_id] = status
         live_fallbacks += status == "live_fallback"
     generated = sum(status in {"generated", "approved"} for status in statuses.values())
-    failed = sum(status == "failed" for status in statuses.values())
+    # A pending Fish retry is scheduled as new work, but still counts as a
+    # failed result until its replacement has been committed.
+    failed = sum(status in {"failed", "retrying"} for status in statuses.values())
     result = OfflineGenerationResult(
         output=output,
         state=state_path,
@@ -827,7 +851,7 @@ def _saved_generation_state(
         cancelled=sum(status == "cancelled" for status in statuses.values()),
         live_fallbacks=live_fallbacks,
     )
-    return (None if state.get("active") is not None else result), statuses
+    return result, statuses
 
 
 def _terminalize_exhausted_failures(
