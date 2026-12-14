@@ -52,6 +52,10 @@ class FailedAudioTest(unittest.TestCase):
             self.assertEqual(
                 retain_failed_audio(root, "one", source), {"created": True}
             )
+            write_pcm16_wav(source, np.zeros(0, dtype=np.float32), 16_000)
+            self.assertEqual(
+                retain_failed_audio(root, "one", source.read_bytes()), {"created": True}
+            )
             write_pcm16_wav(source, np.zeros(100, dtype=np.float32), 16_000)
             metadata = retain_failed_audio(root, "one", source)
             destination = failed_audio_path(root, "one", metadata)

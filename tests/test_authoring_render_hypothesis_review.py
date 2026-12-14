@@ -402,7 +402,7 @@ class RenderHypothesisReviewTest(unittest.TestCase):
                 comparison, queue_id, "reference-02", root / "review"
             )
             payload = result.result.read_bytes()
-            probe = render_hypothesis_records.probe_pcm16_mono_wav
+            probe = render_hypothesis_records.pcm16_mono_layout
 
             def replace_before_decode(source):
                 result.result.write_bytes(b"RIFF")
@@ -412,7 +412,7 @@ class RenderHypothesisReviewTest(unittest.TestCase):
                     result.result.write_bytes(payload)
 
             with patch.object(
-                render_hypothesis_records, "probe_pcm16_mono_wav", replace_before_decode
+                render_hypothesis_records, "pcm16_mono_layout", replace_before_decode
             ):
                 loaded = load_render_hypothesis_record(result.directory)
             self.assertEqual(loaded.result_snapshot.payload, payload)

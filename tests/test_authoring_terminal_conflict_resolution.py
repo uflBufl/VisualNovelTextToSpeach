@@ -235,7 +235,7 @@ class TerminalConflictResolutionTest(unittest.TestCase):
             resolution = json.loads(created.resolution.read_text(encoding="utf-8"))
             record = resolution["resolutions"][0]
             audio = output / record["selected_audio"]
-            probe = resolution_module.probe_pcm16_mono_wav
+            probe = resolution_module.pcm16_mono_layout
 
             def replace_before_decode(source):
                 audio.write_bytes(b"replaced after checksum")
@@ -243,7 +243,7 @@ class TerminalConflictResolutionTest(unittest.TestCase):
 
             with patch.object(
                 resolution_module,
-                "probe_pcm16_mono_wav",
+                "pcm16_mono_layout",
                 side_effect=replace_before_decode,
             ):
                 selected = resolution_module._validate_resolution_record_selection(

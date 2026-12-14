@@ -21,7 +21,7 @@ from vntts_artifacts import (
     voice_generation_action,
     write_voice_generation_queue,
 )
-from vntts_artifacts.audio import probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 from vntts_artifacts.voice_manifest import (
     VoiceManifestEntry,
     VoiceManifestError,
@@ -49,6 +49,7 @@ from vntts.chapter_voice_preload import (
 from vntts.document_identity import canonical_document_sha256, file_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_wav import pcm16_mono_layout
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import synthesis_character_for_line, voice_manifest_entries_at_path
 
@@ -195,13 +196,9 @@ def plan_generation_queue(
     @cache
     def voice_ready(entry: VoiceManifestEntry) -> bool:
         paths = reference_paths[entry]
-        return (
-            generation_voice_configured(
-                backend, entry.speaker, paths, model_name=model_name
-            )
-            and all(path.is_file() for path in paths)
-            and all(valid_reference(path) for path in paths)
-        )
+        return generation_voice_configured(
+            backend, entry.speaker, paths, model_name=model_name
+        ) and all(valid_reference(path) for path in paths)
 
     delivery_policy = (
         PRESERVE_DELIVERY_POLICY
@@ -527,8 +524,8 @@ def _voice_index(
 
 def _valid_local_reference(path: Path) -> bool:
     try:
-        probe_pcm16_mono_wav(path)
-    except OSError, ValueError:
+        pcm16_mono_layout(path)
+    except Pcm16MonoWavError:
         return False
     return True
 

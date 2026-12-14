@@ -386,7 +386,7 @@ class SourceReferenceQualityBoundariesTest(unittest.TestCase):
                 "sample_count": 2,
                 "duration_seconds": round(2 / 16_000, 6),
             }
-            probe = source_reference_quality_records.probe_pcm16_mono_wav
+            probe = source_reference_quality_records.pcm16_mono_layout
 
             def replace_before_decode(source):
                 audio.write_bytes(b"replaced after checksum")
@@ -394,7 +394,7 @@ class SourceReferenceQualityBoundariesTest(unittest.TestCase):
 
             with patch.object(
                 source_reference_quality_records,
-                "probe_pcm16_mono_wav",
+                "pcm16_mono_layout",
                 side_effect=replace_before_decode,
             ):
                 validated = source_reference_quality_records._validate_audio_record(

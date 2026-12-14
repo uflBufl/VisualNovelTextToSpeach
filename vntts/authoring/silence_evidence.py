@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
-import wave
 from pathlib import Path
 
 from durable_file import atomic_write_json
@@ -22,6 +20,7 @@ from vntts.document_identity import (
 )
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import read_regular_bytes, read_regular_text
+from vntts.pcm_wav import pcm16_mono_layout
 
 SILENCE_FAILURE_EVIDENCE_SCHEMA = "vntts.authoring-silence-failure-evidence"
 SILENCE_FAILURE_EVIDENCE_VERSION = 1
@@ -196,19 +195,9 @@ def _validate_evidence_wav(wav: Path, expected_sha256: object) -> None:
 
 def _probe_pcm16_mono_bytes(payload: bytes) -> None:
     try:
-        with wave.open(io.BytesIO(payload), "rb") as source:
-            if (
-                source.getcomptype() != "NONE"
-                or source.getnchannels() != 1
-                or source.getsampwidth() != 2
-                or source.getframerate() < 1
-                or source.getnframes() < 1
-            ):
-                raise ValueError("expected non-empty mono 16-bit PCM WAV")
-            count = source.getnframes()
-            if len(source.readframes(count)) != count * 2:
-                raise ValueError("WAV sample data is incomplete")
-    except (EOFError, ValueError, wave.Error) as error:
+        if not pcm16_mono_layout(payload).sample_count:
+            raise ValueError("expected non-empty mono 16-bit PCM WAV")
+    except ValueError as error:
         raise SilenceFailureEvidenceError(
             f"Silence-failure WAV is invalid: {error}"
         ) from error

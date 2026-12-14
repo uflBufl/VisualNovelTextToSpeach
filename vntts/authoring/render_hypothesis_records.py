@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
@@ -17,6 +16,7 @@ from vntts.authoring.authority import (
 )
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_regular_file
+from vntts.pcm_wav import pcm16_mono_layout
 
 JsonObject: TypeAlias = dict[str, object]
 RENDER_HYPOTHESIS_REVIEW_SCHEMA = "vntts.authoring-render-hypothesis-review"
@@ -199,7 +199,7 @@ def _validate_review(
     try:
         comparison_document = comparison.json_document("copied comparison")
         report_document = report.json_document("copied report")
-        result_info = probe_pcm16_mono_wav(io.BytesIO(result.payload))
+        result_info = pcm16_mono_layout(result.payload)
     except (AuthoringAuthorityError, OSError, Pcm16MonoWavError) as error:
         raise RenderHypothesisRecordError(str(error)) from error
     arm = next(

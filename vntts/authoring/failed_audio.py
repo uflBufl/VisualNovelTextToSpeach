@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
-import wave
 from pathlib import Path
 
 from durable_file import atomic_write_bytes
@@ -15,6 +13,7 @@ from vntts.path_safety import (
     contained_regular_file,
     read_regular_bytes,
 )
+from vntts.pcm_wav import pcm16_mono_layout
 
 
 def _relative_path(queue_id: str) -> Path:
@@ -39,20 +38,8 @@ def _read_relative(root: Path, relative: Path) -> bytes:
 
 
 def _validate_wav(payload: bytes) -> None:
-    try:
-        with wave.open(io.BytesIO(payload), "rb") as source:
-            count = source.getnframes()
-            if (
-                source.getcomptype() != "NONE"
-                or source.getnchannels() != 1
-                or source.getsampwidth() != 2
-                or source.getframerate() < 1
-                or count < 1
-                or len(source.readframes(count)) != count * 2
-            ):
-                raise ValueError("expected nonempty mono 16-bit PCM WAV")
-    except (EOFError, wave.Error) as error:
-        raise ValueError("Failed audio WAV is malformed") from error
+    if not pcm16_mono_layout(payload).sample_count:
+        raise ValueError("expected nonempty mono 16-bit PCM WAV")
 
 
 def failed_audio_path(output_directory: Path, queue_id: str, metadata: object) -> Path:

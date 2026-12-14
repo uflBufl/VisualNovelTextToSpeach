@@ -5,12 +5,11 @@ from __future__ import annotations
 import copy
 import hashlib
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias, TypedDict, TypeGuard
 
 from durable_file import atomic_write_json
-from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
@@ -46,6 +45,7 @@ from vntts.authoring.terminal_conflict_review import (
 )
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_wav import pcm16_mono_layout
 
 TERMINAL_CONFLICT_RESOLUTION_SCHEMA = "vntts.authoring-terminal-conflict-resolution"
 TERMINAL_CONFLICT_RESOLUTION_VERSION = 1
@@ -331,7 +331,7 @@ def _build_resolution_records(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(snapshot.payload)
         try:
-            info = probe_pcm16_mono_wav(BytesIO(snapshot.payload))
+            info = pcm16_mono_layout(snapshot.payload)
         except Pcm16MonoWavError as error:
             raise TerminalConflictResolutionError(str(error)) from error
         selected_count += 1
@@ -812,7 +812,7 @@ def _validate_resolution_record_selection(
     if hashlib.sha256(payload).hexdigest() != digest:
         raise TerminalConflictResolutionError("Selected terminal conflict WAV changed")
     try:
-        info = probe_pcm16_mono_wav(BytesIO(payload))
+        info = pcm16_mono_layout(payload)
     except Pcm16MonoWavError as error:
         raise TerminalConflictResolutionError(str(error)) from error
     if (

@@ -18,7 +18,6 @@ from uuid import uuid4
 import numpy as np
 import soundfile as sf
 from durable_file import atomic_write_json
-from vntts_artifacts.audio import probe_pcm16_mono_wav
 from vntts_artifacts.game_pack import GamePackError, load_game_pack, write_game_pack
 from vntts_artifacts.generated_audio import (
     GeneratedAudioManifestError,
@@ -80,6 +79,7 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
+from vntts.pcm_wav import pcm16_mono_layout
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidence,
     SourceAudioSemanticEvidenceError,
@@ -1338,7 +1338,7 @@ def _project_voice_reference(
             subtype="PCM_16",
         )
         output_payload = read_regular_bytes(destination)
-        info = probe_pcm16_mono_wav(BytesIO(output_payload))
+        info = pcm16_mono_layout(output_payload)
     except Exception as error:
         raise FinalGamePackError(
             f"Unable to project voice reference {source} to PCM16 WAV: {error}"

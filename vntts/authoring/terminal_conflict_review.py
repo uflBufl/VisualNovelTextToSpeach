@@ -11,12 +11,11 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from typing import Iterator, NotRequired, TypeAlias, TypedDict, TypeGuard
 
 from durable_file import atomic_write_json
-from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
@@ -60,6 +59,7 @@ from vntts.authoring.workbench import (
 from vntts.authoring.workbench_contracts import ReviewItem
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import read_regular_bytes, read_regular_text
+from vntts.pcm_wav import pcm16_mono_layout
 
 TERMINAL_CONFLICT_REVIEW_SCHEMA = "vntts.authoring-terminal-conflict-review"
 TERMINAL_CONFLICT_REVIEW_VERSION = 1
@@ -478,7 +478,7 @@ def _stable_review_candidates(
                 f"Conflict WAV changed while copied: {queue_id}"
             )
         try:
-            info = probe_pcm16_mono_wav(BytesIO(copied_payload))
+            info = pcm16_mono_layout(copied_payload)
         except Pcm16MonoWavError as error:
             raise TerminalConflictReviewError(str(error)) from error
         stable_candidates.append(
@@ -826,7 +826,7 @@ def _validate_candidate_audio(candidate: object, root: Path, digest: str) -> Non
     if hashlib.sha256(payload).hexdigest() != digest:
         raise TerminalConflictReviewError("Terminal conflict WAV changed")
     try:
-        info = probe_pcm16_mono_wav(BytesIO(payload))
+        info = pcm16_mono_layout(payload)
     except Pcm16MonoWavError as error:
         raise TerminalConflictReviewError(str(error)) from error
     if (

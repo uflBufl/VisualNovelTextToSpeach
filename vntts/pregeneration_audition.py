@@ -22,11 +22,7 @@ from typing import BinaryIO, NamedTuple, Protocol, TypeAlias, TypedDict
 import numpy as np
 from numpy.typing import NDArray
 from vntts_artifacts.atomic_io import atomic_output_path
-from vntts_artifacts.audio import (
-    Pcm16MonoWavError,
-    probe_pcm16_mono_wav,
-    write_pcm16_wav,
-)
+from vntts_artifacts.audio import Pcm16MonoWavError, write_pcm16_wav
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from vntts.application_directories import get_local_data_directory
@@ -63,6 +59,7 @@ from vntts.document_identity import (
 from vntts.fish_model import fish_gguf_requested, fish_model_identity, fish_model_source
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
+from vntts.pcm_wav import pcm16_mono_layout
 from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import (
     OfflineGenerationCancelled,
@@ -1138,9 +1135,9 @@ class VoiceAuditionPreviewService:
         if reference is None:
             return None
         try:
-            probe_pcm16_mono_wav(BytesIO(reference.payload))
+            pcm16_mono_layout(reference.payload)
             return reference
-        except (OSError, ValueError, VoiceManifestError) as error:
+        except Pcm16MonoWavError as error:
             raise VoiceAuditionError(
                 f"Original voice anchor is not playable: {error}"
             ) from error

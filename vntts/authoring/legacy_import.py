@@ -9,17 +9,11 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias
 
 from durable_file import atomic_write_json
 from platformdirs import user_data_path
-from vntts_artifacts.audio import (
-    Pcm16MonoWavError,
-    Pcm16MonoWavInfo,
-    probe_pcm16_mono_wav,
-)
 from vntts_artifacts.generated_audio import (
     GeneratedAudioEntry,
     GeneratedAudioIndex,
@@ -917,27 +911,6 @@ def _append_manifest_state_diagnostics(
             diagnostics.append(
                 f"{field} does not match state item {queue_item.queue_id!r}"
             )
-
-
-def _validate_generated_wav(
-    path: Path, expected_hash: object, queue_id: str
-) -> Pcm16MonoWavInfo:
-    if not path.is_file():
-        raise LegacyAuthoringImportError(
-            f"Generated WAV for {queue_id!r} does not exist: {path}"
-        )
-    payload = read_regular_bytes(path)
-    actual_hash = hashlib.sha256(payload).hexdigest()
-    if expected_hash != actual_hash:
-        raise LegacyAuthoringImportError(
-            f"Generated WAV checksum mismatch for {queue_id!r}: {path}"
-        )
-    try:
-        return probe_pcm16_mono_wav(BytesIO(payload))
-    except Pcm16MonoWavError as error:
-        raise LegacyAuthoringImportError(
-            f"Generated WAV for {queue_id!r} is invalid: {error}"
-        ) from error
 
 
 def _external_inputs(

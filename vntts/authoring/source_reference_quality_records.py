@@ -14,7 +14,7 @@ from pathlib import Path
 
 from durable_file import atomic_write_json
 from PIL import Image
-from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
@@ -27,6 +27,7 @@ from vntts.path_safety import (
     copy_regular_file,
     read_regular_bytes,
 )
+from vntts.pcm_wav import pcm16_mono_layout
 
 QUALITY_REVIEW_SCHEMA = "vntts.authoring-source-reference-quality-review"
 QUALITY_REVIEW_VERSION = 1
@@ -437,7 +438,7 @@ def _copy_audio(
     if copied_sha256 != digest:
         raise error_type(f"Review WAV changed while copied: {source}")
     try:
-        info = probe_pcm16_mono_wav(BytesIO(payload))
+        info = pcm16_mono_layout(payload)
     except Pcm16MonoWavError as error:
         raise error_type(f"Invalid review WAV {source}: {error}") from error
     return {
@@ -516,7 +517,7 @@ def _validate_audio_record(root: Path, value: object, label: str) -> Path:
     if hashlib.sha256(payload).hexdigest() != digest:
         raise SourceReferenceQualityError(f"Quality audio changed: {label}")
     try:
-        info = probe_pcm16_mono_wav(BytesIO(payload))
+        info = pcm16_mono_layout(payload)
     except Pcm16MonoWavError as error:
         raise SourceReferenceQualityError(
             f"Invalid quality WAV {label}: {error}"

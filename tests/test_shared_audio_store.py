@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import unittest
+import wave
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -415,6 +416,36 @@ class SharedAudioStoreTest(unittest.TestCase):
             ):
                 with self.assertRaises(SharedAudioStoreError):
                     SharedAudioStore(root / "store").put("key", source)
+
+    def test_store_checks_only_the_last_frame_of_nonempty_mono_and_stereo(self):
+        readframes = wave.Wave_read.readframes
+        reads = []
+
+        def capture(audio, count):
+            reads.append((audio.tell(), count))
+            return readframes(audio, count)
+
+        for channels in (1, 2):
+            with self.subTest(channels=channels), TemporaryDirectory() as directory:
+                root = Path(directory)
+                store = SharedAudioStore(root / "store")
+                source = root / "source.wav"
+                with wave.open(str(source), "wb") as stream:
+                    stream.setnchannels(channels)
+                    stream.setsampwidth(2)
+                    stream.setframerate(24000)
+                    stream.writeframes(bytes(48000 * channels * 2))
+                payload = source.read_bytes()
+                reads.clear()
+                with patch.object(wave.Wave_read, "readframes", capture):
+                    saved = store.put("good", source)
+                self.assertEqual(reads, [(47999, 1)])
+                self.assertEqual(saved.read_bytes(), payload)
+                bad = root / "truncated.wav"
+                bad.write_bytes(payload[:-1])
+                with self.assertRaises(SharedAudioStoreError):
+                    store.put("bad", bad)
+                self.assertIsNone(store.get("bad"))
 
     def legacy_binding(self, store, key, source):
         digest = hashlib.sha256(source.read_bytes()).hexdigest()

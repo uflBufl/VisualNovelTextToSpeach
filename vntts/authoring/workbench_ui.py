@@ -60,7 +60,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
+from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
@@ -92,6 +92,7 @@ from vntts.authoring.workbench import (
     workspace_voice_snapshot,
 )
 from vntts.json_types import decode_json
+from vntts.pcm_wav import pcm16_mono_layout
 from vntts.playback_button import set_playback_button_state
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
@@ -281,8 +282,8 @@ class VoiceReferenceController:
         path = references[index]
         duration = None
         try:
-            duration = probe_pcm16_mono_wav(path).duration_seconds
-        except OSError, Pcm16MonoWavError:
+            duration = pcm16_mono_layout(path).duration_seconds
+        except Pcm16MonoWavError:
             pass
         return VoiceReference(character, index, len(references), path, duration)
 

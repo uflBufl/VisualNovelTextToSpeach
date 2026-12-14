@@ -19,6 +19,7 @@ from vntts.path_safety import (
     open_regular_binary,
     open_regular_candidate,
 )
+from vntts.pcm_wav import has_complete_frames
 
 
 class SharedAudioStoreError(OSError):
@@ -41,7 +42,7 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def _read_wav(path: Path, expected_sha256: str | None = None) -> tuple[bytes, str]:
+def _wav_digest(path: Path, expected_sha256: str | None) -> str:
     with open_regular_binary(_regular(path)) as source:
         payload = source.read()
     digest = hashlib.sha256(payload).hexdigest()
@@ -59,12 +60,12 @@ def _read_wav(path: Path, expected_sha256: str | None = None) -> tuple[bytes, st
                 or audio.getframerate() < 1
                 or frames < 1
                 or frames * channels * 2 > len(payload) - source_bytes.tell()
-                or len(audio.readframes(frames)) != frames * channels * 2
+                or not has_complete_frames(audio)
             ):
                 raise SharedAudioStoreError(f"Invalid PCM16 WAV: {path}")
-    except (wave.Error, EOFError) as error:
+    except (wave.Error, EOFError, RuntimeError) as error:
         raise SharedAudioStoreError(f"Invalid PCM16 WAV: {path}") from error
-    return payload, digest
+    return digest
 
 
 def _sync_directory(path: Path) -> None:
@@ -499,7 +500,7 @@ class SharedAudioStore:
             if digest is not None and expected_sha256 not in (None, digest):
                 raise SharedAudioStoreError(f"Saved audio checksum differs: {source}")
         if digest is None:
-            digest = _read_wav(source, expected_sha256)[1]
+            digest = _wav_digest(source, expected_sha256)
         objects.mkdir(parents=True, exist_ok=True)
         destination = objects / f"{digest}.wav"
         if destination.is_symlink():

@@ -745,7 +745,7 @@ class TerminalConflictReviewTest(unittest.TestCase):
             review = json.loads(created.review.read_text(encoding="utf-8"))
             candidate = review["cases"][0]["candidates"][0]
             audio = output / candidate["audio"]
-            probe = terminal_module.probe_pcm16_mono_wav
+            probe = terminal_module.pcm16_mono_layout
 
             def replace_before_decode(source):
                 audio.write_bytes(b"replaced after checksum")
@@ -753,7 +753,7 @@ class TerminalConflictReviewTest(unittest.TestCase):
 
             with patch.object(
                 terminal_module,
-                "probe_pcm16_mono_wav",
+                "pcm16_mono_layout",
                 side_effect=replace_before_decode,
             ):
                 terminal_module._validate_candidate_audio(

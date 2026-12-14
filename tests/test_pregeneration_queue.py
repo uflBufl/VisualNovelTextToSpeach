@@ -2709,7 +2709,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 ),
             )
             with patch.object(
-                audio_store_module, "_read_wav", wraps=audio_store_module._read_wav
+                audio_store_module, "_wav_digest", wraps=audio_store_module._wav_digest
             ) as admitted:
                 current = store.materialize(job, revised)
             self.assertTrue(

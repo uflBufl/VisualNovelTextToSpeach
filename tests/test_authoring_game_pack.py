@@ -2461,7 +2461,7 @@ class AuthoringGamePackTest(unittest.TestCase):
             game_pack_module.sf.write(source, [0.2, -0.2], 24_000)
             digest = sha256_file(source)
             destination = root / "projected.wav"
-            probe = game_pack_module.probe_pcm16_mono_wav
+            probe = game_pack_module.pcm16_mono_layout
             copied = []
 
             def replace_before_decode(stream):
@@ -2471,7 +2471,7 @@ class AuthoringGamePackTest(unittest.TestCase):
 
             with patch.object(
                 game_pack_module,
-                "probe_pcm16_mono_wav",
+                "pcm16_mono_layout",
                 side_effect=replace_before_decode,
             ):
                 record = game_pack_module._project_voice_reference(

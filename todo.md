@@ -1,12 +1,9 @@
 # TODO
 
-## Stories voice references
-
-- [ ] Skip the unused WAV peak calculation in `_valid_local_reference` and `VoiceAuditionPreviewService.reference_audio`. Check other validation-only callers. Preserve full metadata for consumers that need it. Test malformed, truncated and redirected references, then compare queue identity, preview playback and preparation cost on a real story.
-
 ## Stories recording review
 
-- [ ] Reuse one checked queue per approval in `accept_preparation_failure` and per batch in `generate_story_retakes`. Recheck file digests before publication. For playback, approval and retakes, inspect only the selected failures after reading current state. Test edited results, redirected or replaced WAVs, changed controls, cancellation and concurrent decisions under the generation lease.
+- [ ] In `load_preparation_failure_audio`, load only the selected result via `generation_database.read_state(selected_line_ids=...)` and avoid rebuilding unrelated failure rows. Retain the queue digest, allowed queue IDs, controls and reviewed waveform checks. Compare playback bytes and state reads on a real queue.
+- [ ] Reuse one checked queue per approval in `accept_preparation_failure` and per batch in `generate_story_retakes`. Inspect only the selected failures against current state. Recheck file digests before publication. Test edited results, redirected or replaced WAVs, changed controls, cancellation and concurrent decisions under the generation lease.
 
 ## Live Reading OCR
 

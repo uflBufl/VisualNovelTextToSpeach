@@ -16,13 +16,13 @@ from vntts.authoring.silence_evidence import (
 from vntts.document_identity import canonical_document_sha256
 
 
-def wav_payload():
+def wav_payload(samples=b"\x01\x00\x02\x00"):
     content = io.BytesIO()
     with wave.open(content, "wb") as output:
         output.setnchannels(1)
         output.setsampwidth(2)
         output.setframerate(24_000)
-        output.writeframes(b"\x01\x00\x02\x00")
+        output.writeframes(samples)
     return content.getvalue()
 
 
@@ -50,6 +50,18 @@ def evidence_metadata():
 
 
 class SilenceFailureEvidenceTest(unittest.TestCase):
+    def test_empty_and_truncated_wavs_are_never_published(self):
+        for payload in (wav_payload(b""), wav_payload()[:-1]):
+            with self.subTest(size=len(payload)), TemporaryDirectory() as directory:
+                target = Path(directory) / "evidence"
+                with self.assertRaisesRegex(
+                    SilenceFailureEvidenceError, "WAV is invalid"
+                ):
+                    publish_silence_failure_evidence(
+                        target, payload, evidence_metadata()
+                    )
+                self.assertFalse(target.exists())
+
     def test_invalid_json_encoding_preserves_domain_error(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "evidence.json"

@@ -274,6 +274,8 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
             controller = VoiceReferenceController(manifest)
             current = controller.current("Ada")
             moved = controller.move("Ada", 1)
+            second.write_bytes(second.read_bytes()[:-1])
+            self.assertIsNone(controller.current("Ada").duration_seconds)
 
         self.assertEqual(controller.characters(), ("Ada", "Zed"))
         self.assertEqual(controller.characters("narrator"), ("Ada",))

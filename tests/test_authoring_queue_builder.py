@@ -16,7 +16,6 @@ from vntts_artifacts import (
     load_story_index_document,
     write_story_index_document,
 )
-from vntts_artifacts.audio import probe_pcm16_mono_wav
 from vntts_artifacts.hashing import text_sha256
 from vntts_artifacts.voice_manifest import (
     VoiceManifestEntry,
@@ -44,6 +43,7 @@ from vntts.authoring.queue_builder import (
     plan_generation_queue,
     publish_generation_queue,
 )
+from vntts.pcm_wav import pcm16_mono_layout
 
 
 def story_audio_cue():
@@ -312,8 +312,8 @@ class AuthoringQueueBuilderTest(unittest.TestCase):
                 root, [story_record("line-1", "unavailable")]
             )
             with patch(
-                "vntts.authoring.queue_builder.probe_pcm16_mono_wav",
-                wraps=probe_pcm16_mono_wav,
+                "vntts.authoring.queue_builder.pcm16_mono_layout",
+                wraps=pcm16_mono_layout,
             ) as probe:
                 plan = inspect_generation_queue(story_path, manifest_path)
                 probe.assert_not_called()
@@ -339,11 +339,28 @@ class AuthoringQueueBuilderTest(unittest.TestCase):
                     (root / "references" / "ada.wav").resolve()
                 )
 
-                (root / "references" / "ada.wav").write_bytes(b"not a WAV")
-                plan = inspect_generation_queue(story_path, manifest_path)
-                self.assertEqual(plan.summary.ready, 0)
-                self.assertEqual(plan.summary.missing_reference, 3)
-                self.assertEqual(probe.call_count, 2)
+                reference = root / "references" / "ada.wav"
+                for bad in (b"not a WAV", reference.read_bytes()[:-1]):
+                    probe.reset_mock()
+                    reference.write_bytes(bad)
+                    plan = inspect_generation_queue(story_path, manifest_path)
+                    self.assertEqual(plan.summary.ready, 0)
+                    self.assertEqual(plan.summary.missing_reference, 3)
+                    probe.assert_called_once_with(reference.resolve())
+
+    @unittest.skipUnless(
+        hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
+    )
+    def test_reference_swapped_to_fifo_is_unavailable_for_one_plan(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            story, manifest = write_inputs(root, [story_record("line-1", "absent")])
+            reference = root / "references" / "ada.wav"
+            gate: RegularFileGate = {"path": reference, "armed": True}
+            with swap_at_acquisition(self, gate):
+                plan = inspect_generation_queue(story, manifest)
+                self.assertEqual(plan.summary.missing_reference, 1)
+            self.assertEqual(inspect_generation_queue(story, manifest).summary.ready, 1)
 
     def test_unused_typed_reference_must_stay_inside_manifest_directory(self):
         with TemporaryDirectory() as directory:
@@ -359,7 +376,7 @@ class AuthoringQueueBuilderTest(unittest.TestCase):
                     references=("../outside.wav",),
                 ),
             )
-            with patch("vntts.authoring.queue_builder.probe_pcm16_mono_wav") as probe:
+            with patch("vntts.authoring.queue_builder.pcm16_mono_layout") as probe:
                 with self.assertRaisesRegex(GenerationQueueBuildError, "inside"):
                     plan_generation_queue(document, entries, manifest_path)
                 probe.assert_not_called()

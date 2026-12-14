@@ -1865,7 +1865,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             reference = manifest.parent / "references" / "rhiannon.wav"
             original_payload = reference.read_bytes()
             service = VoiceAuditionPreviewService(root / "auditions")
-            probe = audition_module.probe_pcm16_mono_wav
+            probe = audition_module.pcm16_mono_layout
 
             def replace_before_decode(source):
                 reference.write_bytes(b"replaced after checksum")
@@ -1874,7 +1874,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             try:
                 with patch.object(
                     audition_module,
-                    "probe_pcm16_mono_wav",
+                    "pcm16_mono_layout",
                     side_effect=replace_before_decode,
                 ):
                     self.assertEqual(
@@ -2056,16 +2056,20 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             root = Path(directory).resolve()
             plan, group, manifest = ambiguous_fixture(root)
             reference = manifest.parent / "references" / "rhiannon.wav"
-            reference.write_bytes(b"not a WAV")
-            candidate = replace(
-                group.candidates[0], reference_sha256s=(sha256_file(reference),)
-            )
-            group = replace(group, candidates=(candidate,), candidate_inventory=())
-            plan = replace(plan, groups=(group,))
             service = VoiceAuditionPreviewService(root / "auditions")
             self.addCleanup(service.close)
-            with self.assertRaisesRegex(VoiceAuditionError, "not playable"):
-                service.reference_audio(plan, group, candidate.source_id)
+            for bad in (b"not a WAV", reference.read_bytes()[:-1]):
+                reference.write_bytes(bad)
+                candidate = replace(
+                    group.candidates[0], reference_sha256s=(sha256_file(reference),)
+                )
+                changed = replace(
+                    group, candidates=(candidate,), candidate_inventory=()
+                )
+                with self.assertRaisesRegex(VoiceAuditionError, "not playable"):
+                    service.reference_audio(
+                        replace(plan, groups=(changed,)), changed, candidate.source_id
+                    )
 
     def test_original_returns_none_for_presets_without_starting_tts(self):
         with TemporaryDirectory() as directory:
