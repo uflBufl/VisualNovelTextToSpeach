@@ -13,6 +13,7 @@ from vntts_artifacts.voice_manifest import load_voice_manifest as dependency_loa
 
 from tests.source_reference_fixtures import write_experimental_composite_voice_fixture
 from tests.symlink_support import symlink_or_skip
+from vntts import voices
 from vntts.authoring import experimental_composite_voice, workspace_inspection
 from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.cli_generation import _load_stable_voice_registry
@@ -187,11 +188,20 @@ class VoiceManifestLoadingTest(unittest.TestCase):
                 encoding="utf-8",
             )
             load_voice_manifest(source)
+            with patch.object(
+                voices,
+                "_contained_manifest_reference",
+                wraps=voices._contained_manifest_reference,
+            ) as check:
+                CharacterVoiceRegistry.from_file(source)
+                check.assert_called_once()
             recordings = root / "recordings"
             recordings.mkdir()
             symlink_or_skip(root / "audio", recordings, target_is_directory=True)
             with self.assertRaisesRegex(VoiceManifestError, "must not use symlinks"):
                 load_voice_manifest(source)
+            with self.assertRaisesRegex(VoiceManifestError, "must not use symlinks"):
+                CharacterVoiceRegistry.from_file(source)
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"

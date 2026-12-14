@@ -6010,6 +6010,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             preview_service=session,
             use_offline_engine=for_preparation,
             model_setup=self.model_setup,
+            defer_voice_context=character is not None
+            or (for_preparation and self.pregeneration_dialog is not None),
         )
         if for_preparation and self.pregeneration_dialog is not None:
             dialog.show_story_editor_scope()
@@ -6032,7 +6034,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 )
             elif isinstance(plan, VoicePlan):
                 dialog.set_voice_context(plan, character=character)
-            elif character is not None:
+            else:
                 dialog.set_voice_context(character=character)
         elif character is not None:
             dialog.set_voice_context(character=character)

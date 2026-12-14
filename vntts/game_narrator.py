@@ -54,17 +54,20 @@ class OriginalReference:
 
 
 def load_original_reference(
-    manifest: str | Path | None, source_id: str
+    manifest: str | Path | None, source_id: str, *, plan: VoicePlan | None = None
 ) -> OriginalReference:
     """Inspect and play the same bytes; cloning suitability does not gate listening."""
     if manifest is None:
         raise ValueError("The selected game reference is unavailable")
-    voice = CharacterVoiceRegistry.from_file(manifest).resolve_source(source_id)
+    registry, digest = voice_registry_for_manifest(manifest, plan)
+    voice = registry.resolve_source(source_id)
     if voice is None or not voice.references:
         raise ValueError("The selected game reference is unavailable")
     path = voice.references[0]
     payload = read_voice_reference_bytes(voice, path)
     report = analyze_reference_bytes(payload, path=path)
+    if digest is not None and report["sha256"] != path.stem:
+        raise ValueError("Selected voice reference changed. Reopen the voice editor.")
     from vntts.support import record_game_import
 
     record_game_import(
@@ -86,12 +89,25 @@ def load_original_reference(
     )
 
 
+def voice_registry_for_manifest(
+    manifest: str | Path, plan: VoicePlan | None
+) -> tuple[CharacterVoiceRegistry, str | None]:
+    """Return the registry and the digest already verified for a story catalog."""
+    if plan is not None and plan.voice_manifest == str(manifest):
+        prepared = plan.prepared_registry()
+        if prepared is not None:
+            return prepared, plan.voice_manifest_sha256
+    return CharacterVoiceRegistry.from_file(manifest), None
+
+
 def narrator_preview_plan(
     settings: AppSettings,
     manifest: str | Path | None,
     source_id: str,
     text: str,
     reference_transcript: str | None = None,
+    *,
+    plan: VoicePlan | None = None,
 ) -> VoicePlan:
     if (
         source_id == default_voice_choice_id
@@ -101,6 +117,7 @@ def narrator_preview_plan(
         identity = hashlib.sha256(ZONOS_AUTO_SPEAKER.encode()).hexdigest()
         return _preview_plan(settings, None, identity, text, candidate)
     preset = isinstance(source_id, str) and source_id.startswith("preset:")
+    digest = None
     if preset:
         if source_id.removeprefix("preset:") not in built_in_speakers(
             settings.speech_backend, settings.effective_tts_model
@@ -113,8 +130,8 @@ def narrator_preview_plan(
     else:
         if manifest is None:
             raise ValueError("The selected game reference is unavailable")
-        registry = CharacterVoiceRegistry.from_file(manifest)
-        identity = file_sha256(manifest)
+        registry, digest = voice_registry_for_manifest(manifest, plan)
+        identity = digest or file_sha256(manifest)
     voice = registry.resolve_source(source_id)
     if voice is None or (not preset and not voice.references):
         raise ValueError("The selected game reference is unavailable")
@@ -125,7 +142,12 @@ def narrator_preview_plan(
         source_id=source_id,
         source_character=voice.source_character or voice.character,
         source_speaker=voice.speaker,
-        reference_sha256s=tuple(file_sha256(path) for path in voice.references),
+        # Published story references are content-addressed. Playback checks
+        # the current bytes against the original digest even after a swap.
+        reference_sha256s=tuple(
+            path.stem if digest is not None else file_sha256(path)
+            for path in voice.references
+        ),
         reference_duration_seconds=duration if len(voice.references) == 1 else None,
         first_reference_duration_seconds=duration,
         reference_transcript=(
@@ -135,14 +157,19 @@ def narrator_preview_plan(
         ),
     )
     return _preview_plan(
-        settings, None if preset else manifest, identity, text, candidate
+        settings, None if preset else manifest, identity, text, candidate, plan=plan
     )
 
 
 def imported_character_preview_plan(
-    settings: AppSettings, manifest: Path, donor_id: str, text: str
+    settings: AppSettings,
+    manifest: Path,
+    donor_id: str,
+    text: str,
+    *,
+    plan: VoicePlan | None = None,
 ) -> VoicePlan:
-    identity, candidates = imported_voice_candidates(manifest, donor_id)
+    identity, candidates = imported_voice_candidates(manifest, donor_id, plan=plan)
     candidates = tuple(
         candidate
         for candidate in candidates
@@ -157,6 +184,7 @@ def imported_character_preview_plan(
         text,
         _default_audition_reference(candidates),
         candidates,
+        plan=plan,
     )
 
 
@@ -470,6 +498,8 @@ def _preview_plan(
     text: str,
     candidate: VoiceCandidate,
     inventory: tuple[VoiceCandidate, ...] = (),
+    *,
+    plan: VoicePlan | None = None,
 ) -> VoicePlan:
     source_id = candidate.source_id
     preset = source_id.startswith("preset:")
@@ -521,6 +551,7 @@ def _preview_plan(
         xtts_terms_accepted=settings.xtts_terms_accepted,
         synthesis_controls_sha256=controls,
         groups=(group,),
+        catalog_choices=plan.catalog_choices if plan is not None else None,
     )
 
 
@@ -537,6 +568,7 @@ def bind_voice_library_selection(
     reference_transcript: str | None = None,
     source_excerpts: Sequence[str] = (),
     expected_reference_sha256s: tuple[str, ...] | None = None,
+    plan: VoicePlan | None = None,
 ) -> AppSettings:
     """Save a role once in the authoritative library, not another manifest."""
     del additional_manifest
@@ -545,10 +577,12 @@ def bind_voice_library_selection(
     target_character = target_character.strip()
     if not normalize_character_name(target_character):
         raise ValueError("Choose a narrator or character role")
-    registry = CharacterVoiceRegistry.from_file(manifest)
+    registry, digest = voice_registry_for_manifest(manifest, plan)
     selected = registry.resolve_source(source_id)
     if selected is None or not selected.references:
         raise ValueError("Choose an available game voice")
+    if digest is not None and expected_reference_sha256s is None:
+        expected_reference_sha256s = tuple(path.stem for path in selected.references)
     checked_sha256s = []
     for index, path in enumerate(selected.references, 1):
         try:

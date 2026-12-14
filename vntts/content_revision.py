@@ -25,8 +25,6 @@ SourceSignature = tuple[int, int, int, int, int, int]
 
 
 def _signature(info: os.stat_result) -> SourceSignature:
-    if not stat.S_ISREG(info.st_mode):
-        raise StoryIndexError("Content revision source is not a regular file")
     return (
         info.st_dev,
         info.st_ino,
@@ -39,16 +37,28 @@ def _signature(info: os.stat_result) -> SourceSignature:
 
 def source_signature(path: Path) -> SourceSignature:
     """Capture before reading the payload admitted as a content revision."""
-    return _signature(path.stat(follow_symlinks=False))
+    info = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise StoryIndexError("Content revision source is not a regular file")
+    return _signature(info)
 
 
 def reusable_file_signature(path: Path) -> SourceSignature | None:
     """Identify unchanged regular files on systems with a fine-grained POSIX ctime."""
+    return _reusable_signature(path, stat.S_IFREG)
+
+
+def reusable_directory_signature(path: Path) -> SourceSignature | None:
+    """Track entry replacement, not changes to the contents of individual files."""
+    return _reusable_signature(path, stat.S_IFDIR)
+
+
+def _reusable_signature(path: Path, kind: int) -> SourceSignature | None:
     if os.name != "posix":
         return None
     info = path.stat(follow_symlinks=False)
     if (
-        not stat.S_ISREG(info.st_mode)
+        stat.S_IFMT(info.st_mode) != kind
         or not info.st_ino
         or info.st_ctime_ns % 1_000_000 == 0
     ):

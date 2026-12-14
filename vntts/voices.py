@@ -171,7 +171,8 @@ class CharacterVoiceRegistry:
     @classmethod
     def from_file(cls, manifest_path: str | os.PathLike[str]) -> CharacterVoiceRegistry:
         manifest_path = Path(manifest_path).expanduser().resolve()
-        manifest, entries = load_voice_manifest(manifest_path)
+        # Building the registry resolves and checks each reference below.
+        manifest, entries = _read_voice_entries(manifest_path, allow_legacy=True)
         return cls._from_validated_manifest(manifest, entries, manifest_path)
 
     @classmethod
@@ -213,7 +214,10 @@ class CharacterVoiceRegistry:
                 aliases=entry.aliases,
                 references=tuple(
                     _contained_manifest_reference(
-                        manifest_path, reference, reference_root=reference_root
+                        manifest_path,
+                        reference,
+                        entry_index=index,
+                        reference_root=reference_root,
                     )
                     for reference in entry.references
                 ),
@@ -227,8 +231,8 @@ class CharacterVoiceRegistry:
                     else None
                 ),
             )
-            for entry, source_character, raw in zip(
-                entries, source_characters, manifest["voices"], strict=True
+            for index, (entry, source_character, raw) in enumerate(
+                zip(entries, source_characters, manifest["voices"], strict=True)
             )
         ]
         return cls(voices)
@@ -427,7 +431,7 @@ def voice_binding_original_source_id(binding: VoiceBinding) -> str | None:
 
 
 def voice_source_discoveries(
-    registry: CharacterVoiceRegistry,
+    voice: CharacterVoice | None,
     role: str,
     source_id: str,
     *,
@@ -436,7 +440,6 @@ def voice_source_discoveries(
     evidence: object | None = None,
     algorithm: str | None = None,
 ) -> tuple[VoiceDiscovery, ...]:
-    voice = registry.resolve_source(source_id)
     if voice is None or not voice.references:
         return ()
     source_evidence = {
@@ -518,7 +521,7 @@ def remember_voice_binding(
             for reference in voice.references
         )
     discoveries = voice_source_discoveries(
-        registry,
+        voice,
         role,
         source_id,
         variant_key=variant_key,
@@ -663,6 +666,23 @@ def registry_with_voice_library(
     return projected
 
 
+def recorded_library_voice(
+    library: VoiceLibrary, binding: VoiceBinding, source_id: str
+) -> CharacterVoice:
+    """Project one owned recording, including an archived or alternative take."""
+    name = source_id.removeprefix("character:").title()
+    evidence = binding.provenance.get("evidence")
+    metadata = evidence if isinstance(evidence, dict) else {}
+    return CharacterVoice(
+        name,
+        str(metadata.get("speaker") or name),
+        references=library.reference_paths(binding),
+        reference_root=library.root,
+        source_character=str(metadata.get("source_character") or binding.role),
+        reference_transcript=_binding_reference_transcript(binding),
+    )
+
+
 def _project_library_voices(
     library: VoiceLibrary,
     bindings: tuple[VoiceBinding, ...],
@@ -676,24 +696,14 @@ def _project_library_voices(
         if binding.source_id is not None:
             sources[key] = binding.source_id
             continue
-        references = library.reference_paths(binding)
         source_id = voice_binding_source_id(binding)
         if source_id is None:
             continue
-        name = source_id.removeprefix("character:").title()
-        evidence = binding.provenance.get("evidence")
-        metadata = evidence if isinstance(evidence, dict) else {}
-        normalized_name = normalize_character_name(name)
+        voice = recorded_library_voice(library, binding, source_id)
+        normalized_name = normalize_character_name(voice.character)
         # A current choice replaces a matching archive entry at the end.
         voices.pop(normalized_name, None)
-        voices[normalized_name] = CharacterVoice(
-            name,
-            str(metadata.get("speaker") or name),
-            references=references,
-            reference_root=library.root,
-            source_character=str(metadata.get("source_character") or binding.role),
-            reference_transcript=_binding_reference_transcript(binding),
-        )
+        voices[normalized_name] = voice
         sources[key] = source_id
     return sources
 
@@ -723,6 +733,22 @@ def load_voice_manifest(
     if requested.is_symlink():
         raise VoiceManifestError("Voice manifest cannot be a symlink")
     manifest_path = requested.resolve()
+    manifest, entries = _read_voice_entries(manifest_path, allow_legacy=allow_legacy)
+    for index, entry in enumerate(entries):
+        for reference in entry.references:
+            _contained_manifest_reference(
+                manifest_path,
+                reference,
+                entry_index=index,
+                reference_root=manifest_path.parent,
+            )
+    return manifest, entries
+
+
+def _read_voice_entries(
+    manifest_path: Path, *, allow_legacy: bool
+) -> tuple[dict[str, object], tuple[VoiceManifestEntry, ...]]:
+    """Decode and validate the schema. Callers must check reference containment."""
     try:
         manifest: object = json.loads(
             read_regular_text(manifest_path, encoding="utf-8")
@@ -736,15 +762,6 @@ def load_voice_manifest(
     entries: tuple[VoiceManifestEntry, ...] = validate_voice_manifest(
         manifest, allow_legacy=allow_legacy
     )
-    reference_root = manifest_path.parent
-    for index, entry in enumerate(entries):
-        for reference in entry.references:
-            _contained_manifest_reference(
-                manifest_path,
-                reference,
-                entry_index=index,
-                reference_root=reference_root,
-            )
     return manifest, entries
 
 

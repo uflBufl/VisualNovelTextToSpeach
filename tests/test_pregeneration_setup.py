@@ -6603,7 +6603,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(dialog.narrator_choice.currentData(), "preset:marius")
             readiness.return_value = True
             dialog.pocket_setup.refresh()
-            dialog.continue_button.click()
+            with patch(
+                "vntts.pregeneration_ui.CharacterVoiceRegistry.from_file"
+            ) as load:
+                dialog.continue_button.click()
+                load.assert_not_called()
             self.assertEqual(library.binding("Narrator").source_id, "preset:marius")
 
             self.run_next_task(pool)

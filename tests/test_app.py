@@ -2348,6 +2348,7 @@ class TrayApplicationTest(unittest.TestCase):
                 preview_service=ANY,
                 use_offline_engine=False,
                 model_setup=tray_application.model_setup,
+                defer_voice_context=False,
             )
             tray_application._narrator_finished(QDialog.DialogCode.Rejected)
         controller.start.assert_not_called()
@@ -2387,6 +2388,7 @@ class TrayApplicationTest(unittest.TestCase):
                 preview_service=ANY,
                 use_offline_engine=True,
                 model_setup=tray_application.model_setup,
+                defer_voice_context=True,
             )
             factory.return_value.set_voice_context.assert_called_once_with(
                 None,
@@ -4202,6 +4204,7 @@ class TrayApplicationTest(unittest.TestCase):
             preview_service=ANY,
             use_offline_engine=False,
             model_setup=tray_application.model_setup,
+            defer_voice_context=True,
         )
         dialog.set_voice_context.assert_called_once_with(character="Selone")
         dialog.set_recovery_context.assert_called_once_with("Selone", resume_live=False)
@@ -8883,6 +8886,7 @@ class TrayApplicationTest(unittest.TestCase):
             preview_service=ANY,
             use_offline_engine=False,
             model_setup=tray_application.model_setup,
+            defer_voice_context=False,
         )
         controller.start.assert_not_called()
         controller.available_voice_choices.assert_not_called()

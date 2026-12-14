@@ -241,6 +241,121 @@ class VoicePlanStoreTest(unittest.TestCase):
                 self.assertEqual(registry.resolve("Rhiannon").speaker, "rhiannon-v1")
                 self.assertEqual(manifest_path.read_bytes(), original)
 
+    def test_replan_reuses_catalog_metadata_but_rechecks_policy_and_evidence(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_player_candidate_manifest(
+                root / "voices", job.story_index_sha256
+            )
+            store = VoicePlanStore(jobs)
+            settings = AppSettings(speech_backend="pocket-tts")
+            first = store.create(job, settings, manifest_path=manifest)
+            with (
+                patch("vntts.pregeneration_voices._load_registry") as load,
+                patch("vntts.pregeneration_voices.decode_json") as decode,
+                patch(
+                    "vntts.pregeneration_voices._validate_player_voice_variant"
+                ) as validate,
+            ):
+                self.assertTrue(
+                    player_voice_catalog_is_current(
+                        manifest, speech_backend="pocket-tts", prepared_by=store
+                    )
+                )
+                self.assertFalse(
+                    player_voice_catalog_is_current(
+                        manifest, speech_backend="moss-tts", prepared_by=store
+                    )
+                )
+                again = store.create(job, settings, manifest_path=manifest)
+                self.assertEqual(first.groups, again.groups)
+                with self.assertRaisesRegex(PregenerationVoiceError, "refreshing"):
+                    store.create(
+                        job,
+                        AppSettings(speech_backend="moss-tts"),
+                        manifest_path=manifest,
+                    )
+                (manifest.parent / "report.json").write_text("{}")
+                with self.assertRaisesRegex(PregenerationVoiceError, "report changed"):
+                    store.create(job, settings, manifest_path=manifest)
+                load.assert_not_called()
+                decode.assert_not_called()
+                validate.assert_not_called()
+
+    def test_catalog_reuse_checks_manifest_bytes_and_reference_replacements(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            store = VoicePlanStore(jobs)
+            settings = AppSettings()
+            first = store.create(job, settings, manifest_path=manifest)
+            stamp = manifest.stat()
+            manifest.write_bytes(
+                manifest.read_bytes().replace(b"rhiannon-v1", b"rhiannon-v2")
+            )
+            os.utime(manifest, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            with patch(
+                "vntts.pregeneration_voices.reusable_file_signature", return_value=None
+            ):
+                second = store.create(job, settings, manifest_path=manifest)
+            self.assertNotEqual(
+                first.voice_manifest_sha256, second.voice_manifest_sha256
+            )
+            self.assertEqual(
+                second.groups,
+                VoicePlanStore(jobs)
+                .create(job, settings, manifest_path=manifest)
+                .groups,
+            )
+            with (
+                patch(
+                    "vntts.pregeneration_voices.reusable_directory_signature",
+                    return_value=None,
+                ),
+                patch("vntts.pregeneration_voices._load_registry") as load,
+            ):
+                self.assertEqual(
+                    store.create(job, settings, manifest_path=manifest).groups,
+                    second.groups,
+                )
+                load.assert_not_called()
+            # Re-establish directory revisions, then redirect a previously valid entry.
+            store.create(job, settings, manifest_path=manifest)
+            reference = manifest.parent / "references" / "unrelated.wav"
+            outside = root / "other.wav"
+            reference.rename(outside)
+            symlink_or_skip(reference, outside)
+            with self.assertRaisesRegex(PregenerationVoiceError, "symlink"):
+                store.create(job, settings, manifest_path=manifest)
+
+    def test_reference_swap_during_admission_cannot_seed_next_replan(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices").resolve()
+            store = VoicePlanStore(jobs)
+            reference = manifest.parent / "references" / "unrelated.wav"
+
+            def swap_after_load(path: Path):
+                result = _load_registry(path)
+                outside = root / "outside.wav"
+                reference.rename(outside)
+                symlink_or_skip(reference, outside)
+                return result
+
+            with patch(
+                "vntts.pregeneration_voices._load_registry", side_effect=swap_after_load
+            ):
+                store._source_registry(manifest)
+            with self.assertRaisesRegex(PregenerationVoiceError, "symlink"):
+                store.create(job, AppSettings(), manifest_path=manifest)
+
     def test_voice_catalog_writes_each_reference_before_reading_the_next(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

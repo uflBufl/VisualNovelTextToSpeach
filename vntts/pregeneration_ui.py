@@ -69,7 +69,11 @@ from vntts.game_content_importer import (
     GameContentImportCancelled,
     Reverse1999GameImporter,
 )
-from vntts.game_narrator import load_original_reference, narrator_preview_plan
+from vntts.game_narrator import (
+    load_original_reference,
+    narrator_preview_plan,
+    voice_registry_for_manifest,
+)
 from vntts.game_source_menu import GameSourceMenu
 from vntts.generation_database import state_path as generation_state_path
 from vntts.inline_notice import InlineNotice
@@ -1930,6 +1934,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 importer=self.importer,
                 voice_library=self.voice_library,
                 model_setup=self.model_setup,
+                defer_voice_context=True,
             )
             dialog.set_voice_context(self._voice_plan, character=character)
             settings = (
@@ -2011,7 +2016,7 @@ class OfflineAudioPreparationDialog(QDialog):
             tts_profile=plan.synthesis_profile,
         )
         preview = narrator_preview_plan(
-            settings, plan.voice_manifest, source, COMPARISON_PREVIEW_TEXT
+            settings, plan.voice_manifest, source, COMPARISON_PREVIEW_TEXT, plan=plan
         )
         return preview, preview.groups[0], source
 
@@ -3341,7 +3346,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         try:
             reference = load_original_reference(
-                self._voice_plan.voice_manifest, source_id
+                self._voice_plan.voice_manifest, source_id, plan=self._voice_plan
             )
             if self._narrator_player is None:
                 self._narrator_player = QtPcmPlayer(self)
@@ -3410,12 +3415,13 @@ class OfflineAudioPreparationDialog(QDialog):
         if controls_changed or narrator_changed:
             if narrator_changed:
                 rollback = self.voice_library.binding_rollback()
-                registry = (
-                    CharacterVoiceRegistry.from_file(self._voice_plan.voice_manifest)
-                    if self._voice_plan.voice_manifest
-                    else CharacterVoiceRegistry()
-                )
                 try:
+                    manifest = self._voice_plan.voice_manifest
+                    registry, digest = (
+                        voice_registry_for_manifest(manifest, self._voice_plan)
+                        if manifest and source_id.startswith("character:")
+                        else (CharacterVoiceRegistry(), None)
+                    )
                     if source_id.startswith("preset:") and source_id.removeprefix(
                         "preset:"
                     ) not in built_in_speakers(
@@ -3430,6 +3436,14 @@ class OfflineAudioPreparationDialog(QDialog):
                     )
                     if duration_reason:
                         raise ValueError(duration_reason)
+                    expected = None
+                    if digest is not None:
+                        key = normalize_character_name(
+                            source_id.removeprefix("character:")
+                        )
+                        selected = registry.voices.get(key)
+                        if selected is not None:
+                            expected = tuple(path.stem for path in selected.references)
                     remember_voice_binding(
                         self.voice_library,
                         registry,
@@ -3439,6 +3453,7 @@ class OfflineAudioPreparationDialog(QDialog):
                         evidence={"selected_in": "story-preparation"},
                         algorithm="story-preparation-v1",
                         rollback=rollback,
+                        expected_reference_sha256s=expected,
                     )
                 except Exception as error:
                     self._set_confirmation_status(
@@ -5984,7 +5999,9 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._prepared_voice_job != job.job_id or (
             manifest is not None
             and not player_voice_catalog_is_current(
-                manifest, speech_backend=settings.speech_backend
+                manifest,
+                speech_backend=settings.speech_backend,
+                prepared_by=self.voice_plan_store,
             )
         ):
             try:

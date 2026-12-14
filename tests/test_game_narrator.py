@@ -28,6 +28,8 @@ from vntts_artifacts.file_integrity import sha256_file
 
 from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
 from tests.qt_task_fixtures import ManualThreadPool
+from tests.story_fixtures import write_content
+from tests.symlink_support import symlink_or_skip
 from tests.voice_manifest_fixtures import (
     write_manifest,
     write_player_candidate_manifest,
@@ -44,6 +46,8 @@ from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.inline_notice import ERROR_ACCENT
 from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_ui import ReferenceColumn
+from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration_voices import PregenerationVoiceError, VoicePlanStore
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
@@ -175,7 +179,12 @@ class GameNarratorTest(unittest.TestCase):
         self.fail("Voice editor did not become idle")
 
     def editor(
-        self, *, settings=None, wait_for_initial_role=True, use_offline_engine=False
+        self,
+        *,
+        settings=None,
+        wait_for_initial_role=True,
+        use_offline_engine=False,
+        defer_voice_context=False,
     ):
         settings = settings or self.settings
         self.backend.name = (
@@ -191,6 +200,7 @@ class GameNarratorTest(unittest.TestCase):
             player=self.player,
             voice_library=self.library,
             use_offline_engine=use_offline_engine,
+            defer_voice_context=defer_voice_context,
         )
         self.addCleanup(self.close_editor, dialog)
         if wait_for_initial_role:
@@ -1882,8 +1892,10 @@ class GameNarratorTest(unittest.TestCase):
         self.bind_narrator()
         dialog = self.editor()
         dialog._catalog_registry = CharacterVoiceRegistry()
-        dialog._role_changed()
-        self.drain()
+        with patch("vntts.game_narrator_ui.registry_with_voice_library") as rebuild:
+            dialog._role_changed()
+            self.drain()
+            rebuild.assert_not_called()
         self.assertEqual(dialog.voice_panel.current_voice_label.text(), "Rhiannon")
 
     def test_imported_voice_catalog_failure_is_logged(self):
@@ -2717,7 +2729,127 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(dialog.voice_panel.current_group(), group)
         self.assertEqual(dialog.voice_panel.current_selection[0], plan)
         self.importer.open_game_voice_references.assert_not_called()
-        self.assertEqual(dialog._candidate_manifest, plan.voice_manifest)
+        self.assertEqual(dialog._candidate_plan.voice_manifest, plan.voice_manifest)
+
+    def prepared_story_plan(self):
+        jobs = PregenerationJobStore(self.root / "jobs")
+        story = inspect_story_index(write_content(self.root / "content"))
+        job = jobs.create_or_resume(story, ("story",))
+        store = VoicePlanStore(jobs, voice_library=VoiceLibrary(self.root / "planning"))
+        return store.create(job, self.settings, manifest_path=self.manifest)
+
+    def test_story_editor_reuses_the_prepared_catalog_through_save(self):
+        plan = self.prepared_story_plan()
+        registry = plan.prepared_registry()
+        with (
+            patch.object(CharacterVoiceRegistry, "from_file") as load,
+            patch.object(CharacterVoiceRegistry, "from_document") as parse,
+        ):
+            dialog = self.editor(defer_voice_context=True)
+            dialog.set_voice_context(plan, "Rhiannon")
+            self.drain()
+            self.assertIs(dialog._catalog_registry, registry)
+            self.assertEqual(dialog._mode, "story")
+            self.select(dialog, "donor", role="Rhiannon", source="character:centurion")
+            self.assertIs(
+                dialog.voice_panel.current_selection[0].prepared_registry(), registry
+            )
+            self.listen(dialog, original=True)
+            self.save(dialog)
+            load.assert_not_called()
+            parse.assert_not_called()
+        reference = registry.resolve("Centurion").references[0]
+        self.assertEqual(
+            self.library.binding("Rhiannon").source_sha256s, (sha256_file(reference),)
+        )
+
+    def test_story_save_rechecks_the_catalog_and_selected_recording(self):
+        plan = self.prepared_story_plan()
+        dialog = self.editor(defer_voice_context=True)
+        dialog.set_voice_context(plan, "Rhiannon")
+        self.drain()
+        panel = dialog.voice_panel
+        manifest = Path(plan.voice_manifest)
+        document = manifest.read_bytes()
+        manifest.write_bytes(document + b" ")
+        panel.a_use.click()
+        self.drain()
+        self.assertIn("inventory changed", panel.status.toPlainText())
+        self.assertIsNone(self.library.binding("Rhiannon"))
+
+        manifest.write_bytes(document)
+        reference = plan.prepared_registry().resolve("Rhiannon").references[0]
+        original = reference.read_bytes()
+        reference.write_bytes(clean_wav_bytes(amplitude=0.3))
+        with self.assertRaisesRegex(PregenerationVoiceError, "reference changed"):
+            imported_character_preview_plan(
+                self.settings, manifest, "character:rhiannon", "Hello.", plan=plan
+            )
+        with patch("vntts.game_narrator.file_sha256") as checksum:
+            current = narrator_preview_plan(
+                self.settings, manifest, "character:rhiannon", "Hello.", plan=plan
+            )
+            checksum.assert_not_called()
+        with self.assertRaisesRegex(VoiceAuditionError, "changed after planning"):
+            self.service.reference_audio(
+                current, current.groups[0], "character:rhiannon"
+            )
+        with self.assertRaisesRegex(ValueError, "reference changed"):
+            bind_voice_library_selection(
+                self.settings,
+                manifest,
+                "character:rhiannon",
+                "Rhiannon",
+                plan=plan,
+                root=self.library.root,
+            )
+        panel.retry_save_button.click()
+        self.drain()
+        self.assertIn("reference changed", panel.status.toPlainText())
+        self.assertIsNone(self.library.binding("Rhiannon"))
+
+        outside = self.root / "outside.wav"
+        outside.write_bytes(original)
+        reference.unlink()
+        symlink_or_skip(reference, outside)
+        panel.retry_save_button.click()
+        self.drain()
+        self.assertIn("symlink", panel.status.toPlainText())
+        self.assertIsNone(self.library.binding("Rhiannon"))
+
+    def test_story_custom_binder_receives_only_the_selected_source(self):
+        plan = self.prepared_story_plan()
+        dialog = self.editor(defer_voice_context=True)
+        dialog.binder = Mock(return_value=self.settings)
+        dialog.set_voice_context(plan, "Rhiannon")
+        self.drain()
+        with patch.object(CharacterVoiceRegistry, "from_file") as load:
+            self.save(dialog)
+            load.assert_not_called()
+        dialog.binder.assert_called_once_with(
+            self.settings,
+            plan.voice_manifest,
+            "character:rhiannon",
+            "Rhiannon",
+            target_character="Rhiannon",
+        )
+
+    def test_story_registry_is_not_used_for_an_independent_manifest(self):
+        plan = self.prepared_story_plan()
+        reference = self.manifest.parent / "references" / "rhiannon.wav"
+        reference.write_bytes(clean_wav_bytes(amplitude=0.3))
+        bind_voice_library_selection(
+            self.settings,
+            self.manifest,
+            "character:rhiannon",
+            "Rhiannon",
+            plan=plan,
+            root=self.library.root,
+            expected_reference_sha256s=(sha256_file(reference),),
+        )
+        self.assertEqual(
+            self.library.binding("Narrator").source_sha256s, (sha256_file(reference),)
+        )
 
     def test_fish_story_current_voice_survives_editor_model_aliases(self):
         settings = self.settings.updated(speech_backend="fish-s2-pro")

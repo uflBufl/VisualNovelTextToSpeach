@@ -156,6 +156,48 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.dialog._populate_narrator_choices(())
         self.assertEqual(combo.count(), 1)
 
+    def test_inline_narrator_reuses_catalog_and_rejects_replaced_recording(self):
+        from tests.story_fixtures import write_content
+        from tests.voice_manifest_fixtures import write_manifest
+        from vntts.game_narrator import load_original_reference
+        from vntts.pregeneration_setup import inspect_story_index
+        from vntts.voices import CharacterVoiceRegistry
+
+        content = inspect_story_index(write_content(self.root / "story"))
+        job = self.dialog.job_store.create_or_resume(content, ("story",))
+        audio = clean_wav_bytes(seconds=6)
+        manifest = write_manifest(self.root / "voices", rhiannon=audio)
+        plan = self.dialog.voice_plan_store.create(
+            job, AppSettings(speech_backend="pocket-tts"), manifest_path=manifest
+        )
+        self.dialog._job = job
+        self.dialog._voice_plan = plan
+        source = "character:rhiannon"
+        with (
+            patch.object(CharacterVoiceRegistry, "from_file") as load,
+            patch.object(self.dialog, "_replan_voice_choices") as replan,
+        ):
+            self.dialog._show_voice_confirmation(plan)
+            combo = self.dialog.narrator_choice
+            combo.setCurrentIndex(combo.findData(source))
+            preview, group, _ = self.dialog._summary_narrator_request()
+            self.assertIs(preview.prepared_registry(), plan.prepared_registry())
+            original = load_original_reference(plan.voice_manifest, source, plan=plan)
+            self.assertEqual(group.reference_sha256s, (original.sha256,))
+            original.path.write_bytes(clean_wav_bytes(seconds=7))
+            with self.assertRaisesRegex(ValueError, "reference changed"):
+                load_original_reference(plan.voice_manifest, source, plan=plan)
+            self.dialog._confirm_voice_plan()
+            replan.assert_not_called()
+            self.assertEqual(self.library.binding("Narrator").source_id, "preset:alba")
+            original.path.write_bytes(original.payload)
+            self.dialog._confirm_voice_plan()
+            replan.assert_called_once_with()
+            self.assertEqual(
+                self.library.binding("Narrator").source_sha256s, (original.sha256,)
+            )
+            load.assert_not_called()
+
     def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
         from vntts.voices import default_voice_choice_id
 

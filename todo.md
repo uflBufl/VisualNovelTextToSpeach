@@ -2,9 +2,9 @@
 
 ## Stories voice edits
 
-- [ ] Avoid reloading the same voice catalog before the list returns. Check `GameNarratorDialog`, `bind_voice_library_selection`, `player_voice_catalog_is_current` and `VoicePlanStore._create` for repeated parsing and reference walks. Reuse an admitted catalog only while its revision, policy and reference paths are current. Preserve changed audio detection and fallback for independent manifests. Profile consecutive edits in both role orders, including full GC pauses and time to first paint.
-- [ ] Avoid reparsing the projected story in `_prepare_runtime_sequence` after the voice list returns. Keep automatic playback checks distinct from Fish context, including manual boundaries, changed source bundles and retry after missing files.
+- [ ] Reuse the projected story and live sequence in `_prepare_runtime_sequence` across voice edits when both files and the source bundle still match. Keep automatic playback checks distinct from Fish context, including manual boundaries, changed sources and retry after missing files. Profile pauses after the list returns and check playback after undo.
 - [ ] Reuse verified dialogue rows when `_load_existing` reopens a saved voice choice whose queue differs only in the header. Check the actual bytes and validate the new metadata and Fish instructions. Keep full loading for changed rows and independent review. Compare repeated edits and undo with fresh preparation, including tampered queues.
+- [ ] Share the active generation input's voice registry between transcript checks in `PregenerationInputStore.materialize` and `_select_reusable_recordings`. Keep historical inputs separate and check for changed manifests and redirected references before reusing recordings.
 
 ## Live Reading OCR
 

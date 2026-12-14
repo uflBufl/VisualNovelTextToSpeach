@@ -66,6 +66,7 @@ from vntts.game_narrator import (
     imported_character_preview_plan,
     merge_voice_plans,
     narrator_preview_plan,
+    voice_registry_for_manifest,
 )
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
@@ -115,6 +116,7 @@ from vntts.voices import (
     is_narrator,
     normalize_character_name,
     read_voice_reference_bytes,
+    recorded_library_voice,
     registry_with_voice_library,
     remember_voice_binding,
     voice_binding_label,
@@ -257,6 +259,7 @@ class GameNarratorDialog(QDialog):
         voice_library: VoiceLibrary | None = None,
         use_offline_engine: bool = True,
         model_setup: ModelSetup | None = None,
+        defer_voice_context: bool = False,
     ) -> None:
         super().__init__(parent)
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
@@ -356,7 +359,7 @@ class GameNarratorDialog(QDialog):
         self.recording_tabs.currentChanged.connect(self._show_recording_view)
         self.voice_panel.installEventFilter(self)
         self._build_editor_layout()
-        self._connect_voice_controls()
+        self._connect_voice_controls(defer_voice_context=defer_voice_context)
 
     def _show_recording_view(self) -> None:
         panel = self.voice_panel
@@ -394,7 +397,7 @@ class GameNarratorDialog(QDialog):
             self._audition_session.cancel_warmup()
         super().hideEvent(event)
 
-    def _connect_voice_controls(self) -> None:
+    def _connect_voice_controls(self, *, defer_voice_context: bool) -> None:
         self.role_menu.aboutToShow.connect(self._open_role_menu)
         self.role.itemClicked.connect(self._pick_role)
         self.role.itemActivated.connect(self._pick_role)
@@ -416,14 +419,15 @@ class GameNarratorDialog(QDialog):
         self.decoderProgress.connect(self._set_status)
         self.playbackProgress.connect(self.voice_panel.set_playback_progress)
         self.decoderSetupRequested.connect(self._deferred_decoder_setup)
-        self._initializing = True
-        self.set_voice_context()
-        self._initializing = False
-        make_text_copyable(self)
         self._initial_role_timer = QTimer(self)
         self._initial_role_timer.setSingleShot(True)
         self._initial_role_timer.timeout.connect(self._role_changed)
-        self._initial_role_timer.start(0)
+        if not defer_voice_context:
+            self._initializing = True
+            self.set_voice_context()
+            self._initializing = False
+            self._initial_role_timer.start(0)
+        make_text_copyable(self)
         role_portraits().changed.connect(self._refresh_portraits)
 
     def _initialize_state(
@@ -465,9 +469,7 @@ class GameNarratorDialog(QDialog):
         self._selection_binding: VoiceBinding | None = None
         self._game_donor_names: tuple[str, ...] | None = None
         self._installation_root: Path | None = None
-        self._catalog_manifest = (
-            settings.voice_manifest or find_default_voice_manifest()
-        )
+        self._catalog_manifest: str | Path | None = None
         self._catalog_registry = CharacterVoiceRegistry()
         self._voice_context: VoicePlan | None = None
         self._role_groups: dict[str, VoiceGroup] = {}
@@ -480,8 +482,6 @@ class GameNarratorDialog(QDialog):
         self._saving_role = "Narrator"
         self._narrator_binding: VoiceBinding | None = None
         self._suppress_auto_discovery = False
-        self._candidate_manifest: Path | str | None = None
-        self._candidate_game_plan: VoicePlan | None = None
         self._narrator_directory = TemporaryDirectory(prefix="vntts-narrator-editor-")
 
     def _build_role_navigation(self) -> None:
@@ -1037,15 +1037,19 @@ class GameNarratorDialog(QDialog):
                 )
                 self._role_groups.setdefault(identity, group)
         self._story_titles = tuple(story_titles)
-        if plan is not None and plan.voice_manifest:
-            self._catalog_manifest = plan.voice_manifest
+        self._catalog_manifest = (
+            plan.voice_manifest
+            if plan is not None and plan.voice_manifest
+            else self.settings_value.voice_manifest or find_default_voice_manifest()
+        )
         try:
-            self._catalog_registry = (
-                CharacterVoiceRegistry.from_file(self._catalog_manifest)
-                if self._catalog_manifest
-                else CharacterVoiceRegistry()
-            )
-        except (OSError, ValueError) as error:
+            if self._catalog_manifest:
+                self._catalog_registry, _ = voice_registry_for_manifest(
+                    self._catalog_manifest, plan
+                )
+            else:
+                self._catalog_registry = CharacterVoiceRegistry()
+        except (OSError, ValueError, PregenerationVoiceError) as error:
             logger.exception("Unable to load imported voice catalog")
             self._set_status(f"Unable to load imported voices: {error}")
             self._catalog_registry = CharacterVoiceRegistry()
@@ -1243,6 +1247,7 @@ class GameNarratorDialog(QDialog):
             self._voice_source_choice(),
         )
         self._panel_draft_context = context
+        self._candidate_plan = plan
         self.recording_tabs.setCurrentIndex(0)
         self.content_scroll.verticalScrollBar().setValue(0)
         self.voice_panel.start(
@@ -1295,7 +1300,7 @@ class GameNarratorDialog(QDialog):
             plan = self._narrator_plan(settings, role, binding=binding)
         elif selected and selected != "default":
             plan = narrator_preview_plan(
-                settings, manifest, selected, COMPARISON_PREVIEW_TEXT
+                settings, manifest, selected, COMPARISON_PREVIEW_TEXT, plan=story_plan
             )
         elif selected is None and story_plan is not None and story_group is not None:
             plan, label = self._current_story_voice(story_plan, story_group)
@@ -1309,6 +1314,7 @@ class GameNarratorDialog(QDialog):
                     manifest,
                     f"character:{normalize_character_name(voice.character)}",
                     COMPARISON_PREVIEW_TEXT,
+                    plan=story_plan,
                 )
                 label = f"Automatic: {voice_source_label(voice.source_character or voice.character)}"
             else:
@@ -1439,8 +1445,7 @@ class GameNarratorDialog(QDialog):
 
     def _capture_save(self, selections: tuple[tuple[VoiceGroup, str], ...]) -> None:
         self._selection_settings = self.settings_value
-        self._selection_manifest = self._candidate_manifest
-        self._selection_game_plan = self._candidate_game_plan
+        self._selection_plan = self._candidate_plan
         self._selection_binding = self._recording_bindings.get(selections[0][1])
         self._saving_role = self.selected_role.strip()
         self._selection_engine_available = self._engine_available()
@@ -1551,7 +1556,6 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.refresh_save_action()
 
     def _source_changed(self, *, initial: bool = False) -> None:
-        self._candidate_game_plan = None
         if self._initializing or self._closing or self._closed:
             return
         self._remember_recording_draft()
@@ -1562,7 +1566,7 @@ class GameNarratorDialog(QDialog):
         self.voice_panel.playback_guard = None
         if mode == "story" and (group := self._story_group()) is not None:
             assert self._voice_context is not None
-            self._show_plan_candidates(self._voice_context.voice_manifest, group)
+            self._show_plan_candidates(self._voice_context, group)
         elif mode in {"own", "saved", "donor"}:
             if (
                 initial
@@ -1633,7 +1637,6 @@ class GameNarratorDialog(QDialog):
         )
 
     def _show_policy(self, source_id: str, label: str) -> None:
-        self._candidate_manifest = None
         group = self._policy_group()
         settings = self.settings_value
         plan = VoicePlan(
@@ -1653,6 +1656,7 @@ class GameNarratorDialog(QDialog):
             groups=(group,),
         )
         self._panel_draft_context = None
+        self._candidate_plan = plan
         self.voice_panel.start_policy(
             plan, group_id=group.group_id, label=label, choice_id=source_id
         )
@@ -1702,18 +1706,26 @@ class GameNarratorDialog(QDialog):
         *,
         binding: VoiceBinding | None = None,
     ) -> VoicePlan:
-        registry = registry_with_voice_library(
-            self._catalog_registry, self.voice_library, role=role
-        )
         binding = binding or self.voice_library.binding(
             role, variant_key=self.voice_library.linked_variant_key(role)
         )
         source_id = voice_binding_source_id(
             compatible_voice_binding(binding, settings.speech_backend)
         )
-        voice = (
-            registry.resolve_source(source_id) if source_id else registry.resolve(role)
-        )
+        voice: CharacterVoice | None
+        if binding is not None and binding.source_sha256s and source_id:
+            voice = recorded_library_voice(
+                self.voice_library.read_snapshot(), binding, source_id
+            )
+        else:
+            registry = registry_with_voice_library(
+                self._catalog_registry, self.voice_library, role=role
+            )
+            voice = (
+                registry.resolve_source(source_id)
+                if source_id
+                else registry.resolve(role)
+            )
         if (
             settings.speech_backend == "zonos3-mini"
             and is_narrator(role)
@@ -1784,21 +1796,15 @@ class GameNarratorDialog(QDialog):
             candidate_inventory=(),
             narrator_candidate=candidate,
         )
-        self._candidate_manifest = plan.voice_manifest
         self._start_voice_panel(replace(plan, groups=(group,)), group_id=group.group_id)
 
     def _story_group(self) -> VoiceGroup | None:
         return self._role_groups.get(normalize_character_name(self.selected_role))
 
-    def _show_plan_candidates(
-        self, manifest: str | Path | None, group: VoiceGroup
-    ) -> None:
-        self._candidate_manifest = manifest
-        if self._voice_context is None:
-            return
+    def _show_plan_candidates(self, plan: VoicePlan, group: VoiceGroup) -> None:
         try:
             self._start_voice_panel(
-                self._voice_context,
+                plan,
                 group_id=group.group_id,
                 selected_reference_cache_only=True,
             )
@@ -1879,6 +1885,7 @@ class GameNarratorDialog(QDialog):
             self.settings_value,
             self._game_donors.get(donor or ""),
             self._catalog_manifest if donor in self._catalog_donors else None,
+            self._voice_context,
             donor,
             local_bindings,
             self._mode == "saved",
@@ -1889,6 +1896,7 @@ class GameNarratorDialog(QDialog):
         settings: AppSettings,
         game_character: str | None,
         manifest: str | Path | None,
+        plan: VoicePlan | None,
         donor: str,
         bindings: list[VoiceBinding],
         saved_first: bool,
@@ -1900,7 +1908,11 @@ class GameNarratorDialog(QDialog):
             try:
                 plans.append(
                     imported_character_preview_plan(
-                        settings, Path(manifest), donor, COMPARISON_PREVIEW_TEXT
+                        settings,
+                        Path(manifest),
+                        donor,
+                        COMPARISON_PREVIEW_TEXT,
+                        plan=plan,
                     )
                 )
             except (OSError, ValueError, PregenerationVoiceError) as error:
@@ -2040,8 +2052,6 @@ class GameNarratorDialog(QDialog):
             ),
         )
         plan = replace(plan, groups=(group,))
-        self._candidate_game_plan = plan
-        self._candidate_manifest = plan.voice_manifest
         self._start_voice_panel(
             plan,
             group_id=group.group_id,
@@ -2205,13 +2215,11 @@ class GameNarratorDialog(QDialog):
             raise ValueError(
                 "Choose an available engine and accept its model terms in Settings"
             )
-        manifest = self._selection_manifest
-        plan = self._selection_game_plan
-        if plan is not None and plan.deferred_reference is not None:
-            prepared, group = plan.deferred_reference(
+        plan = self._selection_plan
+        if plan.deferred_reference is not None:
+            plan, group = plan.deferred_reference(
                 plan, group, source_id, for_cloning=True, cancel_event=self.cancellation
             )
-            manifest = prepared.voice_manifest
             source_id = group.source_id
         candidate = next(
             (
@@ -2227,7 +2235,7 @@ class GameNarratorDialog(QDialog):
             self._selection_binding, candidate.reference_sha256s
         ):
             raise ValueError("Saved voice changed. Reopen the voice editor.")
-        self._bind_voice_candidate(settings, role, source_id, candidate, manifest)
+        self._bind_voice_candidate(settings, role, source_id, candidate, plan)
         if self._selection_binding is not None:
             # The audition manifest for a library recording expires with this dialog.
             assert self.result_settings is not None
@@ -2241,8 +2249,9 @@ class GameNarratorDialog(QDialog):
         role: str,
         source_id: str,
         candidate: VoiceCandidate,
-        manifest: Path | str | None,
+        plan: VoicePlan,
     ) -> None:
+        manifest = plan.voice_manifest
         if manifest is None:
             raise ValueError("Choose a checked voice manifest")
         context: dict[str, object] = {}
@@ -2256,9 +2265,10 @@ class GameNarratorDialog(QDialog):
                 reference_transcript=candidate.reference_transcript,
                 source_excerpts=candidate.source_excerpts,
                 expected_reference_sha256s=candidate.reference_sha256s,
+                plan=plan,
             )
         else:
-            registry = CharacterVoiceRegistry.from_file(manifest)
+            registry, _ = voice_registry_for_manifest(manifest, plan)
             selected = registry.resolve_source(source_id)
             if (
                 selected is None
