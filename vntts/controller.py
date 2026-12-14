@@ -33,7 +33,6 @@ from vntts.chapter_voice_preload import (
     ChapterVoicePreloader,
     StoryMatchingCancelled,
     StoryObservationMatch,
-    _normalize_exact_text,
     _story_position,
 )
 from vntts.chapter_voice_preload import _normalize as _normalize_story_text
@@ -163,6 +162,11 @@ from vntts.reading_status import (
     FOCUS_RESTORED,
     FOCUS_RESTORED_PAUSED,
     OUTPUT_CHANGED,
+)
+from vntts.reading_transition import (
+    ReadingTransition,
+    TransitionKind,
+    decide_transition,
 )
 from vntts.runtime_config import (
     LiveConfiguration,
@@ -404,20 +408,6 @@ def _diagnostic_route_metrics(value: object) -> _DiagnosticRouteMetrics | None:
             ),
         )
     return None
-
-
-def _sequence_speaker_matches(character: str, line: ChapterDialogue) -> bool:
-    speaker = _normalize_story_text(character)
-    return speaker in {"", "narrator", _normalize_story_text(line.speaker)}
-
-
-def _exact_sequence_observation(
-    line: ChapterDialogue, character: str, text: str
-) -> bool:
-    # A successor can start with the same words. Keep punctuation for this check.
-    return _sequence_speaker_matches(character, line) and (
-        _normalize_exact_text(text) == _normalize_exact_text(line.text)
-    )
 
 
 def _silent_sequence_successor(
@@ -2518,19 +2508,20 @@ class AppController:
                             )
             line_ids: tuple[str, ...] | None
             backend = self.speech_backend
-            expected_prefix = self._expected_sequence_prefix_line_locked()
+            transition = self._reading_transition_locked(speaker, result.text)
+            if transition.kind is TransitionKind.AMBIGUOUS:
+                return _StoryOCRResolution(result, "ambiguous-transition")
             sequence_line = None
             if bounded:
-                admitted = self._admitted_sequence_line_locked()
-                if admitted is not None and _exact_sequence_observation(
-                    admitted, speaker, result.text
-                ):
-                    confirmation_line_id = admitted.line_id
+                if transition.kind is TransitionKind.CURRENT:
+                    assert transition.current is not None
+                    confirmation_line_id = transition.current.line_id
                 elif not confident or "*" in result.text:
                     sequence_line = (
-                        admitted
-                        or expected_prefix
-                        or self._dispatched_sequence_line_locked()
+                        transition.expected or self._dispatched_sequence_line_locked()
+                        if cursor is not None
+                        and cursor.state == StoryCursorState.WAITING_TRANSITION
+                        else transition.current
                     )
             chapter_line_ids = self._chapter_sequence_line_ids_locked()
             fully_observed_line_id = self._fully_observed_line_id()
@@ -2654,14 +2645,11 @@ class AppController:
                 return _StoryOCRResolution(result, "ocr-uncertain")
             if confirmation_line_id is not None:
                 line_ids = (confirmation_line_id,)
-            if expected_prefix is not None and prepared_line_match is None:
-                evidence = compare_text(
-                    prepare_text(result.text),
-                    preloader.matching_shape(expected_prefix),
-                    limit=0,
-                )
-                if not evidence.complete and evidence.prefix_distance == 0:
-                    return _StoryOCRResolution(result, "owned-prefix")
+            if (
+                transition.kind is TransitionKind.SUCCESSOR_PREFIX
+                and prepared_line_match is None
+            ):
+                return _StoryOCRResolution(result, "owned-prefix")
             line: ChapterDialogue | None
             if prepared_line_match is not None:
                 line, match = prepared_line_match
@@ -3658,24 +3646,27 @@ class AppController:
             return None, match
         return line, match
 
-    def _confirm_current_sequence_observation_locked(
-        self, cursor: _StoryCursor, character: str, text: str
-    ) -> tuple[StoryCursorSnapshot, ChapterDialogue | None, str] | None:
-        """Recheck the owned occurrence before considering any successor."""
-        event = cursor.current_event
-        if event is None or self.settings.live_sequence_mode != "audio-auto":
-            return None
-        if event.kind == "silent":
-            # Punctuation and the nameplate can change as the same cue appears.
-            if cursor.can_auto_advance and is_symbol_only_text(text):
-                return cursor.snapshot(), None, "expected-silent-symbols"
-            return None
-
-        line = self._admitted_sequence_line_locked()
-        if line is None or not _exact_sequence_observation(line, character, text):
-            return None
-        self._confirm_sequence_prefix_locked(event, line)
-        return cursor.snapshot(), line, "expected-owned-exact"
+    def _reading_transition_locked(
+        self, character: str, text: str
+    ) -> ReadingTransition:
+        cursor = self.story_cursor
+        dispatched = (
+            cursor is not None
+            and self.settings.live_sequence_mode == "audio-auto"
+            and cursor.state == StoryCursorState.WAITING_TRANSITION
+        )
+        current = (
+            self._canonical_sequence_line_locked(cursor.current_event_id)
+            if dispatched and cursor is not None
+            else self._admitted_sequence_line_locked()
+        )
+        return decide_transition(
+            character,
+            text,
+            current=current,
+            expected=self._expected_sequence_prefix_line_locked(),
+            dispatched=dispatched,
+        )
 
     def _observe_live_sequence(
         self,
@@ -3695,11 +3686,22 @@ class AppController:
                 or self.settings.live_sequence_mode == "off"
             ):
                 return None
-            confirmed = self._confirm_current_sequence_observation_locked(
-                cursor, character, text
-            )
-            if confirmed is not None:
-                return confirmed
+            event = cursor.current_event
+            if (
+                event is not None
+                and event.kind == "silent"
+                and self.settings.live_sequence_mode == "audio-auto"
+                and cursor.can_auto_advance
+                and is_symbol_only_text(text)
+            ):
+                return cursor.snapshot(), None, "expected-silent-symbols"
+            transition = self._reading_transition_locked(character, text)
+            if transition.kind is TransitionKind.AMBIGUOUS:
+                return None
+            if transition.kind is TransitionKind.CURRENT:
+                assert event is not None and transition.current is not None
+                self._confirm_sequence_prefix_locked(event, transition.current)
+                return cursor.snapshot(), transition.current, "expected-owned-exact"
             owner_preloader = self.chapter_voice_preloader
             previous_event_id = cursor.current_event_id
             confirming_dispatch = cursor.state == StoryCursorState.WAITING_TRANSITION
@@ -3746,7 +3748,7 @@ class AppController:
                 else ()
             )
             fully_observed_line_id = self._fully_observed_line_id()
-            expected = None if initial else self._expected_sequence_prefix_line_locked()
+            expected = transition.expected
             preloader = self._story_matching_snapshot_locked()
             owner = self._story_matching_owner_locked()
             lease.owner = owner
@@ -3764,19 +3766,12 @@ class AppController:
                 line, match_result = None, "expected-silent-symbols"
             else:
                 if expected is not None:
-                    observed = _normalize_story_text(text)
-                    evidence = compare_text(
-                        prepare_text(text), preloader.matching_shape(expected), limit=0
-                    )
-                    prefix_matches = evidence.complete or evidence.prefix_distance == 0
-                    speaker_matches = _sequence_speaker_matches(character, expected)
                     with self.story_cursor_lock:
                         if self._story_matching_owner_locked() != owner:
                             lease.stale = True
                             return None
                         reserved = bool(
-                            prefix_matches
-                            and speaker_matches
+                            transition.supports_successor
                             and self._expected_sequence_prefix_line_locked() == expected
                             and self._reserve_generated_prefix(expected)
                         )
@@ -3784,24 +3779,25 @@ class AppController:
                             "owned-prefix-accepted"
                             if reserved
                             else "prefix-text-mismatch"
-                            if not prefix_matches
+                            if not transition.text_matches
                             else "prefix-speaker-mismatch"
-                            if not speaker_matches
+                            if not transition.speaker_matches
                             else "generated-reservation-failed",
                             line_id=expected.line_id,
-                            normalized_text_characters=len(observed),
-                            prefix_matches=prefix_matches,
-                            speaker_matches=speaker_matches,
+                            normalized_text_characters=len(_normalize_story_text(text)),
+                            prefix_matches=transition.text_matches,
+                            speaker_matches=transition.speaker_matches,
                             reservation_ready=reserved,
                         )
                     if reserved:
+                        complete = transition.kind is TransitionKind.SUCCESSOR_COMPLETE
                         observation_match = StoryObservationMatch(
                             expected,
                             "expected-owned-exact"
-                            if evidence.complete
+                            if complete
                             else "expected-owned-prefix",
-                            complete=evidence.complete,
-                            prefix=not evidence.complete,
+                            complete=complete,
+                            prefix=not complete,
                         )
                 if observation_match is None:
                     observation_match = preloader.resolve_observation_among(
@@ -3982,12 +3978,11 @@ class AppController:
             and resolved_event.event_id == self.sequence_prefix_confirmation_event_id
         ):
             return line
-        # Only a dispatched transition can start another line on partial text.
-        if cursor.state != StoryCursorState.WAITING_TRANSITION:
-            return None
+        # Focus or the dispatch lease can change after the audio reservation.
         if (
             observation_match.method != "expected-owned-prefix"
-            and not self._reserve_generated_prefix(line)
+            or resolved_event is None
+            or self._dispatched_sequence_successor_locked() != resolved_event
         ):
             return None
         self.sequence_prefix_confirmation_event_id = (
@@ -5463,9 +5458,11 @@ class AppController:
                         else AutoAdvanceAttempt(False, "dispatch-disabled")
                     )
             attempt = (
-                advanced
+                replace(advanced, requires_cursor_confirmation=True)
                 if isinstance(advanced, AutoAdvanceAttempt)
-                else AutoAdvanceAttempt(True, "dispatched")
+                else AutoAdvanceAttempt(
+                    True, "dispatched", requires_cursor_confirmation=True
+                )
             )
             if retry_lease is not None:
                 # This press belongs to the transition already in flight.

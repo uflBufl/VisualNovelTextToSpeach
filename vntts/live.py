@@ -191,6 +191,7 @@ class AutoAdvanceAttempt:
     reason: str
     dispatch_id: str | None = None
     retry: Callable[[], object] | None = field(default=None, compare=False, repr=False)
+    requires_cursor_confirmation: bool = False
 
     def __bool__(self) -> bool:
         return self.dispatched
@@ -597,6 +598,7 @@ class LiveDialogReader:
         self.dialog_ready_generation: int | None = None
         self.last_auto_advance_dispatched_generation: int | None = None
         self.pending_auto_advance_generation: int | None = None
+        self._requires_cursor_confirmation = False
         self._confirmed_advance_origin_generation: int | None = None
         self.failed_auto_advance_generation: int | None = None
         self.auto_advance_attempts = 0
@@ -1966,7 +1968,7 @@ class LiveDialogReader:
             try:
                 with self.state_lock:
                     awaiting_post_advance_dialog = (
-                        self.pending_auto_advance_generation == self.active_generation
+                        self.pending_auto_advance_generation is not None
                         or (
                             self.last_auto_advance_dispatched_generation
                             == self.active_generation
@@ -2596,7 +2598,15 @@ class LiveDialogReader:
                 self.failed_auto_advance_generation = None
                 self.auto_advance_focus_wait_generation = None
                 self.auto_advance_visual_wait_generation = None
-                if self.pending_auto_advance_generation == previous_generation:
+                waiting_for_cursor = (
+                    self.pending_auto_advance_generation is not None
+                    and self._requires_cursor_confirmation
+                )
+                if waiting_for_cursor:
+                    # Layout trackers can change before OCR identifies a successor.
+                    # Keep the original confirmation deadline, never repeat its key.
+                    self._advance_retry = None
+                elif self.pending_auto_advance_generation == previous_generation:
                     # The new frame can change before it yields a usable OCR result.
                     self._confirmed_advance_origin_generation = previous_generation
                     confirmed_advance = (
@@ -2611,7 +2621,8 @@ class LiveDialogReader:
                 self.dialog_ready_generation = None
                 self.auto_advance_blocked_generation = None
                 self.auto_advance_block_reason = None
-                self._cancel_auto_advance_locked()
+                if not waiting_for_cursor:
+                    self._cancel_auto_advance_locked()
                 self.pause_condition.notify_all()
             metrics = self.pipeline_metrics
         if changed and generation > 0:
@@ -3206,7 +3217,7 @@ class LiveDialogReader:
                 self.auto_advance is None
                 or not self._layout_navigation_allowed_locked()
                 or self.dialog_ready_generation != generation
-                or self.pending_auto_advance_generation == generation
+                or self.pending_auto_advance_generation is not None
                 or self.failed_auto_advance_generation == generation
                 or self.auto_advance_blocked_generation == generation
                 or self.auto_advance_timer is not None
@@ -3268,7 +3279,7 @@ class LiveDialogReader:
                 or self.auto_advance is None
                 or not self._layout_navigation_allowed_locked()
                 or self.dialog_ready_generation != generation
-                or self.pending_auto_advance_generation == generation
+                or self.pending_auto_advance_generation is not None
                 or self._advance_requested_generation is not None
                 or self.last_auto_advance_dispatched_generation == generation
                 or self.failed_auto_advance_generation == generation
@@ -3594,6 +3605,10 @@ class LiveDialogReader:
                         _AdvanceRetry.context(self.latest_frame),
                     )
                 self.pending_auto_advance_generation = generation
+                self._requires_cursor_confirmation = (
+                    isinstance(response, AutoAdvanceAttempt)
+                    and response.requires_cursor_confirmation
+                )
                 self.pipeline_metrics = replace(
                     self.pipeline_metrics,
                     last_auto_advance_dispatched_at=monotonic(),
@@ -3676,6 +3691,11 @@ class LiveDialogReader:
                     self._cancel_auto_advance_locked()
             self._report_auto_advance_state("blocked", generation, 0)
 
+    def _awaiting_confirmation_locked(self, generation: int) -> bool:
+        return self.pending_auto_advance_generation == generation and (
+            generation == self.active_generation or self._requires_cursor_confirmation
+        )
+
     def _auto_advance_confirmation_expired(
         self,
         generation: int,
@@ -3691,8 +3711,7 @@ class LiveDialogReader:
                 return
             self.auto_advance_timer = None
             if (
-                generation != self.active_generation
-                or self.pending_auto_advance_generation != generation
+                not self._awaiting_confirmation_locked(generation)
                 or self.auto_advance_attempts != attempt
                 or self.stop_event.is_set()
             ):
@@ -3705,8 +3724,7 @@ class LiveDialogReader:
                     timer_serial is not None
                     and timer_serial != self._auto_advance_timer_serial
                 )
-                or generation != self.active_generation
-                or self.pending_auto_advance_generation != generation
+                or not self._awaiting_confirmation_locked(generation)
                 or self.auto_advance_attempts != attempt
                 or self.stop_event.is_set()
             ):
@@ -3787,12 +3805,11 @@ class LiveDialogReader:
             return
         with self.state_lock:
             if (
-                generation != self.active_generation
-                or self.pending_auto_advance_generation != generation
+                not self._awaiting_confirmation_locked(generation)
                 or self.auto_advance_attempts != attempt
             ):
                 return
-            self.failed_auto_advance_generation = generation
+            self.failed_auto_advance_generation = self.active_generation
             self.pending_auto_advance_generation = None
             self.auto_advance_attempts = 0
             self.auto_advance_focus_wait_generation = None
@@ -3813,7 +3830,7 @@ class LiveDialogReader:
         self, character: str | None, text: str
     ) -> None:
         with self.state_lock:
-            if self.pending_auto_advance_generation != self.active_generation:
+            if self.pending_auto_advance_generation is None:
                 return
             if not text:
                 return
@@ -3845,8 +3862,7 @@ class LiveDialogReader:
     ) -> None:
         with self.state_lock:
             if (
-                generation != self.active_generation
-                or self.pending_auto_advance_generation != generation
+                not self._awaiting_confirmation_locked(generation)
                 or self.auto_advance_timer is not None
                 or self.paused
                 or self.stop_event.is_set()

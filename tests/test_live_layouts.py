@@ -208,6 +208,49 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         self.assertIsNone(self.reader.dialog_ready_generation)
 
+    def switch_layout_after_sequence_dispatch(self):
+        self.reader.ocr_purpose = lambda: "legacy"
+        self.stable("The lower dialogue.", complete=True)
+        self.speech.run_next()
+        self.playback.run_next()
+        self.push("The lower dialogue.", complete=True)
+        states = []
+        self.reader.auto_advance_state_changed = lambda state, *_: states.append(state)
+        self.reader.auto_advance = Mock(
+            return_value=AutoAdvanceAttempt(
+                True, "dispatched", requires_cursor_confirmation=True
+            )
+        )
+        scheduler = ManualTimerScheduler()
+        self.enterContext(patch("vntts.live.Timer", side_effect=scheduler.create))
+        origin = self.reader.active_generation
+        self.reader._dispatch_auto_advance(origin)
+        self.push("A temporary caption.", kind="caption")
+        self.assertNotEqual(self.reader.active_generation, origin)
+        self.assertEqual(self.reader.pending_auto_advance_generation, origin)
+        self.assertEqual(states, ["dispatched"])
+        return scheduler, states
+
+    def test_layout_switch_cannot_confirm_a_sequence_dispatch(self):
+        scheduler, states = self.switch_layout_after_sequence_dispatch()
+        self.assertTrue(self.reader.confirm_pending_auto_advance())
+        self.assertFalse(self.reader.confirm_pending_auto_advance())
+        self.assertEqual(states, ["dispatched", "confirmed"])
+        self.assertFalse(scheduler.pending("_auto_advance_confirmation_expired"))
+
+    def test_sequence_confirmation_can_still_time_out_after_layout_switch(self):
+        scheduler, states = self.switch_layout_after_sequence_dispatch()
+        scheduler.fire_next("_auto_advance_confirmation_expired")
+        deadline = monotonic() + self.reader.auto_advance_terminal_timeout_seconds
+        with patch("vntts.live.monotonic", return_value=deadline):
+            scheduler.fire_next("_auto_advance_confirmation_expired")
+        self.assertIsNone(self.reader.pending_auto_advance_generation)
+        self.assertEqual(
+            self.reader.failed_auto_advance_generation, self.reader.active_generation
+        )
+        self.assertNotIn("confirmed", states)
+        self.reader.auto_advance.assert_called_once_with()
+
     def test_unknown_key_failure_cannot_be_retried_through_layout_switch(self):
         self.reader.ocr_purpose = lambda: "legacy"
         self.stable("The lower dialogue.", complete=True)

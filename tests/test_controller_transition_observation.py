@@ -1,14 +1,23 @@
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 from PIL import Image
-from vntts_artifacts.generated_audio import text_sha256
+from vntts_artifacts.audio import PCM16_MONO_WAV_FORMAT, write_pcm16_wav
+from vntts_artifacts.file_integrity import sha256_file
+from vntts_artifacts.generated_audio import (
+    GeneratedAudioIndex,
+    text_sha256,
+    write_generated_audio_manifest,
+)
 
+from tests.audio_output_fixtures import FakeAudioOutput
 from tests.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, SequenceEventLease
@@ -17,6 +26,7 @@ from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
     GeneratedAudioFallbackBackend,
+    GeneratedAudioLibrary,
     GeneratedAudioRoute,
     PendingGeneratedAudioRoute,
     PreparedGeneratedAudio,
@@ -812,6 +822,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             else controller._canonical_sequence_line_locked(event.event_id)
         )
         controller._reserve_generated_prefix = Mock(return_value=True)
+        self.dispatch_first_event(controller)
+        return controller, lines, harness
+
+    def dispatch_first_event(self, controller):
         controller.story_cursor.anchor_event("event-1")
         controller.story_cursor.begin_playback()
         controller.story_cursor.finish_playback()
@@ -819,7 +833,181 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.sequence_prefix_dispatch_lease = SequenceEventLease(
             "event-1", controller.story_cursor.occurrence_id
         )
-        return controller, lines, harness
+
+    def generated_transition_harness(self, successor_speaker, successor_text):
+        controller, lines, harness = self.sequence_playback_harness(
+            ("The train arrives before sunrise.", "The door was open.", successor_text)
+        )
+        current = lines[1]
+        successor = replace(lines[2], speaker=successor_speaker)
+        controller.chapter_voice_preloader = ChapterVoicePreloader(
+            (lines[0], current, successor)
+        )
+        root = Path(self.enterContext(TemporaryDirectory()))
+        entries = []
+        for line in (current, successor):
+            audio = root / f"{line.line_id}.wav"
+            samples = np.linspace(-0.1, 0.1, line.sequence * 240, dtype=np.float32)
+            write_pcm16_wav(audio, samples, 24_000)
+            entries.append(
+                {
+                    "line_id": line.line_id,
+                    "text_sha256": line.text_sha256,
+                    "audio": audio.name,
+                    "audio_format": PCM16_MONO_WAV_FORMAT,
+                    "audio_sha256": sha256_file(audio),
+                    "sample_rate": 24_000,
+                    "sample_count": len(samples),
+                }
+            )
+        manifest = root / "generated-audio.json"
+        write_generated_audio_manifest(manifest, {}, entries)
+        output = FakeAudioOutput()
+        controller.speech_backend = GeneratedAudioFallbackBackend(
+            None,
+            GeneratedAudioLibrary(GeneratedAudioIndex.load(manifest)),
+            controller.chapter_voice_preloader,
+            audio_output=output,
+        )
+
+        def recognize(frame):
+            return controller._recognize_live_frame(
+                CapturedDialogFrame(
+                    Image.new("RGB", (300, 100)),
+                    0,
+                    recognized_result=OCRResult(
+                        frame["character"], frame["text"], 95, "fixture", 1
+                    ),
+                )
+            )
+
+        harness.reader.recognize_frame = recognize
+        self.dispatch_first_event(controller)
+        return controller, harness, output, current, successor
+
+    def test_dispatched_line_needs_distinct_successor_evidence_before_playback(self):
+        longer = "The door was open! We saw it."
+        for speaker, text, next_speaker, next_text in (
+            ("Narrator", "The door was open.", "Ada", longer),
+            ("Ada", "The door was open", "Ada", longer),
+            ("Narrator", "The door was open.", "Bea", "The door was open."),
+        ):
+            with self.subTest(speaker=speaker, text=text, successor=next_speaker):
+                controller, harness, output, current, successor = (
+                    self.generated_transition_harness(next_speaker, next_text)
+                )
+                with patch(
+                    "vntts.live.Timer", side_effect=harness.timer_scheduler.create
+                ):
+                    harness.start()
+                    try:
+                        harness.push(
+                            "Ada",
+                            "The door",
+                            background="typing",
+                            expected=("Ada", current.text),
+                        )
+                        harness.finish_playback()
+                        harness.push("Ada", current.text, background="full")
+                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        harness.push("Ada", current.text, background="full")
+                        origin = controller.story_cursor.snapshot()
+                        self.assertEqual(
+                            origin.state, StoryCursorState.WAITING_TRANSITION
+                        )
+                        self.assertEqual(origin.current_line_id, current.line_id)
+
+                        # Two fresh captures normally permit a guarded retry. Neither
+                        # the speaker nor punctuation may be filled from the plan.
+                        harness.timer_scheduler.fire_next(
+                            "_auto_advance_confirmation_expired"
+                        )
+                        for sequence in (1, 2):
+                            harness.push(
+                                speaker,
+                                text,
+                                background="full",
+                                expected=(ANY, ANY),
+                                provenance=SimpleNamespace(
+                                    frame_sequence=sequence,
+                                    source_monotonic=monotonic(),
+                                ),
+                            )
+                        self.assertEqual(controller.story_cursor.snapshot(), origin)
+                        self.assertEqual(
+                            [state for state, *_ in harness.states],
+                            ["dispatched", "waiting"],
+                        )
+                        self.assertFalse(harness.speech_executor.jobs)
+                        self.assertEqual(len(output.plays), 1)
+
+                        for _ in range(2):
+                            harness.push(
+                                successor.speaker,
+                                successor.text,
+                                background="next",
+                                fingerprint="next",
+                            )
+                        harness.finish_playback()
+                        self.assertEqual(
+                            controller.story_cursor.current_event_id, "event-3"
+                        )
+                        self.assertEqual(
+                            [state for state, *_ in harness.states],
+                            ["dispatched", "waiting", "confirmed"],
+                        )
+                        self.assertEqual(
+                            [len(pcm) for pcm, *_ in output.plays], [480, 720]
+                        )
+                        self.assertFalse(harness.speech_executor.jobs)
+                        controller._auto_advance_dialog.assert_called_once_with(
+                            focus_verified=True
+                        )
+                        self.assertEqual(harness.errors, [])
+                    finally:
+                        harness.stop()
+
+    def test_shared_prefix_needs_distinctive_text_before_early_playback(self):
+        controller, lines, _ = self.expected_prefix_harness(
+            ("The door was open.", "The door was open! We saw it.", "Goodbye.")
+        )
+        origin = controller.story_cursor.snapshot()
+        for text in ("T", "The door", "The door was open!"):
+            self.assertFalse(controller._dialog_observed("Ada", text))
+            self.assertEqual(controller.story_cursor.snapshot(), origin)
+        controller._reserve_generated_prefix.assert_not_called()
+        self.assertTrue(controller._dialog_observed("Ada", "The door was open! W"))
+        controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
+        self.assertEqual(controller.sequence_prefix_confirmation_event_id, "event-2")
+        self.assertFalse(controller._sequence_auto_advance_dialog())
+        controller._auto_advance_dialog.assert_not_called()
+
+    def test_bounded_prefix_cannot_bypass_revoked_dispatch_lease(self):
+        controller, _, _ = self.expected_prefix_harness(
+            ("Good morning.", "The door was open! We saw it.", "Goodbye.")
+        )
+        origin = controller.story_cursor.snapshot()
+        controller.sequence_prefix_dispatch_lease = None
+        self.assertFalse(controller._dialog_observed("Ada", "The door was open! We"))
+        controller._reserve_generated_prefix.assert_not_called()
+        self.assertEqual(controller.story_cursor.snapshot(), origin)
+
+    def test_prefix_reservation_cannot_outlive_dispatch_lease(self):
+        controller, lines, _ = self.expected_prefix_harness(
+            ("Good morning.", "The door was open!", "Goodbye.")
+        )
+        origin = controller.story_cursor.snapshot()
+
+        def reserve_and_revoke(_line):
+            controller.sequence_prefix_dispatch_lease = None
+            return True
+
+        controller._reserve_generated_prefix.side_effect = reserve_and_revoke
+        self.assertFalse(controller._dialog_observed("Ada", "The door"))
+        controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+        self.assertEqual(controller.story_cursor.snapshot(), origin)
+        self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
 
     def test_dispatched_successors_accept_complete_weak_audio_event_ocr(self):
         controller, lines = self.controller(
