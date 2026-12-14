@@ -788,7 +788,9 @@ class OfflinePackPublisher:
         phase_started, cpu_started = perf_counter(), process_time()
         state_path = generation_state_path(_generation_output(generation_input))
         snapshot = (
-            prepared_by.resume_snapshot(generation_input, cancellation=cancel_event)
+            prepared_by.resume_snapshot(
+                generation_input, cancellation=cancel_event, projection=story
+            )
             if prepared_by is not None
             else None
         )

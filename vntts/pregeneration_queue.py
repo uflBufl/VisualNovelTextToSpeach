@@ -8,6 +8,7 @@ import io
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter, process_time
@@ -91,7 +92,7 @@ from vntts.fish_context import (
 )
 from vntts.generation_database import (
     read_state,
-    recorded_line_ids,
+    recorded_queue_ids,
     require_registered_output,
     validate_database_path,
 )
@@ -294,8 +295,10 @@ class _RecordingScan:
 
     revision: tuple[object, ...]
     checked: frozenset[str]
+    available: frozenset[str] = frozenset()
     allowed: frozenset[str] = frozenset()
     compatible: tuple[str, ...] = ()
+    remaining: VoiceGenerationQueue | None = None
     characters: dict[str, str] = field(default_factory=dict)
     voices: CharacterVoiceRegistry | None = None
     recordings: _ReusableRecordings = field(default_factory=dict)
@@ -308,6 +311,7 @@ class _RecordingHistory:
     profile: str
     identities: dict[str, QueueItemReuseIdentity] | None = None
     sources: dict[Path, _RecordingScan] = field(default_factory=dict)
+    previous_queue: tuple[str, VoiceGenerationQueue] | None = None
     validated: ValidatedRecordings | None = None
     state_revision: tuple[object, ...] | None = None
 
@@ -374,7 +378,11 @@ class PregenerationInputStore:
         self._previous: _PreparedDialogue | None = None
 
     def resume_snapshot(
-        self, prepared: PregenerationInput, *, cancellation: _Cancellation | None = None
+        self,
+        prepared: PregenerationInput,
+        *,
+        cancellation: _Cancellation | None = None,
+        projection: StoryIndexDocument | None = None,
     ) -> tuple[VoiceGenerationQueue, StateItems] | None:
         """Share one preparation with its forecast while both files are current."""
         previous = self._previous
@@ -393,6 +401,7 @@ class PregenerationInputStore:
                 self.job_store,
                 previous.history,
                 cancellation,
+                projection=projection,
             )
             # Only the forecast consumes these records. Their WAV paths still
             # belong to the original outputs until generation is requested.
@@ -531,6 +540,7 @@ class PregenerationInputStore:
                 history.identities = prior.history.identities
                 history.sources = prior.history.sources.copy()
                 history.validated = prior.history.validated
+                history.previous_queue = prior.prepared.queue_sha256, prior.queue
             if not defer_recordings:
                 _reuse_completed_audio(
                     result,
@@ -1091,6 +1101,8 @@ def _inspect_completed_audio(
     job_store: PregenerationJobStore,
     history: _RecordingHistory,
     cancellation: _Cancellation | None,
+    *,
+    projection: StoryIndexDocument | None = None,
 ) -> _RecordingReuse:
     """Select reusable takes without creating or changing any output."""
     state_path = generation_state_path(current.output_directory)
@@ -1115,7 +1127,14 @@ def _inspect_completed_audio(
                 return _RecordingReuse(protected, {}, {})
             history.remember(queue, protected, revision)
     recordings, controls = _select_reusable_recordings(
-        current, plan, job_store, queue, (protected or {}).keys(), history, cancellation
+        current,
+        plan,
+        job_store,
+        queue,
+        (protected or {}).keys(),
+        history,
+        cancellation,
+        projection=projection,
     )
     return _RecordingReuse(protected, recordings, controls)
 
@@ -1175,6 +1194,8 @@ def _select_reusable_recordings(
     protected: Collection[str],
     history: _RecordingHistory,
     cancellation: _Cancellation | None,
+    *,
+    projection: StoryIndexDocument | None,
 ) -> tuple[_ReusableRecordings, dict[str, object]]:
     pending = {
         item.queue_id: item for item in queue.items if item.queue_id not in protected
@@ -1189,6 +1210,7 @@ def _select_reusable_recordings(
         pending,
         history,
         CharacterVoiceRegistry.from_file(current.voice_manifest),
+        projection=projection,
     )
     recordings: _ReusableRecordings = {}
     controls: dict[str, object] = {}
@@ -1294,8 +1316,30 @@ class _RecordingSelection:
     pending: dict[str, VoiceGenerationQueueItem]
     history: _RecordingHistory
     voices: CharacterVoiceRegistry
+    projection: StoryIndexDocument | None = None
     voice_identities: dict[str, object] = field(default_factory=dict)
     semantic_cache: _SemanticReuseCache = field(default_factory=dict)
+
+    @cached_property
+    def selected(self) -> dict[str, VoiceGenerationQueueItem]:
+        return {item.queue_id: item for item in self.queue.items}
+
+    def _source_queue(
+        self, previous: Path, document: dict[str, object]
+    ) -> tuple[VoiceGenerationQueue, str]:
+        path = previous / "queue.jsonl"
+        previous_queue = self.history.previous_queue
+        if previous_queue is not None and previous_queue[0] == document.get(
+            "queue_sha256"
+        ):
+            digest, queue = previous_queue
+            if sha256_file(path) != digest:
+                raise ValueError("Previous queue changed")
+            return queue, digest
+        queue, digest = load_stable_generation_queue(path)
+        if digest != document.get("queue_sha256"):
+            raise ValueError("Previous queue changed")
+        return queue, digest
 
     def from_source(
         self,
@@ -1305,107 +1349,168 @@ class _RecordingSelection:
         revision: tuple[object, ...],
         saved: _RecordingScan | None,
     ) -> tuple[_RecordingScan, set[str]]:
-        needed = set(self.pending)
-        retained: set[str] = set()
-        if saved is not None and saved.allowed:
-            eligible = self.matching(saved)
-            retained = eligible.intersection(saved.recordings)
-            if retained:
-                validate_recording_locations(
-                    state.parent, ((key, saved.recordings[key][1]) for key in retained)
-                )
-            needed.difference_update(saved.checked)
-            needed.update(eligible - retained)
-            if not needed:
-                return saved, retained
-        elif saved is not None and saved.checked.issuperset(needed):
-            return saved, retained
-        scan = self.scan(previous, state, document, revision, saved, needed)
-        if revision != _recording_revision(previous, state, document):
+        scan = saved or _RecordingScan(revision, frozenset())
+        unseen = self.pending.keys() - scan.checked
+        if unseen:
+            scan = replace(
+                scan, checked=scan.checked | unseen, characters=scan.characters.copy()
+            )
+            self._find_candidates(previous, state, document, scan, unseen)
+        matching = self.matching(scan)
+        retained = matching.intersection(scan.recordings)
+        if retained:
+            validate_recording_locations(
+                state.parent, ((key, scan.recordings[key][1]) for key in retained)
+            )
+        needed = matching - retained
+        if needed:
+            if scan is saved:
+                scan = replace(scan, characters=scan.characters.copy())
+            self._load_recordings(previous, state, document, scan, needed)
+        if (unseen or needed) and revision != _recording_revision(
+            previous, state, document
+        ):
             raise PregenerationQueueError(
                 "Saved recording source changed during inspection"
             )
-        if saved is not None and saved.allowed:
-            scan.checked |= saved.checked
-            scan.characters.update(saved.characters)
-            scan.voices = saved.voices or scan.voices
-            if retained:
-                scan.recordings.update((key, saved.recordings[key]) for key in retained)
-                scan.controls = saved.controls
-        return scan, set(scan.recordings)
+        # Keep other voices for undo, but offer only the current matches.
+        return scan, matching.intersection(scan.recordings)
 
-    def scan(
+    def _find_candidates(
+        self,
+        previous: Path,
+        state: Path,
+        document: dict[str, object],
+        scan: _RecordingScan,
+        unseen: set[str],
+    ) -> None:
+        # A recording must use the requested voice even when it comes from
+        # another selection. Check that before opening its queue and story.
+        if scan.voices is None and not scan.available:
+            if not _may_have_saved_recordings(
+                self.job_store,
+                previous,
+                state,
+                document,
+                {key: self.pending[key] for key in unseen},
+            ):
+                return
+            scan.available = frozenset(
+                recorded_queue_ids(state).intersection(self.selected)
+            )
+            if not scan.available:
+                scan.checked = frozenset(self.selected)
+                return
+        candidates = unseen.intersection(scan.available)
+        if not candidates:
+            return
+        if scan.voices is None:
+            manifest = previous / "voice-manifest.json"
+            if sha256_file(manifest) != document.get("voice_manifest_sha256"):
+                raise ValueError("Previous voice_manifest changed")
+            scan.voices = CharacterVoiceRegistry.from_file(manifest)
+        old_roles = document.get("narrator_fallback_roles")
+        if not isinstance(old_roles, list):
+            raise ValueError("Previous narrator roles are invalid")
+        for key in candidates:
+            item = self.pending[key]
+            requested = synthesis_character_for_line(item.speaker, item.voice_character)
+            old = "Narrator" if requested in old_roles else requested
+            current = (
+                "Narrator"
+                if requested in self.current.narrator_fallback_roles
+                else requested
+            )
+            if old == current:
+                scan.characters[key] = old
+
+    def _admit_queue(
+        self,
+        previous: Path,
+        document: dict[str, object],
+        scan: _RecordingScan,
+        needed: set[str],
+    ) -> tuple[VoiceGenerationQueue, str] | None:
+        old_queue, old_sha256 = self._source_queue(previous, document)
+        scan.allowed = frozenset(item.queue_id for item in old_queue.items)
+        if any(
+            old_queue.metadata.get(field) != self.queue.metadata.get(field)
+            for field in ("game", "game_id", "language")
+        ) or scan.allowed.isdisjoint(scan.available):
+            scan.available = frozenset()
+            scan.characters.clear()
+            return None
+        story_path = previous / "story-index.jsonl"
+        story_payload: bytes | StoryIndexDocument
+        if (
+            self.projection is not None
+            and document.get("story_index_sha256") == self.current.story_index_sha256
+        ):
+            story_digest = sha256_file(story_path)
+            story_payload = self.projection
+        else:
+            story_payload = read_regular_bytes(story_path)
+            story_digest = hashlib.sha256(story_payload).hexdigest()
+        if story_digest != document.get("story_index_sha256"):
+            raise ValueError("Previous story_index changed")
+        if self.history.identities is None:
+            self.history.identities = _queue_item_reuse_identities(
+                self.current.directory,
+                self.queue,
+                semantic_cache=self.semantic_cache,
+                story_snapshot=(self.projection, self.current.story_index_sha256)
+                if self.projection is not None
+                else None,
+            )
+        previous_reuse = _queue_item_reuse_identities(
+            previous,
+            old_queue,
+            semantic_cache=self.semantic_cache,
+            story_snapshot=(story_payload, story_digest),
+        )
+        scan.compatible = tuple(
+            key
+            for key in previous_reuse
+            if key in scan.available
+            and self.history.identities.get(key) == previous_reuse[key]
+        )
+        scan.available = frozenset(scan.compatible)
+        scan.characters = {
+            key: role for key, role in scan.characters.items() if key in scan.available
+        }
+        # Only keep rows from this selection that may become eligible on
+        # another edit. Preserve the exact historical semantic annotations.
+        remaining = scan.available - needed
+        if remaining:
+            scan.remaining = replace(
+                old_queue,
+                items=tuple(
+                    self.selected[item.queue_id]
+                    if self.selected[item.queue_id] == item
+                    else item
+                    for item in old_queue.items
+                    if item.queue_id in remaining
+                ),
+            )
+        return old_queue, old_sha256
+
+    def _load_recordings(
         self,
         previous: Path,
         previous_state: Path,
         document: dict[str, object],
-        revision: tuple[object, ...],
-        saved: _RecordingScan | None,
+        scan: _RecordingScan,
         needed: set[str],
-    ) -> _RecordingScan:
-        scan = _RecordingScan(revision, frozenset(self.pending))
+    ) -> None:
         old_queue = None
-        if saved is not None and saved.allowed:
-            scan.allowed, scan.compatible = saved.allowed, saved.compatible
-        else:
-            if not _may_have_saved_recordings(
-                self.job_store,
-                previous,
-                previous_state,
-                document,
-                self.pending,
-            ):
-                return scan
-            if recorded_line_ids(previous_state).isdisjoint(
-                item.line_id for item in self.pending.values()
-            ):
-                return scan
-            old_queue, old_sha256 = load_stable_generation_queue(
-                previous / "queue.jsonl"
-            )
-            if any(
-                old_queue.metadata.get(field) != self.queue.metadata.get(field)
-                for field in ("game", "game_id", "language")
-            ):
-                return scan
-            candidates = {
-                item.queue_id
-                for item in old_queue.items
-                if item.queue_id in self.pending
-            }
-            if not candidates:
-                return scan
-            story_payload = read_regular_bytes(previous / "story-index.jsonl")
-            story_digest = hashlib.sha256(story_payload).hexdigest()
-            if story_digest != document.get("story_index_sha256"):
-                raise ValueError("Previous story_index changed")
-            if sha256_file(previous / "voice-manifest.json") != document.get(
-                "voice_manifest_sha256"
-            ):
-                raise ValueError("Previous voice_manifest changed")
-            if old_sha256 != document.get("queue_sha256"):
-                raise ValueError("Previous queue changed")
-            if self.history.identities is None:
-                self.history.identities = _queue_item_reuse_identities(
-                    self.current.directory,
-                    self.queue,
-                    semantic_cache=self.semantic_cache,
-                )
-            previous_reuse = _queue_item_reuse_identities(
-                previous,
-                old_queue,
-                semantic_cache=self.semantic_cache,
-                story_snapshot=(story_payload, story_digest),
-            )
-            scan.allowed = frozenset(previous_reuse)
-            scan.compatible = tuple(
-                key
-                for key in previous_reuse
-                if self.history.identities.get(key) == previous_reuse[key]
-            )
-        compatible = [key for key in scan.compatible if key in needed]
+        if not scan.allowed:
+            admitted = self._admit_queue(previous, document, scan, needed)
+            if admitted is None:
+                return
+            old_queue, old_sha256 = admitted
+        compatible = needed.intersection(scan.available)
         if not compatible:
-            return scan
+            return
         state = read_state(
             previous_state,
             selected_line_ids=frozenset(
@@ -1414,21 +1519,35 @@ class _RecordingSelection:
             allowed_queue_ids=scan.allowed,
         )
         old_items = generation_state_items(state)
-        old_voices = saved.voices if saved is not None else None
-        if old_voices is None:
-            old_voices = CharacterVoiceRegistry.from_file(
-                previous / "voice-manifest.json"
+        if old_queue is None and scan.remaining is not None:
+            remaining_queue = scan.remaining
+            # Active attempts, waveform ledgers and failures without line IDs
+            # can require rows outside the selected state.
+            if (
+                state.get("active") is None
+                and "reviewed_waveform_publication" not in state
+                and old_items.keys() <= compatible
+            ):
+                old_queue = remaining_queue
+                old_sha256 = _required_text(document["queue_sha256"], "queue SHA-256")
+            remaining_items = tuple(
+                item
+                for item in remaining_queue.items
+                if item.queue_id not in compatible
             )
-        old_roles = document.get("narrator_fallback_roles")
-        if not isinstance(old_roles, list):
-            raise ValueError("Previous narrator roles are invalid")
-        scan.voices = old_voices
+            scan.remaining = (
+                replace(remaining_queue, items=remaining_items)
+                if remaining_items
+                else None
+            )
+        eligible = set()
         for key in compatible:
             item = self.pending[key]
             result = old_items.get(key)
             if (
                 not isinstance(result, dict)
                 or result.get("status") not in {"generated", "approved"}
+                or result.get("voice_character") != scan.characters[key]
                 or "audio_event_composition" in result
                 or not _generation_controls_match(
                     result, self.plan, model=self.history.model
@@ -1441,28 +1560,12 @@ class _RecordingSelection:
                     and result.get("text_transform") != FISH_AUDIO_EVENTS_TRANSFORM
                 )
             ):
+                del scan.characters[key]
                 continue
-            requested = synthesis_character_for_line(item.speaker, item.voice_character)
-            old_character = "Narrator" if requested in old_roles else requested
-            current_character = (
-                "Narrator"
-                if requested in self.current.narrator_fallback_roles
-                else requested
-            )
-            if (
-                old_character != current_character
-                or result.get("voice_character") != old_character
-            ):
-                continue
-            scan.characters[item.queue_id] = old_character
-        eligible = self.matching(scan)
+            eligible.add(key)
         if eligible:
             if old_queue is None:
-                old_queue, old_sha256 = load_stable_generation_queue(
-                    previous / "queue.jsonl"
-                )
-                if old_sha256 != document.get("queue_sha256"):
-                    raise ValueError("Previous queue changed")
+                old_queue, old_sha256 = self._source_queue(previous, document)
             load_generation_state_from_snapshot(
                 previous_state,
                 old_queue,
@@ -1471,6 +1574,7 @@ class _RecordingSelection:
                 validate_files=False,
                 validated_recordings=self.history.validated,
             )
+            scan.recordings = scan.recordings.copy()
             for queue_id in eligible:
                 result = old_items[queue_id]
                 scan.recordings[queue_id] = (
@@ -1480,7 +1584,6 @@ class _RecordingSelection:
             controls = state.get("synthesis_controls")
             if isinstance(controls, dict):
                 scan.controls = controls
-        return scan
 
     def matching(self, scan: _RecordingScan) -> set[str]:
         if scan.voices is None:
@@ -1611,7 +1714,7 @@ def _queue_item_reuse_identities(
     queue: VoiceGenerationQueue,
     *,
     semantic_cache: _SemanticReuseCache | None = None,
-    story_snapshot: tuple[bytes, str] | None = None,
+    story_snapshot: tuple[bytes | StoryIndexDocument, str] | None = None,
 ) -> dict[str, QueueItemReuseIdentity]:
     semantic: dict[str, str] = {}
     semantic_records: dict[str, StoryRecordDocument] = {}
@@ -1648,7 +1751,7 @@ def _queue_item_reuse_identities(
 
 def _load_reuse_semantics(
     directory: Path,
-    story_snapshot: tuple[bytes, str] | None,
+    story_snapshot: tuple[bytes | StoryIndexDocument, str] | None,
     cache: _SemanticReuseCache,
 ) -> _SemanticReuseIndex:
     story_path = directory / "story-index.jsonl"
@@ -1666,7 +1769,11 @@ def _load_reuse_semantics(
         ) from error
     key = story_digest, hashlib.sha256(evidence_payload).hexdigest()
     if key not in cache:
-        story = load_story_index_snapshot(story_path, story_payload)
+        story = (
+            story_payload
+            if isinstance(story_payload, StoryIndexDocument)
+            else load_story_index_snapshot(story_path, story_payload)
+        )
         evidence = load_source_audio_semantic_evidence(
             evidence_path, story, payload=evidence_payload
         )

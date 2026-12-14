@@ -408,6 +408,17 @@ def recorded_line_ids(path: Path) -> set[str]:
         }
 
 
+def recorded_queue_ids(path: Path) -> set[str]:
+    """Find recorded revisions, excluding other text versions of the same line."""
+    with _connection(path) as connection:
+        return {
+            row[0]
+            for row in connection.execute(
+                "SELECT queue_id FROM items WHERE status IN ('generated','approved') AND line_id IS NOT NULL"
+            )
+        }
+
+
 def read_progress(path: Path) -> GenerationProgress:
     """Read progress columns without loading completed evidence or controls."""
     with _connection(path) as connection:
