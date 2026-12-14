@@ -199,6 +199,8 @@ def _write_encoded_json_if_unchanged(
                 f"{document_name} changed on disk; reopen before saving"
             )
         published_revision = sha256(raw).digest()
+        if published_revision == revision:
+            return published_revision
         atomic_write_bytes(path, raw)
         updated = file_revision(path)
         if updated is None:

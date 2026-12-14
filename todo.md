@@ -2,6 +2,7 @@
 
 ## Stories voice edits
 
+- [ ] Avoid copying the entire library in both `discover_many` and `select_many` for one `remember_voice_binding` call. Limit validation of internally generated changes to affected roles. Preserve snapshot isolation, linked variants, missing reference repair, rollback and checks on external changes. Compare existing and new references in Stories and Voices.
 - [ ] Reuse selected dialogue and source audio coverage across voice planning, queue preparation and the forecast when the selection, story and semantic evidence are unchanged. Keep projected lines distinct. Check replaced evidence, changed chapters and undo against a fresh preparation. Measure the first voice-list paint separately from when editing is enabled.
 - [ ] Avoid reopening unchanged historical queues in `_RecordingSelection.scan` when a different role becomes eligible for reuse. Bound retained data to the current selection. Compare the first edit, later edits, review changes and undo with independent preparation, including catalog priority and WAV checksums.
 

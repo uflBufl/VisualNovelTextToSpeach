@@ -93,6 +93,26 @@ class VersionedJsonTest(unittest.TestCase):
                     self.assertEqual(revision, sha256(expected.read_bytes()).digest())
                     self.assertEqual(fields, before)
 
+    def test_identical_guarded_save_skips_publication_but_rejects_stale_revision(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            fields = {"value": "original"}
+            write_versioned_json(path, 1, fields)
+            revision = versioned_json.file_revision(path)
+
+            def save():
+                return write_versioned_json_if_unchanged(
+                    path, 1, fields, revision=revision, document_name="settings"
+                )
+
+            with patch.object(versioned_json, "atomic_write_bytes") as publish:
+                self.assertEqual(save(), revision)
+                path.write_bytes(b'{"value":"external"}')
+                with self.assertRaisesRegex(OSError, "changed on disk"):
+                    save()
+                publish.assert_not_called()
+                self.assertEqual(path.read_bytes(), b'{"value":"external"}')
+
     def test_guarded_writer_refuses_replaced_or_missing_published_document(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

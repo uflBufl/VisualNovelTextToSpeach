@@ -450,6 +450,7 @@ class DurableSettingsMixin:
                         document_name="Settings",
                     ),
                     rollback,
+                    snapshot=(settings_before, settings_revision),
                 )
             except OSError, ValueError:
                 self._rollback_setup_writes(rollback, settings_before)
