@@ -1,4 +1,5 @@
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -16,9 +17,11 @@ from r1999extractor.live_sequence import (
 )
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.live_sequence import write_live_sequence_plan
-from vntts_artifacts.story_index import write_story_index
+from vntts_artifacts.story_index import load_story_index_document, write_story_index
 
 import vntts.prepared_sequence as prepared_sequence
+import vntts.sequence_chapters as sequence_chapters
+from tests.symlink_support import symlink_or_skip
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
     PreparedSequenceError,
@@ -237,6 +240,247 @@ class PreparedSequenceTest(unittest.TestCase):
                 arguments, publish
             ),
         )
+
+    def _chapter_publisher(self, documents):
+        def publish(arguments, *_args):
+            story = Path(arguments[arguments.index("--story-index") + 1])
+            output = Path(arguments[arguments.index("--output") + 1])
+            plan = build_live_sequence_document(
+                documents, story, self.bundle, producer_version="test"
+            )
+            write_reverse1999_live_sequence_plan(plan, output, story)
+
+        self.enterContext(
+            patch.object(
+                prepared_sequence,
+                "reverse1999_live_sequence_command",
+                return_value=(sys.executable, "-m", "r1999extractor.live_sequence"),
+            )
+        )
+        self.producer = self.enterContext(
+            patch.object(
+                sequence_chapters,
+                "_installed_extractor",
+                return_value=("test", "revision-a"),
+            )
+        )
+        return self.enterContext(
+            patch.object(prepared_sequence, "_run", side_effect=publish)
+        )
+
+    def _runtime(self, filename, cancel=None):
+        return SequencePreparation(cache_root=self.root / "cache").prepare(
+            self.story,
+            self.root / filename,
+            sha256_file(self.story),
+            None,
+            cancel or Event(),
+        )
+
+    def test_assembles_separate_chapters_in_publisher_order_with_current_story_hash(
+        self,
+    ):
+        documents = self._write_export_story()
+        publish = self._chapter_publisher(documents)
+        story = load_story_index_document(self.story)
+        for chapter in ("315602", "315601"):
+            write_story_index(
+                self.story,
+                story.metadata,
+                [r for r in story.records if r.chapter == chapter],
+            )
+            self._runtime(f"{chapter}.json")
+        self.assertEqual(publish.call_count, 2)
+        publish.reset_mock()
+        write_story_index(
+            self.story,
+            story.metadata,
+            [
+                {**r.to_record(), "speaker": "New speaker", "voice_character": "Edited"}
+                for r in reversed(story.records)
+            ],
+        )
+        result = self._runtime("combined.json")
+        publish.assert_not_called()
+        fresh = self.root / "fresh.json"
+        self._prepare_exported_story(documents, fresh)
+        self.assertEqual(result.read_bytes(), fresh.read_bytes())
+
+    def test_cache_miss_on_revision_bundle_changed_lines_or_damaged_chapter(self):
+        documents = self._write_export_story()
+        publish = self._chapter_publisher(documents)
+        self._runtime("first.json")
+        files = list((self.root / "cache" / "sequence-chapters").iterdir())
+        self.assertEqual(len(files), 2)
+        files[0].write_bytes(files[1].read_bytes())
+        self._runtime("damaged.json")
+        self.assertEqual(publish.call_count, 2)
+        self.producer.return_value = ("test", "revision-b")
+        self._runtime("revision.json")
+        self.bundle.write_bytes(b"other bundle")
+        self._runtime("bundle.json")
+        self.assertEqual(publish.call_count, 4)
+        story = load_story_index_document(self.story)
+        # A previously spoken line is absent. The extractor must emit a manual wait.
+        write_story_index(self.story, story.metadata, story.records[:-1])
+        with self.assertRaisesRegex(PreparedSequenceError, "manual boundary"):
+            self._runtime("changed-lines.json")
+        self.assertEqual(publish.call_count, 5)
+        self.assertFalse((self.root / "changed-lines.json").exists())
+
+    def test_cached_choice_remains_available_to_fish_but_blocks_automatic_playback(
+        self,
+    ):
+        documents = self._write_export_story()
+        documents["json_story_step_315602"][2][1][10] = [
+            [False, 0, "", ["", "", ""], ["", "", "Continue"], 0, 0, "0", False, 0, 3]
+        ]
+        publish = self._chapter_publisher(documents)
+        with self.assertRaisesRegex(PreparedSequenceError, "manual boundary"):
+            self._runtime("unavailable.json")
+        staged = prepared_sequence.stage_context_sequence(
+            load_story_index_document(self.story),
+            sha256_file(self.bundle),
+            self.output,
+            cancellation=None,
+            cache_root=self.root / "cache",
+            story_sha256=sha256_file(self.story),
+        )
+        self.assertEqual(
+            staged.snapshot.automatic_issue[0],
+            SequenceUnavailableReason.MANUAL_BOUNDARY,
+        )
+        with self.assertRaisesRegex(PreparedSequenceError, "manual boundary"):
+            self._runtime("still-unavailable.json")
+        publish.assert_called_once()
+        self.assertFalse((self.root / "still-unavailable.json").exists())
+
+    def test_cached_chapters_respect_cancellation_and_changed_bundle_before_publish(
+        self,
+    ):
+        publish = self._chapter_publisher(self._write_export_story())
+        self._runtime("first.json")
+        cancel = Event()
+        read = sequence_chapters.read_regular_bytes
+
+        def interrupt(path):
+            payload = read(path)
+            cancel.set()
+            return payload
+
+        with (
+            patch.object(
+                sequence_chapters, "read_regular_bytes", side_effect=interrupt
+            ),
+            self.assertRaises(PreparedSequenceCancelled),
+        ):
+            self._runtime("cancelled.json", cancel)
+        self.assertFalse((self.root / "cancelled.json").exists())
+
+        def change(path):
+            self.bundle.write_bytes(b"replaced")
+            return read(path)
+
+        with (
+            patch.object(sequence_chapters, "read_regular_bytes", side_effect=change),
+            self.assertRaisesRegex(PreparedSequenceError, "source bundle changed"),
+        ):
+            self._runtime("changed.json")
+        self.assertFalse((self.root / "changed.json").exists())
+        publish.assert_called_once()
+
+    def test_graph_cache_is_optional_and_unknown_builds_are_never_shared(self):
+        publish = self._chapter_publisher(self._write_export_story())
+        with patch.object(sequence_chapters, "atomic_output_path", side_effect=OSError):
+            self._runtime("uncached.json")
+        self._runtime("cached.json")
+        self.producer.return_value = None
+        self._runtime("unknown.json")
+        self.assertEqual(publish.call_count, 3)
+        self.assertEqual(
+            (self.root / "uncached.json").read_bytes(),
+            (self.root / "unknown.json").read_bytes(),
+        )
+
+    def test_incomplete_or_broken_graph_is_extracted_again(self):
+        publish = self._chapter_publisher(self._write_export_story())
+        first = self._runtime("before.json")
+        for damage in ("missing line", "missing successor"):
+            for path in (self.root / "cache" / "sequence-chapters").iterdir():
+                chapter = json.loads(path.read_bytes()[32:])
+                if chapter["chapter"] == "315602":
+                    break
+            event = chapter["events"][-1]
+            if damage == "missing line":
+                del event["line_id"]
+                event["kind"] = "silent"
+            else:
+                chapter["events"][0]["successors"] = ["absent"]
+            payload = json.dumps(chapter).encode()
+            checksum = hashlib.sha256(path.stem.encode() + payload).digest()
+            path.write_bytes(checksum + payload)
+            publish.reset_mock()
+            with self.subTest(damage=damage):
+                result = self._runtime(f"{damage}.json")
+                publish.assert_called_once()
+                self.assertEqual(result.read_bytes(), first.read_bytes())
+
+    def test_cached_plan_write_failure_is_a_preparation_error(self):
+        publish = self._chapter_publisher(self._write_export_story())
+        self._runtime("before.json")
+        write = Path.write_bytes
+
+        def fail_output(path, data):
+            if path.name == "blocked.json":
+                raise OSError("no space")
+            return write(path, data)
+
+        with (
+            patch.object(Path, "write_bytes", fail_output),
+            self.assertRaisesRegex(PreparedSequenceError, "no space"),
+        ):
+            self._runtime("blocked.json")
+        publish.assert_called_once()
+
+    def test_symlinked_publisher_and_cache_do_not_cross_installations(self):
+        external = self.root / "external"
+        external.mkdir()
+        executable = self.root / "r1999-live-sequence"
+        symlink_or_skip(executable, external / executable.name)
+        with (
+            patch.object(sys, "executable", str(self.root / "python")),
+            patch.object(
+                sequence_chapters,
+                "distribution",
+                side_effect=AssertionError("foreign CLI"),
+            ),
+        ):
+            self.assertIsNone(
+                sequence_chapters._installed_extractor((str(executable),))
+            )
+        publish = self._chapter_publisher(self._write_export_story())
+        symlink_or_skip(self.root / "cache", external, target_is_directory=True)
+        self._runtime("uncached.json")
+        publish.assert_called_once()
+        self.assertEqual(list(external.iterdir()), [])
+
+    def test_external_publisher_cannot_claim_the_installed_package_revision(self):
+        command = (sys.executable, "-m", "r1999extractor.live_sequence")
+        with patch.object(sequence_chapters, "distribution") as installed:
+            installed.return_value.version = "1.0"
+            installed.return_value.read_text.return_value = json.dumps(
+                {"vcs_info": {"commit_id": "a" * 40}}
+            )
+            self.assertEqual(
+                sequence_chapters._installed_extractor(command), ("1.0", "a" * 40)
+            )
+            self.assertIsNone(
+                sequence_chapters._installed_extractor(
+                    (str(self.root / "r1999-live-sequence"),)
+                )
+            )
+            installed.return_value.read_text.return_value = None
+            self.assertIsNone(sequence_chapters._installed_extractor(command))
 
     def test_exported_combined_chapters_prepare_with_mixed_silent_punctuation(self):
         documents = self._write_export_story()

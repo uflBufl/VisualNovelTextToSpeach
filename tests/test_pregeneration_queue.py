@@ -24,6 +24,7 @@ import vntts.audio_store as audio_store_module
 import vntts.authoring.generation_state as generation_state
 import vntts.pregeneration_queue as queue_module
 import vntts.prepared_sequence as prepared_sequence
+import vntts.sequence_chapters as sequence_chapters
 from tests.bulk_generation_fixtures import (
     SyntheticRenderer,
     audio_samples,
@@ -242,7 +243,7 @@ def write_manifest(root):
     return path
 
 
-def write_context_sequence(story_index, output, bundle):
+def write_context_sequence(story_index, output, bundle, *, producer="fixture"):
     order = ["rhiannon", "original", "unknown", "hotelier"]
     events = [
         {
@@ -261,7 +262,7 @@ def write_context_sequence(story_index, output, bundle):
             "schema": "vntts.live-sequence-plan",
             "schema_version": 1,
             "game_id": "reverse1999",
-            "producer": {"name": "fixture", "version": "1"},
+            "producer": {"name": producer, "version": "1"},
             "story_index_sha256": sha256_file(story_index),
             "source_extract_sha256": sha256_file(bundle),
             "chapters": [
@@ -276,11 +277,12 @@ def write_context_sequence(story_index, output, bundle):
     )
 
 
-def publish_context_sequence(arguments, *_args):
+def publish_context_sequence(arguments, *_args, producer="fixture"):
     write_context_sequence(
         Path(arguments[arguments.index("--story-index") + 1]),
         Path(arguments[arguments.index("--output") + 1]),
         Path(arguments[arguments.index("--bundle") + 1]),
+        producer=producer,
     )
 
 
@@ -3190,6 +3192,112 @@ class PregenerationInputStoreTest(unittest.TestCase):
             job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
         )
         return job, jobs, plan, bundle
+
+    def _cacheable_publisher(self):
+        self.enterContext(
+            patch.object(
+                sequence_chapters,
+                "_installed_extractor",
+                return_value=("1", "fixture-revision"),
+            )
+        )
+        self.enterContext(
+            patch.object(
+                prepared_sequence,
+                "reverse1999_live_sequence_command",
+                return_value=("publisher",),
+            )
+        )
+        return self.enterContext(
+            patch.object(
+                prepared_sequence,
+                "_run",
+                side_effect=lambda *args: publish_context_sequence(
+                    *args, producer="reverse1999-extractor"
+                ),
+            )
+        )
+
+    def test_cached_chapter_rebinds_fish_instructions_to_the_current_dialogue(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, bundle = self._fish_inputs(root)
+            publish = self._cacheable_publisher()
+            first = PregenerationInputStore(jobs).materialize(
+                job, plan, defer_recordings=True
+            )
+            story = load_story_index_document(job.story_index)
+            records = [r.to_record() for r in story.records]
+            records[1].update(
+                text="Another line of dialogue.", speaker="Changed speaker"
+            )
+            edited = root / "edited.jsonl"
+            write_story_index_document(edited, story.metadata, records)
+            changed_job = jobs.create_or_resume(
+                inspect_story_index(edited), ("selected",)
+            )
+            changed_plan = VoicePlanStore(
+                jobs, voice_library=VoiceLibrary(root / "library")
+            ).create(
+                changed_job,
+                AppSettings(speech_backend="fish-s2-pro"),
+                manifest_path=plan.voice_manifest,
+            )
+            result = PregenerationInputStore(jobs).materialize(
+                changed_job, changed_plan, defer_recordings=True
+            )
+            publish.assert_called_once()
+            result.verify_files()
+            self.assertNotEqual(
+                first.fish_context_plan_sha256, result.fish_context_plan_sha256
+            )
+            reference = root / "reference.json"
+            write_context_sequence(
+                result.story_index, reference, bundle, producer="reverse1999-extractor"
+            )
+            self.assertEqual(
+                (result.directory / "live-sequence.json").read_bytes(),
+                reference.read_bytes(),
+            )
+            item = next(
+                row
+                for row in VoiceGenerationQueue.load(result.queue).items
+                if row.line_id == "original"
+            )
+            self.assertIn(
+                "Changed speaker: Another line of dialogue.",
+                item.document[FISH_CONTEXT_INSTRUCTION_FIELD],
+            )
+
+    def test_cancel_or_change_bundle_while_caching_cannot_publish_fish_context(self):
+        self._cacheable_publisher()
+        for action in ("cancel", "change"):
+            with self.subTest(action=action), TemporaryDirectory() as directory:
+                job, jobs, plan, bundle = self._fish_inputs(Path(directory))
+                cancel = Event()
+                remember = sequence_chapters.ChapterCache.remember
+
+                def interrupt(cache, payload, check):
+                    if action == "cancel":
+                        cancel.set()
+                    else:
+                        bundle.write_bytes(b"changed")
+                    remember(cache, payload, check)
+
+                with (
+                    patch.object(sequence_chapters.ChapterCache, "remember", interrupt),
+                    patch.object(queue_module, "fish_context_instructions") as prompts,
+                    self.assertRaises(
+                        PregenerationQueueCancelled
+                        if action == "cancel"
+                        else PregenerationQueueError
+                    ),
+                ):
+                    PregenerationInputStore(jobs).materialize(
+                        job, plan, cancellation=cancel
+                    )
+                prompts.assert_not_called()
+                self.assertEqual(jobs.catalog.input_directories(), ())
 
     def test_replaced_projection_cannot_supply_new_text_under_the_same_line_id(self):
         with TemporaryDirectory() as directory:

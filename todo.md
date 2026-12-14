@@ -1,8 +1,8 @@
 # TODO
 
-## Stories sequence preparation
+## Stories voice references
 
-- [ ] Reuse verified Reverse: 1999 chapters across story selections before launching the Unity extractor. Match the source digest, producer and graph versions, chapters and complete line IDs. Avoid scanning every queue. Rebind the graph to the current story and regenerate Fish prompts from its text. Fall back to extraction on missing or conflicting data. Compare graph bytes, prompts and playback against fresh extraction on overlapping real selections, including branching paths, changed sources and cancellation.
+- [ ] Skip the unused WAV peak calculation in `_valid_local_reference` and `VoiceAuditionPreviewService.reference_audio`. Check other validation-only callers. Preserve full metadata for consumers that need it. Test malformed, truncated and redirected references, then compare queue identity, preview playback and preparation cost on a real story.
 
 ## Stories recording review
 

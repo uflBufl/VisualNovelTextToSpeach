@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from os import PathLike
 from pathlib import Path
 from typing import Protocol, TypeAlias
@@ -27,6 +28,7 @@ from vntts.document_identity import sha256_file
 from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import read_regular_bytes
 from vntts.prepared_sequence_status import SequenceUnavailableReason
+from vntts.sequence_chapters import ChapterCache, ChapterSelection
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.subprocess_utils import last_output_line, terminate_running_process
 
@@ -90,12 +92,20 @@ class StagedSequence:
     payload: bytes
 
 
+@dataclass(frozen=True)
+class _StorySelection:
+    bundle: str
+    chapters: tuple[str, ...]
+    cache: ChapterSelection | None
+
+
 @dataclass
 class SequencePreparation:
     """Keep the last selection and graph checks for one generation input store."""
 
     sequence: SequenceSnapshot | None = None
-    _story: tuple[str, str, tuple[str, ...]] | None = None
+    cache_root: Path | None = None
+    _story: tuple[str, _StorySelection] | None = None
     _projection: tuple[str, StoryIndexDocument] | None = None
     _source: tuple[Path, SourceSignature, str] | None = None
 
@@ -116,20 +126,23 @@ class SequencePreparation:
         )
 
     def _selection(
-        self, path: Path, payload: bytes, digest: str
-    ) -> tuple[str, tuple[str, ...]]:
+        self, path: Path, payload: bytes, digest: str, *, bound: bool
+    ) -> _StorySelection:
         previous = self._story
         if previous is not None and previous[0] == digest:
-            return previous[1], previous[2]
+            return previous[1]
         story = self.projection_for(digest)
         self._projection = None
         if story is None:
             story = load_story_index_snapshot(path, payload)
-        bundle, chapters = _story_selection(story)
-        selected = _chapters(chapters)
+        # Fish playback is bound to the exact graph used for prompts. It must
+        # never rebuild the plan or prepare a second chapter lookup.
+        selection = _story_selection(
+            story, cache_root=None if bound else self.cache_root, story_sha256=digest
+        )
         if "selection_origin" not in story.metadata:
-            self._story = digest, bundle, selected
-        return bundle, selected
+            self._story = digest, selection
+        return selection
 
     def prepare(
         self,
@@ -149,19 +162,21 @@ class SequencePreparation:
                     "Prepared story changed",
                     reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
                 )
-            bundle, selected = self._selection(story_index, payload, story_sha256)
+            selection = self._selection(
+                story_index, payload, story_sha256, bound=plan_sha256 is not None
+            )
         except (OSError, StoryIndexError) as error:
             raise PreparedSequenceError(
                 f"Unable to read prepared story: {error}"
             ) from error
-        source = _required_file(bundle, "Story source bundle")
+        source = _required_file(selection.bundle, "Story source bundle")
         digest = self.source_digest(source)
         _raise_if_cancelled(cancellation)
         try:
             snapshot = self._load(
                 output, story_index, payload, story_sha256, plan_sha256
             )
-            _check_plan(snapshot, digest, selected)
+            _check_plan(snapshot, digest, selection.chapters)
         except (OSError, LiveSequencePlanError, PreparedSequenceError) as error:
             # A Fish queue is bound to the exact graph used for its prompts.
             # Only independent playback plans may be regenerated.
@@ -176,10 +191,11 @@ class SequencePreparation:
                 story_index,
                 source,
                 digest,
-                selected,
+                selection.chapters,
                 output,
                 cancellation=cancellation,
                 expected_story_sha256=story_sha256,
+                selection=selection.cache,
             )
         else:
             _require_automatic(snapshot.automatic_issue)
@@ -295,19 +311,24 @@ def stage_context_sequence(
     output: Path,
     *,
     cancellation: Cancellation | None,
+    cache_root: Path | None = None,
+    story_sha256: str | None = None,
 ) -> StagedSequence:
     """Build a graph in the Fish input's private staging directory.
 
     The caller owns publication and may use manual or branching paths for context.
     """
-    bundle, chapters = _story_selection(story)
+    selection = _story_selection(
+        story, cache_root=cache_root, story_sha256=story_sha256
+    )
     return _build_sequence(
         story.path,
-        _required_file(bundle, "Story source bundle"),
+        _required_file(selection.bundle, "Story source bundle"),
         source_sha256,
-        _chapters(chapters),
+        selection.chapters,
         output,
         cancellation=cancellation,
+        selection=selection.cache,
     )
 
 
@@ -321,6 +342,7 @@ def _build_sequence(
     cancellation: Cancellation | None,
     command: Sequence[str] | None = None,
     popen_factory: PopenFactory = subprocess.Popen,
+    selection: ChapterSelection | None = None,
 ) -> StagedSequence:
     _raise_if_cancelled(cancellation)
     publisher = (
@@ -331,6 +353,31 @@ def _build_sequence(
             "Reverse: 1999 live-sequence publisher is not installed.",
             reason=SequenceUnavailableReason.PUBLISHER_UNAVAILABLE,
         )
+    cache = (
+        ChapterCache.for_selection(selection, publisher, source_sha256)
+        if selection is not None
+        else None
+    )
+    if cache is not None:
+        payload = cache.assemble(partial(_raise_if_cancelled, cancellation))
+        if payload is not None:
+            _raise_if_cancelled(cancellation)
+            try:
+                staged = _validated_plan(
+                    output, story_index, source_sha256, selected, payload=payload
+                )
+            except PreparedSequenceError:
+                # The assembled graph must pass the same checks as fresh output.
+                pass
+            else:
+                _raise_if_cancelled(cancellation)
+                try:
+                    output.write_bytes(payload)
+                except OSError as error:
+                    raise PreparedSequenceError(
+                        f"Unable to stage live sequence: {error}"
+                    ) from error
+                return staged
     arguments = [
         *publisher,
         "--story-index",
@@ -344,7 +391,14 @@ def _build_sequence(
         arguments.extend(("--chapter", chapter))
     _run(arguments, cancellation, popen_factory)
     _raise_if_cancelled(cancellation)
-    return _validated_plan(output, story_index, source_sha256, selected)
+    staged = _validated_plan(output, story_index, source_sha256, selected)
+    if (
+        cache is not None
+        and staged.snapshot.story_sha256 == cache.selection.story_sha256
+    ):
+        cache.remember(staged.payload, partial(_raise_if_cancelled, cancellation))
+        _raise_if_cancelled(cancellation)
+    return staged
 
 
 def _publish_sequence(
@@ -359,6 +413,7 @@ def _publish_sequence(
     popen_factory: PopenFactory = subprocess.Popen,
     require_automatic: bool = True,
     expected_story_sha256: str | None = None,
+    selection: ChapterSelection | None = None,
 ) -> tuple[LiveSequencePlan, SequenceSnapshot]:
     _raise_if_cancelled(cancellation)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -373,6 +428,7 @@ def _publish_sequence(
             cancellation=cancellation,
             command=command,
             popen_factory=popen_factory,
+            selection=selection,
         )
         if _checksum(source_bundle, "Story source bundle") != source_sha256:
             raise PreparedSequenceError(
@@ -421,11 +477,11 @@ def prepare_sequence_for_prepared_story(
         raise PreparedSequenceError(
             f"Unable to read prepared story: {error}"
         ) from error
-    source_bundle, chapters = _story_selection(story)
+    selection = _story_selection(story)
     return prepare_reverse1999_sequence(
         story_index,
-        source_bundle,
-        chapters,
+        selection.bundle,
+        selection.chapters,
         output,
         cancellation=cancellation,
         command=command,
@@ -434,7 +490,12 @@ def prepare_sequence_for_prepared_story(
     )
 
 
-def _story_selection(story: StoryIndexDocument) -> tuple[str, tuple[str, ...]]:
+def _story_selection(
+    story: StoryIndexDocument,
+    *,
+    cache_root: Path | None = None,
+    story_sha256: str | None = None,
+) -> _StorySelection:
     source_bundle = story.metadata.get("source_bundle")
     if not isinstance(source_bundle, str) or not source_bundle.strip():
         raise PreparedSequenceError(
@@ -446,9 +507,15 @@ def _story_selection(story: StoryIndexDocument) -> tuple[str, tuple[str, ...]]:
             "Prepared story is not for Reverse: 1999.",
             reason=SequenceUnavailableReason.UNSUPPORTED_SOURCE,
         )
-    return source_bundle, tuple(
-        record.chapter for record in story.records if record.chapter
-    )
+    cache = None
+    if cache_root is not None and story_sha256 is not None:
+        cache = ChapterSelection.from_story(cache_root, story_sha256, story)
+        chapters = _chapters(tuple(cache.lines))
+    else:
+        chapters = _chapters(
+            tuple(record.chapter for record in story.records if record.chapter)
+        )
+    return _StorySelection(source_bundle, chapters, cache)
 
 
 def _validated_plan(
@@ -456,9 +523,12 @@ def _validated_plan(
     story_index: Path,
     source_sha256: str,
     selected: tuple[str, ...],
+    *,
+    payload: bytes | None = None,
 ) -> StagedSequence:
     try:
-        payload = read_regular_bytes(path)
+        if payload is None:
+            payload = read_regular_bytes(path)
         plan = load_live_sequence_snapshot(
             path, story_index, payload, read_regular_bytes(story_index)
         )

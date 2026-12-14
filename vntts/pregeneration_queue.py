@@ -394,7 +394,7 @@ class PregenerationInputStore:
         previous = self._previous
         if previous is not None and previous.prepared == prepared:
             return previous.playback
-        return SequencePreparation()
+        return SequencePreparation(cache_root=self.job_store.root / "synthesis-cache")
 
     def resume_snapshot(
         self,
@@ -537,7 +537,11 @@ class PregenerationInputStore:
         ):
             prior = None
         # A cancelled playback worker may still be running for the prior input.
-        playback = replace(prior.playback) if prior else SequencePreparation()
+        playback = (
+            replace(prior.playback)
+            if prior
+            else SequencePreparation(cache_root=self.job_store.root / "synthesis-cache")
+        )
         context = None
         projection = None
         if plan.synthesis_backend == "fish-s2-pro":
@@ -1272,6 +1276,8 @@ def _prepare_fish_generation_context(
                 source_sha256,
                 plan_path,
                 cancellation=cancellation,
+                cache_root=playback.cache_root,
+                story_sha256=projection.story_index_sha256,
             )
         except PreparedSequenceCancelled as error:
             raise PregenerationQueueCancelled(str(error)) from error
