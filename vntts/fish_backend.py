@@ -1,4 +1,4 @@
-"""Local Fish S2 Pro cloning through the isolated MLX worker."""
+"""Local Fish S2 Pro cloning and shared voice conditioning."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -173,11 +173,133 @@ class _FishChunk:
     generation_limited: bool = False
 
 
-class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
+class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
     name = "fish-s2-pro"
     display_name = "Fish S2 Pro"
     _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {"stable": {}}
 
+    last_reference_audio_ms: int | None = None
+
+    def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
+        narrator_reference = self.narrator_reference
+        if narrator_reference is None:
+            narrator = self.registry.resolve("Narrator")
+            if narrator is not None and narrator.references:
+                narrator_reference = narrator.references[0]
+        voice_key, source = resolve_required_voice_reference(
+            self.registry,
+            character,
+            narrator_reference,
+            backend_name=self.display_name,
+            missing_message="Fish S2 Pro requires a voice reference recording.",
+            error_type=TTSConfigurationError,
+        )
+        voice = self.registry.resolve(character)
+        if (
+            voice
+            and voice.references
+            and Path(voice.references[0]).expanduser().resolve() == source
+        ):
+            transcript = (voice.reference_transcript or "").strip() or None
+        else:
+            transcript = reference_transcript_for_source(self.registry, source)
+        identity = self.persistent_cache_keys.key(
+            voice_key=voice_key,
+            source=source,
+            text="",
+            speed=1.0,
+            reference_transcript=transcript,
+        )
+        return _MossVoiceConditioning(voice_key, source, identity, transcript)
+
+    def _persistent_conditioning_key(
+        self,
+        conditioning: _MossVoiceConditioning,
+        text: str,
+        *,
+        seed: int | None = None,
+        generation_profile: str | None = None,
+        generation_options: Mapping[str, float] | None = None,
+    ) -> str:
+        assert conditioning.source is not None
+        voice_and_text_key = self._persistent_cache_key(
+            conditioning.cache_identity,
+            text,
+            conditioning.source,
+            seed=seed,
+            generation_profile=generation_profile,
+            generation_options=generation_options,
+        )
+        if conditioning.instruction is None:
+            return voice_and_text_key
+        return canonical_document_sha256(
+            {
+                "synthesis_key": voice_and_text_key,
+                "instruction": conditioning.instruction,
+            }
+        )
+
+    def _prepare_request(self, request: SynthesisRequest) -> MossTTSPreparedSpeech:
+        self.last_reference_audio_ms = None
+        prepared = super()._prepare_request(request)
+        return replace(prepared, max_tokens=min(prepared.max_tokens, 512))
+
+    def _validate_render_request(
+        self, request: SynthesisRequest
+    ) -> tuple[str, str, dict[str, float], SynthesisCachePolicy]:
+        try:
+            validate_fish_instruction(request.instruction)
+        except ValueError as error:
+            raise TTSConfigurationError(str(error)) from error
+        return super()._validate_render_request(
+            replace(request, text=fish_audio_event_text(request.text or ""))
+        )
+
+    def _batch_results(
+        self,
+        requests: Sequence[SynthesisRequest],
+        prepared: Sequence[MossTTSPreparedSpeech],
+        generated: Mapping[int, tuple[object, int]],
+        token_budgets: Sequence[int],
+        started: float,
+    ) -> list[SynthesisResult]:
+        elapsed_ms = (self.clock() - started) * 1000
+        results = []
+        for index, (request, item) in enumerate(zip(requests, prepared, strict=True)):
+            completion = SynthesisCompletion.COMPLETE
+            if self.playback_stop.is_set() or request.cancellation_requested():
+                pcm = np.empty((0, 1), dtype=np.float32)
+                completion = SynthesisCompletion.CANCELLED
+            else:
+                waveform, token_count = generated[index]
+                pcm = self._to_numpy_audio(waveform)
+                if not pcm.size:
+                    raise TTSSynthesisError("Fish S2 Pro generated no audio")
+                max_samples = max(1, round(self.sample_rate * item.max_audio_seconds))
+                if len(pcm) > max_samples or token_count >= token_budgets[index]:
+                    completion = SynthesisCompletion.LIMITED
+                pcm = pcm[:max_samples]
+            results.append(
+                SynthesisResult(
+                    pcm,
+                    self.sample_rate,
+                    completion,
+                    SynthesisLimits(item.max_tokens, item.max_audio_seconds),
+                    SynthesisTiming(elapsed_ms if pcm.size else None, elapsed_ms),
+                    SynthesisDiagnostics(
+                        self.name,
+                        "fresh-generation",
+                        item.generation_profile,
+                        item.seed,
+                        int(bool(pcm.size)),
+                        len(pcm),
+                    ),
+                )
+            )
+        return results
+
+
+class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
     def __init__(
         self,
         registry: CharacterVoiceRegistry,
@@ -232,38 +354,6 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         self.device = "cuda" if cuda else "metal"
         self.last_reference_audio_ms: int | None = None
 
-    def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
-        narrator_reference = self.narrator_reference
-        if narrator_reference is None:
-            narrator = self.registry.resolve("Narrator")
-            if narrator is not None and narrator.references:
-                narrator_reference = narrator.references[0]
-        voice_key, source = resolve_required_voice_reference(
-            self.registry,
-            character,
-            narrator_reference,
-            backend_name=self.display_name,
-            missing_message="Fish S2 Pro requires a voice reference recording.",
-            error_type=TTSConfigurationError,
-        )
-        voice = self.registry.resolve(character)
-        if (
-            voice
-            and voice.references
-            and Path(voice.references[0]).expanduser().resolve() == source
-        ):
-            transcript = (voice.reference_transcript or "").strip() or None
-        else:
-            transcript = reference_transcript_for_source(self.registry, source)
-        identity = self.persistent_cache_keys.key(
-            voice_key=voice_key,
-            source=source,
-            text="",
-            speed=1.0,
-            reference_transcript=transcript,
-        )
-        return _MossVoiceConditioning(voice_key, source, identity, transcript)
-
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: _MossVoiceConditioning
     ) -> tuple[str, object]:
@@ -306,49 +396,6 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 f"Fish S2 Pro could not prepare voice {conditioning.voice_key!r}: {error}"
             ) from error
         return conditioning.voice_key, conversation
-
-    def _persistent_conditioning_key(
-        self,
-        conditioning: _MossVoiceConditioning,
-        text: str,
-        *,
-        seed: int | None = None,
-        generation_profile: str | None = None,
-        generation_options: Mapping[str, float] | None = None,
-    ) -> str:
-        assert conditioning.source is not None
-        voice_and_text_key = self._persistent_cache_key(
-            conditioning.cache_identity,
-            text,
-            conditioning.source,
-            seed=seed,
-            generation_profile=generation_profile,
-            generation_options=generation_options,
-        )
-        if conditioning.instruction is None:
-            return voice_and_text_key
-        return canonical_document_sha256(
-            {
-                "synthesis_key": voice_and_text_key,
-                "instruction": conditioning.instruction,
-            }
-        )
-
-    def _prepare_request(self, request: SynthesisRequest) -> MossTTSPreparedSpeech:
-        self.last_reference_audio_ms = None
-        prepared = super()._prepare_request(request)
-        return replace(prepared, max_tokens=min(prepared.max_tokens, 512))
-
-    def _validate_render_request(
-        self, request: SynthesisRequest
-    ) -> tuple[str, str, dict[str, float], SynthesisCachePolicy]:
-        try:
-            validate_fish_instruction(request.instruction)
-        except ValueError as error:
-            raise TTSConfigurationError(str(error)) from error
-        return super()._validate_render_request(
-            replace(request, text=fish_audio_event_text(request.text or ""))
-        )
 
     def render_batch(
         self, requests: Sequence[SynthesisRequest]
@@ -453,40 +500,9 @@ class FishTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             ):
                 raise TTSSynthesisError(str(error)) from error
 
-        elapsed_ms = (self.clock() - started) * 1000
-        results = []
-        for index, (request, item) in enumerate(zip(requests, prepared, strict=True)):
-            completion = SynthesisCompletion.COMPLETE
-            if self.playback_stop.is_set() or request.cancellation_requested():
-                pcm = np.empty((0, 1), dtype=np.float32)
-                completion = SynthesisCompletion.CANCELLED
-            else:
-                waveform, token_count = generated[index]
-                pcm = self._to_numpy_audio(waveform)
-                if not pcm.size:
-                    raise TTSSynthesisError("Fish S2 Pro generated no audio")
-                max_samples = max(1, round(self.sample_rate * item.max_audio_seconds))
-                if len(pcm) > max_samples or token_count >= token_budgets[index]:
-                    completion = SynthesisCompletion.LIMITED
-                pcm = pcm[:max_samples]
-            results.append(
-                SynthesisResult(
-                    pcm,
-                    self.sample_rate,
-                    completion,
-                    SynthesisLimits(item.max_tokens, item.max_audio_seconds),
-                    SynthesisTiming(elapsed_ms if pcm.size else None, elapsed_ms),
-                    SynthesisDiagnostics(
-                        self.name,
-                        "fresh-generation",
-                        item.generation_profile,
-                        item.seed,
-                        int(bool(pcm.size)),
-                        len(pcm),
-                    ),
-                )
-            )
-        return results
+        return self._batch_results(
+            requests, prepared, generated, token_budgets, started
+        )
 
     def _text_token_budget(self, text: str) -> int:
         tagged = f"<|speaker:0|>{text}"

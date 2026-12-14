@@ -41,7 +41,7 @@ from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
     POCKET_18M_MODEL,
-    SPEECH_BACKEND_LABELS,
+    SPEECH_MODEL_LABELS,
     speech_model_choice,
 )
 from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
@@ -71,7 +71,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.enterContext(
             patch(
                 "vntts.model_download_ui.packaged_speech_backend_available",
-                side_effect=lambda backend: backend in SPEECH_BACKEND_LABELS,
+                side_effect=lambda backend: backend in SPEECH_MODEL_LABELS,
             )
         )
         self.qwen_status = self.enterContext(
@@ -1285,7 +1285,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_fish_quantization_rows_have_independent_readiness_and_actions(self):
         from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO
-        from vntts.release_backends import FISH_4BIT_CHOICE, SPEECH_MODEL_LABELS
+        from vntts.release_backends import FISH_4BIT_CHOICE
 
         setup = self.make_setup()
         entries = {
@@ -1343,6 +1343,44 @@ class ModelDownloadUITest(unittest.TestCase):
             with patch("vntts.speech_catalog.remove_configured_speech") as remove:
                 setup._remove(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
+
+    def test_fish_gguf_setup_uses_its_own_download_and_assignment_for_both_roles(self):
+        from vntts.fish_model import MODEL_GGUF
+        from vntts.release_backends import FISH_GGUF_CHOICE
+
+        setup = self.make_setup()
+        owner = QDialog()
+        self.addCleanup(owner.close)
+        label = SPEECH_MODEL_LABELS[FISH_GGUF_CHOICE]
+        with (
+            patch(
+                "vntts.speech_catalog.speech_catalog_entries",
+                return_value={FISH_GGUF_CHOICE: (label, MODEL_GGUF)},
+            ),
+            patch(
+                "vntts.speech_catalog.configured_speech_ready", return_value=False
+            ) as ready,
+            patch(
+                "vntts.speech_catalog.configured_speech_removable", return_value=False
+            ),
+            patch("vntts.fish_gguf_installation.fish_gguf_assets_size") as size,
+            patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
+        ):
+            panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
+            with patch.object(setup, "open_dialog"):
+                panel.rows[FISH_GGUF_CHOICE][1].click()
+            self.assertEqual(setup.backend, FISH_GGUF_CHOICE)
+            self.assertIs(setup._inspect(setup.backend), size.return_value)
+            setup._download(Event())
+            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
+            ready.return_value = True
+            panel.refresh()
+            self.assertEqual(setup.ready_models(), {FISH_GGUF_CHOICE: label})
+            selected = Mock()
+            panel.model_selected.connect(selected)
+            for role in (panel.LIVE, panel.STORY):
+                panel._choices[role, FISH_GGUF_CHOICE, None].click()
+                selected.assert_called_with(role, FISH_GGUF_CHOICE, None)
 
     def test_fish_quantization_progress_uses_selected_variant(self):
         from vntts.release_backends import FISH_4BIT_CHOICE

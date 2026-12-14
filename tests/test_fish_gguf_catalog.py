@@ -1,0 +1,141 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import Mock, patch
+
+from vntts.fish_model import (
+    MODEL_4BIT_IDENTITY,
+    MODEL_4BIT_REPO,
+    MODEL_GGUF,
+    MODEL_GGUF_IDENTITY,
+    MODEL_IDENTITY,
+    fish_assets_size,
+    fish_gguf_requested,
+    fish_model_bits,
+    fish_model_identity,
+    fish_model_snapshots,
+    fish_model_source,
+)
+from vntts.release_backends import (
+    FISH_4BIT_CHOICE,
+    FISH_GGUF_CHOICE,
+    SPEECH_MODEL_LABELS,
+    speech_model_choice,
+    speech_model_selection,
+)
+from vntts.settings import AppSettings, load_app_settings
+from vntts.speech_catalog import (
+    configured_speech_ready,
+    configured_speech_removable,
+    prepare_configured_speech,
+    remove_configured_speech,
+    speech_catalog_entries,
+    speech_model_details,
+    speech_model_throughput,
+)
+from vntts.speech_presentation import readable_model_name
+
+
+class FishGgufCatalogTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_choice_and_cache_identity_distinguish_gguf_from_both_mlx_models(self):
+        self.assertEqual(
+            speech_model_selection(FISH_GGUF_CHOICE, MODEL_4BIT_REPO),
+            ("fish-s2-pro", MODEL_GGUF),
+        )
+        for source in (MODEL_GGUF, MODEL_GGUF_IDENTITY):
+            self.assertTrue(fish_gguf_requested(source))
+            self.assertEqual(fish_model_source(source), MODEL_GGUF)
+            self.assertEqual(fish_model_identity(source), MODEL_GGUF_IDENTITY)
+            self.assertEqual(fish_model_bits(source), 4)
+            self.assertFalse(fish_model_snapshots(source))
+            self.assertEqual(
+                speech_model_choice("fish-s2-pro", source), FISH_GGUF_CHOICE
+            )
+            self.assertEqual(
+                readable_model_name(source), SPEECH_MODEL_LABELS[FISH_GGUF_CHOICE]
+            )
+        for source in (MODEL_IDENTITY, MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, None):
+            self.assertFalse(fish_gguf_requested(source))
+            self.assertNotEqual(fish_model_identity(source), MODEL_GGUF_IDENTITY)
+
+    def test_settings_keep_live_and_story_choices_independent_across_platforms(self):
+        settings = AppSettings(
+            speech_backend="fish-s2-pro",
+            offline_speech_backend="fish-s2-pro",
+            offline_tts_model=MODEL_4BIT_REPO,
+        )
+        path = self.root / "settings.json"
+        settings.with_live_model(FISH_GGUF_CHOICE).save(path)
+        with patch("vntts.runtime_platform.sys.platform", "darwin"):
+            restored = load_app_settings(path, environment={})
+            self.assertNotIn(FISH_GGUF_CHOICE, speech_catalog_entries(restored))
+            self.assertEqual(restored.live_model_choice, FISH_GGUF_CHOICE)
+            self.assertEqual(restored.effective_tts_model, MODEL_GGUF)
+            self.assertEqual(restored.offline_model_choice, FISH_4BIT_CHOICE)
+            self.assertIsNone(
+                restored.with_live_model("fish-s2-pro").effective_tts_model
+            )
+            self.assertEqual(
+                restored.with_live_model(FISH_4BIT_CHOICE).tts_model, MODEL_4BIT_REPO
+            )
+
+    def test_windows_catalog_independent_of_python_runtime(self):
+        with (
+            patch("vntts.runtime_platform.sys.platform", "win32"),
+            patch(
+                "vntts.runtime_platform.platform.machine", return_value="AMD64"
+            ) as arch,
+            patch(
+                "vntts.release_backends.get_bundle_root", return_value=self.root
+            ) as bundle,
+        ):
+            entries = speech_catalog_entries()
+            self.assertNotIn("fish-s2-pro", entries)
+            self.assertNotIn(FISH_4BIT_CHOICE, entries)
+            self.assertEqual(entries[FISH_GGUF_CHOICE][1], MODEL_GGUF)
+            details = speech_model_details("fish-s2-pro", MODEL_GGUF)
+            self.assertIn("audio.cpp", details.hardware)
+            self.assertIn("CUDA", details.hardware)
+            self.assertIsNone(speech_model_throughput("fish-s2-pro", MODEL_GGUF))
+            (self.root / "speech-runtimes/fish-s2-pro").mkdir(parents=True)
+            choices = {"fish-s2-pro", FISH_4BIT_CHOICE, FISH_GGUF_CHOICE}
+            for root in (self.root, None):
+                bundle.return_value = root
+                self.assertTrue(choices <= speech_catalog_entries().keys())
+            arch.return_value = "arm64"
+            self.assertNotIn(FISH_GGUF_CHOICE, speech_catalog_entries())
+
+    def test_setup_readiness_and_removal_bypass_mlx_and_hub(self):
+        cancel, report = Event(), Mock()
+        with (
+            patch("vntts.release_backends.is_windows_x64", return_value=True),
+            patch("vntts.release_backends.get_bundle_root", return_value=self.root),
+            patch("vntts.fish_gguf_installation.fish_gguf_ready", return_value=True),
+            patch("vntts.fish_gguf_installation.ensure_fish_gguf") as install,
+            patch("vntts.fish_gguf_installation.fish_gguf_assets_size") as size,
+            patch(
+                "vntts.fish_gguf_installation.fish_gguf_removable", return_value=True
+            ),
+            patch("vntts.fish_gguf_installation.remove_fish_gguf") as remove,
+            patch("vntts.speech_catalog.hub_cache") as cache,
+            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch("vntts.speech_worker.resolve_speech_runtime_paths") as resolve,
+        ):
+            self.assertTrue(configured_speech_ready("fish-s2-pro", MODEL_GGUF_IDENTITY))
+            self.assertFalse(configured_speech_ready("fish-s2-pro", MODEL_4BIT_REPO))
+            self.assertIs(fish_assets_size(MODEL_GGUF), size.return_value)
+            prepare_configured_speech("fish-s2-pro", MODEL_GGUF, cancel, report)
+            install.assert_called_once()
+            self.assertTrue(install.call_args.kwargs["allow_download"])
+            self.assertIs(install.call_args.kwargs["asset_progress"], report)
+            self.assertIs(install.call_args.kwargs["cancellation"], cancel)
+            self.assertTrue(configured_speech_removable("fish-s2-pro", MODEL_GGUF))
+            remove_configured_speech("fish-s2-pro", MODEL_GGUF_IDENTITY)
+            remove.assert_called_once_with()
+            cache.assert_not_called()
+            runtime.assert_not_called()
+            resolve.assert_not_called()

@@ -77,6 +77,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
+    PreviewChunkListener,
     ReferenceTranscriber,
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -84,8 +85,10 @@ from vntts.pregeneration_audition import (
     VoiceAuditionPreviewService,
     VoiceAuditionReference,
     preview_settings,
+    streams_preview,
 )
 from vntts.pregeneration_audition_queue import VoiceAuditionCancellation
+from vntts.pregeneration_audition_stream import PreviewStream
 from vntts.pregeneration_voices import (
     UNLINKED_BANK_LABEL,
     UNLINKED_BANK_MEDIA,
@@ -144,6 +147,7 @@ class _VoiceAuditionPreviewer(Protocol):
         text: str | None = None,
         cancel_event: Event | None = None,
         progress: Callable[[str], object] | None = None,
+        on_chunk: PreviewChunkListener | None = None,
     ) -> _PreviewAudio: ...
 
     def reference_audio(
@@ -166,6 +170,7 @@ class _PrefetchVoiceAuditionPreviewer(_VoiceAuditionPreviewer, Protocol):
         cancel_event: Event | None = None,
         progress: Callable[[str], object] | None = None,
         automatic: bool = False,
+        on_chunk: PreviewChunkListener | None = None,
     ) -> _PreviewAudio: ...
 
     def peek(
@@ -1090,6 +1095,18 @@ class VoiceAuditionPanel(QGroupBox):
 
     def _initialize_preview_state(self, thread_pool: QThreadPool | None) -> None:
         self._audio_playing = False
+        self._stream = PreviewStream(self)
+        self._stream.started.connect(
+            lambda: self._playback_state_changed(
+                QMediaPlayer.PlaybackState.PlayingState
+            )
+        )
+        self._stream.finished.connect(
+            lambda: self._playback_state_changed(
+                QMediaPlayer.PlaybackState.StoppedState
+            )
+        )
+        self._stream.failed.connect(self._stream_failed)
         self._pending_playback_source: str | None = None
         self.preview_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.preview_runner.finished.connect(self._preview_finished)
@@ -1299,8 +1316,15 @@ class VoiceAuditionPanel(QGroupBox):
             "cancel_event": request.cancellation,
         }
         generate: Callable[..., _PreviewAudio] = self.preview_service.generate
+        if streams_preview(request.plan):
+            generate = partial(
+                generate,
+                on_chunk=self._stream.listen(
+                    partial(self._begin_stream, request.current_voice)
+                ),
+            )
         if not request.current_voice and request.plan.deferred_reference is not None:
-            service = self.preview_service
+            generate_resolved = generate
 
             def generate_deferred(
                 plan: VoicePlan,
@@ -1319,7 +1343,7 @@ class VoiceAuditionPanel(QGroupBox):
                 )
                 if cancel_event.is_set():
                     raise VoiceAuditionCancelled("Voice preview was cancelled")
-                return service.generate(
+                return generate_resolved(
                     plan,
                     group,
                     group.source_id,
@@ -1380,6 +1404,8 @@ class VoiceAuditionPanel(QGroupBox):
 
     def hideEvent(self, event: QHideEvent) -> None:
         # A source change hides the editor while the next plan loads.
+        if self._stream.active:
+            self.stop_playback()
         if self.isHidden():
             self._cancel_transcription()
         super().hideEvent(event)
@@ -2024,8 +2050,13 @@ class VoiceAuditionPanel(QGroupBox):
             if not self.active:
                 self._emit_cancelled()
             return
+        if error is not None and self._stream.active:
+            self._stream.stop()
+            self._set_playing_source(None)
         request = self._completed_preview_request(error)
         if request is None:
+            if self._preview_request is None:
+                self._stream.stop()
             return
         self._set_playing_source(self._playing_source)
         candidate = request.candidate
@@ -2040,7 +2071,8 @@ class VoiceAuditionPanel(QGroupBox):
             else:
                 assert preview is not None
                 self._current_previews[request.text] = preview
-                self._play_preview(preview, current_voice=True)
+                if not self._stream.finish():
+                    self._play_preview(preview, current_voice=True)
             return
         if error is not None:
             self._preview_failed(request, error)
@@ -2048,8 +2080,21 @@ class VoiceAuditionPanel(QGroupBox):
         assert preview is not None
         self._previews[self._preview_key(candidate)] = preview
         self._set_decision_actions(True)
-        self._play_preview(preview)
+        if not self._stream.finish():
+            self._play_preview(preview)
         self._refresh_runtime()
+
+    def _begin_stream(self, current_voice: bool) -> None:
+        self._set_playing_source("current-preview" if current_voice else "preview")
+        guard = self._current_playback_guard if current_voice else self.playback_guard
+        if guard is not None:
+            guard()
+
+    def _stream_failed(self, message: str) -> None:
+        self._cancel_preview_request(explicit=True)
+        self._preview_request = None
+        self.preview_runner.cancel()
+        self._playback_failed(message)
 
     def _preview_failed(self, request: _PreviewRequest, error: Exception) -> None:
         candidate = request.candidate
@@ -2169,6 +2214,9 @@ class VoiceAuditionPanel(QGroupBox):
             )
 
     def _cancel_preview_request(self, *, explicit: bool = False) -> None:
+        if self._stream.active:
+            self._stream.stop()
+            self._set_playing_source(None)
         self._set_preview_progress("")
         pending = [
             request
@@ -2760,6 +2808,7 @@ class VoiceAuditionPanel(QGroupBox):
                 )
 
     def _stop_player(self) -> None:
+        self._stream.stop()
         self._set_preview_progress("")
         self._playback_request_serial += 1
         self._pending_playback_source = None

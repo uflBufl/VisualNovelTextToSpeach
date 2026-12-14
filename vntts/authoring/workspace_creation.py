@@ -502,6 +502,8 @@ def _resume_run_config(
             from vntts.fish_model import (
                 MODEL_4BIT_IDENTITY,
                 MODEL_4BIT_REPO,
+                MODEL_GGUF,
+                MODEL_GGUF_IDENTITY,
                 MODEL_IDENTITY,
                 MODEL_REPO,
                 fish_model_identity,
@@ -514,9 +516,11 @@ def _resume_run_config(
                 MODEL_IDENTITY,
                 MODEL_4BIT_REPO,
                 MODEL_4BIT_IDENTITY,
+                MODEL_GGUF,
+                MODEL_GGUF_IDENTITY,
             ) and not (model is not None and Path(model).expanduser().is_dir()):
                 raise AuthoringWorkbenchError(
-                    f"Fish S2 Pro uses {MODEL_REPO} or {MODEL_4BIT_REPO}"
+                    f"Fish S2 Pro uses {MODEL_REPO}, {MODEL_4BIT_REPO} or {MODEL_GGUF}"
                 )
             label = "Fish S2 Pro"
             pinned_model = (

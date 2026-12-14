@@ -24,19 +24,23 @@ SPEECH_BACKEND_LABELS = {
 POCKET_DEFAULT_MODEL = "english_2026-10"
 POCKET_18M_MODEL = "english_18m_2026-10"
 FISH_4BIT_CHOICE = "fish-s2-pro-4bit"
+FISH_GGUF_CHOICE = "fish-s2-pro-gguf-q4-k"
 SPEECH_MODEL_LABELS = {
     **SPEECH_BACKEND_LABELS,
     POCKET_18M_MODEL: "Pocket TTS 18M",
     "fish-s2-pro": "Fish S2 Pro (8-bit)",
     FISH_4BIT_CHOICE: "Fish S2 Pro (4-bit)",
+    FISH_GGUF_CHOICE: "Fish S2 Pro (GGUF Q4_K, fast)",
 }
 
 
 def speech_model_choice(backend: str, model_name: str | None) -> str:
     """Key of a concrete model in installed-model pickers and preparation."""
     if backend == "fish-s2-pro":
-        from vntts.fish_model import fish_model_bits
+        from vntts.fish_model import fish_gguf_requested, fish_model_bits
 
+        if fish_gguf_requested(model_name):
+            return FISH_GGUF_CHOICE
         return FISH_4BIT_CHOICE if fish_model_bits(model_name) == 4 else backend
     return (
         POCKET_18M_MODEL
@@ -50,6 +54,8 @@ def speech_model_selection(
 ) -> tuple[str, str | None]:
     if choice == POCKET_18M_MODEL:
         return "pocket-tts", POCKET_18M_MODEL
+    if choice == FISH_GGUF_CHOICE:
+        return "fish-s2-pro", FISH_GGUF_CHOICE
     if choice in {"fish-s2-pro", FISH_4BIT_CHOICE}:
         from vntts.fish_model import MODEL_4BIT_REPO, local_fish_bits
 
@@ -81,6 +87,12 @@ def _frozen_moss_backend_available() -> bool:
 def packaged_speech_backend_available(
     backend: str, bundle_root: PathInput | None = None
 ) -> bool:
+    """Check a backend or a concrete picker choice before offering setup."""
+    if backend == FISH_GGUF_CHOICE:
+        # The native runtime is installed with the model, including in frozen builds.
+        return is_windows_x64()
+    if backend in {FISH_4BIT_CHOICE, POCKET_18M_MODEL}:
+        backend = speech_model_selection(backend)[0]
     bundle_root = get_bundle_root() if bundle_root is None else bundle_root
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         return (

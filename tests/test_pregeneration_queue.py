@@ -2972,6 +2972,36 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 PregenerationInputStore(jobs).materialize(job, plan), prepared
             )
 
+    def test_gguf_keeps_audio_events_without_building_unsupported_scene_prompts(self):
+        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_IDENTITY
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story_path = write_content(root / "content")
+            jobs = PregenerationJobStore(root / "jobs")
+            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
+            manifest = write_manifest(root / "voices")
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(
+                library,
+                CharacterVoiceRegistry.from_file(manifest),
+                "Narrator",
+                "character:centurion",
+            )
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job,
+                AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF),
+                manifest_path=manifest,
+            )
+            self.assertEqual(plan.synthesis_model, MODEL_GGUF_IDENTITY)
+            with patch(
+                "vntts.pregeneration_queue._prepare_fish_generation_context"
+            ) as prepare:
+                prepared = PregenerationInputStore(jobs).materialize(job, plan)
+                prepare.assert_not_called()
+            self.assertIsNone(prepared.fish_context_plan_sha256)
+            self.assertFalse(prepared.audio_event_omission_queue_ids)
+
     def test_fish_context_retries_unavailable_plan_and_reuses_verified_sequence(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

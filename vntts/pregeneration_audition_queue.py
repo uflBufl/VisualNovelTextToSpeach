@@ -12,6 +12,7 @@ from time import monotonic
 
 from vntts.document_identity import canonical_document_sha256
 from vntts.pregeneration_audition import (
+    PreviewChunkListener,
     ProgressReporter,
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -23,11 +24,13 @@ from vntts.pregeneration_audition import (
     _count_audition,
     _validate_request,
     measure_audition_phase,
+    streams_preview,
 )
 from vntts.pregeneration_voices import VoiceGroup, VoicePlan
 from vntts.settings import AppSettings
 from vntts.speech_worker import FatalSpeechWorkerError, FishWorkerHandoff
 from vntts.support import performance_operation_id, record_background_operation
+from vntts.synthesis import SynthesisChunk
 
 PreviewInput = tuple[VoiceGroup, str, str | None]
 
@@ -109,6 +112,9 @@ class _Job:
     preview: VoiceAuditionPreview | None = None
     error: Exception | None = None
     progress: list[ProgressReporter] = field(default_factory=list)
+    input_stamp: tuple[tuple[object, ...], ...] | None = None
+    chunks: list[SynthesisChunk] = field(default_factory=list)
+    listeners: list[PreviewChunkListener] = field(default_factory=list)
     progress_message: str | None = None
     rendering: bool = False
     operation_id: str = field(
@@ -268,6 +274,14 @@ class VoiceAuditionCoordinator:
                 raise _DeferredPreview("Explicit voice preview takes priority")
             job.rendering = True
 
+    def _publish_chunk(self, job: _Job, chunk: SynthesisChunk) -> None:
+        # A click can join an automatic render. Keep the prefix until the
+        # job completes and serialize its delivery with new chunks.
+        with self._lock:
+            job.chunks.append(chunk)
+            for listener in job.listeners:
+                listener(chunk)
+
     def _drain(self) -> None:
         while True:
             with self._lock:
@@ -359,6 +373,7 @@ class VoiceAuditionCoordinator:
         )
         if preview is None:
             with self._lock:
+                job.input_stamp = stamp
                 if not job.foreground and (
                     self._suspended
                     or not self.background_available()
@@ -375,6 +390,11 @@ class VoiceAuditionCoordinator:
                 cancel_event=_SharedPreparationCancellation(self, job),
                 progress=lambda message: self._report_progress(job, message),
                 before_render=lambda: self._before_render(job),
+                on_chunk=(
+                    (lambda chunk: self._publish_chunk(job, chunk))
+                    if streams_preview(job.plan)
+                    else None
+                ),
             )
         job.preview = preview
         if stamp != self.service.authorization_stamp(job.plan, job.group, job.source):
@@ -458,6 +478,7 @@ class VoiceAuditionSession:
         cancel_event: _Cancellation | None = None,
         progress: ProgressReporter | None = None,
         automatic: bool = False,
+        on_chunk: PreviewChunkListener | None = None,
     ) -> VoiceAuditionPreview:
         with self.owner._lock:
             if self._closed or self.owner._closed:
@@ -529,6 +550,17 @@ class VoiceAuditionSession:
             else:
                 job.foreground = job.foreground or not automatic
                 job.automatic = job.automatic or automatic
+            # A different manifest needs the full re-authorization below.
+            if (
+                automatic
+                or _authority(job.plan) != _authority(plan)
+                or (job.input_stamp is not None and job.input_stamp != stamp)
+            ):
+                on_chunk = None
+            if on_chunk is not None:
+                for chunk in job.chunks:
+                    on_chunk(chunk)
+                job.listeners.append(on_chunk)
             if progress is not None:
                 job.progress.append(progress)
             job.waiters += 1
@@ -547,9 +579,12 @@ class VoiceAuditionSession:
                 return checked
             return _for_group(preview, group)
         finally:
-            if progress is not None:
+            if progress is not None or on_chunk is not None:
                 with self.owner._lock:
-                    job.progress.remove(progress)
+                    if progress is not None:
+                        job.progress.remove(progress)
+                    if on_chunk is not None:
+                        job.listeners.remove(on_chunk)
 
     def peek(
         self,

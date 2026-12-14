@@ -7794,12 +7794,16 @@ class TrayApplicationTest(unittest.TestCase):
             download.assert_not_called()
 
     def test_settings_fish_variants_switch_from_catalog_and_model_menus(self):
-        from vntts.fish_model import MODEL_4BIT_REPO
-        from vntts.release_backends import FISH_4BIT_CHOICE, SPEECH_MODEL_LABELS
+        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF
+        from vntts.release_backends import (
+            FISH_4BIT_CHOICE,
+            FISH_GGUF_CHOICE,
+            SPEECH_MODEL_LABELS,
+        )
 
         ready = {
             choice: SPEECH_MODEL_LABELS[choice]
-            for choice in ("fish-s2-pro", FISH_4BIT_CHOICE)
+            for choice in ("fish-s2-pro", FISH_4BIT_CHOICE, FISH_GGUF_CHOICE)
         }
         original = AppSettings(
             speech_backend="fish-s2-pro",
@@ -7849,6 +7853,16 @@ class TrayApplicationTest(unittest.TestCase):
                     "Story preparation", FISH_4BIT_CHOICE, None
                 ].isChecked()
             )
+            dialog.model_catalog._choices[
+                "Story preparation", FISH_GGUF_CHOICE, None
+            ].click()
+            self.assertEqual(dialog.settings().offline_tts_model, MODEL_GGUF)
+            self.assertIsNone(dialog.settings().effective_tts_model)
+            dialog.speech_backend.setCurrentIndex(
+                dialog.speech_backend.findData(FISH_GGUF_CHOICE)
+            )
+            self.assertEqual(dialog.settings().effective_tts_model, MODEL_GGUF)
+            self.assertEqual(dialog.settings().speech_backend, "fish-s2-pro")
 
     def test_settings_catalog_reveals_new_model_without_switching_saved_choice(self):
         from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS

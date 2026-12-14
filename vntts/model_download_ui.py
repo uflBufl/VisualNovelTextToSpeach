@@ -83,6 +83,7 @@ from vntts.qwen_backend import (
 from vntts.qwen_model import ensure_qwen_runtime, qwen_assets_status
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_GGUF_CHOICE,
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
@@ -108,7 +109,7 @@ POCKET_CLONING_MODELS = {
 }
 MOSS_BACKEND = "moss-tts"
 COQUI_BACKEND = "coqui-xtts"
-FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE)
+FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, FISH_GGUF_CHOICE)
 MODEL_NAMES = {
     POCKET_BACKEND: "Pocket TTS built-in voices",
     POCKET_CLONING: "Pocket TTS voice cloning",
@@ -203,7 +204,7 @@ class ModelSetup(QObject):
         self.models = {
             backend: MODEL_NAMES[backend]
             for backend in (*POCKET_MODELS, QWEN_BACKEND)
-            if packaged_speech_backend_available(speech_model_selection(backend)[0])
+            if packaged_speech_backend_available(backend)
         }
         self._legacy_model_names: dict[str, str | None] = {}
         self._configured_backend: str | None = None
@@ -352,9 +353,7 @@ class ModelSetup(QObject):
                     *FISH_CHOICES,
                 }
                 and (backend == self._configured_backend or backend in FISH_CHOICES)
-                and packaged_speech_backend_available(
-                    speech_model_selection(backend)[0]
-                )
+                and packaged_speech_backend_available(backend)
             )
         )
 
@@ -452,9 +451,7 @@ class ModelSetup(QObject):
         if backend in {POCKET_BACKEND, "fish-s2-pro"}:
             backend = speech_model_choice(backend, model_name)
         if backend is not None and not packaged_speech_backend_available(
-            POCKET_BACKEND
-            if backend in POCKET_CLONING_MODELS
-            else speech_model_selection(backend)[0]
+            POCKET_BACKEND if backend in POCKET_CLONING_MODELS else backend
         ):
             if on_cancel is not None:
                 on_cancel()

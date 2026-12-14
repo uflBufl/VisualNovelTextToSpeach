@@ -378,6 +378,26 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         run.assert_called_once()
         self.worker.backend_reservation.assert_not_called()
 
+    def test_native_fish_pair_is_opt_in_for_gguf_only(self):
+        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_GGUF_IDENTITY
+
+        for model, option, expected in (
+            (MODEL_GGUF_IDENTITY, "", 1),
+            (MODEL_GGUF_IDENTITY, "2", 2),
+            (MODEL_GGUF_IDENTITY, "4", 1),
+            (MODEL_4BIT_IDENTITY, "2", 1),
+        ):
+            plan = replace(
+                self.plan, synthesis_backend="fish-s2-pro", synthesis_model=model
+            )
+            with (
+                self.subTest(model=model, option=option),
+                patch("vntts.fish_batch.sys", SimpleNamespace(platform="win32")),
+                patch.dict(os.environ, {"VNTTS_FISH_GGUF_BATCH_SIZE": option}),
+                self.worker.generation_session(self.generation_input, plan),
+            ):
+                self.assertEqual(self.worker.generation_batch_size, expected)
+
     def test_fish_cuda_renders_one_story_line_even_with_abundant_host_ram(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         with (

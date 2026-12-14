@@ -1,4 +1,4 @@
-"""Pinned Fish S2 Pro MLX weights and codec; loading never downloads assets."""
+"""Pinned Fish S2 Pro variants and local MLX weight admission."""
 
 import os
 from collections.abc import Callable, Iterator
@@ -15,8 +15,13 @@ from vntts.huggingface_assets import (
     with_model_download_progress,
 )
 from vntts.path_safety import copy_regular_file, open_regular_binary
+from vntts.release_backends import FISH_GGUF_CHOICE
 from vntts.services.tts_engine import TTSConfigurationError
 
+MODEL_GGUF = FISH_GGUF_CHOICE
+GGUF_REVISION = "d10b30545a7488e023baf7e34833c26a431734d7"
+GGUF_VERSION = "0.9.8"
+MODEL_GGUF_IDENTITY = f"{MODEL_GGUF}@{GGUF_REVISION}:audio.cpp-{GGUF_VERSION}:clone-v1"
 MODEL_REPO = "mlx-community/fish-audio-s2-pro-8bit"
 MODEL_REVISION = "c8d4481b3f7cbfe64d855c8b7cda7739502fc3ff"
 MODEL_IDENTITY = f"{MODEL_REPO}@{MODEL_REVISION}:mlx-audio-0.6.10:clone-v1"
@@ -74,8 +79,14 @@ def _digest(path: Path, _identity: tuple[int, ...]) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
+def fish_gguf_requested(source: object) -> bool:
+    return source in (MODEL_GGUF, MODEL_GGUF_IDENTITY)
+
+
 def fish_model_source(source: str | None) -> str:
     """Use one source key for the pinned model and preserve explicit paths."""
+    if source == MODEL_GGUF_IDENTITY:
+        return MODEL_GGUF
     if source == MODEL_4BIT_IDENTITY:
         return MODEL_4BIT_REPO
     return MODEL_REPO if not source or source == MODEL_IDENTITY else source
@@ -83,7 +94,11 @@ def fish_model_source(source: str | None) -> str:
 
 def local_fish_bits(source: str | None) -> int | None:
     """Classify a local copy cheaply. Admission checks every file before loading."""
-    if fish_model_source(source) in {MODEL_REPO, MODEL_4BIT_REPO} or not source:
+    if not source or fish_model_source(source) in {
+        MODEL_REPO,
+        MODEL_4BIT_REPO,
+        MODEL_GGUF,
+    }:
         return None
     try:
         size = (Path(source).expanduser() / "model.safetensors").stat().st_size
@@ -95,12 +110,14 @@ def local_fish_bits(source: str | None) -> int | None:
 
 
 def fish_model_bits(source: str | None) -> int:
-    if fish_model_source(source) == MODEL_4BIT_REPO:
+    if fish_model_source(source) in {MODEL_4BIT_REPO, MODEL_GGUF}:
         return 4
     return local_fish_bits(source) or 8
 
 
 def fish_model_identity(source: str | None) -> str:
+    if fish_gguf_requested(source):
+        return MODEL_GGUF_IDENTITY
     return MODEL_4BIT_IDENTITY if fish_model_bits(source) == 4 else MODEL_IDENTITY
 
 
@@ -228,9 +245,11 @@ def fish_load_directory(directory: Path) -> Iterator[Path]:
 
 
 def fish_model_directory(source: str | None = None, *, verify: bool = True) -> Path:
-    """Resolve the supported pinned model or an identical user-supplied local copy."""
+    """Resolve pinned MLX weights or an identical user-supplied local copy."""
     from vntts.speech_catalog import cached_remote_model
 
+    if fish_gguf_requested(source):
+        raise TTSConfigurationError("Fish S2 Pro GGUF requires the audio.cpp runtime.")
     source = fish_model_source(source)
     four_bit = fish_model_bits(source) == 4
     files = MODEL_4BIT_FILES if four_bit else MODEL_FILES
@@ -260,6 +279,11 @@ def fish_model_directory(source: str | None = None, *, verify: bool = True) -> P
 
 def fish_assets_size(source: str | None = None) -> SnapshotSize:
     """Inspect cached byte sizes without hashing large weights on the UI thread."""
+    if fish_gguf_requested(source):
+        from vntts.fish_gguf_installation import fish_gguf_assets_size
+
+        return fish_gguf_assets_size()
+
     from vntts.pocket_model import asset_path, cache_roots
     from vntts.speech_catalog import hub_cache
 

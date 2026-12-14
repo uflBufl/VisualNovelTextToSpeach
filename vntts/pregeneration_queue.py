@@ -90,6 +90,7 @@ from vntts.fish_context import (
     fish_context_instructions,
     validate_fish_instruction,
 )
+from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
     read_state,
     recorded_queue_ids,
@@ -511,13 +512,18 @@ class PregenerationInputStore:
             prior = None
         context = None
         if plan.synthesis_backend == "fish-s2-pro":
-            context = _prepare_fish_generation_context(
-                self.job_store.directory_for(job.job_id),
-                story,
-                selected,
-                effective,
-                cancellation,
-                previous=prior.context if prior else None,
+            # GGUF retains audio event tags but has no scene instruction channel.
+            context = (
+                _FishGenerationContext({})
+                if fish_gguf_requested(plan.synthesis_model)
+                else _prepare_fish_generation_context(
+                    self.job_store.directory_for(job.job_id),
+                    story,
+                    selected,
+                    effective,
+                    cancellation,
+                    previous=prior.context if prior else None,
+                )
             )
             if prior is not None and context != prior.context:
                 prior = None

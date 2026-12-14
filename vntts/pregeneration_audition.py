@@ -60,7 +60,7 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
-from vntts.fish_model import fish_model_identity, fish_model_source
+from vntts.fish_model import fish_gguf_requested, fish_model_identity, fish_model_source
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
@@ -87,6 +87,8 @@ from vntts.support import (
 )
 from vntts.synthesis import (
     SynthesisCachePolicy,
+    SynthesisChunk,
+    SynthesisChunkStream,
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
@@ -271,6 +273,13 @@ class BackendConfig(NamedTuple):
 
 
 ProgressReporter: TypeAlias = Callable[[str], object]
+PreviewChunkListener: TypeAlias = Callable[[SynthesisChunk], None]
+
+
+def streams_preview(plan: VoicePlan) -> bool:
+    return plan.synthesis_backend == "fish-s2-pro" and fish_gguf_requested(
+        plan.synthesis_model
+    )
 
 
 class _PreviewBackendOptions(TypedDict, total=False):
@@ -432,9 +441,13 @@ class VoiceAuditionPreviewService:
                     self._backend_config is not None
                     and self._backend_config.backend == "fish-s2-pro"
                 ):
+                    from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
+
                     preview, self._backend = self._backend, None
                     self._backend_config = None
-                    if isinstance(preview, IsolatedSpeechBackend):
+                    if isinstance(
+                        preview, (IsolatedSpeechBackend, FishGgufVoiceRouterBackend)
+                    ):
                         handoff.worker = preview
                     else:
                         shutdown_speech_backend(preview)
@@ -647,6 +660,7 @@ class VoiceAuditionPreviewService:
         cancel_event: _Cancellation | None = None,
         progress: ProgressReporter | None = None,
         before_render: Callable[[], object] | None = None,
+        on_chunk: PreviewChunkListener | None = None,
     ) -> VoiceAuditionPreview:
         """Generate or reuse the exact requested candidate phrase."""
         with self._lock:
@@ -728,6 +742,7 @@ class VoiceAuditionPreviewService:
                             notify,
                             telemetry,
                             before_render,
+                            on_chunk,
                         )
                     _raise_if_cancelled(cancellation)
                     if not self.authorization_unchanged(stamp):
@@ -776,6 +791,7 @@ class VoiceAuditionPreviewService:
         notify: ProgressReporter,
         telemetry: _PreviewTelemetry,
         before_render: Callable[[], object] | None,
+        on_chunk: PreviewChunkListener | None,
     ) -> VoiceAuditionPreview:
         # A saved preview can still play without starting a second model.
         if (
@@ -805,6 +821,7 @@ class VoiceAuditionPreviewService:
             attempt,
             cancellation,
             notify,
+            on_chunk,
         )
         if result.completion is not SynthesisCompletion.COMPLETE:
             self._record_failed_preview_attempt(plan, identity)
@@ -922,6 +939,7 @@ class VoiceAuditionPreviewService:
         attempt: int,
         cancellation: _Cancellation,
         notify: ProgressReporter,
+        on_chunk: PreviewChunkListener | None,
     ) -> SynthesisResult:
         request = SynthesisRequest(
             voice=voice_character,
@@ -931,9 +949,7 @@ class VoiceAuditionPreviewService:
             preview=True,
             cancellation=cancellation,
             cache_policy=(
-                SynthesisCachePolicy.REFRESH
-                if attempt and plan.synthesis_backend == "moss-tts"
-                else SynthesisCachePolicy.USE
+                SynthesisCachePolicy.REFRESH if attempt else SynthesisCachePolicy.USE
             ),
         )
         notify(
@@ -944,7 +960,21 @@ class VoiceAuditionPreviewService:
         try:
             if self._backend is None:
                 raise VoiceAuditionError("Voice preview backend is unavailable")
-            result = self._backend.render(request).collect()
+            rendered = self._backend.render(request)
+            if (
+                on_chunk is not None
+                and streams_preview(plan)
+                and isinstance(rendered, SynthesisChunkStream)
+            ):
+                try:
+                    for chunk in rendered:
+                        _raise_if_cancelled(cancellation)
+                        on_chunk(chunk)
+                    result = rendered.result
+                finally:
+                    rendered.close()
+            else:
+                result = rendered.collect()
         except Exception as error:
             if cancellation.is_set():
                 raise VoiceAuditionCancelled(
@@ -1046,7 +1076,7 @@ class VoiceAuditionPreviewService:
         return registry
 
     def _record_failed_preview_attempt(self, plan: VoicePlan, identity: str) -> None:
-        if plan.synthesis_backend == "moss-tts":
+        if plan.synthesis_backend == "moss-tts" or streams_preview(plan):
             # ponytail: keep 256 current dialog candidates; widen only if that UI grows.
             if (
                 identity not in self._failed_preview_attempts
@@ -1529,9 +1559,9 @@ def _native_moss_preview(plan: VoicePlan) -> bool:
 def _preview_seed(plan: VoicePlan, failed_attempts: int) -> int | None:
     if not supports_generation_seed(plan.synthesis_backend):
         return None
-    if plan.synthesis_backend != "moss-tts" or failed_attempts == 0:
+    if failed_attempts == 0:
         return 0
-    # Native maps request seed zero to one, so retrying with one repeats it.
+    # Native MOSS maps request seed zero to one, so retrying with one repeats it.
     return failed_attempts + (1 if _native_moss_preview(plan) else 0)
 
 

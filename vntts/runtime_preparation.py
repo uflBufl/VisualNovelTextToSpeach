@@ -45,7 +45,7 @@ def _stop_command(process: subprocess.Popen[bytes], job: RecorderJob | None) -> 
             description="Speech runtime process cleanup",
         ):
             job.close()
-    elif type(process.pid) is int:
+    elif sys.platform != "win32" and type(process.pid) is int:
         with cleanup_on_exit(
             lambda: terminate_running_process(process),
             description="Speech runtime process drain",
@@ -88,6 +88,7 @@ def run_runtime_command(
     *,
     cancellation: Cancellation,
     environment: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
     input_bytes: bytes | None = None,
     timeout: float = 1800,
     runtime_use: RuntimeUse | None = None,
@@ -111,6 +112,7 @@ def run_runtime_command(
                 stdout=subprocess.PIPE,
                 stderr=stderr_target,
                 env=environment,
+                cwd=cwd,
                 creationflags=(
                     getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x4
                     if sys.platform == "win32"

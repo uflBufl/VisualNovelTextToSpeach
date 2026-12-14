@@ -48,7 +48,12 @@ from vntts.fish_backend import (
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_cuda_memory import fish_cuda_memory_metrics
-from vntts.fish_model import fish_model_bits, fish_model_identity, fish_model_source
+from vntts.fish_model import (
+    fish_gguf_requested,
+    fish_model_bits,
+    fish_model_identity,
+    fish_model_source,
+)
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
@@ -132,6 +137,7 @@ from vntts.zonos_backend import (
 
 if TYPE_CHECKING:
     from vntts import chatterbox_mlx_host
+    from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
     from vntts.moss_cpp_backend import MossCppVoiceRouterBackend
     from vntts.runtime_ownership import RuntimeUse
     from vntts.speech_backend_contract import SpeechBackend
@@ -282,7 +288,9 @@ WorkerMessage: TypeAlias = tuple[WorkerProcess, FrameDocument, bytes]
 
 
 class _RetainedBackend(Protocol):
-    process: WorkerProcess | None
+    @property
+    def process(self) -> _ProcessControls | None: ...
+
     registry: CharacterVoiceRegistry
     narrator_reference: str | Path | None
     startup_cancellation: Cancellation
@@ -3236,14 +3244,14 @@ class IsolatedSpeechBackend:
 class FishWorkerHandoff:
     """Own a detached preview until Stories accepts it or starts a replacement."""
 
-    worker: IsolatedSpeechBackend | None
+    worker: IsolatedSpeechBackend | FishGgufVoiceRouterBackend | None
 
     def claim(
         self,
         registry: CharacterVoiceRegistry,
         cache_root: Path,
         options: Mapping[str, object],
-    ) -> IsolatedSpeechBackend | None:
+    ) -> IsolatedSpeechBackend | FishGgufVoiceRouterBackend | None:
         worker = self.worker
         if worker is not None and worker.prepare_fish_story(
             registry, cache_root, options
@@ -3279,6 +3287,8 @@ def _retained_isolated_factory(
     backend: str,
 ) -> Callable[..., _RetainedBackend]:
     def create(registry: CharacterVoiceRegistry, **options: object) -> _RetainedBackend:
+        if backend == "fish-s2-pro":
+            return create_fish_worker_backend(registry, **options)
         return _isolated_backend_constructor(backend, registry, **options)
 
     return create
@@ -3332,6 +3342,7 @@ class RetainedWorkerRuntime:
                 (
                     process is None
                     and getattr(instance, "deferred_startup", False) is not True
+                    and getattr(instance, "starts_on_demand", False) is not True
                 )
                 or (process is not None and process.poll() is not None)
                 or getattr(instance, "_closed", False) is True
@@ -3471,7 +3482,11 @@ def create_zonos_worker_backend(
 
 def create_fish_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
+) -> IsolatedSpeechBackend | FishGgufVoiceRouterBackend:
+    if fish_gguf_requested(options.get("model_name")):
+        from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
+
+        return FishGgufVoiceRouterBackend(registry, **options)
     options["model_name"] = fish_model_source(
         cast(str | None, options.get("model_name"))
     )

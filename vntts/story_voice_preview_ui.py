@@ -1,7 +1,8 @@
 """Cancellable playback of a planned voice without leaving the story summary."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from hashlib import sha256
 from typing import cast
 
@@ -16,8 +17,10 @@ from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
     VoiceAuditionError,
     VoiceAuditionPreview,
+    streams_preview,
 )
 from vntts.pregeneration_audition_queue import VoiceAuditionCancellation, _context_key
+from vntts.pregeneration_audition_stream import PreviewStream
 from vntts.pregeneration_audition_ui import (
     _PrefetchVoiceAuditionPreviewer,
     _PreviewAudio,
@@ -53,6 +56,14 @@ class StoryVoicePreview(QObject):
         self.player = player
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._finished)
+        self._stream = PreviewStream(self)
+        self._stream.started.connect(
+            lambda: self._playback_changed(QMediaPlayer.PlaybackState.PlayingState)
+        )
+        self._stream.finished.connect(
+            lambda: self._media_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+        )
+        self._stream.failed.connect(self._failed)
         self.preparation_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.preparation_runner.finished.connect(self._prepared)
         self.preparation_cancellation = VoiceAuditionCancellation()
@@ -225,8 +236,11 @@ class StoryVoicePreview(QObject):
         if ready is not None:
             self._finished(ready, None)
             return
+        generate: Callable[..., _PreviewAudio] = session.generate
+        if streams_preview(plan):
+            generate = partial(generate, on_chunk=self._stream.listen())
         self.runner.start_with_progress(
-            session.generate,
+            generate,
             plan,
             group,
             source,
@@ -243,6 +257,8 @@ class StoryVoicePreview(QObject):
         try:
             if preview is None:
                 raise ValueError("Voice preview is unavailable")
+            if self._stream.finish():
+                return
             payload = read_regular_bytes(preview.path)
             if sha256(payload).hexdigest() != preview.audio_sha256:
                 raise ValueError("Voice preview changed after validation")
@@ -295,6 +311,7 @@ class StoryVoicePreview(QObject):
         else:
             self.cancellation.set()
         self.runner.cancel()
+        self._stream.stop()
         if self.player is not None:
             self.player.stop()
         if was_active:

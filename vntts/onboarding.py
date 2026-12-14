@@ -22,7 +22,7 @@ from vntts.native_capture import (
 )
 from vntts.ocr import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
-from vntts.release_backends import packaged_speech_backend_available
+from vntts.release_backends import FISH_GGUF_CHOICE, packaged_speech_backend_available
 from vntts.runtime_preparation import (
     Cancellation,
     CancellationToken,
@@ -208,16 +208,16 @@ class OnboardingDiagnostics:
                 progress=progress,
                 allow_download=allow_moss_download,
             )
-
-        if settings.speech_backend in {
-            "pocket-tts",
-            "moss-tts",
-            "qwen-tts",
-            "zonos3-mini",
-            "fish-s2-pro",
-        } and not (
-            settings.speech_backend == "moss-tts"
-            and moss_cpp_requested(settings.tts_model)
+        elif (
+            settings.live_model_choice != FISH_GGUF_CHOICE
+            and settings.speech_backend
+            in {
+                "pocket-tts",
+                "moss-tts",
+                "qwen-tts",
+                "zonos3-mini",
+                "fish-s2-pro",
+            }
         ):
             ensure_speech_runtime(
                 _isolated_runtime_backend(settings.speech_backend),
@@ -439,6 +439,19 @@ class OnboardingDiagnostics:
                 "MOSS C++ runtime",
                 "warning",
                 f"Found {executable.name} and {model.name}; render test still required",
+            )
+        if settings.live_model_choice == FISH_GGUF_CHOICE:
+            from vntts.fish_gguf_installation import fish_gguf_paths
+
+            try:
+                fish_gguf_paths(cancellation=cancellation)
+            except (OSError, ValueError) as error:
+                check_runtime_cancelled(cancellation)
+                return DiagnosticResult(
+                    "Fish S2 Pro GGUF", "error", str(error), "settings"
+                )
+            return DiagnosticResult(
+                "Fish S2 Pro GGUF", "ok", "audio.cpp and model verified"
             )
         if not packaged_speech_backend_available(settings.speech_backend):
             check_runtime_cancelled(cancellation)

@@ -49,6 +49,7 @@ from vntts.chapter_voice_preload import (
 from vntts.cleanup import cleanup_on_exit
 from vntts.document_identity import sha256_file
 from vntts.fish_batch import fish_batch_capacity
+from vntts.fish_model import fish_gguf_requested
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
@@ -200,11 +201,15 @@ class _GenerationBackendSession:
         self._transcribe: Callable[[bytes], str] | None = None
         self._loading_whisper: Future[Callable[[bytes], str]] | None = None
         self._transcription_unavailable = False
-        self.batch_size = (
-            fish_batch_capacity(model_loaded=False)
-            if voice_plan.synthesis_backend == "fish-s2-pro"
-            else 1
-        )
+        self.batch_size = 1
+        if voice_plan.synthesis_backend == "fish-s2-pro":
+            if fish_gguf_requested(voice_plan.synthesis_model):
+                # A second native lane needs its own CUDA KV cache. Keep this
+                # opt-in until measured alongside a game on smaller GPUs.
+                if os.environ.get("VNTTS_FISH_GGUF_BATCH_SIZE") == "2":
+                    self.batch_size = 2
+            else:
+                self.batch_size = fish_batch_capacity(model_loaded=False)
         self.fish_prefetch = FishBatchPrefetch(
             prepare_transcription=self._prepare_transcription
             if voice_plan.synthesis_backend == "fish-s2-pro"
@@ -1041,6 +1046,7 @@ class OfflineGenerationWorker:
         with self._progress_lock:
             self._memory_progress_enabled = False
         command = tuple(arguments)
+        base_executable = getattr(sys, "_base_executable", sys.executable)
         options: dict[str, dict[str, str]] = {
             "env": {
                 **os.environ,
@@ -1054,11 +1060,10 @@ class OfflineGenerationWorker:
             and not getattr(sys, "frozen", False)
             and command
             and os.path.normcase(command[0]) == os.path.normcase(sys.executable)
-            and os.path.normcase(sys._base_executable)
-            != os.path.normcase(sys.executable)
+            and os.path.normcase(base_executable) != os.path.normcase(sys.executable)
         ):
             # Bypass the venv redirector so Popen owns the PID recorded by generation.
-            command = (sys._base_executable, *command[1:])
+            command = (base_executable, *command[1:])
             options["env"]["__PYVENV_LAUNCHER__"] = sys.executable
         try:
             process = self.popen_factory(
