@@ -22,7 +22,7 @@ from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
     StoryIndexRecord,
-    write_story_index_document,
+    write_story_index,
 )
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
@@ -117,7 +117,7 @@ from vntts.prepared_sequence import (
     PreparedSequenceError,
     SequencePreparation,
     SequenceSnapshot,
-    prepare_sequence_for_prepared_story,
+    stage_context_sequence,
 )
 from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.recording_index import RecordingIndex
@@ -539,12 +539,13 @@ class PregenerationInputStore:
         # A cancelled playback worker may still be running for the prior input.
         playback = replace(prior.playback) if prior else SequencePreparation()
         context = None
+        projection = None
         if plan.synthesis_backend == "fish-s2-pro":
             # GGUF retains audio event tags but has no scene instruction channel.
-            context = (
-                _FishGenerationContext({})
-                if fish_gguf_requested(plan.synthesis_model)
-                else _prepare_fish_generation_context(
+            if fish_gguf_requested(plan.synthesis_model):
+                context = _FishGenerationContext({})
+            else:
+                context, projection = _prepare_fish_generation_context(
                     self.job_store.directory_for(job.job_id),
                     story,
                     selected,
@@ -553,7 +554,6 @@ class PregenerationInputStore:
                     playback=playback,
                     previous=prior.context if prior else None,
                 )
-            )
             if context.sequence is not None:
                 playback.sequence = context.sequence
             if prior is not None and context != prior.context:
@@ -590,6 +590,11 @@ class PregenerationInputStore:
                     job.created_at,
                     cancellation=cancellation,
                 )
+            if (
+                projection is not None
+                and projection.story_index_sha256 == result.story_index_sha256
+            ):
+                playback.use_projection(result.story_index_sha256, projection.document)
             self._previous = _PreparedDialogue(
                 job,
                 effective,
@@ -656,14 +661,20 @@ class PregenerationInputStore:
                 story_path = staging / "story-index.jsonl"
                 voice_path = staging / "voice-manifest.json"
                 queue_path = staging / "queue.jsonl"
-                if prior is not None:
-                    semantic_evidence = _copy_projected_story(
-                        story, prior.prepared, staging
-                    )
-                else:
-                    semantic_evidence = _write_projected_story(
+                projected = prior.prepared if prior is not None else projection
+                if projected is None:
+                    projected = _write_projected_story(
                         staging, story_path, story, selected, effective
                     )
+                    projection = projected
+                else:
+                    _copy_projected_story(story, projected, staging)
+                evidence_digest = projected.source_audio_semantic_evidence_sha256
+                semantic_evidence = (
+                    staging / "source-audio-semantic-evidence.json"
+                    if evidence_digest is not None
+                    else None
+                )
                 if context is not None and context.plan_payload is not None:
                     (staging / "live-sequence.json").write_bytes(context.plan_payload)
                 _raise_if_cancelled(cancellation)
@@ -696,9 +707,14 @@ class PregenerationInputStore:
                     omission_ids = prior.prepared.audio_event_omission_queue_ids
                     ready_items = prior.prepared.ready_items
                 else:
+                    assert projection is not None
                     queue_plan = inspect_generation_queue(
                         story_path,
                         voice_path,
+                        story_snapshot=(
+                            projection.document,
+                            projection.story_index_sha256,
+                        ),
                         backend=plan.synthesis_backend,
                         model_name=plan.synthesis_model,
                         unknown_action="resolve_audio",
@@ -745,7 +761,17 @@ class PregenerationInputStore:
                 )
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
-                story_digest = sha256_file(story_path)
+                story_digest = projected.story_index_sha256
+                _verify_prepared_file(story_path, story_digest, "story index")
+                voice_digest = str(queue.metadata["source_voice_manifest_sha256"])
+                _verify_prepared_file(voice_path, voice_digest, "voice manifest")
+                if evidence_digest is not None:
+                    assert semantic_evidence is not None
+                    _verify_prepared_file(
+                        semantic_evidence,
+                        evidence_digest,
+                        "source-audio semantic evidence",
+                    )
                 # The prompts and graph were admitted together. Check the actual
                 # staging files against that snapshot before publishing them.
                 if (
@@ -765,7 +791,7 @@ class PregenerationInputStore:
                     "source_story_index_sha256": job.story_index_sha256,
                     "voice_plan_controls_sha256": plan.synthesis_controls_sha256,
                     "story_index_sha256": story_digest,
-                    "voice_manifest_sha256": sha256_file(voice_path),
+                    "voice_manifest_sha256": voice_digest,
                     "queue_sha256": sha256_file(queue_path),
                     "queue_items": len(queue.items),
                     "ready_items": ready_items,
@@ -783,11 +809,7 @@ class PregenerationInputStore:
                         and context is not None
                         else {}
                     ),
-                    "source_audio_semantic_evidence_sha256": (
-                        None
-                        if semantic_evidence is None
-                        else sha256_file(semantic_evidence)
-                    ),
+                    "source_audio_semantic_evidence_sha256": evidence_digest,
                 }
                 if _publish_input(
                     self.job_store.catalog, job.job_id, document, staging, destination
@@ -807,11 +829,7 @@ class PregenerationInputStore:
                         narrator_fallback_roles=effective["narrator_roles"],
                         story_index_sha256=str(document["story_index_sha256"]),
                         voice_manifest_sha256=str(document["voice_manifest_sha256"]),
-                        source_audio_semantic_evidence_sha256=(
-                            str(document["source_audio_semantic_evidence_sha256"])
-                            if semantic_evidence
-                            else None
-                        ),
+                        source_audio_semantic_evidence_sha256=evidence_digest,
                         source_audio_semantic_evidence=destination
                         / semantic_evidence.name
                         if semantic_evidence
@@ -951,9 +969,29 @@ def _admitted_bytes(path: Path, expected: str | None) -> bytes:
     return payload
 
 
+@dataclass(frozen=True)
+class _StoryProjection:
+    """Carry one projection between staging directories for this preparation only."""
+
+    document: StoryIndexDocument
+    payload: bytes
+    evidence: bytes | None
+
+    @cached_property
+    def story_index_sha256(self) -> str:
+        return hashlib.sha256(self.payload).hexdigest()
+
+    @property
+    def source_audio_semantic_evidence_sha256(self) -> str | None:
+        binding = self.document.metadata.get("source_audio_semantics")
+        return str(binding["evidence_sha256"]) if isinstance(binding, dict) else None
+
+
 def _copy_projected_story(
-    story: StoryIndexDocument, prepared: PregenerationInput, staging: Path
-) -> Path | None:
+    story: StoryIndexDocument,
+    prepared: PregenerationInput | _StoryProjection,
+    staging: Path,
+) -> None:
     binding = story.metadata.get("source_audio_semantics")
     if isinstance(binding, dict):
         source = story.path.parent / "source-audio-semantic-evidence.json"
@@ -961,17 +999,19 @@ def _copy_projected_story(
             raise PregenerationQueueError(
                 "Selected source-audio semantic evidence changed"
             )
-    (staging / "story-index.jsonl").write_bytes(
-        _admitted_bytes(prepared.story_index, prepared.story_index_sha256)
-    )
-    evidence = prepared.source_audio_semantic_evidence
-    if evidence is None:
-        return None
-    target = staging / evidence.name
-    target.write_bytes(
-        _admitted_bytes(evidence, prepared.source_audio_semantic_evidence_sha256)
-    )
-    return target
+    if isinstance(prepared, _StoryProjection):
+        payload, evidence = prepared.payload, prepared.evidence
+    else:
+        payload = _admitted_bytes(prepared.story_index, prepared.story_index_sha256)
+        path = prepared.source_audio_semantic_evidence
+        evidence = (
+            _admitted_bytes(path, prepared.source_audio_semantic_evidence_sha256)
+            if path is not None
+            else None
+        )
+    (staging / "story-index.jsonl").write_bytes(payload)
+    if evidence is not None:
+        (staging / "source-audio-semantic-evidence.json").write_bytes(evidence)
 
 
 def _queue_header(metadata: dict[str, object]) -> bytes:
@@ -1079,7 +1119,7 @@ def _write_projected_story(
     story: StoryIndexDocument,
     selected: Sequence[StoryIndexRecord],
     effective: EffectiveVoiceRoutes,
-) -> Path | None:
+) -> _StoryProjection:
     phase_started, cpu_started = perf_counter(), process_time()
     routed_records = _routed_story_records(
         selected,
@@ -1094,17 +1134,33 @@ def _write_projected_story(
     )
     story_metadata = dict(story_metadata)
     story_metadata.pop("selection_origin", None)
-    write_story_index_document(story_path, story_metadata, selected_records)
+    story_metadata["line_count"] = len(selected_records)
+    write_story_index(story_path, story_metadata, selected_records)
+    # Parse the captured bytes exactly once. The publisher reads a file, so a
+    # replacement between writing and capture must not change the selected text.
+    payload = read_regular_bytes(story_path)
+    projection = load_story_index_snapshot(story_path, payload)
+    if projection.metadata != story_metadata or any(
+        line.document != selected_record
+        for line, selected_record in zip(
+            projection.records, selected_records, strict=True
+        )
+    ):
+        raise PregenerationQueueError("Projected story changed during preparation")
+    evidence = None
     if semantic_evidence is not None:
-        load_source_audio_semantic_evidence(semantic_evidence, story_path)
+        evidence = read_regular_bytes(semantic_evidence)
+        load_source_audio_semantic_evidence(
+            semantic_evidence, projection, payload=evidence
+        )
     _record_input_phase(
         "story-projection",
         phase_started,
         cpu_started,
         files_examined=1 + (1 if semantic_evidence is not None else 0),
-        bytes_examined=_file_size(story_path) + _file_size(semantic_evidence),
+        bytes_examined=len(payload) + len(evidence or b""),
     )
-    return semantic_evidence
+    return _StoryProjection(projection, payload, evidence)
 
 
 def _fish_context_snapshot(
@@ -1113,25 +1169,39 @@ def _fish_context_snapshot(
     expected_sha256: str | None = None,
     *,
     apply_context_policy: bool = True,
+    projection: _StoryProjection | None = None,
 ) -> _FishGenerationContext:
     plan_payload = read_regular_bytes(plan_path)
     digest = hashlib.sha256(plan_payload).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise PregenerationQueueError("Prepared Fish sequence changed")
-    story_payload = read_regular_bytes(story_path)
+    story_payload = (
+        projection.payload if projection is not None else read_regular_bytes(story_path)
+    )
     sequence = load_live_sequence_snapshot(
         plan_path, story_path, plan_payload, story_payload
     )
-    instructions = (
-        fish_context_instructions(
-            sequence, load_story_index_snapshot(story_path, story_payload).records
+    instructions = {}
+    if apply_context_policy:
+        story = (
+            projection.document
+            if projection is not None
+            else load_story_index_snapshot(story_path, story_payload)
         )
-        if apply_context_policy
-        else {}
-    )
+        instructions = fish_context_instructions(sequence, story.records)
     return _FishGenerationContext(
         instructions, plan_payload, SequenceSnapshot.from_plan(digest, sequence)
     )
+
+
+def _check_fish_file(path: Path, payload: bytes, label: str) -> None:
+    try:
+        if read_regular_bytes(path) != payload:
+            raise PregenerationQueueError(f"Prepared Fish {label} changed")
+    except (OSError, ValueError) as error:
+        raise PregenerationQueueError(
+            f"Prepared Fish {label} is unavailable"
+        ) from error
 
 
 def _prepare_fish_generation_context(
@@ -1143,14 +1213,16 @@ def _prepare_fish_generation_context(
     *,
     playback: SequencePreparation,
     previous: _FishGenerationContext | None = None,
-) -> _FishGenerationContext:
+) -> tuple[_FishGenerationContext, _StoryProjection | None]:
     """Retry unavailable sequence preparation, reusing verified immutable plans."""
     root.mkdir(parents=True, exist_ok=True)
     source_bundle = story.metadata.get("source_bundle")
     source_sha256 = None
+    source = None
     if isinstance(source_bundle, str) and source_bundle.strip():
+        source = Path(source_bundle).expanduser()
         try:
-            source_sha256 = playback.source_digest(Path(source_bundle).expanduser())
+            source_sha256 = playback.source_digest(source)
         except PreparedSequenceError as error:
             if error.reason == SequenceUnavailableReason.INCOMPATIBLE_SOURCE:
                 raise PregenerationQueueError(str(error)) from error
@@ -1159,7 +1231,7 @@ def _prepare_fish_generation_context(
         and previous.plan_payload is not None
         and (source_sha256 is None or previous.source_sha256 == source_sha256)
     ):
-        return previous
+        return previous, None
     saved: list[tuple[Path, dict[str, object]]] = []
     for candidate in sorted(root.glob("generation-input-*")):
         try:
@@ -1169,13 +1241,14 @@ def _prepare_fish_generation_context(
         if document.get("fish_context_plan_sha256") is not None:
             saved.append((candidate, document))
     if not saved and source_sha256 is None:
-        return _FishGenerationContext({})
+        return _FishGenerationContext({}), None
     with staged_directory(root, prefix=".fish-context-") as staging:
         story_path = staging / "story-index.jsonl"
-        _write_projected_story(staging, story_path, story, selected, effective)
-        story_sha256 = sha256_file(story_path)
+        projection = _write_projected_story(
+            staging, story_path, story, selected, effective
+        )
         for directory, document in saved:
-            if document.get("story_index_sha256") != story_sha256:
+            if document.get("story_index_sha256") != projection.story_index_sha256:
                 continue
             expected = document.get("fish_context_plan_sha256")
             if not isinstance(expected, str) or not is_lowercase_sha256(expected):
@@ -1183,28 +1256,49 @@ def _prepare_fish_generation_context(
                     "Prepared Fish sequence identity is invalid"
                 )
             context = _fish_context_snapshot(
-                directory / "live-sequence.json", story_path, expected
+                directory / "live-sequence.json",
+                story_path,
+                expected,
+                projection=projection,
             )
             if source_sha256 is None or context.source_sha256 == source_sha256:
-                return context
+                return context, projection
+        if source_sha256 is None or source is None:
+            return _FishGenerationContext({}), projection
         plan_path = staging / "live-sequence.json"
         try:
-            prepare_sequence_for_prepared_story(
-                story_path,
+            staged = stage_context_sequence(
+                projection.document,
+                source_sha256,
                 plan_path,
                 cancellation=cancellation,
-                require_automatic=False,
             )
         except PreparedSequenceCancelled as error:
             raise PregenerationQueueCancelled(str(error)) from error
-        except PreparedSequenceError:
-            return _FishGenerationContext({})
-        context = _fish_context_snapshot(plan_path, story_path)
-        if source_sha256 is not None and context.source_sha256 != source_sha256:
-            raise PregenerationQueueError(
-                "Fish scene source changed during preparation"
-            )
-        return context
+        except PreparedSequenceError as error:
+            if error.reason == SequenceUnavailableReason.INCOMPATIBLE_SOURCE:
+                raise PregenerationQueueError(str(error)) from error
+            staged = None
+        _raise_if_cancelled(cancellation)
+        try:
+            if playback.source_digest(source) != source_sha256:
+                raise PregenerationQueueError(
+                    "Fish scene source changed during preparation"
+                )
+        except PreparedSequenceError as error:
+            raise PregenerationQueueError(str(error)) from error
+        _check_fish_file(story_path, projection.payload, "story")
+        if staged is None:
+            return _FishGenerationContext({}), projection
+        if staged.snapshot.story_sha256 != projection.story_index_sha256:
+            raise PregenerationQueueError("Prepared Fish story changed")
+        _check_fish_file(plan_path, staged.payload, "sequence")
+        instructions = fish_context_instructions(
+            staged.plan, projection.document.records
+        )
+        return _FishGenerationContext(
+            instructions, staged.payload, staged.snapshot
+        ), projection
 
 
 @dataclass(frozen=True)

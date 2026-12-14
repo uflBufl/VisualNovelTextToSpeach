@@ -23,6 +23,7 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 import vntts.audio_store as audio_store_module
 import vntts.authoring.generation_state as generation_state
 import vntts.pregeneration_queue as queue_module
+import vntts.prepared_sequence as prepared_sequence
 from tests.bulk_generation_fixtures import (
     SyntheticRenderer,
     audio_samples,
@@ -272,6 +273,14 @@ def write_context_sequence(story_index, output, bundle):
             ],
         },
         story_index,
+    )
+
+
+def publish_context_sequence(arguments, *_args):
+    write_context_sequence(
+        Path(arguments[arguments.index("--story-index") + 1]),
+        Path(arguments[arguments.index("--output") + 1]),
+        Path(arguments[arguments.index("--bundle") + 1]),
     )
 
 
@@ -3151,40 +3160,266 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertIsNone(prepared.fish_context_plan_sha256)
             self.assertFalse(prepared.audio_event_omission_queue_ids)
 
+    def _fish_inputs(self, root, *, one_word=False, evidence=False):
+        story_path = write_content(root / "content")
+        story = load_story_index_document(story_path)
+        bundle = root / "source-bundle.json"
+        bundle.write_text("source bundle", encoding="utf-8")
+        records = [record.to_record() for record in story.records]
+        records[0]["text"] = "Original line."
+        if one_word:
+            records[3]["text"] = "Narcissus."
+        write_story_index_document(
+            story_path,
+            {**story.metadata, "source_bundle": str(bundle)},
+            records,
+        )
+        if evidence:
+            add_semantic_evidence(story_path)
+        jobs = PregenerationJobStore(root / "jobs")
+        job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
+        manifest = write_manifest(root / "voices")
+        library = VoiceLibrary(root / "library")
+        remember_voice_binding(
+            library,
+            CharacterVoiceRegistry.from_file(manifest),
+            "Narrator",
+            "character:centurion",
+        )
+        plan = VoicePlanStore(jobs, voice_library=library).create(
+            job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
+        )
+        return job, jobs, plan, bundle
+
+    def test_replaced_projection_cannot_supply_new_text_under_the_same_line_id(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self._fish_inputs(Path(directory))
+            write = queue_module.write_story_index
+
+            def replace_line(path, *args):
+                write(path, *args)
+                payload = path.read_bytes()
+                self.assertIn(b"Generate with Rhiannon.", payload)
+                path.write_bytes(
+                    payload.replace(
+                        b"Generate with Rhiannon.", b"First line was altered."
+                    )
+                )
+
+            with (
+                patch.object(
+                    queue_module, "write_story_index", side_effect=replace_line
+                ),
+                patch.object(queue_module, "stage_context_sequence") as publish,
+                self.assertRaisesRegex(
+                    PregenerationQueueError, "Projected story changed"
+                ),
+            ):
+                PregenerationInputStore(jobs).materialize(
+                    job, plan, defer_recordings=True
+                )
+            publish.assert_not_called()
+            self.assertEqual(jobs.catalog.input_directories(), ())
+
+    def test_copied_inputs_must_match_their_bindings_at_publication(self):
+        for filename, label in (
+            ("source-audio-semantic-evidence.json", "source-audio semantic evidence"),
+            ("story-index.jsonl", "story index"),
+            ("voice-manifest.json", "voice manifest"),
+        ):
+            with self.subTest(filename=filename), TemporaryDirectory() as directory:
+                job, jobs, plan, _ = self._fish_inputs(Path(directory), evidence=True)
+                publish = queue_module.publish_generation_queue
+
+                def change_after_planning(queue, output):
+                    publish(queue, output)
+                    target = output.parent / filename
+                    target.write_bytes(target.read_bytes() + b" ")
+
+                with (
+                    patch.object(
+                        prepared_sequence,
+                        "reverse1999_live_sequence_command",
+                        return_value=("publisher",),
+                    ),
+                    patch.object(
+                        prepared_sequence, "_run", side_effect=publish_context_sequence
+                    ),
+                    patch.object(
+                        queue_module,
+                        "publish_generation_queue",
+                        side_effect=change_after_planning,
+                    ),
+                    self.assertRaisesRegex(PregenerationQueueError, f"{label} changed"),
+                ):
+                    PregenerationInputStore(jobs).materialize(
+                        job, plan, defer_recordings=True
+                    )
+                self.assertEqual(jobs.catalog.input_directories(), ())
+
+    def test_fish_staging_rejects_changes_before_deriving_instructions(self):
+        for change, message in (
+            ("story", "Fish story changed"),
+            ("plan", "Fish sequence changed"),
+            ("removed", "Fish sequence is unavailable"),
+            ("source", "Fish scene source changed"),
+            ("failed_with_changed_source", "Fish scene source changed"),
+            ("cancel", "cancelled"),
+        ):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                job, jobs, plan, bundle = self._fish_inputs(Path(directory))
+                store = PregenerationInputStore(jobs)
+                cancel = Event()
+
+                def change_after_validation(story, digest, output, **options):
+                    if change == "failed_with_changed_source":
+                        bundle.write_bytes(b"replaced")
+                        raise PreparedSequenceError("publisher failed")
+                    staged = prepared_sequence.stage_context_sequence(
+                        story, digest, output, **options
+                    )
+                    if change == "cancel":
+                        cancel.set()
+                    elif change == "removed":
+                        output.unlink()
+                    else:
+                        path = {"story": story.path, "plan": output, "source": bundle}[
+                            change
+                        ]
+                        path.write_bytes(path.read_bytes() + b" ")
+                    return staged
+
+                error = (
+                    PregenerationQueueCancelled
+                    if change == "cancel"
+                    else PregenerationQueueError
+                )
+                with (
+                    patch.object(
+                        prepared_sequence,
+                        "reverse1999_live_sequence_command",
+                        return_value=("publisher",),
+                    ),
+                    patch.object(
+                        prepared_sequence, "_run", side_effect=publish_context_sequence
+                    ),
+                    patch.object(
+                        queue_module,
+                        "stage_context_sequence",
+                        side_effect=change_after_validation,
+                    ),
+                    patch.object(
+                        queue_module, "fish_context_instructions"
+                    ) as instructions,
+                    self.assertRaisesRegex(error, message),
+                ):
+                    store.materialize(job, plan, cancellation=cancel)
+                instructions.assert_not_called()
+                self.assertEqual(jobs.catalog.input_directories(), ())
+                self.assertFalse(
+                    list(jobs.directory_for(job.job_id).glob(".fish-context-*"))
+                )
+
+    def test_fish_uses_the_same_projection_for_prompts_evidence_and_queue(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self._fish_inputs(Path(directory), evidence=True)
+            store = PregenerationInputStore(jobs)
+            with (
+                patch.object(
+                    prepared_sequence,
+                    "reverse1999_live_sequence_command",
+                    return_value=("publisher",),
+                ),
+                patch.object(
+                    prepared_sequence, "_run", side_effect=publish_context_sequence
+                ),
+                patch(
+                    "vntts.authoring.queue_builder.load_story_index_snapshot"
+                ) as parse_queue_story,
+                patch.object(
+                    prepared_sequence, "load_story_index_snapshot"
+                ) as parse_sequence_story,
+                patch.object(
+                    queue_module,
+                    "load_story_index_snapshot",
+                    wraps=queue_module.load_story_index_snapshot,
+                ) as parse_projection,
+                patch.object(
+                    queue_module,
+                    "fish_context_instructions",
+                    wraps=queue_module.fish_context_instructions,
+                ) as prompts,
+            ):
+                result = store.materialize(job, plan, defer_recordings=True)
+                prompts.assert_called_once()
+                parse_queue_story.assert_not_called()
+                parse_sequence_story.assert_not_called()
+                parse_projection.assert_called_once()
+            result.verify_files()
+            evidence = load_source_audio_semantic_evidence(
+                result.source_audio_semantic_evidence, result.story_index
+            )
+            self.assertEqual(evidence["entries"][0]["source_line_ids"], ["original"])
+            with patch(
+                "vntts.pregeneration_pack.load_story_index_snapshot",
+                side_effect=AssertionError("reparsed story during first forecast"),
+            ):
+                forecast = OfflinePackPublisher().inspect_changes(
+                    job, result, prepared_by=store
+                )
+            self.assertEqual(
+                forecast, OfflinePackPublisher().inspect_changes(job, result)
+            )
+            with patch.object(
+                queue_module,
+                "load_live_sequence_snapshot",
+                wraps=queue_module.load_live_sequence_snapshot,
+            ) as parse:
+                self.assertEqual(
+                    store.load_for_review(job.job_id, result.identity), result
+                )
+                parse.assert_called_once()
+            fresh = PregenerationInputStore(jobs)
+            with patch.object(queue_module, "stage_context_sequence") as publish:
+                self.assertEqual(
+                    fresh.materialize(job, plan, defer_recordings=True), result
+                )
+                publish.assert_not_called()
+            result.story_index.write_bytes(result.story_index.read_bytes() + b" ")
+            with self.assertRaisesRegex(
+                OfflinePackError, "Prepared story index changed"
+            ):
+                OfflinePackPublisher().inspect_changes(job, result, prepared_by=store)
+
+    def test_queue_rejects_changes_when_planning_from_the_projected_story(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            inspect = queue_module.inspect_generation_queue
+
+            def change_before_planning(story, *args, **kwargs):
+                story.write_bytes(story.read_bytes() + b" ")
+                return inspect(story, *args, **kwargs)
+
+            with (
+                patch.object(
+                    queue_module,
+                    "inspect_generation_queue",
+                    side_effect=change_before_planning,
+                ),
+                self.assertRaisesRegex(
+                    PregenerationQueueError, "Story index changed during queue planning"
+                ),
+            ):
+                PregenerationInputStore(jobs).materialize(job, plan)
+            self.assertEqual(jobs.catalog.input_directories(), ())
+
     def test_fish_context_retries_unavailable_plan_and_reuses_verified_sequence(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
-            story_path = write_content(root / "content")
-            story = load_story_index_document(story_path)
-            bundle = root / "source-bundle.json"
-            bundle.write_text("source bundle", encoding="utf-8")
-            records = [record.to_record() for record in story.records]
-            records[0]["text"] = "Original line."
-            write_story_index_document(
-                story_path,
-                {**story.metadata, "source_bundle": str(bundle)},
-                records,
-            )
-            jobs = PregenerationJobStore(root / "jobs")
-            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
-            manifest = write_manifest(root / "voices")
-            library = VoiceLibrary(root / "library")
-            remember_voice_binding(
-                library,
-                CharacterVoiceRegistry.from_file(manifest),
-                "Narrator",
-                "character:centurion",
-            )
-            plan = VoicePlanStore(jobs, voice_library=library).create(
-                job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
-            )
+            job, jobs, plan, bundle = self._fish_inputs(Path(directory))
             store = PregenerationInputStore(jobs)
 
-            def publish_sequence(story_index, output, **_options):
-                return write_context_sequence(story_index, output, bundle)
-
             with patch(
-                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                "vntts.pregeneration_queue.stage_context_sequence",
                 side_effect=PreparedSequenceError("temporarily unavailable"),
             ):
                 without_context = store.materialize(job, plan)
@@ -3203,10 +3438,24 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
             self.assertTrue(old_result.state.is_file())
             with (
-                patch(
-                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
-                    side_effect=publish_sequence,
+                patch.object(
+                    prepared_sequence,
+                    "reverse1999_live_sequence_command",
+                    return_value=("publisher",),
                 ),
+                patch.object(
+                    prepared_sequence, "_run", side_effect=publish_context_sequence
+                ),
+                patch.object(
+                    prepared_sequence,
+                    "load_live_sequence_snapshot",
+                    wraps=prepared_sequence.load_live_sequence_snapshot,
+                ) as parse_graph,
+                patch.object(
+                    queue_module,
+                    "_write_projected_story",
+                    wraps=queue_module._write_projected_story,
+                ) as project,
                 patch.object(
                     queue_module,
                     "_fish_context_snapshot",
@@ -3214,7 +3463,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 ) as read_context,
             ):
                 prepared = store.materialize(job, plan)
-                read_context.assert_called_once()
+                read_context.assert_not_called()
+                project.assert_called_once()
+                parse_graph.assert_called_once()
             self.assertNotEqual(prepared.identity, without_context.identity)
             reused = load_generation_state(
                 generation_state_path(prepared.output_directory), prepared.queue
@@ -3260,7 +3511,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             bundle.unlink()
             with (
                 patch(
-                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                    "vntts.pregeneration_queue.stage_context_sequence",
                     side_effect=AssertionError("verified plan must be reused"),
                 ),
                 patch(
@@ -3294,32 +3545,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
         self,
     ):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
-            story_path = write_content(root / "content")
-            story = load_story_index_document(story_path)
-            bundle = root / "source-bundle.json"
-            bundle.write_text("source bundle", encoding="utf-8")
-            records = [record.to_record() for record in story.records]
-            records[0]["text"] = "Original line."
-            records[3]["text"] = "Narcissus."
-            write_story_index_document(
-                story_path,
-                {**story.metadata, "source_bundle": str(bundle)},
-                records,
-            )
-            jobs = PregenerationJobStore(root / "jobs")
-            job = jobs.create_or_resume(inspect_story_index(story_path), ("selected",))
-            manifest = write_manifest(root / "voices")
-            library = VoiceLibrary(root / "library")
-            remember_voice_binding(
-                library,
-                CharacterVoiceRegistry.from_file(manifest),
-                "Narrator",
-                "character:centurion",
-            )
-            plan = VoicePlanStore(jobs, voice_library=library).create(
-                job, AppSettings(speech_backend="fish-s2-pro"), manifest_path=manifest
-            )
+            job, jobs, plan, _ = self._fish_inputs(Path(directory), one_word=True)
             store = PregenerationInputStore(jobs)
             frozen_prompt = (
                 "Previous lines:\nOld context.\nFollowing lines:\nFuture context."
@@ -3334,11 +3560,13 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     "vntts.pregeneration_queue.fish_context_instructions",
                     return_value=frozen_instructions,
                 ),
-                patch(
-                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
-                    side_effect=lambda story_index, output, **_options: (
-                        write_context_sequence(story_index, output, bundle)
-                    ),
+                patch.object(
+                    prepared_sequence,
+                    "reverse1999_live_sequence_command",
+                    return_value=("publisher",),
+                ),
+                patch.object(
+                    prepared_sequence, "_run", side_effect=publish_context_sequence
                 ),
             ):
                 historical = store.materialize(job, plan)
@@ -3396,7 +3624,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertFalse(renderer.requests)
 
             with patch(
-                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                "vntts.pregeneration_queue.stage_context_sequence",
                 side_effect=AssertionError("the historical graph is safe to reuse"),
             ):
                 current = store.materialize(job, plan)
@@ -3525,7 +3753,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             1,
         )
         self.assertEqual(evidence_validation.call_count, 2)
-        self.assertEqual(story_load.call_count, 1)
+        story_load.assert_not_called()
 
     def test_same_identity_resumes_without_rewriting(self):
         with TemporaryDirectory() as temporary_directory:

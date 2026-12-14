@@ -1,8 +1,8 @@
 # TODO
 
-## Stories voice edits
+## Stories sequence preparation
 
-- [ ] On first-time Fish preparation, pass the newly published graph and its verified bytes from `prepare_sequence_for_prepared_story` to `_prepare_fish_generation_context` without reparsing them. Keep independent admission for existing files and reject changes before deriving scene instructions.
+- [ ] Reuse verified Reverse: 1999 chapters across story selections before launching the Unity extractor. Match the source digest, producer and graph versions, chapters and complete line IDs. Avoid scanning every queue. Rebind the graph to the current story and regenerate Fish prompts from its text. Fall back to extraction on missing or conflicting data. Compare graph bytes, prompts and playback against fresh extraction on overlapping real selections, including branching paths, changed sources and cancellation.
 
 ## Stories recording review
 

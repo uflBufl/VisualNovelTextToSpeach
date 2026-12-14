@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
@@ -433,18 +433,25 @@ def inspect_generation_queue(
     model_name: str | None = None,
     partial_source_audio_only: bool = False,
     generated_at: str | None = None,
+    story_snapshot: tuple[StoryIndexDocument, str] | None = None,
 ) -> GenerationQueuePlan:
     """Load public shared artifacts and return a non-mutating queue plan."""
     story_index_path = Path(story_index_path).expanduser().resolve()
     voice_manifest_path = Path(voice_manifest_path).expanduser().resolve()
-    try:
-        story_payload = read_regular_bytes(story_index_path)
-    except OSError as error:
-        raise StoryIndexError(
-            f"Unable to open story index {story_index_path}: {error}"
-        ) from error
-    story_sha256 = hashlib.sha256(story_payload).hexdigest()
-    document = load_story_index_snapshot(story_index_path, story_payload)
+    if story_snapshot is None:
+        try:
+            story_payload = read_regular_bytes(story_index_path)
+        except OSError as error:
+            raise StoryIndexError(
+                f"Unable to open story index {story_index_path}: {error}"
+            ) from error
+        story_sha256 = hashlib.sha256(story_payload).hexdigest()
+        document = load_story_index_snapshot(story_index_path, story_payload)
+    else:
+        # A newly projected story may have moved from the Fish staging directory.
+        # The plan's source digest below must still match those exact bytes.
+        document, story_sha256 = story_snapshot
+        document = replace(document, path=story_index_path)
     try:
         try:
             manifest_payload = read_regular_bytes(voice_manifest_path)

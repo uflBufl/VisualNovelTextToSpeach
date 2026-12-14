@@ -81,6 +81,15 @@ class SequenceSnapshot:
         )
 
 
+@dataclass(frozen=True)
+class StagedSequence:
+    """Keep the graph tied to its exact bytes until the caller publishes it."""
+
+    plan: LiveSequencePlan
+    snapshot: SequenceSnapshot
+    payload: bytes
+
+
 @dataclass
 class SequencePreparation:
     """Keep the last selection and graph checks for one generation input store."""
@@ -97,18 +106,25 @@ class SequencePreparation:
         ):
             self._projection = digest, story
 
+    def projection_for(self, digest: str) -> StoryIndexDocument | None:
+        """Share the checked document with the forecast until playback consumes it."""
+        projection = self._projection
+        return (
+            projection[1]
+            if projection is not None and projection[0] == digest
+            else None
+        )
+
     def _selection(
         self, path: Path, payload: bytes, digest: str
     ) -> tuple[str, tuple[str, ...]]:
         previous = self._story
         if previous is not None and previous[0] == digest:
             return previous[1], previous[2]
-        projection, self._projection = self._projection, None
-        story = (
-            projection[1]
-            if projection is not None and projection[0] == digest
-            else load_story_index_snapshot(path, payload)
-        )
+        story = self.projection_for(digest)
+        self._projection = None
+        if story is None:
+            story = load_story_index_snapshot(path, payload)
         bundle, chapters = _story_selection(story)
         selected = _chapters(chapters)
         if "selection_origin" not in story.metadata:
@@ -251,15 +267,13 @@ def prepare_reverse1999_sequence(
     source_sha256 = _checksum(source_bundle, "Story source bundle")
 
     try:
-        existing, snapshot = _validated_plan(
-            output, story_index, source_sha256, selected
-        )
+        existing = _validated_plan(output, story_index, source_sha256, selected)
     except PreparedSequenceError:
         pass
     else:
         if require_automatic:
-            _require_automatic(snapshot.automatic_issue)
-        return existing
+            _require_automatic(existing.snapshot.automatic_issue)
+        return existing.plan
 
     plan, _ = _publish_sequence(
         story_index,
@@ -273,6 +287,64 @@ def prepare_reverse1999_sequence(
         require_automatic=require_automatic,
     )
     return plan
+
+
+def stage_context_sequence(
+    story: StoryIndexDocument,
+    source_sha256: str,
+    output: Path,
+    *,
+    cancellation: Cancellation | None,
+) -> StagedSequence:
+    """Build a graph in the Fish input's private staging directory.
+
+    The caller owns publication and may use manual or branching paths for context.
+    """
+    bundle, chapters = _story_selection(story)
+    return _build_sequence(
+        story.path,
+        _required_file(bundle, "Story source bundle"),
+        source_sha256,
+        _chapters(chapters),
+        output,
+        cancellation=cancellation,
+    )
+
+
+def _build_sequence(
+    story_index: Path,
+    source_bundle: Path,
+    source_sha256: str,
+    selected: tuple[str, ...],
+    output: Path,
+    *,
+    cancellation: Cancellation | None,
+    command: Sequence[str] | None = None,
+    popen_factory: PopenFactory = subprocess.Popen,
+) -> StagedSequence:
+    _raise_if_cancelled(cancellation)
+    publisher = (
+        tuple(command) if command is not None else reverse1999_live_sequence_command()
+    )
+    if not publisher:
+        raise PreparedSequenceError(
+            "Reverse: 1999 live-sequence publisher is not installed.",
+            reason=SequenceUnavailableReason.PUBLISHER_UNAVAILABLE,
+        )
+    arguments = [
+        *publisher,
+        "--story-index",
+        str(story_index),
+        "--bundle",
+        str(source_bundle),
+        "--output",
+        str(output),
+    ]
+    for chapter in selected:
+        arguments.extend(("--chapter", chapter))
+    _run(arguments, cancellation, popen_factory)
+    _raise_if_cancelled(cancellation)
+    return _validated_plan(output, story_index, source_sha256, selected)
 
 
 def _publish_sequence(
@@ -289,38 +361,25 @@ def _publish_sequence(
     expected_story_sha256: str | None = None,
 ) -> tuple[LiveSequencePlan, SequenceSnapshot]:
     _raise_if_cancelled(cancellation)
-    publisher = (
-        tuple(command) if command is not None else reverse1999_live_sequence_command()
-    )
-    if not publisher:
-        raise PreparedSequenceError(
-            "Reverse: 1999 live-sequence publisher is not installed.",
-            reason=SequenceUnavailableReason.PUBLISHER_UNAVAILABLE,
-        )
     output.parent.mkdir(parents=True, exist_ok=True)
     with staged_directory(output.parent, prefix=f".{output.name}-") as directory:
         candidate = Path(directory) / output.name
-        arguments = [
-            *publisher,
-            "--story-index",
-            str(story_index),
-            "--bundle",
-            str(source_bundle),
-            "--output",
-            str(candidate),
-        ]
-        for chapter in selected:
-            arguments.extend(("--chapter", chapter))
-        _run(arguments, cancellation, popen_factory)
-        _raise_if_cancelled(cancellation)
+        staged = _build_sequence(
+            story_index,
+            source_bundle,
+            source_sha256,
+            selected,
+            candidate,
+            cancellation=cancellation,
+            command=command,
+            popen_factory=popen_factory,
+        )
         if _checksum(source_bundle, "Story source bundle") != source_sha256:
             raise PreparedSequenceError(
                 "Story source bundle changed while sequence was prepared.",
                 reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
             )
-        plan, snapshot = _validated_plan(
-            candidate, story_index, source_sha256, selected
-        )
+        snapshot = staged.snapshot
         if (
             expected_story_sha256 is not None
             and snapshot.story_sha256 != expected_story_sha256
@@ -341,7 +400,7 @@ def _publish_sequence(
             "Live sequence changed during publication",
             reason=SequenceUnavailableReason.INVALID_PLAN,
         )
-    return replace(plan, path=output), snapshot
+    return replace(staged.plan, path=output), snapshot
 
 
 def prepare_sequence_for_prepared_story(
@@ -397,7 +456,7 @@ def _validated_plan(
     story_index: Path,
     source_sha256: str,
     selected: tuple[str, ...],
-) -> tuple[LiveSequencePlan, SequenceSnapshot]:
+) -> StagedSequence:
     try:
         payload = read_regular_bytes(path)
         plan = load_live_sequence_snapshot(
@@ -410,7 +469,7 @@ def _validated_plan(
         ) from error
     snapshot = SequenceSnapshot.from_plan(hashlib.sha256(payload).hexdigest(), plan)
     _check_plan(snapshot, source_sha256, selected)
-    return plan, snapshot
+    return StagedSequence(plan, snapshot, payload)
 
 
 def _check_plan(
@@ -531,7 +590,9 @@ __all__ = [
     "PreparedSequenceError",
     "SequencePreparation",
     "SequenceSnapshot",
+    "StagedSequence",
     "prepare_sequence_for_prepared_story",
     "prepare_reverse1999_sequence",
     "reverse1999_live_sequence_command",
+    "stage_context_sequence",
 ]

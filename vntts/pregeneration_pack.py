@@ -739,12 +739,20 @@ class OfflinePackPublisher:
         self.base_pack = Path(base_pack).expanduser().resolve() if base_pack else None
         self._projection: _ForecastStory | None = None
 
-    def _forecast_story(self, prepared: PregenerationInput) -> _ForecastStory:
+    def _forecast_story(
+        self, prepared: PregenerationInput, prepared_by: PregenerationInputStore | None
+    ) -> _ForecastStory:
         # Voice edits write identical projected rows to different directories.
         # Only the current bytes identify the projection and its annotations.
         path = prepared.story_index.resolve()
         previous = self._projection
         digest = prepared.story_index_sha256
+        if prepared_by is not None and (previous is None or previous.sha256 != digest):
+            projection = prepared_by.sequence_preparation(prepared).projection_for(
+                digest
+            )
+            if projection is not None:
+                previous = _ForecastStory(digest, projection)
         if previous is not None and previous.sha256 == digest:
             if sha256_file(path) != digest:
                 raise OfflinePackError("Prepared story index changed")
@@ -752,7 +760,7 @@ class OfflinePackPublisher:
                 previous = replace(
                     previous, document=replace(previous.document, path=path)
                 )
-                self._projection = previous
+            self._projection = previous
             return previous
         self._projection = None
         payload = read_regular_bytes(path)
@@ -779,7 +787,7 @@ class OfflinePackPublisher:
         _raise_if_cancelled(cancel_event)
         phase_started, cpu_started = perf_counter(), process_time()
         try:
-            projection = self._forecast_story(generation_input)
+            projection = self._forecast_story(generation_input, prepared_by)
             story = projection.document
         except (OSError, StoryIndexError, ValueError) as error:
             raise OfflinePackError("Prepared story index changed") from error
