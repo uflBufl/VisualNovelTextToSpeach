@@ -874,6 +874,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._last_confirmed_runtime_status: str | None = None
         self.import_cancel_event = Event()
         self.voice_cancel_event = Event()
+        self._preparing_output = Event()
         self.importing = False
         self._automatic_import = False
         self.planning_voices = False
@@ -4005,7 +4006,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def runtime_playback_settings(self) -> AppSettings | None:
         generation_input = self._generation_input
-        if generation_input is None:
+        if generation_input is None or self._preparing_output.is_set():
             return None
         state_path = runtime_generation_state_path(generation_input)
         if not state_path.is_file():
@@ -4369,7 +4370,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._generation_input is None or not (self.generating or self.recovering):
             return
         self._refresh_progress_timing()
-        if self.progress_runner.active:
+        if self._preparing_output.is_set() or self.progress_runner.active:
             return
         inspect = getattr(self.generator, "inspect_progress", None)
         if not callable(inspect):
@@ -6373,7 +6374,7 @@ class OfflineAudioPreparationDialog(QDialog):
     ) -> tuple[PregenerationInput, OfflinePreparationChanges]:
         started, cpu_started = monotonic(), process_time()
         prepared = self.input_store.materialize(
-            job, plan, cancellation=self.voice_cancel_event
+            job, plan, cancellation=self.voice_cancel_event, defer_recordings=True
         )
         record_background_operation(
             "pregeneration-acceptance-materialize",
@@ -6470,6 +6471,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_import_controls(False)
         self.cancel_button.setText("Cancel generation")
         self.cancel_button.setEnabled(True)
+        preparing_output = self._preparing_output
+        preparing_output.set()
         self._start_generation_progress()
         job, content = self._job, self.current_content()
         assert content is not None and self._voice_plan is not None
@@ -6478,10 +6481,15 @@ class OfflineAudioPreparationDialog(QDialog):
             self._voice_plan,
             self.voice_cancel_event,
         )
-        recovery, store = self.recovery, self.job_store
+        recovery, store, inputs = self.recovery, self.job_store, self.input_store
 
         def generate() -> OfflineRecoveryResult:
             try:
+                try:
+                    inputs.prepare_output(source, cancellation=cancel)
+                except PregenerationQueueCancelled as error:
+                    raise OfflineGenerationCancelled(str(error)) from error
+                preparing_output.clear()
                 result = recovery.generate_and_recover(source, plan, cancel)
             except Exception:
                 record_interruption(store, content, job)
@@ -6528,6 +6536,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _generation_finished(self, result: object, error: Exception | None) -> None:
         self._stop_generation_progress()
+        self._preparing_output.clear()
         self.generating = False
         if self._finish_preparation_ui():
             return

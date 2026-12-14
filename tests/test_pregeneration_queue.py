@@ -59,6 +59,7 @@ from vntts.pregeneration_pack import (
 )
 from vntts.pregeneration_queue import (
     PregenerationInputStore,
+    PregenerationQueueCancelled,
     PregenerationQueueError,
     _collect_effective_routes,
     _generation_input_identity,
@@ -1472,6 +1473,140 @@ class PregenerationInputStoreTest(unittest.TestCase):
             for path, payload in baseline.items():
                 self.assertEqual(path.read_bytes(), payload)
 
+    def test_intermediate_choices_forecast_without_publishing_saved_audio(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(original, PocketRenderer())
+            source = generation_state_path(original.output_directory)
+            original_bytes = source.read_bytes()
+            publisher = OfflinePackPublisher()
+            expected = publisher.inspect_changes(job, original)
+            with patch.object(queue_module, "stage_shared_audio") as stage:
+                for digit in "bc":
+                    edited = replace(
+                        plan,
+                        groups=tuple(
+                            replace(group, control_sha256=digit * 64)
+                            for group in plan.groups
+                        ),
+                    )
+                    preview = store.materialize(job, edited, defer_recordings=True)
+                    self.assertEqual(
+                        publisher.inspect_changes(job, preview, prepared_by=store),
+                        expected,
+                    )
+                    self.assertFalse(preview.output_directory.exists())
+                stage.assert_not_called()
+            store.confirm(preview)
+            self.assertFalse(preview.output_directory.exists())
+            reopened = PregenerationInputStore(jobs)
+            self.assertEqual(
+                reopened.materialize(job, edited, defer_recordings=True), preview
+            )
+            self.assertTrue(reopened.was_confirmed(preview))
+            self.assertEqual(
+                publisher.inspect_changes(job, preview, prepared_by=reopened), expected
+            )
+            reopened.prepare_output(preview)
+            self.assertEqual(publisher.inspect_changes(job, preview), expected)
+            self.assertEqual(
+                reopened.load_for_review(job.job_id, preview.identity), preview
+            )
+            saved = load_generation_state(
+                generation_state_path(preview.output_directory), preview.queue
+            )
+            library = GeneratedAudioLibrary.load_optional(
+                generation_state_path(preview.output_directory)
+            )
+            for item in saved["items"].values():
+                self.assertIsNotNone(
+                    library.reserve(item["line_id"], item["text_sha256"])
+                )
+            self.assertEqual(
+                reopened.materialize(job, plan, defer_recordings=True), original
+            )
+            with self.assertRaises(PregenerationQueueError):
+                reopened.prepare_output(preview)
+            self.assertEqual(source.read_bytes(), original_bytes)
+
+    def test_deferred_publication_refreshes_review_and_preserves_concurrent_work(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(
+                original, PocketRenderer(), include_characters=("Rhiannon",)
+            )
+            edited = replace(
+                plan,
+                groups=tuple(
+                    replace(group, control_sha256="b" * 64) for group in plan.groups
+                ),
+            )
+            preview = store.materialize(job, edited, defer_recordings=True)
+            publisher = OfflinePackPublisher()
+            self.assertEqual(
+                publisher.inspect_changes(job, preview, prepared_by=store).reused, 2
+            )
+            source = generation_state_path(original.output_directory)
+            ids = list(load_generation_state(source, original.queue)["items"])
+            review_generation_item(source, ids[0], "approved")
+            generate_prepared(
+                original, PocketRenderer(), include_characters=("Hotelier",)
+            )
+            # A second generator finished a take in this exact output during confirmation.
+            generate_prepared(preview, PocketRenderer(), include_queue_ids=(ids[1],))
+            target = generation_state_path(preview.output_directory)
+            review_generation_item(target, ids[1], "rejected")
+            before = target.read_bytes()
+            forecast = publisher.inspect_changes(job, preview, prepared_by=store)
+            self.assertEqual((forecast.reused, forecast.new), (3, 1))
+            self.assertEqual(target.read_bytes(), before)
+            store.prepare_output(preview)
+            self.assertEqual(publisher.inspect_changes(job, preview), forecast)
+            items = load_generation_state(target, preview.queue)["items"]
+            self.assertEqual(items[ids[0]]["review_status"], "approved")
+            self.assertEqual(items[ids[1]]["review_status"], "rejected")
+
+    def test_cancel_during_linking_leaves_only_the_original_playable_output(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(original, PocketRenderer())
+            edited = replace(
+                plan,
+                groups=tuple(
+                    replace(group, control_sha256="b" * 64) for group in plan.groups
+                ),
+            )
+            preview = store.materialize(job, edited, defer_recordings=True)
+            cancel = Event()
+            link = os.link
+
+            def cancel_after_link(*args, **kwargs):
+                link(*args, **kwargs)
+                cancel.set()
+
+            with (
+                patch.object(
+                    audio_store_module.os, "link", side_effect=cancel_after_link
+                ),
+                self.assertRaises(PregenerationQueueCancelled),
+            ):
+                store.prepare_output(preview, cancellation=cancel)
+            self.assertFalse(preview.output_directory.exists())
+            self.assertFalse(list(preview.directory.parent.glob(".generation-reuse-*")))
+            load_generation_state(
+                generation_state_path(original.output_directory), original.queue
+            )
+            store.prepare_output(preview)
+            load_generation_state(
+                generation_state_path(preview.output_directory), preview.queue
+            )
+
     def test_first_edit_reuses_admitted_items_and_forecast_after_reopening(self):
         with TemporaryDirectory() as directory:
             job, jobs, plan, _ = self.fixture(Path(directory))
@@ -2516,7 +2651,14 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     wraps=load_stable_generation_queue,
                 ) as load_queue,
             ):
-                result = PregenerationInputStore(jobs).materialize(job, plan)
+                store = PregenerationInputStore(jobs)
+                result = store.materialize(job, plan, defer_recordings=True)
+                forecast = OfflinePackPublisher().inspect_changes(
+                    job, result, prepared_by=store
+                )
+                self.assertEqual(forecast.omissions, 1)
+                self.assertFalse(result.output_directory.exists())
+                store.prepare_output(result)
             load_queue.assert_not_called()
             self.assertLessEqual(parse_events.call_count, result.queue_items + 1)
             queue = VoiceGenerationQueue.load(result.queue)

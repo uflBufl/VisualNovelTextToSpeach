@@ -89,9 +89,10 @@ class CharacterVoiceRegistryTest(unittest.TestCase):
             library = VoiceLibrary(directory)
             for index in range(6):
                 library.select(f"Role {index}", route="voice", source_id="preset:alba")
-            with patch.object(
-                library, "_read_index", wraps=library._read_index
-            ) as read:
+            with (
+                patch.dict("vntts.voice_library._INDEX_READS", clear=True),
+                patch.object(library, "_read_index", wraps=library._read_index) as read,
+            ):
                 projected = registry_with_voice_library(
                     CharacterVoiceRegistry(), library
                 )

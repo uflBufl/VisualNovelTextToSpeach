@@ -2,8 +2,8 @@
 
 ## Stories voice edits
 
-- [ ] Before the voice list is painted, trace the remaining UI-thread `VoiceLibrary._read_index` during save and narrator refresh. Reuse a current library snapshot where possible. Check external binding changes, rollback, and the selected role on return.
-- [ ] Prototype delaying hard links for intermediate voice choices until a playable output is actually needed. Each distinct retained WAV still needs a link in every new self-contained output. Check forecast, review, generation, cancellation, reopening and undo against independently materialized outputs, including edits made during generation. Keep previously published outputs playable.
+- [ ] Reuse selected dialogue and source audio coverage across voice planning, queue preparation and the forecast when the selection, story and semantic evidence are unchanged. Keep projected lines distinct. Check replaced evidence, changed chapters and undo against a fresh preparation. Measure the first voice-list paint separately from when editing is enabled.
+- [ ] Avoid reopening unchanged historical queues in `_RecordingSelection.scan` when a different role becomes eligible for reuse. Bound retained data to the current selection. Compare the first edit, later edits, review changes and undo with independent preparation, including catalog priority and WAV checksums.
 
 ## Desktop UX follow-up
 

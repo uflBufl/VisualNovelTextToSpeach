@@ -308,9 +308,12 @@ class VoiceLibraryTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(directory)
             library.select("Role", route="narrator")
-            with patch.object(
-                library, "_decode_index", wraps=library._decode_index
-            ) as decode:
+            with (
+                patch.dict(voice_library._INDEX_READS, clear=True),
+                patch.object(
+                    library, "_decode_index", wraps=library._decode_index
+                ) as decode,
+            ):
                 first = library.read_snapshot()
                 self.assertIs(library.read_snapshot(first), first)
                 decode.assert_called_once()
@@ -331,7 +334,10 @@ class VoiceLibraryTest(unittest.TestCase):
             reference = root / "reference.wav"
             write_wav(reference, b"\0\0" * 24)
             library = VoiceLibrary(root / "library")
-            library.discover("Role", reference, evidence={"label": "original"})
+            alternative = library.discover(
+                "Role", reference, evidence={"label": "original"}
+            )
+            alternative.discovery["evidence"]["label"] = "changed"
             library.select("Role", route="narrator", evidence={"label": "original"})
             snapshot = library.read_snapshot()
             snapshot.binding("Role").provenance["evidence"]["label"] = "changed"
@@ -1224,6 +1230,7 @@ class VoiceLibraryTest(unittest.TestCase):
                     st_ino=value.st_ino + 1,
                     st_size=value.st_size,
                     st_mtime_ns=value.st_mtime_ns,
+                    st_ctime_ns=value.st_ctime_ns,
                 )
 
             with (
@@ -1952,6 +1959,83 @@ class VoiceLibraryTest(unittest.TestCase):
 
 
 class VoiceLibraryReadCacheTest(unittest.TestCase):
+    def test_save_and_rollback_refresh_the_narrator_and_story_snapshot_without_decode(
+        self,
+    ):
+        from vntts.settings import AppSettings
+        from vntts.speech_presentation import narrator_voice_label
+
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            settings = AppSettings(speech_backend="pocket-tts")
+            library.select("Narrator", route="voice", source_id="preset:alba")
+            snapshot = library.read_snapshot()
+            writer = VoiceLibrary(library.path)
+            rollback = writer.binding_rollback()
+
+            def refresh(previous, expected):
+                with patch.object(
+                    library, "_read_index", wraps=library._read_index
+                ) as read:
+                    self.assertEqual(narrator_voice_label(settings, library), expected)
+                    current = library.read_snapshot(previous)
+                    if voice_library.reusable_file_signature(library.path) is not None:
+                        read.assert_not_called()
+                    return current
+
+            with patch.object(
+                VoiceLibrary, "_decode_index", side_effect=AssertionError("decode")
+            ):
+                writer.select_many(
+                    (
+                        VoiceSelection("Narrator", "voice", source_id="preset:marius"),
+                        VoiceSelection("Alice", "narrator"),
+                    ),
+                    rollback=rollback,
+                )
+                selected = refresh(snapshot, "Marius")
+                self.assertIsNone(snapshot.binding("Alice"))
+                self.assertTrue(writer.rollback_bindings(rollback))
+                restored = refresh(selected, "Alba")
+                self.assertEqual(selected.binding("Alice").route, "narrator")
+                self.assertIsNone(restored.binding("Alice"))
+
+    def test_replacement_before_cache_admission_wins_over_the_written_document(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            publish = voice_library.atomic_write_text
+
+            def replace_after_publication(path, payload):
+                publish(path, payload)
+                publish(path, payload.replace("before", "after!"))
+
+            with patch.object(
+                voice_library, "atomic_write_text", replace_after_publication
+            ):
+                library.select("Role", route="narrator", timestamp="before")
+            self.assertEqual(library.binding("Role").provenance["timestamp"], "after!")
+
+    def test_cache_error_after_publication_does_not_break_rollback(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            rollback = library.binding_rollback()
+            publish = voice_library.atomic_write_text
+
+            def publish_then_fail_stat(path, payload):
+                publish(path, payload)
+                self.enterContext(
+                    patch.object(library, "_index_signature", side_effect=OSError)
+                )
+
+            with patch.object(
+                voice_library, "atomic_write_text", publish_then_fail_stat
+            ):
+                library.select("Role", route="narrator", rollback=rollback)
+            peer = VoiceLibrary(directory)
+            self.assertEqual(peer.binding("Role").route, "narrator")
+            self.assertTrue(peer.rollback_bindings(rollback))
+            self.assertIsNone(peer.binding("Role"))
+
     def test_snapshots_reuse_only_a_verified_blob_revision(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2014,6 +2098,7 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
             library = VoiceLibrary(directory)
             library.select("Role", route="narrator")
             with (
+                patch.dict(voice_library._INDEX_READS, clear=True),
                 patch.object(
                     voice_library, "reusable_file_signature", return_value=None
                 ),
@@ -2030,11 +2115,13 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
                     side_effect=VoiceLibrary._read_index,
                 ) as read,
             ):
+                library.select("Other", route="live-fallback")
+                read.assert_called_once()  # Load for mutation, no post-write read.
                 first = library.read_snapshot()
                 peer = VoiceLibrary(directory)
                 self.assertEqual(peer.binding("Role").route, "narrator")
                 self.assertIs(peer.read_snapshot(first), first)
-                self.assertEqual(read.call_count, 3)
+                self.assertEqual(read.call_count, 4)
                 decode.assert_called_once()
                 library.path.write_text("invalid JSON", encoding="utf-8")
                 with self.assertRaises(VoiceLibraryError):
@@ -2138,23 +2225,29 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
                 )
                 replacement.replace(library.path)
 
-            with patch.object(voice_library, "open_regular_text", replace_after_read):
-                old = library.read_snapshot()
-            self.assertEqual(old.binding("Role").route, "narrator")
-            self.assertEqual(
-                VoiceLibrary(directory).binding("Role").route, "live-fallback"
-            )
+            with patch.dict(voice_library._INDEX_READS, clear=True):
+                with patch.object(
+                    voice_library, "open_regular_text", replace_after_read
+                ):
+                    old = library.read_snapshot()
+                self.assertEqual(old.binding("Role").route, "narrator")
+                self.assertEqual(
+                    VoiceLibrary(directory).binding("Role").route, "live-fallback"
+                )
 
     def test_concurrent_instances_decode_one_revision_once(self):
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(directory)
             library.select("Role", route="narrator")
-            with patch.object(
-                VoiceLibrary,
-                "_decode_index",
-                autospec=True,
-                side_effect=VoiceLibrary._decode_index,
-            ) as decode:
+            with (
+                patch.dict(voice_library._INDEX_READS, clear=True),
+                patch.object(
+                    VoiceLibrary,
+                    "_decode_index",
+                    autospec=True,
+                    side_effect=VoiceLibrary._decode_index,
+                ) as decode,
+            ):
                 with ThreadPoolExecutor(max_workers=4) as executor:
                     bindings = tuple(
                         executor.map(

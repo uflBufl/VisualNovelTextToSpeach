@@ -2219,7 +2219,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", role="Aderyn", source="character:centurion")
         self.listen(dialog, original=True)
         with patch(
-            "vntts.voice_library.atomic_write_json", side_effect=OSError("disk full")
+            "vntts.voice_library.atomic_write_text", side_effect=OSError("disk full")
         ):
             dialog.voice_panel.a_use.click()
             self.drain()

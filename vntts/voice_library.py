@@ -21,7 +21,7 @@ from pathlib import Path
 from threading import Lock, RLock
 from typing import Literal, TypedDict, TypeGuard, TypeVar
 
-from durable_file import atomic_write_json
+from durable_file import atomic_write_text
 from vntts_artifacts.atomic_io import atomic_output_path
 from vntts_artifacts.voice_manifest import normalize_character_name
 
@@ -350,7 +350,7 @@ class VoiceLibrary:
             checksum,
             self._blob_path(checksum),
             next(
-                dict(item["discovery"])
+                deepcopy(dict(item["discovery"]))
                 for item in document["alternatives"][identity]["items"]
                 if item["sha256"] == checksum
             ),
@@ -856,16 +856,20 @@ class VoiceLibrary:
             else:
                 document = self._decode_index(payload)
             current = _IndexRead(payload, signature, document)
-            _INDEX_READS.pop(self.path, None)
-            if len(payload or "") <= _INDEX_READS_TEXT_LIMIT:
-                _INDEX_READS[self.path] = current
-                while (
-                    len(_INDEX_READS) > _INDEX_READS_LIMIT
-                    or sum(len(value.payload or "") for value in _INDEX_READS.values())
-                    > _INDEX_READS_TEXT_LIMIT
-                ):
-                    _INDEX_READS.popitem(last=False)
+            self._cache_index(current)
             return current
+
+    def _cache_index(self, current: _IndexRead) -> None:
+        """Admit a read projection under _INDEX_READS_LOCK."""
+        _INDEX_READS.pop(self.path, None)
+        if len(current.payload or "") <= _INDEX_READS_TEXT_LIMIT:
+            _INDEX_READS[self.path] = current
+            while (
+                len(_INDEX_READS) > _INDEX_READS_LIMIT
+                or sum(len(value.payload or "") for value in _INDEX_READS.values())
+                > _INDEX_READS_TEXT_LIMIT
+            ):
+                _INDEX_READS.popitem(last=False)
 
     def read_snapshot(
         self, previous: VoiceLibraryReadSnapshot | None = None
@@ -958,8 +962,25 @@ class VoiceLibrary:
 
     def _write(self, document: _VoiceLibraryDocument) -> None:
         _validate_document(document)
-        self.root.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(self.path, document, sort_keys=True)
+        payload = (
+            json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        )
+        atomic_write_text(self.path, payload)
+        if len(payload) > _INDEX_READS_TEXT_LIMIT:
+            return
+        with _INDEX_READS_LOCK:
+            try:
+                # Another writer can replace the index before stat(). Only pin
+                # a signature to verified text. Without one, readers compare text.
+                signature = self._index_signature()
+                if signature is not None:
+                    saved, signature = self._read_index()
+                    if saved != payload:
+                        return
+            except OSError, VoiceLibraryError:
+                # Publication succeeded. A later reader will report any new error.
+                return
+            self._cache_index(_IndexRead(payload, signature, document))
 
     def _blob_path(self, checksum: str) -> Path:
         if self.blobs_path.is_symlink():

@@ -93,6 +93,7 @@ from vntts.pregeneration_generation import (
 from vntts.pregeneration_queue import (
     PregenerationInput,
     PregenerationInputStore,
+    PregenerationQueueError,
     load_generation_input_metadata,
 )
 from vntts.pregeneration_setup import (
@@ -725,7 +726,7 @@ class OfflinePackPublisher:
         phase_started, cpu_started = perf_counter(), process_time()
         state_path = generation_state_path(_generation_output(generation_input))
         snapshot = (
-            prepared_by.resume_snapshot(generation_input)
+            prepared_by.resume_snapshot(generation_input, cancellation=cancel_event)
             if prepared_by is not None
             else None
         )
@@ -1922,35 +1923,10 @@ def _copy_semantic_evidence(
 
 
 def _verify_prepared_inputs(generation_input: PregenerationInput) -> None:
-    if generation_input.fish_context_plan_sha256 is not None:
-        _verify_prepared_file(
-            generation_input.directory / "live-sequence.json",
-            generation_input.fish_context_plan_sha256,
-            "Fish scene sequence",
-        )
-    _verify_prepared_file(
-        generation_input.story_index,
-        generation_input.story_index_sha256,
-        "story index",
-    )
-    _verify_prepared_file(
-        generation_input.voice_manifest,
-        generation_input.voice_manifest_sha256,
-        "voice manifest",
-    )
-    _verify_prepared_file(
-        generation_input.queue,
-        generation_input.queue_sha256,
-        "generation queue",
-    )
-    evidence = generation_input.source_audio_semantic_evidence
-    if evidence is not None:
-        expected = generation_input.source_audio_semantic_evidence_sha256
-        if expected is None:
-            raise OfflinePackError("Prepared source-audio semantic evidence changed")
-        _verify_prepared_file(evidence, expected, "source-audio semantic evidence")
-    elif generation_input.source_audio_semantic_evidence_sha256 is not None:
-        raise OfflinePackError("Prepared source-audio semantic evidence changed")
+    try:
+        generation_input.verify_files()
+    except PregenerationQueueError as error:
+        raise OfflinePackError(str(error)) from error
 
 
 def _copy_prepared_file(

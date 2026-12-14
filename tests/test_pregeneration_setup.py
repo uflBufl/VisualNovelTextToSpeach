@@ -4947,7 +4947,20 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.continue_button.click()
             self.assertTrue(dialog.generating)
             self.assertEqual(dialog.cancel_button.text(), "Cancel generation")
-            self.run_next_task(pool)
+            with patch.object(
+                dialog.input_store,
+                "prepare_output",
+                wraps=dialog.input_store.prepare_output,
+            ) as output:
+                dialog._poll_generation_progress()
+                self.assertFalse(dialog.progress_runner.active)
+                self.assertFalse(dialog.play_ready_button.isEnabled())
+                output.assert_not_called()
+                self.run_next_task(pool)
+                output.assert_called_once_with(
+                    dialog.generation_input(), cancellation=dialog.voice_cancel_event
+                )
+                recovery.generate_and_recover.assert_called_once()
 
             self.assertTrue(dialog.publishing_pack)
             self.assertEqual(dialog.cancel_button.text(), "Cancel final save")
@@ -6349,8 +6362,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             voice_plan_store.create.return_value = voice_plan
             input_store = Mock()
 
-            def materialize(_job, selected_plan, *, cancellation):
+            def materialize(_job, selected_plan, *, cancellation, defer_recordings):
                 self.assertIs(selected_plan, voice_plan)
+                self.assertTrue(defer_recordings)
                 self.assertTrue(cancellation.is_set())
                 raise PregenerationQueueCancelled("cancelled")
 
