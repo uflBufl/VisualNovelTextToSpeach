@@ -174,6 +174,11 @@ def _verify_prepared_file(path: Path, digest: str, label: str) -> None:
         raise PregenerationQueueError(f"Prepared {label} is unavailable") from error
 
 
+@dataclass
+class _QueueCache:
+    queue: VoiceGenerationQueue | None = None
+
+
 @dataclass(frozen=True)
 class PregenerationInput:
     identity: str
@@ -192,6 +197,22 @@ class PregenerationInput:
     audio_event_omission_queue_ids: tuple[str, ...] = ()
     source_audio_semantic_evidence: Path | None = None
     fish_context_plan_sha256: str | None = None
+    # A replaced input may point at a different file or digest.
+    _queue_cache: _QueueCache = field(
+        default_factory=_QueueCache, init=False, compare=False, repr=False
+    )
+
+    def checked_queue(self) -> VoiceGenerationQueue:
+        """Reuse parsed rows only while the file still matches this input."""
+        queue = self._queue_cache.queue
+        if queue is None:
+            queue, digest = load_stable_generation_queue(self.queue)
+        else:
+            digest = sha256_file(self.queue)
+        if digest != self.queue_sha256:
+            raise ValueError("Preparation queue changed")
+        self._queue_cache.queue = queue
+        return queue
 
     @property
     def progress_items(self) -> int:
@@ -480,7 +501,8 @@ class PregenerationInputStore:
             for path in (directory, directory.parent)
         ):
             raise PregenerationQueueError("Generation input directory is linked")
-        prepared, _queue, _manifest = _load_existing(directory, identity, None)
+        prepared, queue, _manifest = _load_existing(directory, identity, None)
+        prepared._queue_cache.queue = queue
         return prepared
 
     def has_saved_confirmation(self, job: PregenerationJob) -> bool:
@@ -568,6 +590,7 @@ class PregenerationInputStore:
             queue: VoiceGenerationQueue,
             active_voices: CharacterVoiceRegistry | None = None,
         ) -> PregenerationInput:
+            result._queue_cache.queue = queue
             history = _RecordingHistory(
                 plan.recording_model, plan.synthesis_profile, active_voices
             )
@@ -704,7 +727,7 @@ class PregenerationInputStore:
                 )
                 phase_started, cpu_started = perf_counter(), process_time()
                 if prior is not None:
-                    queue = _rebind_queue(
+                    queue, queue_digest = _rebind_queue(
                         prior, queue_path, destination, voice_path, voices
                     )
                     projection_ids = prior.prepared.audio_event_projection_queue_ids
@@ -748,7 +771,7 @@ class PregenerationInputStore:
                         source_voice_manifest=str(destination / voice_path.name),
                     )
                     publish_generation_queue(queue_plan, queue_path)
-                    queue = VoiceGenerationQueue.load(queue_path)
+                    queue, queue_digest = load_stable_generation_queue(queue_path)
                     projection_ids, omission_ids, ready_items = (
                         _generation_queue_routes(
                             queue, effective, backend=plan.synthesis_backend
@@ -766,6 +789,7 @@ class PregenerationInputStore:
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
                 story_digest = projected.story_index_sha256
+                _verify_prepared_file(queue_path, queue_digest, "generation queue")
                 _verify_prepared_file(story_path, story_digest, "story index")
                 voice_digest = str(queue.metadata["source_voice_manifest_sha256"])
                 _verify_prepared_file(voice_path, voice_digest, "voice manifest")
@@ -796,7 +820,7 @@ class PregenerationInputStore:
                     "voice_plan_controls_sha256": plan.synthesis_controls_sha256,
                     "story_index_sha256": story_digest,
                     "voice_manifest_sha256": voice_digest,
-                    "queue_sha256": sha256_file(queue_path),
+                    "queue_sha256": queue_digest,
                     "queue_items": len(queue.items),
                     "ready_items": ready_items,
                     "narrator_fallback_roles": list(effective["narrator_roles"]),
@@ -867,6 +891,7 @@ class PregenerationInputStore:
                 return result
         except (
             AtomicPublicationError,
+            BulkGenerationError,
             GenerationQueueBuildError,
             OSError,
             SourceAudioSemanticEvidenceError,
@@ -1099,7 +1124,7 @@ def _rebind_queue(
     destination: Path,
     voice_path: Path,
     voices: list[dict[str, object]],
-) -> VoiceGenerationQueue:
+) -> tuple[VoiceGenerationQueue, str]:
     """Keep the exact admitted JSONL rows. Only the source binding changes."""
     prepared = previous.prepared
     payload = _admitted_bytes(prepared.queue, prepared.queue_sha256)
@@ -1111,10 +1136,16 @@ def _rebind_queue(
         "source_story_index_sha256": prepared.story_index_sha256,
         "source_voice_manifest": str(destination / voice_path.name),
     }
+    header = _queue_header(metadata)
+    rows = memoryview(payload)[_queue_header_end(payload) :]
     with queue_path.open("wb") as stream:
-        stream.write(_queue_header(metadata))
-        stream.write(memoryview(payload)[_queue_header_end(payload) :])
-    return VoiceGenerationQueue(queue_path, metadata, previous.queue.items)
+        stream.write(header)
+        stream.write(rows)
+    digest = hashlib.sha256(header)
+    digest.update(rows)
+    return VoiceGenerationQueue(
+        queue_path, metadata, previous.queue.items
+    ), digest.hexdigest()
 
 
 def _write_projected_story(

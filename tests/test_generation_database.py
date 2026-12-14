@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database as database
-from vntts.document_identity import sha256_file
+from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.support import PerformanceLog, performance_operation_id
 
 
@@ -409,24 +409,46 @@ class GenerationDatabaseTest(unittest.TestCase):
             original = state()
             database.write_state(path, original)
             changes = {
-                key: (row, {**row, "path": f"accepted-audio/{key}.wav"})
+                key: (
+                    canonical_document_sha256(row),
+                    {**row, "path": f"accepted-audio/{key}.wav"},
+                )
                 for key, row in original["items"].items()
             }
             added = {"f" * 64: [{"role": "voice", "path": "other.wav"}]}
             digest = original["queue_sha256"]
+            expected = original["synthesis_controls"]
+            with self.assertRaisesRegex(ValueError, "controls changed"):
+                database.replace_items_if_current(
+                    path,
+                    digest,
+                    changes,
+                    expected_controls={"d" * 64: []},
+                    new_controls=added,
+                )
+            self.assertEqual(database.read_state(path), original)
             stale = dict(changes)
-            stale["two"] = (item("two", attempts=1), changes["two"][1])
+            stale["two"] = (
+                canonical_document_sha256(item("two", attempts=1)),
+                changes["two"][1],
+            )
             with self.assertRaisesRegex(ValueError, "changed"):
                 database.replace_items_if_current(
-                    path, digest, stale, new_controls=added
+                    path, digest, stale, expected_controls=expected, new_controls=added
                 )
             self.assertEqual(database.read_state(path), original)
             with self.assertRaisesRegex(ValueError, "controls changed"):
                 database.replace_items_if_current(
-                    path, digest, changes, new_controls={**added, "d" * 64: []}
+                    path,
+                    digest,
+                    changes,
+                    expected_controls=expected,
+                    new_controls={**added, "d" * 64: []},
                 )
             self.assertEqual(database.read_state(path), original)
-            database.replace_items_if_current(path, digest, changes, new_controls=added)
+            database.replace_items_if_current(
+                path, digest, changes, expected_controls=expected, new_controls=added
+            )
             updated = database.read_state(path)
             self.assertEqual(
                 updated["items"], {key: pair[1] for key, pair in changes.items()}
@@ -585,6 +607,39 @@ class GenerationDatabaseTest(unittest.TestCase):
             )
             self.assertEqual(set(selected["items"]), {"one", "failed"})
 
+    def test_review_reads_only_flagged_or_exact_queue_ids_without_line_identity(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            value["items"].update(
+                {
+                    "failed": {"status": "failed"},
+                    "other": {"status": "failed"},
+                    "live": {
+                        "status": "live_fallback",
+                        "review_status": "live_fallback",
+                    },
+                }
+            )
+            database.write_state(path, value)
+            flagged = database.read_state(path, failures_only=True)
+            self.assertEqual(set(flagged["items"]), {"failed", "other", "live"})
+            with patch.object(database, "_object", wraps=database._object) as decoded:
+                selected = database.read_state(
+                    path, selected_queue_ids=frozenset({"failed"})
+                )
+            self.assertEqual(decoded.call_count, 2)  # Run metadata and one attempt.
+            self.assertEqual(selected["items"], {"failed": value["items"]["failed"]})
+            self.assertEqual(
+                selected["synthesis_controls"], value["synthesis_controls"]
+            )
+            with self.assertRaisesRegex(ValueError, "unknown queue IDs"):
+                database.read_state(
+                    path,
+                    selected_queue_ids=frozenset({"failed"}),
+                    allowed_queue_ids=frozenset({"failed"}),
+                )
+
     def test_selected_read_decodes_only_selected_items_and_checks_all_ids_and_statuses(
         self,
     ):
@@ -627,6 +682,10 @@ class GenerationDatabaseTest(unittest.TestCase):
             self.assertEqual(
                 database.read_state(path, selected_line_ids=frozenset()), value
             )
+            self.assertEqual(
+                database.read_state(path, selected_queue_ids=frozenset()), value
+            )
+            self.assertEqual(database.read_state(path, failures_only=True), value)
             del value["reviewed_waveform_publication"]
             database.write_state(path, value)
             selected = frozenset(

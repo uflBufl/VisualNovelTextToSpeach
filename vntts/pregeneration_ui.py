@@ -5249,9 +5249,8 @@ class OfflineAudioPreparationDialog(QDialog):
                             "Saved review queue identity changed"
                         )
                     review_input = candidate
-                    accepted = (
-                        accepted_preparation_line_ids(candidate)
-                        & result.fallback_line_ids
+                    accepted = accepted_preparation_line_ids(
+                        candidate, line_ids=result.fallback_line_ids
                     )
                 except (
                     OSError,

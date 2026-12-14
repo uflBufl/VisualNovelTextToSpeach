@@ -1516,6 +1516,39 @@ class PregenerationInputStoreTest(unittest.TestCase):
             for path, payload in baseline.items():
                 self.assertEqual(path.read_bytes(), payload)
 
+    def test_review_uses_only_the_queue_admitted_with_its_digest(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+
+            def change_after_read(path):
+                captured = load_stable_generation_queue(path)
+                path.write_bytes(path.read_bytes() + b" ")
+                return captured
+
+            with (
+                patch.object(
+                    queue_module,
+                    "load_stable_generation_queue",
+                    side_effect=change_after_read,
+                ),
+                self.assertRaisesRegex(
+                    PregenerationQueueError, "generation queue changed"
+                ),
+            ):
+                store.materialize(job, plan, defer_recordings=True)
+            self.assertEqual(jobs.catalog.input_directories(), ())
+            prepared = store.materialize(job, plan, defer_recordings=True)
+            reopened = store.load_for_review(job.job_id, prepared.identity)
+            with patch.object(
+                queue_module, "load_stable_generation_queue", side_effect=AssertionError
+            ):
+                self.assertEqual(prepared.checked_queue(), reopened.checked_queue())
+                prepared.queue.write_bytes(prepared.queue.read_bytes() + b" ")
+                for source in (prepared, reopened):
+                    with self.assertRaisesRegex(ValueError, "queue changed"):
+                        source.checked_queue()
+
     def test_reopened_queue_checks_header_rows_and_fish_context(self):
         with TemporaryDirectory() as directory:
             job, jobs, plan, _ = self.fixture(Path(directory))
@@ -2964,7 +2997,10 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 self.assertEqual(forecast.omissions, 1)
                 self.assertFalse(result.output_directory.exists())
                 store.prepare_output(result)
-            load_queue.assert_not_called()
+            # Materialization reads the queue once. Forecast and preparation reuse it.
+            load_queue.assert_called_once()
+            self.assertEqual(load_queue.call_args.args[0].name, "queue.jsonl")
+            self.assertNotEqual(load_queue.call_args.args[0], result.queue)
             self.assertLessEqual(parse_events.call_count, result.queue_items + 1)
             queue = VoiceGenerationQueue.load(result.queue)
             queue_by_line = {item.line_id: item.queue_id for item in queue.items}

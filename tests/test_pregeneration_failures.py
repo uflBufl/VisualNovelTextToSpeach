@@ -17,6 +17,7 @@ from tests.bulk_generation_fixtures import (
     write_queue,
 )
 from tests.generation_state_fixtures import replace_generation_state
+from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.failed_audio import retain_failed_audio
@@ -31,7 +32,10 @@ from vntts.authoring.generation_lease import (
     GenerationLease,
     process_is_alive,
 )
-from vntts.authoring.generation_manifest import approved_manifest_entries
+from vntts.authoring.generation_manifest import (
+    approved_manifest_entries,
+    snapshot_recorded_voices,
+)
 from vntts.authoring.generation_state import load_generation_state
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.generated_audio import recorded_voice_identity
@@ -46,11 +50,11 @@ from vntts.pregeneration_queue import PregenerationInput
 from vntts.synthesis import SynthesisCompletion
 
 
-def _inputs(root):
+def _inputs(root, extra=()):
     directory = root / "input"
     directory.mkdir()
     item = queue_item(text="First sentence. Another sentence.")
-    queue = write_queue(directory / "queue.jsonl", [item])
+    queue = write_queue(directory / "queue.jsonl", [item, *extra])
     inputs = PregenerationInput(
         identity="a" * 64,
         directory=directory,
@@ -58,8 +62,8 @@ def _inputs(root):
         voice_manifest=directory / "voice-manifest.json",
         queue=queue,
         queue_sha256=sha256_file(queue),
-        queue_items=1,
-        ready_items=1,
+        queue_items=1 + len(extra),
+        ready_items=1 + len(extra),
         narrator_fallback_roles=(),
         story_index_sha256="b" * 64,
         voice_manifest_sha256="c" * 64,
@@ -90,8 +94,8 @@ def _failure(kind="backend_error", **values):
     }
 
 
-def _generated_pause_failure(root, *, speaker="alba"):
-    inputs, item = _inputs(root)
+def _generated_pause_failure(root, *, speaker="alba", extra=()):
+    inputs, item = _inputs(root, extra)
     write_voice_manifest(
         inputs.voice_manifest,
         {
@@ -556,6 +560,113 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
                 inspect_preparation_failures(inputs)[0].acceptance_available
             )
 
+    def test_play_and_accept_reuse_the_queue_and_read_only_the_selected_failure(self):
+        with TemporaryDirectory() as directory:
+            extra = queue_item("other")
+            inputs, item = _generated_pause_failure(Path(directory), extra=(extra,))
+            path = generation_database.state_path(inputs.output_directory)
+            before = generation_database.read_state(path)["items"][extra["queue_id"]]
+            with patch(
+                "vntts.pregeneration_failures.snapshot_recorded_voices",
+                wraps=snapshot_recorded_voices,
+            ) as capture_voices:
+                first, second = inspect_preparation_failures(inputs)
+            capture_voices.assert_called_once()
+            self.assertEqual(
+                (first.queue_id, second.queue_id), (item["queue_id"], extra["queue_id"])
+            )
+            read = generation_database.read_state
+            observed = []
+
+            def capture(*args, **kwargs):
+                state = read(*args, **kwargs)
+                observed.append(set(state["items"]))
+                return state
+
+            with (
+                patch(
+                    "vntts.pregeneration_queue.load_stable_generation_queue",
+                    side_effect=AssertionError,
+                ),
+                patch.object(generation_database, "read_state", side_effect=capture),
+            ):
+                audio = load_preparation_failure_audio(inputs, first)
+                accept_preparation_failure(inputs, first)
+            self.assertEqual(observed, [{first.queue_id}, {first.queue_id}])
+            items = read(path)["items"]
+            self.assertEqual(items[second.queue_id], before)
+            self.assertEqual(
+                (inputs.output_directory / items[first.queue_id]["path"]).read_bytes(),
+                audio,
+            )
+            self.assertEqual(inspect_preparation_failures(inputs), (second,))
+            observed.clear()
+            with patch.object(generation_database, "read_state", side_effect=capture):
+                self.assertEqual(
+                    accepted_preparation_line_ids(
+                        inputs, line_ids=frozenset({second.line_id})
+                    ),
+                    frozenset(),
+                )
+                self.assertEqual(
+                    accepted_preparation_line_ids(
+                        inputs, line_ids=frozenset({first.line_id})
+                    ),
+                    frozenset({first.line_id}),
+                )
+            self.assertEqual(observed, [{second.queue_id}, {first.queue_id}])
+
+    def test_checked_queue_and_diagnostic_cannot_be_redirected(self):
+        with TemporaryDirectory() as directory:
+            inputs, _ = _generated_pause_failure(Path(directory))
+            (failure,) = inspect_preparation_failures(inputs)
+            queue = inputs.queue.read_bytes()
+            inputs.queue.write_bytes(queue + b" ")
+            with self.assertRaisesRegex(ValueError, "queue changed"):
+                load_preparation_failure_audio(inputs, failure)
+            inputs.queue.write_bytes(queue)
+            retained = inputs.output_directory / failure.audio["path"]
+            target = retained.rename(Path(directory) / "same-audio.wav")
+            symlink_or_skip(retained, target)
+            for action in (load_preparation_failure_audio, accept_preparation_failure):
+                with self.subTest(action=action), self.assertRaises(ValueError):
+                    action(inputs, failure)
+
+    def test_changed_voice_controls_before_or_during_acceptance_prevent_publication(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            inputs, _ = _generated_pause_failure(Path(directory))
+            (failure,) = inspect_preparation_failures(inputs)
+            path = generation_database.state_path(inputs.output_directory)
+            initial = generation_database.read_state(path)
+            changed = copy.deepcopy(initial)
+            controls = next(iter(changed["synthesis_controls"].values()))
+            controls.append(
+                {
+                    "role": "extra",
+                    "kind": "file",
+                    "path": "other.wav",
+                    "sha256": "d" * 64,
+                }
+            )
+            generation_database.write_state(path, changed)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                accept_preparation_failure(inputs, failure)
+            generation_database.write_state(path, initial)
+            commit = generation_database.replace_items_if_current
+
+            def race(*args, **kwargs):
+                generation_database.write_state(path, changed)
+                return commit(*args, **kwargs)
+
+            with patch.object(
+                generation_database, "replace_items_if_current", side_effect=race
+            ):
+                with self.assertRaisesRegex(ValueError, "controls changed"):
+                    accept_preparation_failure(inputs, failure)
+            self.assertEqual(generation_database.read_state(path), changed)
+
     def test_changed_result_queue_or_wav_cannot_be_accepted(self):
         with TemporaryDirectory() as directory:
             inputs, item = _generated_pause_failure(Path(directory))
@@ -615,11 +726,12 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
 
             replace_current = generation_database.replace_items_if_current
             newer = copy.deepcopy(initial)
-            newer["items"][item["queue_id"]]["last_error"] = "new failure arrived"
+            # Numeric 1 compares equal to True in a Python dictionary.
+            newer["items"][item["queue_id"]]["failure_audio"]["created"] = 1
 
-            def race(*args):
+            def race(*args, **kwargs):
                 generation_database.write_state(state_path, newer)
-                return replace_current(*args)
+                return replace_current(*args, **kwargs)
 
             with patch(
                 "vntts.pregeneration_failures.generation_database.replace_items_if_current",

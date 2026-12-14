@@ -10,10 +10,7 @@ from threading import Event
 
 from vntts import generation_database
 from vntts.authoring.generation_lease import GenerationLease, process_is_alive
-from vntts.authoring.generation_state import (
-    load_generation_state_from_snapshot,
-    load_stable_generation_queue,
-)
+from vntts.authoring.generation_state import load_generation_state_from_snapshot
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.path_safety import contained_regular_file, read_regular_bytes
 from vntts.pregeneration_contract import (
@@ -21,8 +18,9 @@ from vntts.pregeneration_contract import (
     OfflineGenerationError,
 )
 from vntts.pregeneration_failures import (
+    FailureReview,
     PreparationFailure,
-    inspect_preparation_failures,
+    load_review_selection,
     store_approved_audio,
 )
 from vntts.pregeneration_generation import OfflineGenerationWorker
@@ -76,10 +74,10 @@ def generate_story_retakes(
 ) -> frozenset[str]:
     """Keep the original results until the selected new audio passes validation."""
     _check_cancelled(cancel)
-    current = {row.queue_id: row for row in inspect_preparation_failures(source)}
-    if not selected or any(
-        not row.live_fallback or current.get(row.queue_id) != row for row in selected
-    ):
+    if not selected or any(not row.live_fallback for row in selected):
+        raise StoryRetakeError("Selected lines changed. Review them again.")
+    review = FailureReview(source, frozenset(row.queue_id for row in selected))
+    if not all(review.matches(row) for row in selected):
         raise StoryRetakeError("Selected lines changed. Review them again.")
     plan = _saved_plan(source, plans)
     with TemporaryDirectory(prefix=".retakes-", dir=source.directory.parent) as temp:
@@ -95,23 +93,27 @@ def generate_story_retakes(
         )
         _check_cancelled(cancel)
         progress("Checking new takes...")
-        resolved = _publish_retakes(source, staged, selected, cancel)
+        resolved = _publish_retakes(review, staged, selected, cancel)
     if resolved:
         generator.refresh_progress(source)
     return resolved
 
 
 def _publish_retakes(
-    source: PregenerationInput,
+    review: FailureReview,
     staged: PregenerationInput,
     selected: tuple[PreparationFailure, ...],
     cancel: Event,
 ) -> frozenset[str]:
-    queue, digest = load_stable_generation_queue(source.queue)
-    if digest != source.queue_sha256:
+    source, queue = review.source, review.queue
+    digest = source.queue_sha256
+    if sha256_file(source.queue) != digest:
         raise StoryRetakeError("The story queue changed.")
-    staged_state = load_generation_state_from_snapshot(
-        generation_database.state_path(staged.output_directory), queue, digest
+    staged_state = load_review_selection(
+        staged,
+        queue,
+        frozenset(row.queue_id for row in selected),
+        validate_files=True,
     )
     candidates = staged_state["items"]
     assert isinstance(candidates, dict)
@@ -126,8 +128,8 @@ def _publish_retakes(
     output = source.output_directory
     path = generation_database.state_path(output)
     with GenerationLease(output, digest, process_checker=process_is_alive) as lease:
-        state = load_generation_state_from_snapshot(
-            path, queue, digest, validate_files=False
+        state = load_review_selection(
+            source, queue, frozenset(approved), validate_files=False
         )
         items = state["items"]
         controls = state["synthesis_controls"]
@@ -138,6 +140,7 @@ def _publish_retakes(
             and isinstance(staged_controls, dict)
         )
         changes = {}
+        expected_controls = {}
         new_controls = {}
         resolved = set()
         for row in selected:
@@ -151,26 +154,31 @@ def _publish_retakes(
                 raise StoryRetakeError("Selected lines changed. Review them again.")
             provenance = take["synthesis_provenance_sha256"]
             snapshots = staged_controls[provenance]
-            if snapshots != controls.get(
-                previous.get("synthesis_provenance_sha256")
-            ) or any(
-                previous.get(field) != take.get(field)
-                for field in (
-                    "provider",
-                    "model",
-                    "generation_profile",
-                    "voice_character",
+            original_key = previous.get("synthesis_provenance_sha256")
+            if (
+                snapshots != controls.get(original_key)
+                or canonical_document_sha256(snapshots) != row.controls_sha256
+                or any(
+                    previous.get(field) != take.get(field)
+                    for field in (
+                        "provider",
+                        "model",
+                        "generation_profile",
+                        "voice_character",
+                    )
                 )
             ):
                 raise StoryRetakeError("The original voice or model changed.")
+            expected_controls[original_key] = snapshots
             payload = read_regular_bytes(
                 contained_regular_file(
                     staged.output_directory, Path(take["path"]), "New story recording"
                 )
             )
+            relative, _checksum = store_approved_audio(output, payload)
             replacement = {
                 **take,
-                "path": store_approved_audio(output, payload).as_posix(),
+                "path": relative.as_posix(),
                 "story_retake": {
                     "schema_version": 1,
                     "queue_sha256": digest,
@@ -179,7 +187,7 @@ def _publish_retakes(
                     "previous_result": previous,
                 },
             }
-            changes[key] = (previous, replacement)
+            changes[key] = (row.result_sha256, replacement)
             items[key] = replacement
             controls[provenance] = new_controls[provenance] = snapshots
             resolved.add(row.line_id)
@@ -198,7 +206,11 @@ def _publish_retakes(
         _check_cancelled(cancel)
         lease.assert_owned()
         generation_database.replace_items_if_current(
-            path, digest, changes, new_controls=new_controls
+            path,
+            digest,
+            changes,
+            expected_controls=expected_controls,
+            new_controls=new_controls,
         )
         lease.mark_committed()
     return frozenset(resolved)

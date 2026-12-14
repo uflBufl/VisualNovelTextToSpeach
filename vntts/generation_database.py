@@ -17,7 +17,7 @@ from time import perf_counter, process_time
 from uuid import uuid4
 
 from vntts.audio_store import _sync_directory, _sync_regular_file
-from vntts.document_identity import sha256_file
+from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 
@@ -304,21 +304,38 @@ def _validate_item_headers(
 
 
 def _read_items(
-    connection: sqlite3.Connection, selected_line_ids: frozenset[str] | None
+    connection: sqlite3.Connection,
+    selected_line_ids: frozenset[str] | None,
+    selected_queue_ids: frozenset[str] | None,
+    failures_only: bool,
 ) -> dict[str, object]:
     items: dict[str, object] = {}
     queries: list[tuple[str, tuple[str, ...]]]
-    if selected_line_ids is None:
+    if failures_only:
+        queries = [
+            (
+                f"SELECT {_ITEM_COLUMNS} FROM items WHERE status IN ('failed','live_fallback')",
+                (),
+            )
+        ]
+    elif selected_line_ids is None and selected_queue_ids is None:
         queries = [(f"SELECT {_ITEM_COLUMNS} FROM items", ())]
     else:
-        # Failed/interrupted attempts can omit line identity; retain their evidence.
-        queries = [(f"SELECT {_ITEM_COLUMNS} FROM items WHERE line_id IS NULL", ())]
-        selected = sorted(selected_line_ids)
+        if selected_queue_ids is not None:
+            column = "queue_id"
+            queries = []
+            selected = sorted(selected_queue_ids)
+        else:
+            # Only line-based selections need to retain attempts without line identity.
+            assert selected_line_ids is not None
+            column = "line_id"
+            queries = [(f"SELECT {_ITEM_COLUMNS} FROM items WHERE line_id IS NULL", ())]
+            selected = sorted(selected_line_ids)
         for start in range(0, len(selected), 900):
             chunk = tuple(selected[start : start + 900])
             queries.append(
                 (
-                    f"SELECT {_ITEM_COLUMNS} FROM items WHERE line_id IN ({','.join('?' for _ in chunk)})",
+                    f"SELECT {_ITEM_COLUMNS} FROM items WHERE {column} IN ({','.join('?' for _ in chunk)})",
                     chunk,
                 )
             )
@@ -337,6 +354,8 @@ def _read(
     connection: sqlite3.Connection,
     *,
     selected_line_ids: frozenset[str] | None = None,
+    selected_queue_ids: frozenset[str] | None = None,
+    failures_only: bool = False,
     allowed_queue_ids: frozenset[str] | None = None,
 ) -> dict[str, object]:
     row = connection.execute(
@@ -352,9 +371,12 @@ def _read(
     ):
         raise ValueError("Generation database metadata differs from its indexes")
     _validate_item_headers(connection, allowed_queue_ids)
+    if "reviewed_waveform_publication" in state:
+        # A publication ledger binds recordings across the whole state.
+        selected_line_ids = selected_queue_ids = None
+        failures_only = False
     state["items"] = _read_items(
-        connection,
-        None if "reviewed_waveform_publication" in state else selected_line_ids,
+        connection, selected_line_ids, selected_queue_ids, failures_only
     )
     controls = {
         key: decode_json(payload)
@@ -373,12 +395,24 @@ def read_state(
     path: Path,
     *,
     selected_line_ids: frozenset[str] | None = None,
+    selected_queue_ids: frozenset[str] | None = None,
+    failures_only: bool = False,
     allowed_queue_ids: frozenset[str] | None = None,
 ) -> dict[str, object]:
+    """Filtered reads are for inspection or item-level updates, never full writes."""
+    selections = (
+        selected_line_ids is not None,
+        selected_queue_ids is not None,
+        failures_only,
+    )
+    if sum(selections) > 1:
+        raise ValueError("Choose only one generation state selection")
     with _connection(path) as connection:
         return _read(
             connection,
             selected_line_ids=selected_line_ids,
+            selected_queue_ids=selected_queue_ids,
+            failures_only=failures_only,
             allowed_queue_ids=allowed_queue_ids,
         )
 
@@ -704,8 +738,9 @@ def write_state(
 def replace_items_if_current(
     path: Path,
     queue_sha256: str,
-    changes: dict[str, tuple[dict[str, object], dict[str, object]]],
+    changes: dict[str, tuple[str, dict[str, object]]],
     *,
+    expected_controls: dict[str, object],
     new_controls: dict[str, object] | None = None,
 ) -> None:
     """Commit reviewed rows and their provenance only if every source is current."""
@@ -720,22 +755,30 @@ def replace_items_if_current(
         ):
             raise ValueError("Preparation result changed; refresh before deciding")
         replacements: dict[str, object] = {}
-        for queue_id, (expected, replacement) in changes.items():
+        for queue_id, (expected_digest, replacement) in changes.items():
             item = connection.execute(
                 "SELECT payload FROM items WHERE queue_id=?", (queue_id,)
             ).fetchone()
-            if item is None or _object(item[0]) != expected:
+            # Use the review digest: Python treats true, 1 and 1.0 as equal.
+            if (
+                item is None
+                or canonical_document_sha256(_object(item[0])) != expected_digest
+            ):
                 raise ValueError("Preparation result changed; refresh before deciding")
             replacements[queue_id] = replacement
-        for key, controls in (new_controls or {}).items():
+        for key, controls in (expected_controls | (new_controls or {})).items():
             current = connection.execute(
                 "SELECT payload FROM controls WHERE identity=?", (key,)
             ).fetchone()
-            if current is None:
+            if current is None and key not in expected_controls:
                 connection.execute(
                     "INSERT INTO controls VALUES(?, ?)", (key, _encode(controls))
                 )
-            elif json.loads(current[0]) != controls:
+            elif (
+                current is None
+                or expected_controls.get(key, controls) != controls
+                or decode_json(current[0]) != controls
+            ):
                 raise ValueError("Recording voice controls changed")
         _write_items(connection, replacements, tuple(replacements))
         connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")

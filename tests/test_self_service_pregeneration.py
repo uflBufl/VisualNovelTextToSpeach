@@ -2318,7 +2318,17 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             renderer = SyntheticRenderer(
                 [SynthesisCompletion.COMPLETE, SynthesisCompletion.LIMITED]
             )
-            selected = self._run_retakes(dialog, renderer)
+            reads = []
+            read_state = generation_database.read_state
+
+            def observe(state_path, **kwargs):
+                state = read_state(state_path, **kwargs)
+                if kwargs.get("selected_queue_ids") is not None:
+                    reads.append((state_path == path, set(state["items"])))
+                return state
+
+            with patch.object(generation_database, "read_state", side_effect=observe):
+                selected = self._run_retakes(dialog, renderer)
             self.assertEqual(len(selected), 2)
             self.assertCountEqual(
                 [request.text for request in renderer.requests],
@@ -2328,6 +2338,11 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             panel = dialog.failures_panel
             (remaining,) = panel.failures
             self.assertEqual(remaining.text, renderer.requests[-1].text)
+            keys = {row.queue_id for row in selected}
+            self.assertEqual(
+                reads,
+                [(True, keys), (False, keys), (True, keys - {remaining.queue_id})],
+            )
             self.assertEqual(panel.table.item(0, 0).checkState(), Qt.CheckState.Checked)
             self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
             after = generation_database.read_state(path)["items"]

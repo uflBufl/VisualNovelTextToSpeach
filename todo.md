@@ -1,9 +1,9 @@
 # TODO
 
-## Stories recording review
+## Stories generation recovery
 
-- [ ] In `load_preparation_failure_audio`, load only the selected result via `generation_database.read_state(selected_line_ids=...)` and avoid rebuilding unrelated failure rows. Retain the queue digest, allowed queue IDs, controls and reviewed waveform checks. Compare playback bytes and state reads on a real queue.
-- [ ] Reuse one checked queue per approval in `accept_preparation_failure` and per batch in `generate_story_retakes`. Inspect only the selected failures against current state. Recheck file digests before publication. Test edited results, redirected or replaced WAVs, changed controls, cancellation and concurrent decisions under the generation lease.
+- [ ] In `OfflineRecoveryWorker.recover(queue_id=...)`, avoid building the entire failure report for each line. Read the selected failure from a consistent database snapshot, retaining state and result digests, controls and waveform ledger checks. Compare actions with the full planner for cancelled attempts, pending retries and live fallback. Keep full reports for explicit batch review.
+- [ ] Reuse the checked queue when ordering work, resuming generation, estimating storage and inspecting or publishing a pack. Profile repeated state reads in `_saved_generation_state` and `_generation_queue_statuses`. Preserve file checks at publication and the worker boundary. Verify resume and cancellation on a copied story with unfinished lines.
 
 ## Live Reading OCR
 
