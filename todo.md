@@ -2,8 +2,7 @@
 
 ## Stories generation performance
 
-- [ ] Avoid building the full ready-line list in `_preflight_generation_authority` and `_load_result`. Share progress validation with the UI reader, request only the required fields, and compare cancellation counts, invalid state rejection and resume behavior.
-- [ ] Use failure IDs from the same committed result to skip `_generate_and_recover` planning for successful peers. A cancelled line currently causes a full SQLite snapshot and hash for every successful peer. Keep fresh plans for failed lines, pending Fish retries, cancellation and callers without per-line evidence. Verify snapshot counts and identical actions on copied stories.
+- [ ] Reuse one verified queue for voice policy and rendering. `cli_generation._generation_inputs` and `bulk_generation._prepare_generation_inputs` both parse the entire queue for every selected group. Reuse `PregenerationInput.checked_queue()` in Stories and capture a single snapshot for standalone CLI calls. Preserve queue identity checks across backend startup and publication. Test replacement during startup, retries and Fish prefetch, then count parses on copied MOSS and Fish stories.
 
 ## Live Reading OCR
 

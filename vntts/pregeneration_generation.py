@@ -54,6 +54,7 @@ from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
     read_progress,
+    read_progress_queue_sha256,
     require_registered_output,
 )
 from vntts.generation_database import state_path as generation_state_path
@@ -1264,8 +1265,7 @@ def _preflight_generation_authority(generation_input: PregenerationInput) -> Non
     if not path.exists():
         return
     try:
-        progress = read_progress(path)
-        if progress.queue_sha256 != generation_input.queue_sha256:
+        if read_progress_queue_sha256(path) != generation_input.queue_sha256:
             raise ValueError("Generation state belongs to another queue")
     except (OSError, ValueError) as error:
         raise OfflineGenerationError(
@@ -1419,7 +1419,7 @@ def _load_result(
             "Offline generation finished without publishing its result"
         )
     try:
-        progress = read_progress(state_path)
+        progress = read_progress(state_path, for_recovery=True)
         if progress.queue_sha256 != generation_input.queue_sha256:
             raise ValueError("Generation state belongs to another queue")
     except (BulkGenerationError, OSError, ValueError) as error:
@@ -1435,6 +1435,7 @@ def _load_result(
         pending_review=progress.pending_review,
         cancelled=progress.cancelled,
         live_fallbacks=progress.live_fallbacks,
+        recovery_queue_ids=progress.recovery_queue_ids,
     )
 
 

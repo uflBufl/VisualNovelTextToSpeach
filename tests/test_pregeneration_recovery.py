@@ -941,6 +941,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 self.assertEqual(failed["attempts"], 1)
                 pending = worker.generator.inspect(source)
                 self.assertEqual(pending.failed, 1)
+                self.assertEqual(pending.recovery_queue_ids, {items[1]["queue_id"]})
                 self.assertEqual(
                     plan_automatic_recovery(
                         source, plan, pending, queue_id=items[1]["queue_id"]
@@ -1285,6 +1286,148 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
 
         self.assertIs(result.generation, completed_line)
         statuses.assert_not_called()
+
+    def test_only_the_failed_peer_needs_a_snapshot_and_fallback_decision(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("tests.pregeneration_fixtures.authorize_live_fallback"):
+                _, source, _, items = fixture(root)
+            (root / "plan").mkdir()
+            _, _, plan = inputs(root / "plan")
+            ready, failed = (item["queue_id"] for item in items)
+            committed = OfflineGenerationWorker().inspect(source)
+            self.assertEqual(committed.recovery_queue_ids, {failed})
+            generator = Mock()
+            generator.generate.return_value = committed
+            terminalize = Mock(
+                return_value=replace(
+                    committed,
+                    failed=0,
+                    other_terminal=1,
+                    recovery_queue_ids=frozenset(),
+                )
+            )
+            worker = OfflineRecoveryWorker(generator, terminalizer=terminalize)
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=((ready, failed), {}, {}),
+                ),
+                patch(
+                    "vntts.pregeneration_recovery._resume_generation",
+                    return_value=(committed, {failed: "failed"}),
+                ),
+                patch.object(
+                    generation_database,
+                    "snapshot_file",
+                    wraps=generation_database.snapshot_file,
+                ) as capture,
+            ):
+                result = worker.generate_and_recover(source, plan)
+                capture.assert_called_once_with(committed.state.resolve())
+            self.assertEqual(terminalize.call_args.args[2][0].queue_id, failed)
+            self.assertEqual((result.live_fallbacks, result.remaining_failed), (1, 0))
+
+    def test_fish_lanes_use_latest_repair_ids_even_when_failure_count_is_unchanged(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            source, base, plan = inputs(Path(directory))
+            first = replace(base, failed=1, recovery_queue_ids=frozenset({"a"}))
+            second = replace(first, recovery_queue_ids=frozenset({"b"}))
+            done = replace(base, generated=3, failed=0, recovery_queue_ids=frozenset())
+            generator = OfflineGenerationWorker()
+            planner = Mock(
+                side_effect=[
+                    OfflineRecoveryPlan(
+                        "1" * 64,
+                        "2" * 64,
+                        1,
+                        (OfflineRecoveryBatch("safe_resume", (key,)),),
+                        (),
+                    )
+                    for key in ("a", "b")
+                ]
+            )
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(tuple("abc"), {}, dict.fromkeys("abc", 10)),
+                ),
+                patch(
+                    "vntts.pregeneration_recovery._resume_generation",
+                    return_value=(None, {}),
+                ),
+                patch.object(OfflineGenerationWorker, "generation_batch_size", 3),
+                patch.object(generator, "generate", return_value=first) as generate,
+                patch.object(generator, "repair", side_effect=[second, done]) as repair,
+            ):
+                result = OfflineRecoveryWorker(
+                    generator, planner=planner
+                ).generate_and_recover(
+                    source, replace(plan, synthesis_backend="fish-s2-pro")
+                )
+            self.assertEqual(generate.call_args.kwargs["queue_ids"], tuple("abc"))
+            self.assertEqual(
+                [call.kwargs["queue_ids"] for call in repair.call_args_list],
+                [("a",), ("b",)],
+            )
+            self.assertEqual((result.attempted_actions, result.recovered), (2, 2))
+            self.assertIs(result.generation, done)
+
+    def test_peer_shortcut_preserves_cancellation_and_checks_the_output(self):
+        with TemporaryDirectory() as directory:
+            source, base, plan = inputs(Path(directory))
+            pending = replace(
+                base, failed=0, cancelled=1, recovery_queue_ids=frozenset({"other"})
+            )
+            generator = Mock()
+            generator.generate.return_value = pending
+            worker = OfflineRecoveryWorker(
+                generator, planner=Mock(side_effect=AssertionError)
+            )
+            cancel = Event()
+            cancel.set()
+            with (
+                patch(
+                    "vntts.pregeneration_recovery._ordered_generation_queue_ids",
+                    return_value=(("ready",), {}, {}),
+                ),
+                patch(
+                    "vntts.pregeneration_recovery._resume_generation",
+                    return_value=(None, {}),
+                ),
+            ):
+                with self.assertRaises(OfflineGenerationCancelled):
+                    worker.generate_and_recover(source, plan, cancel)
+                generator.generate.return_value = replace(
+                    pending, output=Path(directory)
+                )
+                with self.assertRaisesRegex(OfflineRecoveryError, "identity changed"):
+                    worker.generate_and_recover(source, plan)
+
+    def test_external_recovery_rechecks_a_previously_healthy_peer(self):
+        with TemporaryDirectory() as directory:
+            source, base, plan = inputs(Path(directory))
+            old = replace(base, failed=1, recovery_queue_ids=frozenset({"other"}))
+            planner = Mock(
+                return_value=OfflineRecoveryPlan(
+                    "1" * 64,
+                    "2" * 64,
+                    1,
+                    (OfflineRecoveryBatch("safe_resume", ("changed",)),),
+                    (),
+                )
+            )
+            generator = Mock()
+            generator.repair.return_value = replace(base, failed=0)
+            result = OfflineRecoveryWorker(generator, planner=planner).recover(
+                source, plan, old, queue_id="changed"
+            )
+            self.assertEqual(result.recovered, 1)
+            self.assertEqual(
+                generator.repair.call_args.kwargs["queue_ids"], ("changed",)
+            )
 
     def test_engine_start_failure_stops_the_queue_before_line_recovery(self):
         with TemporaryDirectory() as directory:
@@ -1789,6 +1932,8 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
     def test_generation_resume_repairs_existing_failure_before_new_generation(self):
         with TemporaryDirectory() as temporary_directory:
             generation_input, current, voice_plan = inputs(Path(temporary_directory))
+            # The separately loaded resume state can be newer than inspect().
+            current = replace(current, failed=1, recovery_queue_ids=frozenset({"b"}))
             generator = Mock()
             generator.inspect.return_value = current
             worker = OfflineRecoveryWorker(generator)

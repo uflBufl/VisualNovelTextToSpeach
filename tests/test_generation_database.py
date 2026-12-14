@@ -206,6 +206,16 @@ class GenerationDatabaseTest(unittest.TestCase):
                 progress.ready_lines, (("line:one", "b" * 64), ("line:two", "b" * 64))
             )
             self.assertEqual(decode.call_count, 1)
+            self.assertIsNone(progress.recovery_queue_ids)
+            with patch.object(database, "_ready_lines", side_effect=AssertionError):
+                summary = database.read_progress(path, for_recovery=True)
+                self.assertEqual(
+                    database.read_progress_queue_sha256(path), progress.queue_sha256
+                )
+            self.assertFalse(summary.ready_lines)
+            self.assertEqual(summary.recovery_queue_ids, {"cancelled", "failed"})
+            self.assertEqual((summary.failed, summary.cancelled), (1, 1))
+            self.assertEqual(summary.pending_review, progress.pending_review)
             self.assertEqual(path.read_bytes(), before)
             with self.assertRaises(ValueError):
                 database.read_state(path)
@@ -222,10 +232,14 @@ class GenerationDatabaseTest(unittest.TestCase):
                     }
                 }
                 database.write_state(path, value)
-                with self.assertRaisesRegex(
-                    ValueError, "Invalid cancellation attempt count"
+                for read in (
+                    database.read_progress,
+                    database.read_progress_queue_sha256,
                 ):
-                    database.read_progress(path)
+                    with self.assertRaisesRegex(
+                        ValueError, "Invalid cancellation attempt count"
+                    ):
+                        read(path)
 
     def test_progress_rejects_malformed_failed_evidence(self):
         for payload in ("not JSON", "[]", '{"status":"approved"}'):
@@ -241,9 +255,24 @@ class GenerationDatabaseTest(unittest.TestCase):
                     )
                     connection.commit()
                 before = path.read_bytes()
-                with self.assertRaises(ValueError):
-                    database.read_progress(path)
+                for read in (
+                    database.read_progress,
+                    database.read_progress_queue_sha256,
+                ):
+                    with self.assertRaises(ValueError):
+                        read(path)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_preflight_and_result_reject_inconsistent_review_status(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "generation-state.sqlite3"
+            database.write_state(path, state())
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("UPDATE items SET review_status = 'approved'")
+            with self.assertRaisesRegex(ValueError, "item status"):
+                database.read_progress_queue_sha256(path)
+            with self.assertRaisesRegex(ValueError, "item status"):
+                database.read_progress(path, for_recovery=True)
 
     def test_progress_is_one_snapshot_during_concurrent_update(self):
         with TemporaryDirectory() as directory:
@@ -284,13 +313,17 @@ class GenerationDatabaseTest(unittest.TestCase):
                 patch.object(database, "_write", side_effect=notified),
                 patch.object(database, "_progress_counts", side_effect=read_counts),
             ):
-                progress = database.read_progress(path)
+                progress = database.read_progress(path, for_recovery=True)
                 thread.join(10)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
             self.assertEqual(progress.active, original["active"])
             self.assertEqual((progress.generated, progress.failed), (2, 0))
-            self.assertEqual(database.read_progress(path).active, changed["active"])
+            self.assertEqual(progress.recovery_queue_ids, frozenset())
+            after = database.read_progress(path, for_recovery=True)
+            self.assertEqual(after.active, changed["active"])
+            self.assertEqual((after.generated, after.failed), (1, 1))
+            self.assertEqual(after.recovery_queue_ids, {"one"})
 
     def test_complete_initial_state_is_published_atomically_and_round_trips(self):
         with TemporaryDirectory() as directory:

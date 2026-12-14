@@ -31,7 +31,10 @@ from vntts.authoring.bulk_generation import (
     _generation_progress_event,
     run_bulk_generation,
 )
-from vntts.authoring.cli_generation import create_generation_parser
+from vntts.authoring.cli_generation import (
+    _preflight_generation_output,
+    create_generation_parser,
+)
 from vntts.authoring.generation_state import STATE_SCHEMA, STATE_VERSION
 from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
@@ -43,6 +46,7 @@ from vntts.pregeneration_generation import (
     OfflineGenerationWorker,
     _cached_static_ready_line_ids,
     _load_result,
+    _preflight_generation_authority,
     _static_ready_line_ids,
 )
 from vntts.pregeneration_queue import PregenerationInput
@@ -871,6 +875,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
     def test_result_reports_cancelled_work_for_recovery_without_another_audit(self):
         with TemporaryDirectory() as directory:
             inputs, _plan = generation_inputs(Path(directory))
+            inputs = replace(inputs, queue_sha256=sha256_file(inputs.queue))
             output = inputs.output_directory
             output.mkdir()
             state = {
@@ -886,15 +891,23 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 },
             }
             replace_generation_state(output / "generation-state.sqlite3", state)
-            with patch(
-                "vntts.pregeneration_queue.PregenerationInput.load_state",
-                side_effect=AssertionError(
-                    "Result counters must not re-audit saved evidence"
+            with (
+                patch(
+                    "vntts.pregeneration_queue.PregenerationInput.load_state",
+                    side_effect=AssertionError(
+                        "Result counters must not re-audit saved evidence"
+                    ),
+                ) as load,
+                patch.object(
+                    generation_database, "_ready_lines", side_effect=AssertionError
                 ),
-            ) as load:
+            ):
+                _preflight_generation_authority(inputs)
+                self.assertFalse(_preflight_generation_output(output, inputs.queue))
                 result = _load_result(output, inputs)
 
         self.assertEqual((result.generated, result.failed, result.cancelled), (1, 0, 1))
+        self.assertEqual(result.recovery_queue_ids, {"cancelled"})
         self.assertEqual(result.total, 1)
         self.assertEqual(result.pending_review, 1)
         load.assert_not_called()

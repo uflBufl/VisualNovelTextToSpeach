@@ -1,6 +1,6 @@
 """Typed results shared by offline generation and pack publication."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # Schema v8 stores the failed source engine separately from the live destination.
@@ -76,6 +76,11 @@ class OfflineGenerationResult:
     pending_review: int = 0
     cancelled: int = 0
     live_fallbacks: int = 0
+    # All failed rows, including cancellations and pending Fish retries. Only
+    # the generation loop can rely on this evidence from the just-read result.
+    recovery_queue_ids: frozenset[str] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @property
     def total(self) -> int:

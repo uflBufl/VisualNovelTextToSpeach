@@ -141,14 +141,11 @@ class OfflineRecoveryResult:
     live_fallbacks: int = 0
 
 
-def plan_automatic_recovery(
+def _validate_recovery_request(
     generation_input: PregenerationInput,
     voice_plan: VoicePlan,
     generation_result: OfflineGenerationResult,
-    *,
-    queue_id: str | None = None,
-) -> OfflineRecoveryPlan:
-    """Derive exact safe batches from current checksum-bound failure evidence."""
+) -> None:
     validate_offline_generation_result(
         generation_input,
         generation_result,
@@ -157,6 +154,29 @@ def plan_automatic_recovery(
     )
     if not isinstance(voice_plan, VoicePlan):
         raise OfflineRecoveryError("Offline voice plan is invalid")
+
+
+def _excludes_failure(result: OfflineGenerationResult, queue_id: str) -> bool:
+    return (
+        result.recovery_queue_ids is not None
+        and queue_id not in result.recovery_queue_ids
+    )
+
+
+def _check_recovery_cancelled(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise OfflineGenerationCancelled("Automatic recovery was cancelled")
+
+
+def plan_automatic_recovery(
+    generation_input: PregenerationInput,
+    voice_plan: VoicePlan,
+    generation_result: OfflineGenerationResult,
+    *,
+    queue_id: str | None = None,
+) -> OfflineRecoveryPlan:
+    """Derive exact safe batches from current checksum-bound failure evidence."""
+    _validate_recovery_request(generation_input, voice_plan, generation_result)
     try:
         if queue_id is None:
             document = generation_failure_repair_plan(
@@ -297,14 +317,7 @@ class OfflineRecoveryWorker:
         *,
         queue_id: str | None = None,
     ) -> OfflineRecoveryResult:
-        validate_offline_generation_result(
-            generation_input,
-            generation_result,
-            "recovery",
-            error_type=OfflineRecoveryError,
-        )
-        if not isinstance(voice_plan, VoicePlan):
-            raise OfflineRecoveryError("Offline voice plan is invalid")
+        _validate_recovery_request(generation_input, voice_plan, generation_result)
         if generation_result.failed == 0 and generation_result.cancelled == 0:
             return OfflineRecoveryResult(generation_result, 0, 0, 0, ())
         initial_failures = generation_result.failed if queue_id is None else None
@@ -315,8 +328,16 @@ class OfflineRecoveryWorker:
         remaining: Counter[str] = Counter()
         remaining_failed = 0
         while current.failed or current.cancelled:
-            if cancel_event is not None and cancel_event.is_set():
-                raise OfflineGenerationCancelled("Automatic recovery was cancelled")
+            _check_recovery_cancelled(cancel_event)
+            # External callers may supply an older result. Only a new commit
+            # from our own repair or fallback can end replanning early.
+            if (
+                current is not generation_result
+                and queue_id is not None
+                and _excludes_failure(current, queue_id)
+            ):
+                _validate_recovery_request(generation_input, voice_plan, current)
+                break
             plan = (
                 plan_automatic_recovery(
                     generation_input, voice_plan, current, queue_id=queue_id
@@ -516,7 +537,10 @@ class OfflineRecoveryWorker:
                 "not_reproducible",
             }:
                 continue
-            if statuses.get(queue_id) not in {"failed", "cancelled"} or current is None:
+            generate_batch = (
+                statuses.get(queue_id) not in {"failed", "cancelled"} or current is None
+            )
+            if generate_batch:
                 if len(batch) > 1 and pending:
                     assert fish is not None
                     next_batch = plan_batch(batch_size, start)
@@ -568,9 +592,16 @@ class OfflineRecoveryWorker:
                         generation_input, voice_plan, cancel_event, queue_ids=retry_ids
                     )
                 current_limit = batch_size
-            if current is None:
+            if not isinstance(current, OfflineGenerationResult):
                 raise OfflineRecoveryError("Offline generation produced no result")
             for queue_id in batch:
+                # Use the latest commit after Fish retries and each lane's
+                # repair. Saved failures still require a fresh plan on resume.
+                if generate_batch and _excludes_failure(current, queue_id):
+                    _validate_recovery_request(generation_input, voice_plan, current)
+                    if current.failed or current.cancelled:
+                        _check_recovery_cancelled(cancel_event)
+                    continue
                 result = self.recover(
                     generation_input,
                     voice_plan,
@@ -869,8 +900,7 @@ def _terminalize_exhausted_failures(
         error_type=OfflineRecoveryError,
     )
     for decision in decisions:
-        if cancel_event is not None and cancel_event.is_set():
-            raise OfflineGenerationCancelled("Automatic recovery was cancelled")
+        _check_recovery_cancelled(cancel_event)
         try:
             authorize_live_fallback(
                 generation_result.state,

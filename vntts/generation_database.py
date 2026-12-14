@@ -139,6 +139,7 @@ class GenerationProgress:
     pending_review: int = 0
     cancelled: int = 0
     live_fallbacks: int = 0
+    recovery_queue_ids: frozenset[str] | None = None
 
 
 def state_path(output: Path) -> Path:
@@ -453,56 +454,89 @@ def recorded_queue_ids(path: Path) -> set[str]:
         }
 
 
-def read_progress(path: Path) -> GenerationProgress:
-    """Read progress columns without loading completed evidence or controls."""
+def _progress_header(connection: sqlite3.Connection) -> tuple[str, object]:
+    row = connection.execute(
+        "SELECT queue_sha256, json_extract(metadata, '$.queue_sha256'), "
+        "json_extract(metadata, '$.active'), json_type(metadata, '$.items'), "
+        "json_type(metadata, '$.synthesis_controls'), json_extract(metadata, '$.schema'), "
+        "json_type(metadata, '$.schema_version'), json_extract(metadata, '$.schema_version') "
+        "FROM run WHERE id=1"
+    ).fetchone()
+    if row is None or row[0] != row[1] or row[3] is not None or row[4] is not None:
+        raise ValueError("Generation database queue identity changed")
+    if row[5:] != ("vntts.authoring-generation-state", "integer", 1):
+        raise ValueError("Unsupported generation working-state schema")
+    return row[0], None if row[2] is None else _object(row[2])
+
+
+def _check_progress_status(status: str, review: str | None) -> None:
+    if status not in _REVIEWS or review not in _REVIEWS[status]:
+        raise ValueError("Generation database item status is malformed")
+
+
+def read_progress_queue_sha256(path: Path) -> str:
+    """Check saved progress before starting a renderer, without building a UI snapshot."""
     with _connection(path) as connection:
-        row = connection.execute(
-            "SELECT queue_sha256, json_extract(metadata, '$.queue_sha256'), "
-            "json_extract(metadata, '$.active'), json_type(metadata, '$.items'), "
-            "json_type(metadata, '$.synthesis_controls'), json_extract(metadata, '$.schema'), "
-            "json_type(metadata, '$.schema_version'), json_extract(metadata, '$.schema_version') "
-            "FROM run WHERE id=1"
-        ).fetchone()
-        if row is None or row[0] != row[1] or row[3] is not None or row[4] is not None:
-            raise ValueError("Generation database queue identity changed")
-        if row[5:] != ("vntts.authoring-generation-state", "integer", 1):
-            raise ValueError("Unsupported generation working-state schema")
-        counts = _progress_counts(connection)
-        ready = tuple(
-            (line_id, text_sha256)
-            for line_id, text_sha256 in connection.execute(
-                "SELECT line_id, text_sha256 FROM items WHERE status IN ('generated','approved','omitted') "
-                "AND line_id IS NOT NULL AND text_sha256 IS NOT NULL ORDER BY line_id, text_sha256"
-            )
-        )
+        queue_sha256, _active = _progress_header(connection)
+        for status, review in connection.execute(
+            "SELECT DISTINCT status, review_status FROM items"
+        ):
+            _check_progress_status(status, review)
+        _progress_failures(connection)
+        return queue_sha256
+
+
+def read_progress(path: Path, *, for_recovery: bool = False) -> GenerationProgress:
+    """Read counts and either recovery IDs or UI line identities in one transaction."""
+    with _connection(path) as connection:
+        queue_sha256, active = _progress_header(connection)
+        counts, pending_review = _progress_counts(connection)
+        recovery_ids: set[str] | None = set() if for_recovery else None
+        cancelled = _progress_failures(connection, recovery_ids)
         return GenerationProgress(
-            queue_sha256=row[0],
-            generated=counts[0],
-            failed=counts[1],
-            other_terminal=counts[2],
-            active=None if row[2] is None else _object(row[2]),
-            ready_lines=ready,
-            pending_review=counts[3],
-            cancelled=counts[4],
-            live_fallbacks=counts[5],
+            queue_sha256=queue_sha256,
+            generated=counts.get("generated", 0) + counts.get("approved", 0),
+            failed=counts.get("failed", 0) - cancelled,
+            other_terminal=counts.get("live_fallback", 0) + counts.get("omitted", 0),
+            active=active,
+            ready_lines=() if for_recovery else _ready_lines(connection),
+            pending_review=pending_review,
+            cancelled=cancelled,
+            live_fallbacks=counts.get("live_fallback", 0),
+            recovery_queue_ids=None
+            if recovery_ids is None
+            else frozenset(recovery_ids),
         )
 
 
-def _progress_counts(
-    connection: sqlite3.Connection,
-) -> tuple[int, int, int, int, int, int]:
+def _ready_lines(connection: sqlite3.Connection) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (line_id, text_sha256)
+        for line_id, text_sha256 in connection.execute(
+            "SELECT line_id, text_sha256 FROM items WHERE status IN ('generated','approved','omitted') "
+            "AND line_id IS NOT NULL AND text_sha256 IS NOT NULL ORDER BY line_id, text_sha256"
+        )
+    )
+
+
+def _progress_counts(connection: sqlite3.Connection) -> tuple[dict[str, int], int]:
     counts: dict[str, int] = {}
     pending_review = 0
     for status, review, count in connection.execute(
         "SELECT status, review_status, count(*) FROM items GROUP BY status, review_status"
     ):
-        if status not in _REVIEWS or review not in _REVIEWS[status]:
-            raise ValueError("Generation database item status is malformed")
+        _check_progress_status(status, review)
         counts[status] = counts.get(status, 0) + count
         pending_review += count if review == "pending_review" else 0
+    return counts, pending_review
+
+
+def _progress_failures(
+    connection: sqlite3.Connection, queue_ids: set[str] | None = None
+) -> int:
     cancelled = 0
-    for kind, status, review, failure, marker in connection.execute(
-        "SELECT json_type(payload), json_extract(payload, '$.status'), "
+    for queue_id, kind, status, review, failure, marker in connection.execute(
+        "SELECT queue_id, json_type(payload), json_extract(payload, '$.status'), "
         "json_extract(payload, '$.review_status'), json_extract(payload, '$.failure.kind'), "
         "json_type(payload, '$.failure.attempt_counted') "
         "FROM items WHERE status='failed'"
@@ -516,14 +550,9 @@ def _progress_counts(
                 "Invalid cancellation attempt count; clear saved preparation data"
             )
         cancelled += failure == "cancelled"
-    return (
-        counts.get("generated", 0) + counts.get("approved", 0),
-        counts.get("failed", 0) - cancelled,
-        counts.get("live_fallback", 0) + counts.get("omitted", 0),
-        pending_review,
-        cancelled,
-        counts.get("live_fallback", 0),
-    )
+        if queue_ids is not None:
+            queue_ids.add(queue_id)
+    return cancelled
 
 
 @measure_generation_phase("database-snapshot-read")

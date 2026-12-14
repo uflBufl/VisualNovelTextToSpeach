@@ -730,7 +730,7 @@ def _preflight_generation_output(output: Path, queue: Path) -> bool:
         path = generation_database.state_path(output)
         if not path.is_file():
             return True
-        if generation_database.read_progress(path).queue_sha256 != sha256_file(queue):
+        if generation_database.read_progress_queue_sha256(path) != sha256_file(queue):
             raise ValueError("Generation queue changed; use a new output directory")
         return False
     except (OSError, ValueError) as error:
