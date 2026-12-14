@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
 from typing import Protocol, TypeAlias
@@ -16,12 +18,13 @@ from vntts_artifacts.live_sequence import (
     LiveSequencePlan,
     LiveSequencePlanError,
 )
-from vntts_artifacts.story_index import StoryIndexError
+from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexError
 
 from vntts.authoring.publication import staged_directory
 from vntts.cleanup import cleanup_on_exit
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
-from vntts.live_sequence import load_live_sequence_plan
+from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import read_regular_bytes
 from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.story_index_snapshot import load_story_index_snapshot
@@ -53,6 +56,162 @@ class PreparedSequenceCancelled(PreparedSequenceError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, reason=SequenceUnavailableReason.CANCELLED)
+
+
+@dataclass(frozen=True)
+class SequenceSnapshot:
+    """Keep the playback facts, without retaining a graph or its old file paths."""
+
+    sha256: str
+    story_sha256: str
+    source_sha256: str
+    game_id: str
+    chapters: tuple[str, ...]
+    automatic_issue: tuple[SequenceUnavailableReason, str] | None
+
+    @classmethod
+    def from_plan(cls, digest: str, plan: LiveSequencePlan) -> SequenceSnapshot:
+        return cls(
+            digest,
+            plan.story_index_sha256,
+            plan.source_extract_sha256,
+            plan.game_id,
+            tuple(chapter.chapter for chapter in plan.chapters),
+            _automatic_issue(plan),
+        )
+
+
+@dataclass
+class SequencePreparation:
+    """Keep the last selection and graph checks for one generation input store."""
+
+    sequence: SequenceSnapshot | None = None
+    _story: tuple[str, str, tuple[str, ...]] | None = None
+    _projection: tuple[str, StoryIndexDocument] | None = None
+    _source: tuple[Path, SourceSignature, str] | None = None
+
+    def use_projection(self, digest: str, story: StoryIndexDocument) -> None:
+        # A selection with an external origin requires a fresh admission.
+        if "selection_origin" not in story.metadata and (
+            self._story is None or self._story[0] != digest
+        ):
+            self._projection = digest, story
+
+    def _selection(
+        self, path: Path, payload: bytes, digest: str
+    ) -> tuple[str, tuple[str, ...]]:
+        previous = self._story
+        if previous is not None and previous[0] == digest:
+            return previous[1], previous[2]
+        projection, self._projection = self._projection, None
+        story = (
+            projection[1]
+            if projection is not None and projection[0] == digest
+            else load_story_index_snapshot(path, payload)
+        )
+        bundle, chapters = _story_selection(story)
+        selected = _chapters(chapters)
+        if "selection_origin" not in story.metadata:
+            self._story = digest, bundle, selected
+        return bundle, selected
+
+    def prepare(
+        self,
+        story_index: Path,
+        output: Path,
+        story_sha256: str,
+        plan_sha256: str | None,
+        cancellation: Cancellation,
+    ) -> Path:
+        """Check the current generation input before allowing automatic playback."""
+        _raise_if_cancelled(cancellation)
+        story_index = _required_file(story_index, "Story index")
+        try:
+            payload = read_regular_bytes(story_index)
+            if hashlib.sha256(payload).hexdigest() != story_sha256:
+                raise PreparedSequenceError(
+                    "Prepared story changed",
+                    reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
+                )
+            bundle, selected = self._selection(story_index, payload, story_sha256)
+        except (OSError, StoryIndexError) as error:
+            raise PreparedSequenceError(
+                f"Unable to read prepared story: {error}"
+            ) from error
+        source = _required_file(bundle, "Story source bundle")
+        digest = self.source_digest(source)
+        _raise_if_cancelled(cancellation)
+        try:
+            snapshot = self._load(
+                output, story_index, payload, story_sha256, plan_sha256
+            )
+            _check_plan(snapshot, digest, selected)
+        except (OSError, LiveSequencePlanError, PreparedSequenceError) as error:
+            # A Fish queue is bound to the exact graph used for its prompts.
+            # Only independent playback plans may be regenerated.
+            if plan_sha256 is not None:
+                if isinstance(error, PreparedSequenceError):
+                    raise
+                raise PreparedSequenceError(
+                    f"Invalid live-sequence plan: {error}",
+                    reason=SequenceUnavailableReason.INVALID_PLAN,
+                ) from error
+            _, self.sequence = _publish_sequence(
+                story_index,
+                source,
+                digest,
+                selected,
+                output,
+                cancellation=cancellation,
+                expected_story_sha256=story_sha256,
+            )
+        else:
+            _require_automatic(snapshot.automatic_issue)
+        _raise_if_cancelled(cancellation)
+        return output
+
+    def source_digest(self, path: Path) -> str:
+        try:
+            before = reusable_file_signature(path)
+            if self._source is not None and (path, before) == self._source[:2]:
+                return self._source[2]
+            digest = _checksum(path, "Story source bundle")
+            if before is not None:
+                if reusable_file_signature(path) != before:
+                    raise PreparedSequenceError(
+                        "Story source bundle changed while reading",
+                        reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
+                    )
+                self._source = path, before, digest
+            return digest
+        except OSError as error:
+            raise PreparedSequenceError(
+                f"Unable to read story source bundle: {error}",
+                reason=SequenceUnavailableReason.SOURCE_UNAVAILABLE,
+            ) from error
+
+    def _load(
+        self,
+        path: Path,
+        story_index: Path,
+        story_payload: bytes,
+        story_sha256: str,
+        expected_plan_sha256: str | None,
+    ) -> SequenceSnapshot:
+        payload = read_regular_bytes(path)
+        digest = hashlib.sha256(payload).hexdigest()
+        if expected_plan_sha256 is not None and digest != expected_plan_sha256:
+            raise LiveSequencePlanError("Prepared Fish sequence changed")
+        previous = self.sequence
+        if (
+            previous is not None
+            and previous.sha256 == digest
+            and previous.story_sha256 == story_sha256
+        ):
+            return previous
+        plan = load_live_sequence_snapshot(path, story_index, payload, story_payload)
+        self.sequence = SequenceSnapshot.from_plan(digest, plan)
+        return self.sequence
 
 
 def reverse1999_live_sequence_command() -> tuple[str, ...] | None:
@@ -92,14 +251,44 @@ def prepare_reverse1999_sequence(
     source_sha256 = _checksum(source_bundle, "Story source bundle")
 
     try:
-        existing = _validated_plan(output, story_index, source_sha256, selected)
+        existing, snapshot = _validated_plan(
+            output, story_index, source_sha256, selected
+        )
     except PreparedSequenceError:
         pass
     else:
         if require_automatic:
-            _validate_automatic_plan(existing)
+            _require_automatic(snapshot.automatic_issue)
         return existing
 
+    plan, _ = _publish_sequence(
+        story_index,
+        source_bundle,
+        source_sha256,
+        selected,
+        output,
+        cancellation=cancellation,
+        command=command,
+        popen_factory=popen_factory,
+        require_automatic=require_automatic,
+    )
+    return plan
+
+
+def _publish_sequence(
+    story_index: Path,
+    source_bundle: Path,
+    source_sha256: str,
+    selected: tuple[str, ...],
+    output: Path,
+    *,
+    cancellation: Cancellation | None,
+    command: Sequence[str] | None = None,
+    popen_factory: PopenFactory = subprocess.Popen,
+    require_automatic: bool = True,
+    expected_story_sha256: str | None = None,
+) -> tuple[LiveSequencePlan, SequenceSnapshot]:
+    _raise_if_cancelled(cancellation)
     publisher = (
         tuple(command) if command is not None else reverse1999_live_sequence_command()
     )
@@ -129,12 +318,30 @@ def prepare_reverse1999_sequence(
                 "Story source bundle changed while sequence was prepared.",
                 reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
             )
-        plan = _validated_plan(candidate, story_index, source_sha256, selected)
+        plan, snapshot = _validated_plan(
+            candidate, story_index, source_sha256, selected
+        )
+        if (
+            expected_story_sha256 is not None
+            and snapshot.story_sha256 != expected_story_sha256
+        ):
+            raise PreparedSequenceError(
+                "Prepared story changed",
+                reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
+            )
         if require_automatic:
-            _validate_automatic_plan(plan)
+            _require_automatic(snapshot.automatic_issue)
         _raise_if_cancelled(cancellation)
         os.replace(candidate, output)
-    return _validated_plan(output, story_index, source_sha256, selected)
+    if (
+        _checksum(output, "Live sequence") != snapshot.sha256
+        or _checksum(story_index, "Story index") != snapshot.story_sha256
+    ):
+        raise PreparedSequenceError(
+            "Live sequence changed during publication",
+            reason=SequenceUnavailableReason.INVALID_PLAN,
+        )
+    return replace(plan, path=output), snapshot
 
 
 def prepare_sequence_for_prepared_story(
@@ -155,20 +362,7 @@ def prepare_sequence_for_prepared_story(
         raise PreparedSequenceError(
             f"Unable to read prepared story: {error}"
         ) from error
-    source_bundle = story.metadata.get("source_bundle")
-    if not isinstance(source_bundle, str) or not source_bundle.strip():
-        raise PreparedSequenceError(
-            "Prepared story has no installed source bundle.",
-            reason=SequenceUnavailableReason.SOURCE_UNAVAILABLE,
-        )
-    if story.game != "Reverse: 1999":
-        raise PreparedSequenceError(
-            "Prepared story is not for Reverse: 1999.",
-            reason=SequenceUnavailableReason.UNSUPPORTED_SOURCE,
-        )
-    chapters = tuple(
-        sorted({record.chapter for record in story.records if record.chapter})
-    )
+    source_bundle, chapters = _story_selection(story)
     return prepare_reverse1999_sequence(
         story_index,
         source_bundle,
@@ -181,49 +375,85 @@ def prepare_sequence_for_prepared_story(
     )
 
 
+def _story_selection(story: StoryIndexDocument) -> tuple[str, tuple[str, ...]]:
+    source_bundle = story.metadata.get("source_bundle")
+    if not isinstance(source_bundle, str) or not source_bundle.strip():
+        raise PreparedSequenceError(
+            "Prepared story has no installed source bundle.",
+            reason=SequenceUnavailableReason.SOURCE_UNAVAILABLE,
+        )
+    if story.game != "Reverse: 1999":
+        raise PreparedSequenceError(
+            "Prepared story is not for Reverse: 1999.",
+            reason=SequenceUnavailableReason.UNSUPPORTED_SOURCE,
+        )
+    return source_bundle, tuple(
+        record.chapter for record in story.records if record.chapter
+    )
+
+
 def _validated_plan(
     path: Path,
     story_index: Path,
     source_sha256: str,
     selected: tuple[str, ...],
-) -> LiveSequencePlan:
+) -> tuple[LiveSequencePlan, SequenceSnapshot]:
     try:
-        plan = load_live_sequence_plan(path, story_index)
+        payload = read_regular_bytes(path)
+        plan = load_live_sequence_snapshot(
+            path, story_index, payload, read_regular_bytes(story_index)
+        )
     except (OSError, LiveSequencePlanError) as error:
         raise PreparedSequenceError(
             f"Invalid live-sequence plan: {error}",
             reason=SequenceUnavailableReason.INVALID_PLAN,
         ) from error
+    snapshot = SequenceSnapshot.from_plan(hashlib.sha256(payload).hexdigest(), plan)
+    _check_plan(snapshot, source_sha256, selected)
+    return plan, snapshot
+
+
+def _check_plan(
+    plan: SequenceSnapshot, source_sha256: str, selected: tuple[str, ...]
+) -> None:
     if plan.game_id != "reverse1999":
         raise PreparedSequenceError(
             "Live-sequence plan is not for Reverse: 1999.",
             reason=SequenceUnavailableReason.INVALID_PLAN,
         )
-    if plan.source_extract_sha256 != source_sha256:
+    if plan.source_sha256 != source_sha256:
         raise PreparedSequenceError(
             "Live-sequence plan belongs to different story source bytes.",
             reason=SequenceUnavailableReason.INCOMPATIBLE_SOURCE,
         )
-    if tuple(chapter.chapter for chapter in plan.chapters) != selected:
+    if plan.chapters != selected:
         raise PreparedSequenceError(
             "Live-sequence plan does not cover exactly the selected chapters.",
             reason=SequenceUnavailableReason.INCOMPLETE_COVERAGE,
         )
-    return plan
 
 
-def _validate_automatic_plan(plan: LiveSequencePlan) -> None:
+def _automatic_issue(
+    plan: LiveSequencePlan,
+) -> tuple[SequenceUnavailableReason, str] | None:
     for event in plan.events.values():
         if event.control == "manual":
-            raise PreparedSequenceError(
+            return (
+                SequenceUnavailableReason.MANUAL_BOUNDARY,
                 f"Live-sequence plan has a manual boundary at {event.event_id!r}.",
-                reason=SequenceUnavailableReason.MANUAL_BOUNDARY,
             )
         if event.control != "terminal" and len(event.successors) != 1:
-            raise PreparedSequenceError(
+            return (
+                SequenceUnavailableReason.NONLINEAR,
                 f"Live-sequence plan has no unique successor at {event.event_id!r}.",
-                reason=SequenceUnavailableReason.NONLINEAR,
             )
+    return None
+
+
+def _require_automatic(issue: tuple[SequenceUnavailableReason, str] | None) -> None:
+    if issue is not None:
+        reason, message = issue
+        raise PreparedSequenceError(message, reason=reason)
 
 
 def _run(
@@ -299,6 +529,8 @@ def _raise_if_cancelled(cancellation: Cancellation | None) -> None:
 __all__ = [
     "PreparedSequenceCancelled",
     "PreparedSequenceError",
+    "SequencePreparation",
+    "SequenceSnapshot",
     "prepare_sequence_for_prepared_story",
     "prepare_reverse1999_sequence",
     "reverse1999_live_sequence_command",

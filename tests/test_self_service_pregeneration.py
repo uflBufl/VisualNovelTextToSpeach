@@ -283,6 +283,52 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIsNone(result.plan)
             self.assertIs(result.reason, SequenceUnavailableReason.CANCELLED)
 
+    def test_progressive_reading_keeps_manual_fish_context_but_skips_replaced_plan(
+        self,
+    ):
+        from tests.test_prepared_sequence import write_plan, write_story
+        from vntts.document_identity import sha256_file
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, inputs, _generated, _items = fixture(root)
+            bundle = root / "story.dat"
+            bundle.write_bytes(b"source")
+            write_story(inputs.story_index, source_bundle=bundle)
+            path = inputs.directory / "live-sequence.json"
+            write_plan(path, inputs.story_index, bundle, mode="branch")
+            inputs = replace(
+                inputs,
+                story_index_sha256=sha256_file(inputs.story_index),
+                fish_context_plan_sha256=sha256_file(path),
+            )
+            pool = ManualThreadPool()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(), discovery=lambda: ContentDiscovery(()), thread_pool=pool
+            )
+            self._run_tasks(pool, len(pool.tasks))
+            dialog._job = replace(job, provider_id=dialog.importer.provider_id)
+            dialog._generation_input = inputs
+            dialog._start_prepared_sequence(inputs)
+            self._run_tasks(pool, 1)
+            self.assertIs(
+                dialog.runtime_sequence_unavailable_reason(),
+                SequenceUnavailableReason.MANUAL_BOUNDARY,
+            )
+            settings = dialog.runtime_playback_settings()
+            self.assertEqual(settings.live_sequence_plan, str(path))
+            self.assertEqual(settings.live_sequence_mode, "off")
+
+            write_plan(path, inputs.story_index, bundle)
+            dialog._start_prepared_sequence(inputs)
+            self._run_tasks(pool, 1)
+            self.assertIs(
+                dialog.runtime_sequence_unavailable_reason(),
+                SequenceUnavailableReason.INVALID_PLAN,
+            )
+            self.assertIsNone(dialog.runtime_playback_settings().live_sequence_plan)
+            dialog.reject()
+
     def test_early_publication_keeps_its_reason_after_late_sequence_success(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

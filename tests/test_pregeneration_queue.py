@@ -3053,11 +3053,19 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 control_files={"voice_manifest": without_context.voice_manifest},
             )
             self.assertTrue(old_result.state.is_file())
-            with patch(
-                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
-                side_effect=publish_sequence,
+            with (
+                patch(
+                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                    side_effect=publish_sequence,
+                ),
+                patch.object(
+                    queue_module,
+                    "_fish_context_snapshot",
+                    wraps=queue_module._fish_context_snapshot,
+                ) as read_context,
             ):
                 prepared = store.materialize(job, plan)
+                read_context.assert_called_once()
             self.assertNotEqual(prepared.identity, without_context.identity)
             reused = load_generation_state(
                 generation_state_path(prepared.output_directory), prepared.queue
@@ -3079,6 +3087,27 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 FISH_CONTEXT_VERSION,
             )
             self.assertTrue((prepared.directory / "live-sequence.json").is_file())
+            OfflinePackPublisher().inspect_changes(job, prepared, prepared_by=store)
+            playback = store.sequence_preparation(prepared)
+            sequence = prepared.directory / "live-sequence.json"
+            with (
+                patch("vntts.prepared_sequence.load_live_sequence_snapshot") as parse,
+                patch(
+                    "vntts.prepared_sequence.load_story_index_snapshot"
+                ) as parse_story,
+            ):
+                self.assertEqual(
+                    playback.prepare(
+                        prepared.story_index,
+                        sequence,
+                        prepared.story_index_sha256,
+                        prepared.fish_context_plan_sha256,
+                        Event(),
+                    ),
+                    sequence,
+                )
+                parse.assert_not_called()
+                parse_story.assert_not_called()
             bundle.unlink()
             with (
                 patch(
@@ -3091,7 +3120,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(store.materialize(job, plan), prepared)
-            sequence = prepared.directory / "live-sequence.json"
+            self.assertIsNot(store.sequence_preparation(prepared), playback)
             sequence.write_bytes(sequence.read_bytes() + b" ")
             with self.assertRaisesRegex(
                 PregenerationQueueError, "Fish sequence changed"

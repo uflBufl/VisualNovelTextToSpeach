@@ -148,7 +148,7 @@ from vntts.pregeneration_voices import (
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
     PreparedSequenceError,
-    prepare_sequence_for_prepared_story,
+    SequencePreparation,
 )
 from vntts.prepared_sequence_status import (
     PreparedSequenceResult,
@@ -224,13 +224,17 @@ class _SavedGenerationResults:
 
 
 def _prepare_runtime_sequence(
-    generation_input: PregenerationInput, cancellation: Event
+    generation_input: PregenerationInput,
+    cancellation: Event,
+    playback: SequencePreparation | None = None,
 ) -> PreparedSequenceResult:
     """Worker-safe optional playback setup; never makes preparation fail."""
     try:
-        plan = prepare_sequence_for_prepared_story(
+        plan = (playback or SequencePreparation()).prepare(
             generation_input.story_index,
             generation_input.directory / "live-sequence.json",
+            generation_input.story_index_sha256,
+            generation_input.fish_context_plan_sha256,
             cancellation=cancellation,
         )
     except PreparedSequenceCancelled:
@@ -238,7 +242,7 @@ def _prepare_runtime_sequence(
     except PreparedSequenceError as error:
         logging.getLogger(__name__).info("Story order is unavailable: %s", error)
         return PreparedSequenceResult(reason=error.reason)
-    return PreparedSequenceResult(plan=Path(plan.path))
+    return PreparedSequenceResult(plan=plan)
 
 
 class _StorySelectionCheckbox(QCheckBox):
@@ -4030,6 +4034,7 @@ class OfflineAudioPreparationDialog(QDialog):
         context_plan = (
             generation_input.directory / "live-sequence.json"
             if generation_input.fish_context_plan_sha256 is not None
+            and sequence.reason != SequenceUnavailableReason.INVALID_PLAN
             else None
         )
         reading_plan = sequence.plan or context_plan
@@ -6525,6 +6530,7 @@ class OfflineAudioPreparationDialog(QDialog):
             _prepare_runtime_sequence,
             generation_input,
             self.voice_cancel_event,
+            self.input_store.sequence_preparation(generation_input),
         )
 
     def _prepared_sequence_finished(

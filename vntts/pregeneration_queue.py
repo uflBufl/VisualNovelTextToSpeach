@@ -113,8 +113,11 @@ from vntts.preparation_catalog import PreparationCatalog
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
     PreparedSequenceError,
+    SequencePreparation,
+    SequenceSnapshot,
     prepare_sequence_for_prepared_story,
 )
+from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.recording_index import RecordingIndex
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
@@ -233,16 +236,19 @@ class PregenerationInput:
 class _FishGenerationContext:
     instructions: dict[str, str]
     plan_payload: bytes | None = None
-    source_sha256: str | None = None
-    story_sha256: str | None = None
+    sequence: SequenceSnapshot | None = None
+
+    @property
+    def source_sha256(self) -> str | None:
+        return self.sequence.source_sha256 if self.sequence else None
+
+    @property
+    def story_sha256(self) -> str | None:
+        return self.sequence.story_sha256 if self.sequence else None
 
     @property
     def plan_sha256(self) -> str | None:
-        return (
-            hashlib.sha256(self.plan_payload).hexdigest()
-            if self.plan_payload is not None
-            else None
-        )
+        return self.sequence.sha256 if self.sequence else None
 
     @property
     def sha256(self) -> str:
@@ -352,6 +358,7 @@ class _PreparedDialogue:
     references: _InputReferences
     context_version: int
     history: _RecordingHistory
+    playback: SequencePreparation
     pending_plan: VoicePlan | None = None
 
     def matches(
@@ -378,6 +385,12 @@ class PregenerationInputStore:
         self.job_store = job_store
         self._previous: _PreparedDialogue | None = None
 
+    def sequence_preparation(self, prepared: PregenerationInput) -> SequencePreparation:
+        previous = self._previous
+        if previous is not None and previous.prepared == prepared:
+            return previous.playback
+        return SequencePreparation()
+
     def resume_snapshot(
         self,
         prepared: PregenerationInput,
@@ -389,6 +402,8 @@ class PregenerationInputStore:
         previous = self._previous
         if previous is None or previous.prepared != prepared:
             return None
+        if projection is not None:
+            previous.playback.use_projection(prepared.story_index_sha256, projection)
         try:
             if sha256_file(prepared.queue) != prepared.queue_sha256:
                 return None
@@ -510,6 +525,8 @@ class PregenerationInputStore:
             job, effective, plan.synthesis_backend
         ):
             prior = None
+        # A cancelled playback worker may still be running for the prior input.
+        playback = replace(prior.playback) if prior else SequencePreparation()
         context = None
         if plan.synthesis_backend == "fish-s2-pro":
             # GGUF retains audio event tags but has no scene instruction channel.
@@ -522,9 +539,12 @@ class PregenerationInputStore:
                     selected,
                     effective,
                     cancellation,
+                    playback=playback,
                     previous=prior.context if prior else None,
                 )
             )
+            if context.sequence is not None:
+                playback.sequence = context.sequence
             if prior is not None and context != prior.context:
                 prior = None
 
@@ -567,6 +587,7 @@ class PregenerationInputStore:
                 references,
                 FISH_CONTEXT_VERSION,
                 history,
+                playback,
                 plan if defer_recordings else None,
             )
             return result
@@ -629,13 +650,7 @@ class PregenerationInputStore:
                         staging, story_path, story, selected, effective
                     )
                 if context is not None and context.plan_payload is not None:
-                    context_path = staging / "live-sequence.json"
-                    context_path.write_bytes(context.plan_payload)
-                    if (
-                        prior is None
-                        and _fish_context_snapshot(context_path, story_path) != context
-                    ):
-                        raise PregenerationQueueError("Fish scene context changed")
+                    (staging / "live-sequence.json").write_bytes(context.plan_payload)
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
                 voices = _write_effective_voices(staging, effective, references)
@@ -715,13 +730,26 @@ class PregenerationInputStore:
                 )
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
+                story_digest = sha256_file(story_path)
+                # The prompts and graph were admitted together. Check the actual
+                # staging files against that snapshot before publishing them.
+                if (
+                    context is not None
+                    and context.sequence is not None
+                    and (
+                        context.story_sha256 != story_digest
+                        or context.plan_sha256
+                        != sha256_file(staging / "live-sequence.json")
+                    )
+                ):
+                    raise PregenerationQueueError("Fish scene context changed")
                 document: dict[str, object] = {
                     "schema_version": generation_input_schema_version,
                     "identity": identity,
                     "job_id": job.job_id,
                     "source_story_index_sha256": job.story_index_sha256,
                     "voice_plan_controls_sha256": plan.synthesis_controls_sha256,
-                    "story_index_sha256": sha256_file(story_path),
+                    "story_index_sha256": story_digest,
                     "voice_manifest_sha256": sha256_file(voice_path),
                     "queue_sha256": sha256_file(queue_path),
                     "queue_items": len(queue.items),
@@ -993,10 +1021,8 @@ def _fish_context_snapshot(
     apply_context_policy: bool = True,
 ) -> _FishGenerationContext:
     plan_payload = read_regular_bytes(plan_path)
-    if (
-        expected_sha256 is not None
-        and hashlib.sha256(plan_payload).hexdigest() != expected_sha256
-    ):
+    digest = hashlib.sha256(plan_payload).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
         raise PregenerationQueueError("Prepared Fish sequence changed")
     story_payload = read_regular_bytes(story_path)
     sequence = load_live_sequence_snapshot(
@@ -1010,10 +1036,7 @@ def _fish_context_snapshot(
         else {}
     )
     return _FishGenerationContext(
-        instructions,
-        plan_payload,
-        sequence.source_extract_sha256,
-        sequence.story_index_sha256,
+        instructions, plan_payload, SequenceSnapshot.from_plan(digest, sequence)
     )
 
 
@@ -1024,6 +1047,7 @@ def _prepare_fish_generation_context(
     effective: EffectiveVoiceRoutes,
     cancellation: _Cancellation | None,
     *,
+    playback: SequencePreparation,
     previous: _FishGenerationContext | None = None,
 ) -> _FishGenerationContext:
     """Retry unavailable sequence preparation, reusing verified immutable plans."""
@@ -1032,9 +1056,10 @@ def _prepare_fish_generation_context(
     source_sha256 = None
     if isinstance(source_bundle, str) and source_bundle.strip():
         try:
-            source_sha256 = sha256_file(Path(source_bundle).expanduser())
-        except OSError:
-            pass
+            source_sha256 = playback.source_digest(Path(source_bundle).expanduser())
+        except PreparedSequenceError as error:
+            if error.reason == SequenceUnavailableReason.INCOMPATIBLE_SOURCE:
+                raise PregenerationQueueError(str(error)) from error
     if (
         previous is not None
         and previous.plan_payload is not None

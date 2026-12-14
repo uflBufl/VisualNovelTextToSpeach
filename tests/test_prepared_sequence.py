@@ -22,6 +22,7 @@ import vntts.prepared_sequence as prepared_sequence
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
     PreparedSequenceError,
+    SequencePreparation,
     prepare_reverse1999_sequence,
     prepare_sequence_for_prepared_story,
     reverse1999_live_sequence_command,
@@ -316,6 +317,87 @@ class PreparedSequenceTest(unittest.TestCase):
         self.assertEqual(plan.path, self.output.resolve())
         publisher.assert_not_called()
 
+    def test_runtime_reuses_matching_bytes_across_directories_and_rechecks_edits(self):
+        write_story(self.story, source_bundle=self.bundle)
+        write_plan(self.output, self.story, self.bundle)
+        playback = SequencePreparation()
+        digest = sha256_file(self.story)
+        playback.prepare(self.story, self.output, digest, None, Event())
+        edited = self.root / "edited"
+        edited.mkdir()
+        story, output = edited / self.story.name, edited / self.output.name
+        story.write_bytes(self.story.read_bytes())
+        output.write_bytes(self.output.read_bytes())
+        with (
+            patch.object(prepared_sequence, "load_story_index_snapshot") as read_story,
+            patch.object(prepared_sequence, "load_live_sequence_snapshot") as read_plan,
+        ):
+            self.assertEqual(
+                playback.prepare(story, output, digest, None, Event()), output
+            )
+            story.write_bytes(story.read_bytes() + b"\n")
+            with self.assertRaisesRegex(PreparedSequenceError, "story changed"):
+                playback.prepare(story, output, digest, None, Event())
+            read_story.assert_not_called()
+            read_plan.assert_not_called()
+        story.write_bytes(self.story.read_bytes())
+        write_plan(output, story, self.bundle, mode="branch")
+        for expected in (None, sha256_file(output)):
+            with self.assertRaises(PreparedSequenceError) as caught:
+                playback.prepare(story, output, digest, expected, Event())
+            self.assertIs(
+                caught.exception.reason, SequenceUnavailableReason.MANUAL_BOUNDARY
+            )
+        output.write_bytes(self.output.read_bytes())
+        self.assertEqual(playback.prepare(story, output, digest, None, Event()), output)
+
+    def test_runtime_never_replaces_a_bound_context_plan_and_retries_missing_inputs(
+        self,
+    ):
+        write_story(self.story, source_bundle=self.bundle)
+        write_plan(self.output, self.story, self.bundle)
+        expected = sha256_file(self.output)
+        digest = sha256_file(self.story)
+        original = self.output.read_bytes()
+        source = self.bundle.read_bytes()
+        playback = SequencePreparation()
+        cancelled = Event()
+        with patch.object(prepared_sequence, "_publish_sequence") as publish:
+
+            def prepare():
+                return playback.prepare(
+                    self.story, self.output, digest, expected, cancelled
+                )
+
+            self.assertEqual(prepare(), self.output)
+            self.bundle.write_bytes(b"x" * len(source))
+            with self.assertRaises(PreparedSequenceError) as changed:
+                prepare()
+            self.assertIs(
+                changed.exception.reason, SequenceUnavailableReason.INCOMPATIBLE_SOURCE
+            )
+            self.assertEqual(self.output.read_bytes(), original)
+            self.bundle.unlink()
+            with self.assertRaises(PreparedSequenceError) as missing:
+                prepare()
+            self.assertIs(
+                missing.exception.reason, SequenceUnavailableReason.SOURCE_UNAVAILABLE
+            )
+            self.bundle.write_bytes(source)
+            self.assertEqual(prepare(), self.output)
+            self.output.write_bytes(original + b" ")
+            with self.assertRaisesRegex(PreparedSequenceError, "Fish sequence changed"):
+                prepare()
+            self.output.unlink()
+            with self.assertRaises(PreparedSequenceError):
+                prepare()
+            self.output.write_bytes(original)
+            self.assertEqual(prepare(), self.output)
+            cancelled.set()
+            with self.assertRaises(PreparedSequenceCancelled):
+                prepare()
+            publish.assert_not_called()
+
     def test_prepared_story_uses_its_exact_bundle_and_chapters(self):
         write_story(self.story, source_bundle=self.bundle)
         started = []
@@ -339,6 +421,73 @@ class PreparedSequenceTest(unittest.TestCase):
 
         self.assertEqual(plan.path, self.output.resolve())
         self.assertEqual(started[0].count("--chapter"), 1)
+
+    def test_runtime_keeps_the_published_plan_but_retries_after_a_bundle_change(self):
+        write_story(self.story, source_bundle=self.bundle)
+        digest = sha256_file(self.story)
+        playback = SequencePreparation()
+
+        def publish(arguments, *_args):
+            output = Path(arguments[arguments.index("--output") + 1])
+            write_plan(output, self.story, self.bundle)
+
+        def prepare():
+            return playback.prepare(self.story, self.output, digest, None, Event())
+
+        with (
+            patch.object(
+                prepared_sequence,
+                "reverse1999_live_sequence_command",
+                return_value=("publisher",),
+            ),
+            patch.object(prepared_sequence, "_run", side_effect=publish) as run,
+            patch.object(
+                prepared_sequence, "reusable_file_signature", return_value=None
+            ),
+            patch.object(
+                prepared_sequence,
+                "load_live_sequence_snapshot",
+                wraps=prepared_sequence.load_live_sequence_snapshot,
+            ) as parse,
+        ):
+            self.assertEqual(prepare(), self.output)
+            self.assertEqual(prepare(), self.output)
+            run.assert_called_once()
+            parse.assert_called_once()
+            self.bundle.write_bytes(b"edited bundle")
+            self.assertEqual(prepare(), self.output)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(playback.sequence.source_sha256, sha256_file(self.bundle))
+
+    def test_runtime_rejects_replacement_during_publication(self):
+        write_story(self.story, source_bundle=self.bundle)
+        replace_file = prepared_sequence.os.replace
+
+        def replace_and_change(candidate, output):
+            replace_file(candidate, output)
+            if Path(output) == self.output.resolve():
+                self.output.write_bytes(b"{}")
+
+        def publish(arguments):
+            write_plan(
+                Path(arguments[arguments.index("--output") + 1]),
+                self.story,
+                self.bundle,
+            )
+
+        with (
+            patch.object(
+                prepared_sequence.os, "replace", side_effect=replace_and_change
+            ),
+            self.assertRaisesRegex(PreparedSequenceError, "changed during publication"),
+        ):
+            prepare_sequence_for_prepared_story(
+                self.story,
+                self.output,
+                command=("publisher",),
+                popen_factory=lambda args, **_kwargs: FinishedPublisher(args, publish),
+            )
 
     def test_replaces_stale_plan_with_selected_exact_inputs(self):
         stale_bundle = self.root / "old-story.dat"
