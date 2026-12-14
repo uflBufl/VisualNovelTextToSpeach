@@ -76,7 +76,7 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 session.restore_cached(plan, requests)
                 for _, source, _ in requests:
                     self.assertIsNotNone(session.peek(plan, group, source))
-                parse.assert_called_once()
+                parse.assert_not_called()
                 expected = {
                     checksum
                     for candidate in group.candidates
@@ -85,7 +85,7 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 self.assertEqual(preflight.call_count, len(expected))
                 session.close()
                 restored.session().restore_cached(plan, requests)
-                parse.assert_called_once()
+                parse.assert_not_called()
                 self.assertEqual(preflight.call_count, len(expected))
 
     def test_empty_cache_never_loads_authority_and_reports_correlated_misses(self):
@@ -1259,7 +1259,7 @@ class VoiceAuditionQueueTest(unittest.TestCase):
             with patch.object(service, "lookup", wraps=service.lookup) as lookup:
                 ready = session.peek(*current, revalidate=False)
                 lookup.assert_not_called()
-            if current[0].catalog_choices.signature is None:
+            if current[0].catalog.signature is None:
                 self.assertIsNone(ready)
                 ready = session.peek(*current)
             self.assertEqual(ready.path, preview.path)
@@ -1679,21 +1679,27 @@ class VoiceAuditionQueueTest(unittest.TestCase):
                 self.assertEqual(len(backend.requests), waiter_count - 1)
 
     def test_cached_input_mutation_is_rejected_before_playback(self):
-        with TemporaryDirectory() as directory:
-            plan, group, manifest, _, owner = self.fixture(Path(directory))
-            session = owner.session()
-            session.generate(plan, group, group.candidates[0].source_id)
-            lookup = owner.service.lookup
+        for attached, message in (
+            (True, "Character voices changed after planning"),
+            (False, "inputs changed"),
+        ):
+            with self.subTest(attached=attached), TemporaryDirectory() as directory:
+                plan, group, manifest, _, owner = self.fixture(Path(directory))
+                if not attached:
+                    plan = replace(plan, catalog=None)
+                session = owner.session()
+                session.generate(plan, group, group.candidates[0].source_id)
+                lookup = owner.service.lookup
 
-            def changed(*args, **kwargs):
-                result = lookup(*args, **kwargs)
-                manifest.write_bytes(manifest.read_bytes() + b"\n")
-                return result
+                def changed(*args, **kwargs):
+                    result = lookup(*args, **kwargs)
+                    manifest.write_bytes(manifest.read_bytes() + b"\n")
+                    return result
 
-            with patch.object(owner.service, "lookup", side_effect=changed):
-                with self.assertRaisesRegex(VoiceAuditionError, "inputs changed"):
-                    session.generate(plan, group, group.candidates[0].source_id)
-            owner.close()
+                with patch.object(owner.service, "lookup", side_effect=changed):
+                    with self.assertRaisesRegex(VoiceAuditionError, message):
+                        session.generate(plan, group, group.candidates[0].source_id)
+                owner.close()
 
     def test_completed_work_keeps_generated_previews_and_identity_evidence(self):
         with TemporaryDirectory() as directory:

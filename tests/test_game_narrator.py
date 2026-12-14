@@ -47,7 +47,11 @@ from vntts.inline_notice import ERROR_ACCENT
 from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_ui import ReferenceColumn
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import PregenerationVoiceError, VoicePlanStore
+from vntts.pregeneration_voices import (
+    PregenerationVoiceError,
+    VoicePlanStore,
+    voice_catalog_for_manifest,
+)
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
@@ -105,7 +109,7 @@ class GameNarratorTest(unittest.TestCase):
             speech_backend="zonos3-mini", voice_manifest=None
         )
         dialog = self.editor(settings=settings, wait_for_initial_role=False)
-        dialog._catalog_registry = CharacterVoiceRegistry()
+        dialog._catalog = None
         plan = dialog._narrator_plan(settings)
         self.assertIsNone(plan.voice_manifest)
         self.assertEqual(plan.groups[0].candidates[0].source_id, "default")
@@ -1889,7 +1893,7 @@ class GameNarratorTest(unittest.TestCase):
     def test_saved_game_voice_label_uses_library_without_the_catalog(self):
         self.bind_narrator()
         dialog = self.editor()
-        dialog._catalog_registry = CharacterVoiceRegistry()
+        dialog._catalog = None
         with patch("vntts.game_narrator_ui.registry_with_voice_library") as rebuild:
             dialog._role_changed()
             self.drain()
@@ -1898,16 +1902,12 @@ class GameNarratorTest(unittest.TestCase):
 
     def test_imported_voice_catalog_failure_is_logged(self):
         dialog = self.editor()
-        with (
-            patch(
-                "vntts.game_narrator_ui.CharacterVoiceRegistry.from_file",
-                side_effect=OSError("catalog unreadable"),
-            ),
-            self.assertLogs("vntts.game_narrator_ui", level="ERROR") as logged,
-        ):
+        self.manifest.unlink()
+        with self.assertLogs("vntts.game_narrator_ui", level="ERROR") as logged:
             dialog.set_voice_context(character="Narrator")
 
         self.assertIn("Unable to load imported voice catalog", logged.output[0])
+        self.assertIsNone(dialog._catalog)
 
     def test_saved_reference_missing_from_catalog_opens_without_a_new_donor(self):
         for role in ("Narrator", "Aderyn"):
@@ -2701,11 +2701,11 @@ class GameNarratorTest(unittest.TestCase):
     def test_inherited_variant_without_optional_metadata_keeps_defaults(self):
         self.importer.narrator_characters.return_value = ("Rhiannon",)
         self.importer.open_game_voice_references.return_value = self.manifest
-        registry = CharacterVoiceRegistry.from_file(self.manifest)
+        catalog = voice_catalog_for_manifest(self.manifest)
         variants = ({"character": "Rhiannon", "voice_character": "rhiannon"},)
         with patch(
-            "vntts.game_narrator.validated_player_voice_candidates",
-            return_value=(registry, variants),
+            "vntts.game_narrator.validated_player_voice_catalog",
+            return_value=(catalog, variants),
         ):
             dialog = self.editor(settings=self.settings.updated(voice_manifest=None))
             self.select(dialog, "donor", source="character:rhiannon")
@@ -2722,8 +2722,11 @@ class GameNarratorTest(unittest.TestCase):
         plan, group, _manifest = ambiguous_fixture(self.root / "story")
         dialog = self.editor()
         self.importer.reset_mock()
-        dialog.set_voice_context(plan, character=group.character)
-        self.drain()
+        with patch.object(CharacterVoiceRegistry, "from_document") as parse:
+            dialog.set_voice_context(plan, character=group.character)
+            self.drain()
+            parse.assert_not_called()
+        self.assertIs(dialog._catalog_registry, plan.prepared_registry())
         self.assertEqual(dialog.voice_panel.current_group(), group)
         self.assertEqual(dialog.voice_panel.current_selection[0], plan)
         self.importer.open_game_voice_references.assert_not_called()
@@ -2735,6 +2738,107 @@ class GameNarratorTest(unittest.TestCase):
         job = jobs.create_or_resume(story, ("story",))
         store = VoicePlanStore(jobs, voice_library=VoiceLibrary(self.root / "planning"))
         return store.create(job, self.settings, manifest_path=self.manifest)
+
+    def test_imported_catalog_is_shared_across_donors_preview_and_save(self):
+        dialog = self.editor()
+        registry = dialog._catalog_registry
+        with (
+            patch.object(CharacterVoiceRegistry, "from_file") as load,
+            patch.object(CharacterVoiceRegistry, "from_document") as parse,
+            patch.object(
+                registry, "unique_voices", wraps=registry.unique_voices
+            ) as scan,
+        ):
+            for donor in ("character:rhiannon", "character:centurion"):
+                self.select(dialog, "donor", source=donor)
+                plan = dialog.voice_panel.current_selection[0]
+                self.assertIs(plan.prepared_registry(), registry)
+                self.listen(dialog, original=True)
+            self.save(dialog)
+            load.assert_not_called()
+            parse.assert_not_called()
+            scan.assert_not_called()
+        wav = self.manifest.parent / "references" / "centurion.wav"
+        self.assertEqual(
+            self.library.binding("Narrator").source_sha256s, (sha256_file(wav),)
+        )
+
+    def test_imported_save_rejects_changed_metadata_even_with_the_same_wav(self):
+        self.bind_narrator()
+        before = self.library.bindings()
+        with patch(
+            "vntts.pregeneration_voices.reusable_file_signature", return_value=None
+        ):
+            plan = imported_character_preview_plan(
+                self.settings, self.manifest, "character:centurion", "Preview."
+            )
+            document = json.loads(self.manifest.read_text())
+            voice = next(v for v in document["voices"] if v["character"] == "Centurion")
+            voice["speaker"] = "Changed speaker"
+            self.manifest.write_text(json.dumps(document))
+            for choice in (plan, replace(plan, catalog=None)):
+                with self.subTest(attached=choice.catalog is not None):
+                    with self.assertRaisesRegex(
+                        PregenerationVoiceError, "inventory changed"
+                    ):
+                        bind_voice_library_selection(
+                            self.settings,
+                            self.manifest,
+                            "character:centurion",
+                            "Centurion",
+                            root=self.library.root,
+                            plan=choice,
+                            expected_reference_sha256s=choice.groups[
+                                0
+                            ].reference_sha256s,
+                        )
+                    self.assertEqual(self.library.bindings(), before)
+            fresh = imported_character_preview_plan(
+                self.settings, self.manifest, "character:centurion", "Preview."
+            )
+            self.assertEqual(fresh.groups[0].source_speaker, "Changed speaker")
+
+    def test_imported_catalog_rejects_a_manifest_link_to_identical_bytes(self):
+        source = "character:centurion"
+        plan = imported_character_preview_plan(
+            self.settings, self.manifest, source, "Preview."
+        )
+        original = self.manifest.rename(self.manifest.with_suffix(".backup"))
+        symlink_or_skip(self.manifest, original)
+        with self.assertRaisesRegex(VoiceAuditionError, "changed after planning"):
+            self.service.reference_audio(plan, plan.groups[0], source)
+        with self.assertRaisesRegex(
+            PregenerationVoiceError, "Unable to read voice manifest"
+        ):
+            bind_voice_library_selection(
+                self.settings,
+                self.manifest,
+                source,
+                "Centurion",
+                root=self.library.root,
+                plan=plan,
+            )
+        self.assertIsNone(self.library.binding("Narrator"))
+
+    def test_imported_catalog_does_not_authorize_a_replaced_second_wav(self):
+        document = json.loads(self.manifest.read_text())
+        voice = next(v for v in document["voices"] if v["character"] == "Centurion")
+        second = self.manifest.parent / "references" / "alternate.wav"
+        second.write_bytes(clean_wav_bytes(amplitude=0.3))
+        voice["references"].append("references/alternate.wav")
+        self.manifest.write_text(json.dumps(document))
+        dialog = self.editor()
+        self.select(dialog, "donor", source="character:centurion")
+        self.listen(dialog, original=True)
+        plan, group, source = dialog.voice_panel.current_selection
+
+        second.write_bytes(clean_wav_bytes(amplitude=0.4))
+        with self.assertRaisesRegex(VoiceAuditionError, "changed after planning"):
+            self.service.reference_audio(plan, group, source)
+        dialog.voice_panel.a_use.click()
+        self.drain()
+        self.assertIn("reference changed", dialog.voice_panel.status.toPlainText())
+        self.assertIsNone(self.library.binding("Narrator"))
 
     def test_story_editor_reuses_the_prepared_catalog_through_save(self):
         plan = self.prepared_story_plan()
@@ -3500,15 +3604,15 @@ class GameNarratorTest(unittest.TestCase):
     def test_preview_checksum_disappearance_uses_value_error_boundary(self):
         with TemporaryDirectory() as directory:
             manifest = self.narrator_manifest(Path(directory))
-            original_loader = CharacterVoiceRegistry.from_file
+            original_loader = CharacterVoiceRegistry.from_document
 
-            def load_then_disappear(path):
-                registry = original_loader(path)
+            def load_then_disappear(document, path):
+                registry = original_loader(document, path)
                 manifest.unlink()
                 return registry
 
             with patch(
-                "vntts.game_narrator.CharacterVoiceRegistry.from_file",
+                "vntts.game_narrator.CharacterVoiceRegistry.from_document",
                 side_effect=load_then_disappear,
             ):
                 with self.assertRaises(ValueError) as raised:

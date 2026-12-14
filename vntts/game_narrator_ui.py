@@ -66,7 +66,6 @@ from vntts.game_narrator import (
     imported_character_preview_plan,
     merge_voice_plans,
     narrator_preview_plan,
-    voice_registry_for_manifest,
 )
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
@@ -89,10 +88,12 @@ from vntts.pregeneration_voices import (
     Cancellation,
     PregenerationVoiceError,
     VoiceCandidate,
+    VoiceCatalog,
     VoiceGroup,
     VoicePlan,
     pregeneration_narrator_source_id,
     resolve_pregeneration_settings,
+    voice_catalog_for_manifest,
 )
 from vntts.qt_audio import QtPcmPlayer
 from vntts.role_portrait import role_portrait, role_portraits
@@ -463,14 +464,12 @@ class GameNarratorDialog(QDialog):
         self._mode = "donor"
         self._has_binding = False
         self._game_donors: dict[str, str] = {}
-        self._catalog_donors: dict[str, str] = {}
         self._saved_donors: dict[str, list[VoiceBinding]] = {}
         self._recording_bindings: dict[str, VoiceBinding] = {}
         self._selection_binding: VoiceBinding | None = None
         self._game_donor_names: tuple[str, ...] | None = None
         self._installation_root: Path | None = None
-        self._catalog_manifest: str | Path | None = None
-        self._catalog_registry = CharacterVoiceRegistry()
+        self._catalog: VoiceCatalog | None = None
         self._voice_context: VoicePlan | None = None
         self._role_groups: dict[str, VoiceGroup] = {}
         self.selected_role = "Narrator"
@@ -1013,6 +1012,10 @@ class GameNarratorDialog(QDialog):
                 "Voice bindings changed concurrently; rollback was skipped"
             )
 
+    @property
+    def _catalog_registry(self) -> CharacterVoiceRegistry:
+        return self._catalog.registry if self._catalog else CharacterVoiceRegistry()
+
     def set_voice_context(
         self,
         plan: VoicePlan | None = None,
@@ -1037,26 +1040,20 @@ class GameNarratorDialog(QDialog):
                 )
                 self._role_groups.setdefault(identity, group)
         self._story_titles = tuple(story_titles)
-        self._catalog_manifest = (
+        manifest = (
             plan.voice_manifest
             if plan is not None and plan.voice_manifest
             else self.settings_value.voice_manifest or find_default_voice_manifest()
         )
+        self._catalog = None
         try:
-            if self._catalog_manifest:
-                self._catalog_registry, _ = voice_registry_for_manifest(
-                    self._catalog_manifest, plan
-                )
-            else:
-                self._catalog_registry = CharacterVoiceRegistry()
+            if manifest:
+                self._catalog = voice_catalog_for_manifest(manifest, plan)
+                if plan is not None and plan.voice_manifest and plan.catalog is None:
+                    self._voice_context = replace(plan, catalog=self._catalog)
         except (OSError, ValueError, PregenerationVoiceError) as error:
             logger.exception("Unable to load imported voice catalog")
             self._set_status(f"Unable to load imported voices: {error}")
-            self._catalog_registry = CharacterVoiceRegistry()
-        self._catalog_donors = {}
-        for voice in self._catalog_registry.unique_voices():
-            if voice.references:
-                self._catalog_donors.setdefault(voice.donor_id, voice.donor_name)
         self._saved_donors = {}
         bindings = self.voice_library.bindings()
         for binding in bindings:
@@ -1150,7 +1147,7 @@ class GameNarratorDialog(QDialog):
             voice = self._catalog_registry.voices.get(
                 normalize_character_name(source.removeprefix("character:"))
             )
-            if voice and voice.donor_id in self._catalog_donors:
+            if voice and self._catalog and voice.donor_id in self._catalog.donors:
                 return "donor", voice.donor_id
         if binding and binding.source_sha256s:
             label = voice_binding_label(binding) or role
@@ -1274,8 +1271,7 @@ class GameNarratorDialog(QDialog):
             selected,
             self._voice_context,
             self._story_group(),
-            self._catalog_manifest,
-            self._catalog_registry,
+            self._catalog,
         )
         if self.current_voice_runner.active:
             self._pending_current_voice = request
@@ -1290,8 +1286,7 @@ class GameNarratorDialog(QDialog):
         selected: str | None,
         story_plan: VoicePlan | None,
         story_group: VoiceGroup | None,
-        manifest: str | Path | None,
-        registry: CharacterVoiceRegistry,
+        catalog: VoiceCatalog | None,
     ) -> CurrentVoice:
         authorities: tuple[tuple[str, VoiceBinding | None], ...] = ((role, binding),)
         label = voice_binding_label(binding) or selected or "Automatic"
@@ -1300,21 +1295,20 @@ class GameNarratorDialog(QDialog):
             plan = self._narrator_plan(settings, role, binding=binding)
         elif selected and selected != "default":
             plan = narrator_preview_plan(
-                settings, manifest, selected, COMPARISON_PREVIEW_TEXT, plan=story_plan
+                settings, catalog, selected, COMPARISON_PREVIEW_TEXT
             )
         elif selected is None and story_plan is not None and story_group is not None:
             plan, label = self._current_story_voice(story_plan, story_group)
             if plan is None:
                 selected = "default"
         elif selected is None:
-            voice = registry.resolve(role)
+            voice = catalog.registry.resolve(role) if catalog else None
             if voice is not None and voice.references:
                 plan = narrator_preview_plan(
                     settings,
-                    manifest,
+                    catalog,
                     f"character:{normalize_character_name(voice.character)}",
                     COMPARISON_PREVIEW_TEXT,
-                    plan=story_plan,
                 )
                 label = f"Automatic: {voice_source_label(voice.source_character or voice.character)}"
             else:
@@ -1830,7 +1824,11 @@ class GameNarratorDialog(QDialog):
 
     def _populate_donors(self) -> None:
         selected = self._selected_donor
-        donors = self._catalog_donors.copy()
+        donors = (
+            {key: voices[0].donor_name for key, voices in self._catalog.donors.items()}
+            if self._catalog
+            else {}
+        )
         for key, bindings in self._saved_donors.items():
             donors.setdefault(key, voice_binding_label(bindings[0]) or bindings[0].role)
         if self._voice_context is not None:
@@ -1884,8 +1882,7 @@ class GameNarratorDialog(QDialog):
             self._donor_recordings,
             self.settings_value,
             self._game_donors.get(donor or ""),
-            self._catalog_manifest if donor in self._catalog_donors else None,
-            self._voice_context,
+            self._catalog if self._catalog and donor in self._catalog.donors else None,
             donor,
             local_bindings,
             self._mode == "saved",
@@ -1895,8 +1892,7 @@ class GameNarratorDialog(QDialog):
         self,
         settings: AppSettings,
         game_character: str | None,
-        manifest: str | Path | None,
-        plan: VoicePlan | None,
+        catalog: VoiceCatalog | None,
         donor: str,
         bindings: list[VoiceBinding],
         saved_first: bool,
@@ -1904,15 +1900,14 @@ class GameNarratorDialog(QDialog):
         plans: list[VoicePlan] = []
         owners: dict[tuple[tuple[str, ...], str | None], VoiceBinding] = {}
         errors: list[Exception] = []
-        if manifest:
+        if catalog:
             try:
                 plans.append(
                     imported_character_preview_plan(
                         settings,
-                        Path(manifest),
+                        catalog,
                         donor,
                         COMPARISON_PREVIEW_TEXT,
-                        plan=plan,
                     )
                 )
             except (OSError, ValueError, PregenerationVoiceError) as error:
@@ -2268,7 +2263,7 @@ class GameNarratorDialog(QDialog):
                 plan=plan,
             )
         else:
-            registry, _ = voice_registry_for_manifest(manifest, plan)
+            registry = voice_catalog_for_manifest(manifest, plan).registry
             selected = registry.resolve_source(source_id)
             if (
                 selected is None

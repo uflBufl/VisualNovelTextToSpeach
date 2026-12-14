@@ -72,7 +72,6 @@ from vntts.game_content_importer import (
 from vntts.game_narrator import (
     load_original_reference,
     narrator_preview_plan,
-    voice_registry_for_manifest,
 )
 from vntts.game_source_menu import GameSourceMenu
 from vntts.generation_database import state_path as generation_state_path
@@ -140,10 +139,10 @@ from vntts.pregeneration_voices import (
     VoiceGroup,
     VoicePlan,
     VoicePlanStore,
-    _reference_duration_seconds,
     player_voice_catalog_is_current,
     pregeneration_narrator_source_id,
     resolve_pregeneration_settings,
+    voice_catalog_for_manifest,
 )
 from vntts.preparation_state import PreparationStage, PreparationState, StopAction
 from vntts.prepared_sequence import (
@@ -157,7 +156,6 @@ from vntts.prepared_sequence_status import (
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.qt_audio import QtPcmPlayer
-from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.role_portrait import role_icon, role_portrait, role_portraits
 from vntts.section_button import SectionButton
@@ -2066,7 +2064,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 self.model_setup.open_catalog()
                 return
             self.summary_voice_preview.play(plan, group, source, text)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, PregenerationVoiceError) as error:
             logging.getLogger(__name__).exception("Unable to preview story voice")
             self._set_confirmation_status(
                 f"Unable to preview this voice: {error}", error=True
@@ -2616,32 +2614,11 @@ class OfflineAudioPreparationDialog(QDialog):
         if isinstance(plan.voice_manifest, (str, bytes)) and (
             backend != "pocket-tts" or pocket_model_ready(model)
         ):
-            if isinstance(plan, VoicePlan):
-                prepared = plan.prepared_narrator_choices()
-                if prepared is not None:
-                    return (*choices, *prepared)
-            registry = CharacterVoiceRegistry.from_file(plan.voice_manifest)
-            choices.extend(
-                choice
-                for choice in registry.choices()
-                if not self._narrator_duration_rejection_reason(
-                    registry, choice.id, backend
-                )
+            catalog = voice_catalog_for_manifest(
+                plan.voice_manifest, plan if isinstance(plan, VoicePlan) else None
             )
+            choices.extend(catalog.narrator_choices(backend))
         return tuple(choices)
-
-    @staticmethod
-    def _narrator_duration_rejection_reason(
-        registry: CharacterVoiceRegistry, source_id: str, backend: str
-    ) -> str | None:
-        if backend != "chatterbox-nano":
-            return None
-        voice = registry.resolve_source(source_id)
-        if voice is None or not voice.references:
-            return None
-        return cloning_duration_rejection_reason(
-            backend, _reference_duration_seconds(voice.references[0])
-        )
 
     def _populate_narrator_choices(self, choices: tuple[VoiceChoice, ...]) -> None:
         current = pregeneration_narrator_source_id(
@@ -2772,7 +2749,7 @@ class OfflineAudioPreparationDialog(QDialog):
                     narrator_plan, narrator_group, source = (
                         self._summary_narrator_request(group)
                     )
-                except OSError, ValueError:
+                except OSError, ValueError, PregenerationVoiceError:
                     continue
                 text = (
                     COMPARISON_PREVIEW_TEXT
@@ -2782,7 +2759,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 narrator_requests.append((narrator_plan, narrator_group, source, text))
         try:
             narrator_plan, narrator_group, source = self._summary_narrator_request()
-        except OSError, ValueError:
+        except OSError, ValueError, PregenerationVoiceError:
             pass
         else:
             text = (
@@ -3422,11 +3399,12 @@ class OfflineAudioPreparationDialog(QDialog):
                 rollback = self.voice_library.binding_rollback()
                 try:
                     manifest = self._voice_plan.voice_manifest
-                    registry, digest = (
-                        voice_registry_for_manifest(manifest, self._voice_plan)
+                    catalog = (
+                        voice_catalog_for_manifest(manifest, self._voice_plan)
                         if manifest and source_id.startswith("character:")
-                        else (CharacterVoiceRegistry(), None)
+                        else None
                     )
+                    registry = catalog.registry if catalog else CharacterVoiceRegistry()
                     if source_id.startswith("preset:") and source_id.removeprefix(
                         "preset:"
                     ) not in built_in_speakers(
@@ -3436,19 +3414,16 @@ class OfflineAudioPreparationDialog(QDialog):
                         raise ValueError(
                             "This built-in voice is unavailable with the selected model."
                         )
-                    duration_reason = self._narrator_duration_rejection_reason(
-                        registry, source_id, self._voice_plan.synthesis_backend
-                    )
-                    if duration_reason:
-                        raise ValueError(duration_reason)
                     expected = None
-                    if digest is not None:
-                        key = normalize_character_name(
-                            source_id.removeprefix("character:")
+                    if catalog:
+                        reason = catalog.narrator_duration_rejection_reason(
+                            source_id, self._voice_plan.synthesis_backend
                         )
-                        selected = registry.voices.get(key)
-                        if selected is not None:
-                            expected = tuple(path.stem for path in selected.references)
+                        if reason:
+                            raise ValueError(reason)
+                        selected = registry.resolve_source(source_id)
+                        if selected:
+                            expected = catalog.published_hashes(selected)
                     remember_voice_binding(
                         self.voice_library,
                         registry,

@@ -137,7 +137,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         plan = self.dialog.voice_plan_store.create(
             job, AppSettings(speech_backend="chatterbox-nano"), manifest_path=manifest
         )
-        expected = self.dialog._voice_choices(replace(plan, catalog_choices=None))
+        expected = self.dialog._voice_choices(replace(plan, catalog=None))
         self.assertIn("character:centurion", {item.id for item in expected})
         self.assertNotIn("character:rhiannon", {item.id for item in expected})
         with patch.object(
@@ -198,6 +198,24 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.library.binding("Narrator").source_sha256s, (original.sha256,)
             )
             load.assert_not_called()
+
+    def test_changed_catalog_pauses_narrator_preview_without_closing_review(self):
+        self.library.select("Narrator", route="voice", source_id="character:centurion")
+        plan = self.show_plan((self.saved_group(narrator_candidate=None),))
+        self.assertEqual(
+            self.dialog.narrator_choice.currentData(), "character:centurion"
+        )
+        manifest = Path(plan.voice_manifest)
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with patch.object(self.dialog.summary_voice_preview, "play") as play:
+            self.dialog._prepare_summary_previews(plan)
+            with self.assertLogs("vntts.pregeneration_ui", level="ERROR"):
+                self.dialog._play_summary_narrator()
+            play.assert_not_called()
+        self.assertIn(
+            "inventory changed", self.dialog.voice_confirmation_status.toPlainText()
+        )
+        self.assertTrue(self.dialog.workflow.awaiting_confirmation)
 
     def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
         from vntts.voices import default_voice_choice_id
@@ -510,6 +528,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         editor.set_voice_context(plan, character=group.character)
         self.application.processEvents()
         self.assertIs(editor._voice_context, plan)
+        self.assertIs(
+            editor._voice_context.prepared_registry(), editor._catalog_registry
+        )
         self.assertEqual(editor.selected_role, group.character)
         self.assertFalse(editor.voice_panel.isHidden())
         selection = editor.voice_panel.current_selection

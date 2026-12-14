@@ -607,8 +607,12 @@ class VoiceAuditionPreviewService:
         self, preview: VoiceAuditionPreview, plan: VoicePlan, group: VoiceGroup
     ) -> VoiceAuditionPreview | None:
         """Transfer an admitted recording only across checked catalog revisions."""
-        catalog = plan.catalog_choices
-        if catalog is None or catalog.signature is None:
+        catalog = plan.catalog
+        if (
+            catalog is None
+            or catalog.published_rows is None
+            or catalog.signature is None
+        ):
             return None
         manifest_stamp = _file_stamps([catalog.manifest])
         if reusable_file_signature(catalog.manifest) != catalog.signature:

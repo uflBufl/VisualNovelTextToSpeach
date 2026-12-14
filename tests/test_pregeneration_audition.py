@@ -269,6 +269,8 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             plan, group, manifest = ambiguous_fixture(root)
+            # Exercise the audition service's own cache for a restored plan.
+            plan = replace(plan, catalog=None)
             source = group.candidates[0].source_id
             backend = FakeBackend("moss-tts")
             writer = VoiceAuditionPreviewService(
@@ -1893,6 +1895,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             plan, group, _manifest = ambiguous_fixture(root)
+            plan = replace(plan, catalog=None)
             factory = Mock()
             service = VoiceAuditionPreviewService(
                 root / "auditions", backend_factory=factory

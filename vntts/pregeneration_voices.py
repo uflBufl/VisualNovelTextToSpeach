@@ -491,12 +491,88 @@ class VoiceGroup:
 
 
 @dataclass(frozen=True)
-class _CatalogChoices:
+class VoiceCatalog:
+    """One manifest revision shared by Stories, the voice editor and its previews."""
+
     manifest: Path
     sha256: str
     signature: SourceSignature | None
-    rows: tuple[tuple[VoiceChoice, float | None], ...]
     registry: CharacterVoiceRegistry
+    # Only published story catalogs use content-addressed WAV names.
+    published_rows: tuple[tuple[VoiceChoice, float | None], ...] | None = None
+    player_candidates: object = None
+
+    def matches(self, path: Path) -> bool:
+        if self.manifest != path:
+            return False
+        try:
+            if (
+                self.signature is not None
+                and reusable_file_signature(path) == self.signature
+            ):
+                return True
+            # A link to an identical copy must not replace the admitted file.
+            return (
+                capture_authority_file(path, "character voice manifest").sha256
+                == self.sha256
+            )
+        except (AuthoringAuthorityError, OSError) as error:
+            raise PregenerationVoiceError(
+                f"Unable to read voice manifest: {error}"
+            ) from error
+
+    def check_current(self) -> None:
+        if not self.matches(self.manifest):
+            raise PregenerationVoiceError("Character voice inventory changed")
+
+    def published_hashes(self, voice: CharacterVoice) -> tuple[str, ...] | None:
+        if self.published_rows is None:
+            return None
+        return tuple(path.stem for path in voice.references)
+
+    def narrator_choices(self, backend: str) -> tuple[VoiceChoice, ...]:
+        if self.published_rows is not None:
+            return tuple(
+                choice
+                for choice, duration in self.published_rows
+                if not cloning_duration_rejection_reason(backend, duration)
+            )
+        return tuple(
+            choice
+            for choice in self.registry.choices()
+            if not self.narrator_duration_rejection_reason(choice.id, backend)
+        )
+
+    def narrator_duration_rejection_reason(
+        self, source_id: str, backend: str
+    ) -> str | None:
+        if backend != "chatterbox-nano":
+            return None
+        voice = self.registry.resolve_source(source_id)
+        if voice is None or not voice.references:
+            return None
+        return cloning_duration_rejection_reason(
+            backend, _reference_duration_seconds(voice.references[0])
+        )
+
+    @cached_property
+    def donors(self) -> Mapping[str, tuple[CharacterVoice, ...]]:
+        voices: dict[str, list[CharacterVoice]] = {}
+        for voice in self.registry.unique_voices():
+            if voice.references:
+                voices.setdefault(voice.donor_id, []).append(voice)
+        return {key: tuple(group) for key, group in voices.items()}
+
+    @cached_property
+    def variant_metadata(self) -> Mapping[tuple[object, object], JsonObject]:
+        player = self.player_candidates
+        variants = player.get("variants") if isinstance(player, dict) else None
+        if not isinstance(variants, list):
+            return {}
+        return {
+            (row["voice_character"], row["reference_sha256"]): row
+            for _, row in _checked_player_variants(variants)
+        }
 
 
 @dataclass(frozen=True)
@@ -518,27 +594,23 @@ class VoicePlan:
     deferred_reference: DeferredVoiceReference | None = dataclass_field(
         default=None, repr=False, compare=False
     )
-    catalog_choices: _CatalogChoices | None = dataclass_field(
+    catalog: VoiceCatalog | None = dataclass_field(
         default=None, repr=False, compare=False
     )
 
-    def _prepared_catalog(self) -> _CatalogChoices | None:
-        catalog = self.catalog_choices
+    def prepared_catalog(self) -> VoiceCatalog | None:
+        catalog = self.catalog
         if (
             catalog is None
             or str(catalog.manifest) != self.voice_manifest
             or catalog.sha256 != self.voice_manifest_sha256
         ):
             return None
-        if (
-            catalog.signature is None
-            or reusable_file_signature(catalog.manifest) != catalog.signature
-        ) and sha256_file(catalog.manifest) != self.voice_manifest_sha256:
-            raise PregenerationVoiceError("Character voice inventory changed")
+        catalog.check_current()
         return catalog
 
     def prepared_registry(self) -> CharacterVoiceRegistry | None:
-        catalog = self._prepared_catalog()
+        catalog = self.prepared_catalog()
         return catalog.registry if catalog else None
 
     @property
@@ -548,16 +620,6 @@ class VoicePlan:
 
             return fish_model_identity(self.synthesis_model)
         return self.synthesis_model
-
-    def prepared_narrator_choices(self) -> tuple[VoiceChoice, ...] | None:
-        catalog = self._prepared_catalog()
-        if catalog is None:
-            return None
-        return tuple(
-            choice
-            for choice, duration in catalog.rows
-            if not cloning_duration_rejection_reason(self.synthesis_backend, duration)
-        )
 
     @property
     def generation_line_count(self) -> int:
@@ -880,23 +942,10 @@ def _group_inputs(
 class _SourceCatalog:
     """Keep the last import separate from the plan's published voice catalog."""
 
-    path: Path
-    signature: SourceSignature | None
-    sha256: str
+    catalog: VoiceCatalog
     document: JsonObject
-    registry: CharacterVoiceRegistry
     directories: dict[Path, SourceSignature] | None
     checked_variants: tuple[tuple[int, JsonObject], ...] | None = None
-
-    def matches(self, path: Path) -> bool:
-        if self.path != path:
-            return False
-        if (
-            self.signature is not None
-            and reusable_file_signature(path) == self.signature
-        ):
-            return True
-        return sha256_file(path) == self.sha256
 
     def paths_unchanged(self) -> bool:
         try:
@@ -964,36 +1013,32 @@ class VoicePlanStore:
             return None
         started_ns = time_ns()
         try:
-            if previous is not None and previous.matches(path):
+            if previous is not None and previous.catalog.matches(path):
                 if previous.paths_unchanged():
                     return previous
                 # On filesystems without reliable directory revisions, check
                 # the paths again but keep the decoded manifest and variants.
                 registry = CharacterVoiceRegistry.from_document(previous.document, path)
-                if not previous.matches(path):
+                if not previous.catalog.matches(path):
                     raise PregenerationVoiceError(
                         "Character voices changed while they were read"
                     )
                 current = replace(
                     previous,
-                    registry=registry,
+                    catalog=replace(previous.catalog, registry=registry),
                     directories=_reference_directories(registry, started_ns),
                 )
                 self._source_catalog = current
                 return current
-            signature = reusable_file_signature(path)
+            catalog, document = _import_catalog(path)
         except (OSError, VoiceManifestError, ValueError) as error:
             raise PregenerationVoiceError(
                 f"Unable to read character voices: {error}"
             ) from error
-        registry, digest, document = _load_registry(path)
         current = _SourceCatalog(
-            path,
-            signature,
-            digest,
+            catalog,
             document,
-            registry,
-            _reference_directories(registry, started_ns),
+            _reference_directories(catalog.registry, started_ns),
         )
         self._source_catalog = current
         return current
@@ -1095,8 +1140,9 @@ class VoicePlanStore:
         phase_started, cpu_started = perf_counter(), process_time()
         manifest_path = _selected_manifest(settings, manifest_path)
         source = self._source_registry(manifest_path)
-        source_registry = source.registry if source else CharacterVoiceRegistry()
-        manifest_sha256 = source.sha256 if source else None
+        catalog = source.catalog if source else None
+        source_registry = catalog.registry if catalog else CharacterVoiceRegistry()
+        manifest_sha256 = catalog.sha256 if catalog else None
         manifest_document = source.document if source else {}
         if reference_trial is not None and (
             reference_trial.manifest_sha256 != manifest_sha256
@@ -1163,7 +1209,6 @@ class VoicePlanStore:
                 else None,
                 reference_facts=reference_facts if managed_catalog else None,
             )
-        catalog_choices = None
         if self.voice_library is not None:
             manifest_path = _materialize_voice_catalog(
                 self.job_store,
@@ -1181,12 +1226,12 @@ class VoicePlanStore:
             if manifest_path.stem != f"manifest-{catalog_digest}":
                 raise PregenerationVoiceError("Character voice inventory changed")
             manifest_sha256 = snapshot.sha256
-            catalog_choices = _CatalogChoices(
+            catalog = VoiceCatalog(
                 manifest_path,
                 manifest_sha256,
                 signature,
-                tuple(reference_facts.choices),
                 CharacterVoiceRegistry(reference_facts.catalog_voices),
+                published_rows=tuple(reference_facts.choices),
             )
         _record_plan_phase(
             "voice-inventory",
@@ -1241,7 +1286,7 @@ class VoicePlanStore:
             story_index_sha256=job.story_index_sha256,
             voice_manifest=str(manifest_path) if manifest_path else None,
             voice_manifest_sha256=manifest_sha256,
-            catalog_choices=catalog_choices,
+            catalog=catalog,
             synthesis_backend=settings.speech_backend,
             synthesis_model=controls["model"],
             synthesis_language=settings.effective_tts_language,
@@ -2706,33 +2751,54 @@ def _reference_duration_seconds(reference: Path) -> float | None:
         return None
 
 
-def imported_voice_candidates(
-    manifest_path: Path, donor_id: str, *, plan: VoicePlan | None = None
-) -> tuple[str, tuple[VoiceCandidate, ...]]:
-    catalog = (
-        plan._prepared_catalog()
-        if plan is not None and plan.voice_manifest == str(manifest_path)
-        else None
-    )
-    if catalog is None:
-        registry, digest, document = _load_registry(manifest_path)
-        player = document.get(PLAYER_VOICE_CANDIDATES_FIELD)
-    else:
-        # Published story catalogs contain voices only. Variant metadata
-        # belongs to the original import manifest.
-        registry, digest, player = catalog.registry, catalog.sha256, None
-    variants = player.get("variants") if isinstance(player, dict) else None
-    metadata = {}
-    if isinstance(variants, list):
-        for _, row in _checked_player_variants(variants):
-            metadata[row["voice_character"], row["reference_sha256"]] = row
+def _import_catalog(path: Path) -> tuple[VoiceCatalog, JsonObject]:
+    try:
+        signature = reusable_file_signature(path)
+    except OSError as error:
+        raise PregenerationVoiceError(
+            f"Unable to read voice manifest: {error}"
+        ) from error
+    registry, digest, document = _load_registry(path)
+    return VoiceCatalog(
+        path,
+        digest,
+        signature,
+        registry,
+        player_candidates=document.get(PLAYER_VOICE_CANDIDATES_FIELD),
+    ), document
 
+
+def voice_catalog_for_manifest(
+    manifest: str | Path | VoiceCatalog, plan: VoicePlan | None = None
+) -> VoiceCatalog:
+    """Keep the editor on the revision used to choose this voice."""
+    if isinstance(manifest, VoiceCatalog):
+        manifest.check_current()
+        return manifest
+    path = Path(manifest).expanduser()
+    expected = None
+    if plan is not None and plan.voice_manifest == str(manifest):
+        prepared = plan.prepared_catalog()
+        if prepared is not None:
+            return prepared
+        expected = plan.voice_manifest_sha256
+    try:
+        catalog, _ = _import_catalog(path)
+    except PregenerationVoiceError as error:
+        raise ValueError(str(error)) from error.__cause__ or error
+    if expected is not None and catalog.sha256 != expected:
+        raise PregenerationVoiceError("Character voice inventory changed")
+    return catalog
+
+
+def imported_voice_candidates(
+    catalog: VoiceCatalog, donor_id: str
+) -> tuple[VoiceCandidate, ...]:
+    metadata = catalog.variant_metadata
     facts = _VoiceReferenceFacts()
     candidates = []
-    for voice in registry.unique_voices():
-        if voice.donor_id != donor_id:
-            continue
-        if not voice.references or not _usable_voice(voice):
+    for voice in catalog.donors.get(donor_id, ()):
+        if not _usable_voice(voice):
             continue
         variant = None
         if metadata and len(voice.references) == 1:
@@ -2744,12 +2810,11 @@ def imported_voice_candidates(
             variant=variant,
             reference_facts=facts,
         )
-        if catalog is not None and candidate.reference_sha256s != tuple(
-            path.stem for path in voice.references
-        ):
+        expected = catalog.published_hashes(voice)
+        if expected is not None and candidate.reference_sha256s != expected:
             raise PregenerationVoiceError("Selected voice reference changed")
         candidates.append(candidate)
-    return digest, tuple(candidates)
+    return tuple(candidates)
 
 
 def _file_size(path: str | Path | None) -> int:
@@ -3241,14 +3306,14 @@ def player_voice_catalog_is_current(
     try:
         path = Path(manifest_path)
         previous = prepared_by._source_catalog if prepared_by is not None else None
-        if previous is not None and path != previous.path:
+        if previous is not None and path != previous.catalog.manifest:
             path = path.parent.resolve() / path.name
         document = (
             previous.document
-            if previous is not None and previous.matches(path)
+            if previous is not None and previous.catalog.matches(path)
             else decode_json(read_regular_text(path, encoding="utf-8"))
         )
-    except OSError, ValueError, TypeError:
+    except OSError, ValueError, TypeError, PregenerationVoiceError:
         return False
     if not isinstance(document, dict):
         return False
@@ -3268,7 +3333,19 @@ def validated_player_voice_candidates(
     verify_audio: bool = True,
 ) -> tuple[CharacterVoiceRegistry, tuple[JsonObject, ...]]:
     """Validate the catalog. Browsing may defer WAV verification until use."""
-    registry, _digest, document = _load_registry(manifest_path)
+    catalog, variants = validated_player_voice_catalog(
+        manifest_path, speech_backend=speech_backend, verify_audio=verify_audio
+    )
+    return catalog.registry, variants
+
+
+def validated_player_voice_catalog(
+    manifest_path: Path,
+    *,
+    speech_backend: str,
+    verify_audio: bool,
+) -> tuple[VoiceCatalog, tuple[JsonObject, ...]]:
+    catalog, document = _import_catalog(manifest_path)
     player = _json_object(
         document.get(PLAYER_VOICE_CANDIDATES_FIELD), "player voice candidates"
     )
@@ -3277,9 +3354,9 @@ def validated_player_voice_candidates(
         raise PregenerationVoiceError(
             "Player voice candidate story checksum is invalid"
         )
-    return registry, _manifest_candidate_variants(
+    return catalog, _manifest_candidate_variants(
         document,
-        registry,
+        catalog.registry,
         manifest_path,
         story_sha256,
         speech_backend=speech_backend,

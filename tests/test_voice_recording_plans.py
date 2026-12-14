@@ -16,9 +16,10 @@ from vntts.game_narrator import (
     narrator_preview_plan,
 )
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
-from vntts.pregeneration_voices import VoiceCandidate
+from vntts.pregeneration_voices import VoiceCandidate, VoiceCatalog
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
+from vntts.voices import CharacterVoiceRegistry
 
 
 class VoiceRecordingPlansTest(unittest.TestCase):
@@ -34,7 +35,12 @@ class VoiceRecordingPlansTest(unittest.TestCase):
     def plan(self, *candidates, selected=0, deferred_reference=None):
         plan = _preview_plan(
             AppSettings(speech_backend="qwen-tts"),
-            Path(f"{candidates[0].source_id.removeprefix('character:')}.json"),
+            VoiceCatalog(
+                Path(f"{candidates[0].source_id.removeprefix('character:')}.json"),
+                "a" * 64,
+                None,
+                CharacterVoiceRegistry(),
+            ),
             "a" * 64,
             "Preview.",
             candidates[selected],
