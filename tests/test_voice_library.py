@@ -676,8 +676,8 @@ class VoiceLibraryTest(unittest.TestCase):
             first_loaded = Event()
             release_first = Event()
             second_loaded = Event()
-            original_first_load = first._load
-            original_second_load = second._load
+            original_first_load = first._read_document
+            original_second_load = second._read_document
 
             def blocked_first_load():
                 document = original_first_load()
@@ -690,8 +690,8 @@ class VoiceLibraryTest(unittest.TestCase):
                 second_loaded.set()
                 return document
 
-            first._load = blocked_first_load
-            second._load = observed_second_load
+            first._read_document = blocked_first_load
+            second._read_document = observed_second_load
             with ThreadPoolExecutor(max_workers=2) as workers:
                 first_write = workers.submit(first.select, "Alice", route="narrator")
                 try:
@@ -1444,6 +1444,21 @@ class VoiceLibraryTest(unittest.TestCase):
                 library.binding("Aderyn").source_sha256, child_choice.sha256
             )
 
+    def test_invalid_legacy_migration_cannot_be_published_as_a_current_index(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            legacy = {
+                "version": 2,
+                "alternatives": {},
+                "bindings": {},
+                "person_aliases": {"alias": "Role"},
+                "person_link_migrations": {},
+            }
+            library.path.write_text(json.dumps(legacy), encoding="utf-8")
+            with self.assertRaisesRegex(VoiceLibraryError, "migrations"):
+                library.select("Other", route="narrator")
+            self.assertEqual(json.loads(library.path.read_bytes()), legacy)
+
     def test_v2_link_migration_restores_alias_display_on_unlink(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1873,6 +1888,48 @@ class VoiceLibraryTest(unittest.TestCase):
             )
             self.assertIsNone(library.resolve_source_path("Dobharchu"))
 
+    def test_direct_batch_selection_rejects_repeated_reference(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            write_wav(reference, b"\x01\x00")
+            library = VoiceLibrary(root / "library")
+            checksum = library.discover("Role", reference).sha256
+            selection = VoiceSelection(
+                "Role", "voice", source_sha256s=(checksum, checksum)
+            )
+            with self.assertRaises(VoiceLibraryError):
+                library.select_many((selection,))
+            self.assertIsNone(library.binding("Role"))
+            library.select("Role", route="narrator")
+            with self.assertRaises(VoiceLibraryError):
+                library.select(
+                    "Role", route="voice", source_sha256="bad", only_if_unbound=True
+                )
+
+    def test_equal_looking_evidence_keeps_its_json_type_after_selection(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(directory)
+            rollback = library.binding_rollback()
+            old = library.select(
+                "Role",
+                route="narrator",
+                evidence={"value": True},
+                timestamp="t",
+                rollback=rollback,
+            )
+            VoiceLibrary(directory).select(
+                "Role", route="narrator", evidence={"value": 1}, timestamp="t"
+            )
+            self.assertFalse(library.rollback_bindings(rollback))
+            with self.assertRaisesRegex(VoiceLibraryError, "binding changed"):
+                library.clear("Role", expected_binding=old)
+            self.assertIs(
+                type(library.binding("Role").provenance["evidence"]["value"]), int
+            )
+            saved = json.loads(library.path.read_bytes())["bindings"]["role:"]
+            self.assertIs(type(saved["provenance"]["evidence"]["value"]), int)
+
     def test_missing_unselected_blob_does_not_break_selected_resolution(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2162,6 +2219,89 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
             peer.bindings()[0].provenance["evidence"]["nested"].append("changed")
             self.assertEqual(library.binding("Role"), original)
             self.assertEqual(snapshot.binding("Role"), original)
+
+    def test_linked_discoveries_isolate_cached_groups_and_unlink_migrations(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "first.wav", root / "second.wav"
+            write_wav(first, b"\x00\x00")
+            write_wav(second, b"\x01\x00")
+            library = VoiceLibrary(root / "library")
+            original = library.discover("Role", first)
+            library.discover("Alias", first, variant_key="young")
+            library.link_person("Role", "Alias")
+            snapshot = library.read_snapshot()
+            before = json.loads(library.path.read_text(encoding="utf-8"))
+            writer = VoiceLibrary(library.path)
+            requests = (
+                VoiceDiscovery(
+                    "Alias", second, variant_key="young", bind_if_missing=True
+                ),
+                VoiceDiscovery("Alias", second, variant_key="old"),
+            )
+
+            with self.assertRaises(VoiceLibraryError):
+                writer.discover_many(
+                    (*requests, VoiceDiscovery("Other", root / "missing.wav"))
+                )
+            self.assertEqual(snapshot._read_document(), before)
+            self.assertEqual(library._read_document(), before)
+
+            added, other = writer.discover_many(requests)
+            self.assertEqual(snapshot._read_document(), before)
+            self.assertEqual(library.binding("Alias").source_sha256, added.sha256)
+            self.assertEqual(
+                {item.sha256 for item in library.alternatives("Role")},
+                {original.sha256, added.sha256},
+            )
+            self.assertTrue(writer.unlink_person("Alias"))
+            self.assertEqual(
+                library.alternatives("Alias", variant_key="old")[0].sha256, other.sha256
+            )
+
+    def test_linked_selection_isolates_cached_inventory_and_rollback_state(self):
+        for existing in (False, True):
+            with self.subTest(existing=existing), TemporaryDirectory() as directory:
+                root = Path(directory)
+                first, second = root / "first.wav", root / "second.wav"
+                write_wav(first, b"\x00\x00")
+                write_wav(second, b"\x01\x00")
+                library = VoiceLibrary(root / "library")
+                if existing:
+                    library.discover("Role", first)
+                candidate = library.discover("Alias", second, variant_key="young")
+                library.link_person("Role", "Alias")
+                previous = library.select("Role", route="narrator")
+                snapshot = library.read_snapshot()
+                original = snapshot.recorded_checksums("Role")
+                writer = VoiceLibrary(library.path)
+                rollback = writer.binding_rollback()
+                choice = VoiceSelection(
+                    "Alias", "voice", source_sha256s=(candidate.sha256,)
+                )
+
+                with self.assertRaises(VoiceLibraryError):
+                    writer.select_many(
+                        (choice, VoiceSelection("Other", "voice")), rollback=rollback
+                    )
+                self.assertEqual(library.binding("Role"), previous)
+                self.assertEqual(snapshot.recorded_checksums("Role"), original)
+                self.assertEqual(snapshot.binding("Alias"), previous)
+                self.assertEqual(
+                    library.read_snapshot().recorded_checksums("Role"), original
+                )
+
+                peer = library.select("Role", route="live-fallback")
+                peer_snapshot = library.read_snapshot()
+                writer.select_many((choice,), rollback=rollback)
+                self.assertEqual(peer_snapshot.recorded_checksums("Role"), original)
+                self.assertEqual(peer_snapshot.binding("Alias"), peer)
+                self.assertEqual(
+                    library.read_snapshot().recorded_checksums("Role"),
+                    original | {candidate.sha256},
+                )
+                self.assertTrue(writer.rollback_bindings(rollback))
+                self.assertEqual(library.binding("Alias"), peer)
 
     def test_external_rewrite_with_restored_size_and_mtime_is_fresh(self):
         with TemporaryDirectory() as directory:

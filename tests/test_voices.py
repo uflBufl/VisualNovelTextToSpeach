@@ -29,6 +29,59 @@ from vntts.voices import (
 
 
 class CharacterVoiceRegistryTest(unittest.TestCase):
+    def test_reference_choice_publishes_once_and_reuses_unchanged_inventory(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "voice.wav"
+            with wave.open(str(reference), "wb") as audio:
+                audio.setparams((1, 2, 24_000, 0, "NONE", "not compressed"))
+                audio.writeframes(b"\x00\x00" * 24)
+            registry = CharacterVoiceRegistry(
+                [CharacterVoice("Local", "local", references=(reference,))]
+            )
+            library = VoiceLibrary(root / "library")
+            other = library.discover("Other", reference)
+            previous = library.read_snapshot()
+            with (
+                patch.object(library, "_write", wraps=library._write) as write,
+                patch.object(
+                    library, "_validate_blob", wraps=library._validate_blob
+                ) as verify,
+                patch(
+                    "vntts.voice_library._validate_document", side_effect=AssertionError
+                ),
+            ):
+                for transcript in ("First", "Revised"):
+                    binding = remember_voice_binding(
+                        library,
+                        registry,
+                        "Role",
+                        "character:local",
+                        reference_transcript=transcript,
+                    )
+                    self.assertEqual(binding.source_sha256, other.sha256)
+                    verify.assert_called_once_with(other.sha256)
+                    write.assert_called_once()
+                    verify.reset_mock()
+                    write.reset_mock()
+                    current = library.read_snapshot()
+                    self.assertIs(
+                        current._read_document()["alternatives"]["other:"],
+                        previous._read_document()["alternatives"]["other:"],
+                    )
+            self.assertIsNone(previous.binding("Role"))
+            self.assertFalse(previous.alternatives("Role"))
+            self.assertEqual(library.binding("Role"), binding)
+            self.assertEqual(
+                binding.provenance["evidence"]["reference_transcript"], "Revised"
+            )
+            other.path.unlink()
+            with patch.object(library, "_write", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    remember_voice_binding(library, registry, "Role", "character:local")
+            self.assertEqual(other.path.read_bytes(), reference.read_bytes())
+            self.assertEqual(library.binding("Role"), binding)
+
     def test_remember_binding_preserves_a_manual_choice_after_automatic_planning(self):
         for source in ("character:local", "character:preset", "default"):
             with self.subTest(source=source), TemporaryDirectory() as directory:
@@ -60,6 +113,8 @@ class CharacterVoiceRegistryTest(unittest.TestCase):
                     )
 
                 self.assertEqual(library.binding("Role"), manual)
+                self.assertFalse(library.alternatives("Role"))
+                self.assertFalse(list(library.blobs_path.glob("*.wav")))
 
     def test_saved_voice_label_uses_readable_donor_without_changing_identity(self):
         binding = VoiceBinding(

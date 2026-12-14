@@ -10,9 +10,9 @@ import shutil
 import stat
 import wave
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache, partial
@@ -95,7 +95,7 @@ class _IndexRead:
     document: _VoiceLibraryDocument
 
 
-# Only read projections enter this cache. Writers always receive their own copy.
+# Published entries are immutable. Writers replace only the records they edit.
 _INDEX_READS: OrderedDict[Path, _IndexRead] = OrderedDict()
 _INDEX_READS_LOCK = RLock()
 _INDEX_READS_LIMIT = 4
@@ -231,27 +231,36 @@ class VoiceLibrary:
         if first is None:
             return ()
         created_blobs: list[Path] = []
-        before_rollback = deepcopy(rollback) if rollback is not None else None
-        with self._write_transaction():
-            before = self._read_document()
-            document = deepcopy(before)
-            results: list[VoiceAlternative] = []
-            try:
-                for discovery, payload in chain((first,), prepared):
-                    results.append(
-                        self._discover_in_document(
-                            document, discovery, payload, rollback, created_blobs
-                        )
-                    )
-                if document != before:
-                    self._write(document)
-            except Exception:
-                self._discard_unpublished_blobs(created_blobs)
-                if rollback is not None and before_rollback is not None:
-                    rollback._before = before_rollback._before
-                    rollback._expected = before_rollback._expected
-                raise
-        return tuple(results)
+        with self._edit(rollback, created_blobs) as document:
+            return tuple(
+                self._discover_in_document(document, discovery, payload, created_blobs)
+                for discovery, payload in chain((first,), prepared)
+            )
+
+    def select_discovered(
+        self,
+        discoveries: Iterable[VoiceDiscovery],
+        selection_for: Callable[[tuple[str, ...]], VoiceSelection],
+        *,
+        rollback: VoiceBindingRollback | None = None,
+    ) -> VoiceBinding:
+        """Publish the new references and their selection in the same revision."""
+        created_blobs: list[Path] = []
+        with self._edit(rollback, created_blobs) as document:
+            checksums = []
+            verified = set()
+            for discovery in discoveries:
+                payload = self._discovery_payload(discovery)
+                recorded = self._discover_in_document(
+                    document, discovery, payload, created_blobs
+                )
+                checksums.append(recorded.sha256)
+                # Managed links skip _store_blob and still need selection checks.
+                if payload is not None:
+                    verified.add(recorded.sha256)
+            return self._select_in_document(
+                document, selection_for(tuple(checksums)), verified=verified
+            )
 
     @staticmethod
     def _discovery_payload(discovery: VoiceDiscovery) -> bytes | None:
@@ -281,7 +290,6 @@ class VoiceLibrary:
         document: _VoiceLibraryDocument,
         discovery: VoiceDiscovery,
         payload: bytes | None,
-        rollback: VoiceBindingRollback | None,
         created_blobs: list[Path],
     ) -> VoiceAlternative:
         role = discovery.role
@@ -302,14 +310,11 @@ class VoiceLibrary:
             role, variant_key, document
         )
         binding_added = bind_if_missing and binding_identity not in document["bindings"]
-        if binding_added:
-            self._rollback_before(rollback, document, (binding_identity,))
-        group = document["alternatives"].setdefault(
-            identity,
-            {"role": display_role, "variant_key": display_variant, "items": []},
-        )
-        alternative_added = not any(
-            item["sha256"] == checksum for item in group["items"]
+        group = document["alternatives"].get(identity)
+        existing = (
+            next((item for item in group["items"] if item["sha256"] == checksum), None)
+            if group is not None
+            else None
         )
         provenance = _provenance(method, evidence, algorithm, timestamp)
         blob_path = self._blob_path(checksum)
@@ -323,9 +328,11 @@ class VoiceLibrary:
                 self._store_blob(checksum, payload)
             if not blob_preexisting:
                 created_blobs.append(blob_path)
-            if alternative_added:
-                group["items"].append({"sha256": checksum, "discovery": provenance})
-                group["items"].sort(key=lambda item: item["sha256"])
+            if existing is None:
+                existing = {"sha256": checksum, "discovery": provenance}
+                _append_alternatives(
+                    document, identity, display_role, display_variant, [existing]
+                )
             if binding_added:
                 _copy_selected_alternatives(
                     document, binding_identity, binding_role, (checksum,)
@@ -342,18 +349,12 @@ class VoiceLibrary:
             if not blob_preexisting:
                 self._discard_unpublished_blobs((blob_path,))
             raise
-        if binding_added:
-            self._rollback_after(rollback, document, (binding_identity,))
         return VoiceAlternative(
             display_role,
             display_variant,
             checksum,
-            self._blob_path(checksum),
-            next(
-                deepcopy(dict(item["discovery"]))
-                for item in document["alternatives"][identity]["items"]
-                if item["sha256"] == checksum
-            ),
+            blob_path,
+            deepcopy(dict(existing["discovery"])),
         )
 
     def select(
@@ -374,7 +375,13 @@ class VoiceLibrary:
         rollback: VoiceBindingRollback | None = None,
     ) -> VoiceBinding:
         """Atomically replace one choice, or leave it intact when requested."""
-        selected_checksums = _selected_checksums(source_sha256, source_sha256s)
+        if source_sha256 is not None and source_sha256s is not None:
+            raise VoiceLibraryError("Provide source_sha256 or source_sha256s, not both")
+        selected_checksums = (
+            (source_sha256,)
+            if source_sha256 is not None
+            else tuple(source_sha256s or ())
+        )
         return self.select_many(
             (
                 VoiceSelection(
@@ -404,67 +411,48 @@ class VoiceLibrary:
         selections = tuple(selections)
         if not selections:
             return ()
-        with self._write_transaction():
-            document = self._load()
-            results: list[VoiceBinding] = []
-            changed = False
-            changed_identities: set[str] = set()
-            for selection in selections:
-                identity, display_role, display_variant = self._binding_identity(
-                    selection.role, selection.variant_key, document
-                )
-                current = document["bindings"].get(identity)
-                if selection.expected_binding is not None and (
-                    current is None
-                    or _to_binding(current) != selection.expected_binding
-                ):
-                    raise VoiceLibraryError(
-                        "Voice binding changed. Rebuild the voice plan."
-                    )
-                if selection.only_if_unbound and current is not None:
-                    results.append(_to_binding(current))
-                    continue
-                if identity not in changed_identities:
-                    self._rollback_before(rollback, document, (identity,))
-                selected_checksums = tuple(selection.source_sha256s)
-                _validate_route_source(
-                    selection.route, selected_checksums, selection.source_id
-                )
-                available = {
-                    item["sha256"]
-                    for group in _family_alternatives(document, display_role)
-                    for item in group["items"]
-                }
-                if any(checksum not in available for checksum in selected_checksums):
-                    raise VoiceLibraryError(
-                        "Selected voice is not an alternative for this role"
-                    )
-                for checksum in selected_checksums:
-                    self._validate_blob(checksum)
-                _copy_selected_alternatives(
-                    document, identity, display_role, selected_checksums
-                )
-                binding = _binding_document(
-                    display_role,
-                    display_variant,
-                    selection.route,
-                    selected_checksums,
-                    selection.source_id,
-                    _provenance(
-                        selection.method,
-                        selection.evidence,
-                        selection.algorithm,
-                        selection.timestamp,
-                    ),
-                )
-                document["bindings"][identity] = binding
-                changed_identities.add(identity)
-                results.append(_to_binding(binding))
-                changed = True
-            if changed:
-                self._write(document)
-                self._rollback_after(rollback, document, changed_identities)
-        return tuple(results)
+        with self._edit(rollback) as document:
+            return tuple(
+                self._select_in_document(document, item) for item in selections
+            )
+
+    def _select_in_document(
+        self,
+        document: _VoiceLibraryDocument,
+        selection: VoiceSelection,
+        *,
+        verified: set[str] | None = None,
+    ) -> VoiceBinding:
+        checksums = _selected_checksums(selection.source_sha256s)
+        identity, display_role, display_variant = self._binding_identity(
+            selection.role, selection.variant_key, document
+        )
+        current = document["bindings"].get(identity)
+        if selection.expected_binding is not None and not _binding_matches(
+            current, selection.expected_binding
+        ):
+            raise VoiceLibraryError("Voice binding changed. Rebuild the voice plan.")
+        if selection.only_if_unbound and current is not None:
+            return _to_binding(current)
+        binding = _binding_document(
+            display_role,
+            display_variant,
+            selection.route,
+            checksums,
+            selection.source_id,
+            _provenance(
+                selection.method,
+                selection.evidence,
+                selection.algorithm,
+                selection.timestamp,
+            ),
+        )
+        _copy_selected_alternatives(document, identity, display_role, checksums)
+        for checksum in checksums:
+            if verified is None or checksum not in verified:
+                self._validate_blob(checksum)
+        document["bindings"][identity] = binding
+        return _to_binding(binding)
 
     def binding_rollback(self) -> VoiceBindingRollback:
         """Create a token for rolling back later writes without erasing a peer."""
@@ -474,10 +462,8 @@ class VoiceLibrary:
         """Restore only roles still holding this operation's last write."""
         if not rollback._before:
             return True
-        with self._write_transaction():
-            document = self._load()
+        with self._edit() as document:
             restored = True
-            changed = False
             for identity, expected in rollback._expected.items():
                 if (
                     self._binding_identity(identity.removesuffix(":"), None, document)[
@@ -487,17 +473,17 @@ class VoiceLibrary:
                 ):
                     restored = False
                     continue
-                if document["bindings"].get(identity) != expected:
+                if not _binding_matches(document["bindings"].get(identity), expected):
                     restored = False
                     continue
                 previous = rollback._before[identity]
                 if previous is None:
                     document["bindings"].pop(identity, None)
                 else:
+                    _validate_binding(
+                        identity, previous, document["alternatives"].get(identity, {})
+                    )
                     document["bindings"][identity] = deepcopy(previous)
-                changed = True
-            if changed:
-                self._write(document)
         return restored
 
     def binding(
@@ -553,53 +539,63 @@ class VoiceLibrary:
         rollback: VoiceBindingRollback | None = None,
     ) -> bool:
         """Remove one explicit decision while keeping its alternatives."""
-        with self._write_transaction():
-            document = self._load()
+        with self._edit(rollback) as document:
             identity, _role, _variant = self._binding_identity(
                 role, variant_key, document
             )
             current = document["bindings"].get(identity)
-            if expected_binding is not None and (
-                current is None or _to_binding(current) != expected_binding
+            if expected_binding is not None and not _binding_matches(
+                current, expected_binding
             ):
                 raise VoiceLibraryError(
                     "Voice binding changed. Rebuild the voice plan."
                 )
             if identity not in document["bindings"]:
                 return False
-            self._rollback_before(rollback, document, (identity,))
             document["bindings"].pop(identity)
-            self._write(document)
-            self._rollback_after(rollback, document, (identity,))
         return True
 
-    @staticmethod
-    def _rollback_before(
-        rollback: VoiceBindingRollback | None,
-        document: _VoiceLibraryDocument,
-        identities: Iterable[str],
-    ) -> None:
-        if rollback is None:
-            return
-        for identity in identities:
-            current = document["bindings"].get(identity)
-            if identity not in rollback._before or (
-                identity in rollback._expected
-                and rollback._expected[identity] != current
-            ):
-                rollback._before[identity] = deepcopy(current)
-
-    @staticmethod
-    def _rollback_after(
-        rollback: VoiceBindingRollback | None,
-        document: _VoiceLibraryDocument,
-        identities: Iterable[str],
-    ) -> None:
-        if rollback is not None:
-            for identity in identities:
-                rollback._expected[identity] = deepcopy(
-                    document["bindings"].get(identity)
-                )
+    @contextmanager
+    def _edit(
+        self,
+        rollback: VoiceBindingRollback | None = None,
+        created_blobs: list[Path] | None = None,
+    ) -> Iterator[_VoiceLibraryDocument]:
+        """Borrow validated records. Only the maps and changed entries are private."""
+        with self._write_transaction():
+            before = self._read_document()
+            document = before.copy()
+            document["bindings"] = before["bindings"].copy()
+            document["alternatives"] = before["alternatives"].copy()
+            document["person_link_migrations"] = before["person_link_migrations"].copy()
+            document["person_aliases"] = before["person_aliases"].copy()
+            document["person_link_restores"] = before["person_link_restores"].copy()
+            document["archived_bindings"] = before["archived_bindings"].copy()
+            try:
+                yield document
+                # Replaced bindings may contain distinct JSON types that compare
+                # equal in Python, e.g. true and 1 in provenance.
+                changed = [
+                    key
+                    for key in before["bindings"].keys() | document["bindings"].keys()
+                    if before["bindings"].get(key) is not document["bindings"].get(key)
+                ]
+                if not changed and document == before:
+                    return
+                self._write(document)
+            except Exception:
+                if created_blobs:
+                    self._discard_unpublished_blobs(created_blobs)
+                raise
+            if rollback is not None:
+                for key in changed:
+                    old = before["bindings"].get(key)
+                    new = document["bindings"].get(key)
+                    if key not in rollback._before or not _binding_matches(
+                        old, rollback._expected[key]
+                    ):
+                        rollback._before[key] = deepcopy(old)
+                    rollback._expected[key] = deepcopy(new)
 
     @contextmanager
     def _write_transaction(self) -> Iterator[None]:
@@ -676,8 +672,7 @@ class VoiceLibrary:
         alias_key = alias_identity.removesuffix(":")
         if canonical_key == alias_key:
             raise VoiceLibraryError("Person alias must differ from its canonical role")
-        with self._write_transaction():
-            document = self._load()
+        with self._edit() as document:
             existing = document["person_aliases"].get(alias_key)
             if existing == canonical_display:
                 return
@@ -687,7 +682,7 @@ class VoiceLibrary:
                 )
             if canonical_key in document["person_aliases"]:
                 raise VoiceLibraryError("Canonical role must not itself be an alias")
-            previous = deepcopy(document["bindings"].get(alias_identity))
+            previous = document["bindings"].get(alias_identity)
             migrations = _person_link_migrations(alias, document)
             _move_linked_voice_data(
                 document,
@@ -699,20 +694,22 @@ class VoiceLibrary:
             document["person_link_migrations"][alias_key] = migrations
             _canonicalize_bindings(document)
             if previous is not None:
-                previous["role"] = canonical_display
-                previous["variant_key"] = _linked_variant_key(alias_key, None)
+                previous = {
+                    **previous,
+                    "role": canonical_display,
+                    "variant_key": _linked_variant_key(alias_key, None),
+                }
             document["person_link_restores"][alias_key] = (
                 document["archived_bindings"].index(previous)
                 if previous is not None
                 else None
             )
-            self._write(document)
+            _validate_document(document)
 
     def unlink_person(self, alias: str) -> bool:
         """Remove one explicit story-name alias without changing voice data."""
         identity, display, _ = _role_identity(alias, None)
-        with self._write_transaction():
-            document = self._load()
+        with self._edit() as document:
             alias_key = identity.removesuffix(":")
             canonical = document["person_aliases"].get(alias_key)
             if canonical is None:
@@ -734,10 +731,10 @@ class VoiceLibrary:
             document["person_link_migrations"].pop(alias_key, None)
             document["person_link_restores"].pop(alias_key, None)
             if restore_index is not None:
-                document["bindings"][identity] = deepcopy(
-                    document["archived_bindings"][restore_index]
-                )
-            self._write(document)
+                document["bindings"][identity] = document["archived_bindings"][
+                    restore_index
+                ]
+            _validate_document(document)
         return True
 
     def canonical_role(self, role: str) -> str:
@@ -783,11 +780,8 @@ class VoiceLibrary:
                     (target.root / self.path.name).replace(target.path)
         return target
 
-    def _load(self) -> _VoiceLibraryDocument:
-        return deepcopy(self._read_document())
-
     def _read_document(self) -> _VoiceLibraryDocument:
-        """Borrow a read-only document; mutation requires the copy from _load."""
+        """Borrow a read-only document. Changes go through _edit."""
         return self._index_read().document
 
     def _index_signature(self) -> SourceSignature | None:
@@ -927,6 +921,7 @@ class VoiceLibrary:
                         if binding is not None
                         else None,
                     )
+                _validate_document(upgraded)
                 return upgraded
             return document
         raise VoiceLibraryError("Unsupported voice library document")
@@ -961,7 +956,6 @@ class VoiceLibrary:
         return _role_identity(display_role, variant_key)
 
     def _write(self, document: _VoiceLibraryDocument) -> None:
-        _validate_document(document)
         payload = (
             json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         )
@@ -1179,24 +1173,47 @@ def _family_alternatives(
             yield group
 
 
+def _append_alternatives(
+    document: _VoiceLibraryDocument,
+    identity: str,
+    role: str,
+    variant: str | None,
+    additions: list[_AlternativeItemDocument],
+) -> None:
+    group = document["alternatives"].get(identity)
+    if group is None:
+        group = {"role": role, "variant_key": variant, "items": []}
+    document["alternatives"][identity] = {
+        **group,
+        "items": sorted(
+            chain(group["items"], additions), key=lambda item: item["sha256"]
+        ),
+    }
+
+
 def _copy_selected_alternatives(
     document: _VoiceLibraryDocument, target: str, role: str, checksums: tuple[str, ...]
 ) -> None:
     if not checksums:
         return
-    items: dict[str, _AlternativeItemDocument] = {}
+    missing = set(checksums)
+    current = document["alternatives"].get(target)
+    if current is not None:
+        missing.difference_update(item["sha256"] for item in current["items"])
+        if not missing:
+            return
+    additions = []
     for group in _family_alternatives(document, role):
+        if group is current:
+            continue
         for item in group["items"]:
-            if item["sha256"] in checksums:
-                items.setdefault(item["sha256"], item)
-    group = document["alternatives"].setdefault(
-        target, {"role": role, "variant_key": None, "items": []}
-    )
-    available = {item["sha256"] for item in group["items"]}
-    group["items"].extend(
-        deepcopy(item) for checksum, item in items.items() if checksum not in available
-    )
-    group["items"].sort(key=lambda item: item["sha256"])
+            if item["sha256"] in missing:
+                additions.append(item)
+                missing.remove(item["sha256"])
+                if not missing:
+                    _append_alternatives(document, target, role, None, additions)
+                    return
+    raise VoiceLibraryError("Selected voice is not an alternative for this role")
 
 
 def _timestamp_order(value: str) -> tuple[bool, str]:
@@ -1224,7 +1241,7 @@ def _canonicalize_bindings(document: _VoiceLibraryDocument) -> None:
         )
         target, _role, _variant = _role_identity(canonical, None)
         if identity != target and binding not in document["archived_bindings"]:
-            document["archived_bindings"].append(deepcopy(binding))
+            document["archived_bindings"].append(binding)
         # Linked story-name slots are archives, even if the canonical role is unbound.
         if identity in archived_slots:
             continue
@@ -1246,7 +1263,7 @@ def _canonicalize_bindings(document: _VoiceLibraryDocument) -> None:
         _copy_selected_alternatives(
             document, target, canonical, tuple(chosen["source_sha256s"])
         )
-        active[target] = {**deepcopy(chosen), "role": canonical, "variant_key": None}
+        active[target] = {**chosen, "role": canonical, "variant_key": None}
     document["bindings"] = active
 
 
@@ -1258,13 +1275,14 @@ def _remember_linked_variant(
         linked_key = _linked_variant_key(alias_key, variant_key)
         migrations = document["person_link_migrations"][alias_key]
         if not any(item["linked_variant_key"] == linked_key for item in migrations):
-            migrations.append(
+            document["person_link_migrations"][alias_key] = [
+                *migrations,
                 {
                     "role": role,
                     "variant_key": variant_key,
                     "linked_variant_key": linked_key,
-                }
-            )
+                },
+            ]
 
 
 def _person_link_migrations(
@@ -1355,14 +1373,17 @@ def _move_linked_voice_data(
             moves.append((target_identity, source_identity, role, variant_key))
     _move_voice_groups(document["alternatives"], moves)
     _move_voice_groups(document["bindings"], moves)
-    for archived in document["archived_bindings"]:
+    for index, archived in enumerate(document["archived_bindings"]):
         identity, _role, _variant = _role_identity(
             archived["role"], archived["variant_key"]
         )
         for source, _target, role, variant_key in moves:
             if identity == source:
-                archived["role"] = role
-                archived["variant_key"] = variant_key
+                document["archived_bindings"][index] = {
+                    **archived,
+                    "role": role,
+                    "variant_key": variant_key,
+                }
                 break
 
 
@@ -1375,7 +1396,7 @@ def _move_voice_groups(
             continue
         if target in groups:
             raise VoiceLibraryError("Person link would merge existing voice data")
-        value = groups.pop(source)
+        value = copy(groups.pop(source))
         value["role"] = role
         value["variant_key"] = variant_key
         groups[target] = value
@@ -1539,18 +1560,29 @@ def _to_binding(raw: _BindingDocument) -> VoiceBinding:
     )
 
 
-def _selected_checksums(
-    source_sha256: str | None, source_sha256s: Iterable[str] | None
-) -> tuple[str, ...]:
-    if source_sha256 is not None and source_sha256s is not None:
-        raise VoiceLibraryError("Provide source_sha256 or source_sha256s, not both")
-    values = (
-        (source_sha256,) if source_sha256 is not None else tuple(source_sha256s or ())
+def _binding_matches(
+    current: _BindingDocument | None, expected: _BindingDocument | VoiceBinding | None
+) -> bool:
+    """Guard edits and undo against a peer changing even the JSON type of evidence."""
+    if current is None or expected is None:
+        return current is expected
+    if isinstance(expected, VoiceBinding):
+        if _to_binding(current) != expected:
+            return False
+        provenance: object = expected.provenance
+    else:
+        if current != expected:
+            return False
+        provenance = expected["provenance"]
+    return json.dumps(current["provenance"], sort_keys=True) == json.dumps(
+        provenance, sort_keys=True
     )
-    if not values or any(not is_lowercase_sha256(value) for value in values):
-        if values:
-            raise VoiceLibraryError("Voice source checksum must be lowercase SHA-256")
-        return ()
+
+
+def _selected_checksums(source_sha256s: Iterable[str]) -> tuple[str, ...]:
+    values = tuple(source_sha256s)
+    if any(not is_lowercase_sha256(value) for value in values):
+        raise VoiceLibraryError("Voice source checksum must be lowercase SHA-256")
     if len(set(values)) != len(values):
         raise VoiceLibraryError("Voice source checksums must be unique")
     return values
@@ -1572,7 +1604,7 @@ def _validate_document(document: object) -> TypeGuard[_VoiceLibraryDocument]:
     for identity, group in alternatives.items():
         _validate_alternative_group(identity, group)
     for identity, binding in bindings.items():
-        _validate_binding(identity, binding, alternatives)
+        _validate_binding(identity, binding, alternatives.get(identity, {}))
         if document["version"] == VOICE_LIBRARY_VERSION and (
             binding["variant_key"] is not None
             or normalize_character_name(binding["role"]) in aliases
@@ -1598,7 +1630,7 @@ def _validate_archived_bindings(
         identity, _role, _variant = _role_identity(
             archived.get("role"), archived.get("variant_key")
         )
-        _validate_binding(identity, archived, alternatives)
+        _validate_binding(identity, archived, alternatives.get(identity, {}))
     return archives
 
 
@@ -1652,7 +1684,10 @@ def _validate_person_aliases(document: dict[object, object]) -> dict[object, obj
 def _validate_person_link_migrations(
     document: dict[object, object], aliases: dict[object, object]
 ) -> None:
-    if document["version"] in (3, VOICE_LIBRARY_VERSION):
+    if "person_link_migrations" in document or document["version"] in (
+        3,
+        VOICE_LIBRARY_VERSION,
+    ):
         migrations = document.get("person_link_migrations")
         if not isinstance(migrations, dict) or set(migrations) != set(aliases):
             raise VoiceLibraryError("Voice library person link migrations are invalid")
@@ -1711,9 +1746,7 @@ def _validate_alternative_group(identity: object, group: object) -> None:
         _validate_provenance(item.get("discovery"))
 
 
-def _validate_binding(
-    identity: object, binding: object, alternatives: dict[object, object]
-) -> None:
+def _validate_binding(identity: object, binding: object, group: object) -> None:
     if (
         not isinstance(binding, dict)
         or not {
@@ -1744,7 +1777,6 @@ def _validate_binding(
         tuple(raw_checksums),
         binding.get("source_id"),
     )
-    group = alternatives.get(identity, {})
     if not isinstance(group, dict):
         raise VoiceLibraryError("Invalid voice alternative inventory")
     items = group.get("items", [])

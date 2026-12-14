@@ -474,7 +474,7 @@ class TextDocumentAdmissionTest(unittest.TestCase):
     def test_voice_library_text_index_refuses_swapped_fifo_before_cache(self):
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(Path(directory) / "library")
-            document = library._load()
+            document = library._read_document()
             library.path.parent.mkdir(parents=True, exist_ok=True)
             library.path.write_text(json.dumps(document), encoding="utf-8")
             gate: RegularFileGate = {"path": library.path, "armed": True}
@@ -482,9 +482,9 @@ class TextDocumentAdmissionTest(unittest.TestCase):
                 swap_at_acquisition(self, gate),
                 self.assertRaises(VoiceLibraryError) as caught,
             ):
-                library._load()
+                library._read_document()
             self.assertIsInstance(caught.exception.__cause__, OSError)
-            self.assertEqual(library._load(), document)
+            self.assertEqual(library._read_document(), document)
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"

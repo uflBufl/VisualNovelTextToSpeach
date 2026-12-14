@@ -33,6 +33,7 @@ from vntts.voice_library import (
     VoiceDiscovery,
     VoiceLibrary,
     VoiceLibraryReadSnapshot,
+    VoiceSelection,
 )
 
 default_voice_choice_id = "default"
@@ -425,41 +426,6 @@ def voice_binding_original_source_id(binding: VoiceBinding) -> str | None:
     return source_id if isinstance(source_id, str) else None
 
 
-def discover_voice_source(
-    library: VoiceLibrary,
-    registry: CharacterVoiceRegistry,
-    role: str,
-    source_id: str,
-    *,
-    variant_key: str | None = None,
-    method: Literal["automatic", "manual"] = "automatic",
-    evidence: object | None = None,
-    algorithm: str | None = None,
-    rollback: VoiceBindingRollback | None = None,
-    expected_reference_sha256s: tuple[str, ...] | None = None,
-) -> tuple[str, ...]:
-    discoveries = voice_source_discoveries(
-        registry,
-        role,
-        source_id,
-        variant_key=variant_key,
-        method=method,
-        evidence=evidence,
-        algorithm=algorithm,
-    )
-    if expected_reference_sha256s is not None:
-        discoveries = tuple(
-            replace(discovery, expected_sha256=checksum)
-            for discovery, checksum in zip(
-                discoveries, expected_reference_sha256s, strict=True
-            )
-        )
-    return tuple(
-        alternative.sha256
-        for alternative in library.discover_many(discoveries, rollback=rollback)
-    )
-
-
 def voice_source_discoveries(
     registry: CharacterVoiceRegistry,
     role: str,
@@ -551,8 +517,7 @@ def remember_voice_binding(
             file_sha256(reference, error_type=VoiceManifestError)
             for reference in voice.references
         )
-    selected_checksums = discover_voice_source(
-        library,
+    discoveries = voice_source_discoveries(
         registry,
         role,
         source_id,
@@ -560,20 +525,20 @@ def remember_voice_binding(
         method=method,
         evidence=evidence,
         algorithm=algorithm,
-        rollback=rollback,
-        expected_reference_sha256s=expected_reference_sha256s,
     )
+    if expected_reference_sha256s is not None:
+        discoveries = tuple(
+            replace(discovery, expected_sha256=checksum)
+            for discovery, checksum in zip(
+                discoveries, expected_reference_sha256s, strict=True
+            )
+        )
     source_evidence = {
         "source_id": source_id,
         "source_character": voice.source_character or voice.character,
         "speaker": voice.speaker,
         "evidence": evidence,
     }
-    if (
-        expected_reference_sha256s is not None
-        and expected_reference_sha256s != selected_checksums
-    ):
-        source_evidence["source_reference_sha256s"] = list(expected_reference_sha256s)
     if source_excerpts:
         source_evidence["source_excerpts"] = list(source_excerpts)
     if reference_transcript is not None:
@@ -581,18 +546,28 @@ def remember_voice_binding(
     elif voice.reference_transcript:
         source_evidence["reference_transcript"] = voice.reference_transcript
         source_evidence["reference_transcript_from_source"] = True
-    return library.select(
-        role,
-        variant_key=variant_key,
-        route="voice",
-        source_sha256s=selected_checksums,
-        method=method,
-        evidence=source_evidence,
-        algorithm=algorithm,
-        only_if_unbound=only_if_unbound,
-        expected_binding=expected_binding,
-        rollback=rollback,
-    )
+
+    def selection_for(checksums: tuple[str, ...]) -> VoiceSelection:
+        if (
+            expected_reference_sha256s is not None
+            and expected_reference_sha256s != checksums
+        ):
+            source_evidence["source_reference_sha256s"] = list(
+                expected_reference_sha256s
+            )
+        return VoiceSelection(
+            role,
+            variant_key=variant_key,
+            route="voice",
+            source_sha256s=checksums,
+            method=method,
+            evidence=source_evidence,
+            algorithm=algorithm,
+            only_if_unbound=only_if_unbound,
+            expected_binding=expected_binding,
+        )
+
+    return library.select_discovered(discoveries, selection_for, rollback=rollback)
 
 
 def registry_with_voice_library(
