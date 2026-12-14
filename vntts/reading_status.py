@@ -79,7 +79,7 @@ def reading_status(
         )
     if state.window_hint:
         return ReadingStatus(
-            state.window_hint, "Game window unavailable", compact_hint=state.window_hint
+            state.window_hint, "No game window", compact_hint=state.window_hint
         )
     if state.paused:
         return ReadingStatus("Speech paused", "Paused", "Choose Resume to continue.")

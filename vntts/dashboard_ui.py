@@ -2137,6 +2137,8 @@ class CompactController(QWidget):
         self._build_status_labels()
         self._build_buttons()
         self._build_layout()
+        self._size_for_font()
+        self.resize(self.minimumWidth(), self.height())
         self.set_ready(False)
 
     def _configure_window(self, platform: str | None) -> None:
@@ -2154,7 +2156,6 @@ class CompactController(QWidget):
             # Keep the panel visible when the game takes focus.
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setMinimumWidth(420)
 
     def _build_status_labels(self) -> None:
         self.message_focus_frame = QFocusFrame(self)
@@ -2163,13 +2164,20 @@ class CompactController(QWidget):
         mode_font.setBold(True)
         self.mode.setFont(mode_font)
         self.mode.setAccessibleName("Reading state")
-        self.mode.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
-        )
+        self.indicator = QFrame()
+        self.indicator.setProperty("readingDot", True)
+        self.indicator.setFixedSize(8, 8)
+        self.placeholder = QLabel()
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder.setWordWrap(True)
         self.last_line = QLabel("Last line")
         self.last_line.hide()
         self.speaker = self._message_field("Speaker", lines=2)
+        self.speaker.setProperty("speaker", True)
         self.speaker.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.speaker.document().documentLayout().documentSizeChanged.connect(
+            self._align_speaker
+        )
         self.dialogue = self._message_field("Spoken line", lines=3)
         self.speaker.hide()
         self.dialogue.hide()
@@ -2182,20 +2190,27 @@ class CompactController(QWidget):
         field.setProperty("visible_lines", lines)
         field.setFrameShape(QFrame.Shape.NoFrame)
         field.viewport().setAutoFillBackground(False)
-        field.setFixedHeight(field.fontMetrics().lineSpacing() * lines + 12)
+        field.setProperty("reading", True)
+        field.document().setDocumentMargin(1)
+        field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         field.installEventFilter(self)
         return field
 
+    def _align_speaker(self) -> None:
+        # Centre a short name beside the portrait. Wrapped names use both lines.
+        lines = self.speaker.document().lineCount()
+        top = 0 if lines > 1 else self.speaker.fontMetrics().lineSpacing() // 2
+        if self.speaker.viewportMargins().top() != top:
+            self.speaker.setViewportMargins(0, top, 0, 0)
+        self.speaker.setToolTip(
+            self.speaker.toPlainText()
+            if lines > self.speaker.property("visible_lines")
+            else ""
+        )
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if isinstance(watched, QPlainTextEdit):
-            if event.type() == QEvent.Type.FontChange:
-                watched.setFixedHeight(
-                    watched.fontMetrics().lineSpacing()
-                    * watched.property("visible_lines")
-                    + 12
-                )
-                QTimer.singleShot(0, self, self._fit_content)
-            elif event.type() == QEvent.Type.FocusIn:
+            if event.type() == QEvent.Type.FocusIn:
                 self.message_focus_frame.setWidget(watched)
                 self.message_focus_frame.show()
             elif event.type() == QEvent.Type.FocusOut:
@@ -2208,9 +2223,9 @@ class CompactController(QWidget):
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton()
         set_action_icon(self.pause_button, "pause")
-        self.read_button = QPushButton("Read once")
+        self.read_button = FlatButton("Read once")
         set_action_icon(self.read_button, "volume-2")
-        self.sequence_expected_button = QPushButton("Use next line")
+        self.sequence_expected_button = FlatButton("Use next line")
         set_action_icon(self.sequence_expected_button, "skip-forward")
         self.sequence_expected_button.hide()
         self.full_button = QPushButton()
@@ -2220,7 +2235,6 @@ class CompactController(QWidget):
         self.full_button.setAccessibleDescription(
             "Open Reading to choose the game window, change settings or recover reading."
         )
-        self.live_button.setDefault(True)
         for button in (
             self.read_button,
             self.live_button,
@@ -2241,35 +2255,43 @@ class CompactController(QWidget):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
         header = QHBoxLayout()
+        header.setContentsMargins(4, 0, 0, 0)
         header.setSpacing(6)
+        header.addWidget(self.indicator)
         header.addWidget(self.mode, 1)
+        header.addWidget(self.read_button)
         header.addWidget(self.live_button)
         header.addWidget(self.pause_button)
         header.addWidget(self.full_button)
         layout.addLayout(header)
-        layout.addWidget(self.last_line)
+
+        self.card = QFrame()
+        self.card.setProperty("readingPlaceholder", True)
+        body = QVBoxLayout(self.card)
+        body.setContentsMargins(10, 6, 10, 6)
+        body.setSpacing(4)
         speaker_row = QHBoxLayout()
+        speaker_row.setSpacing(8)
         self.speaker_portrait = SpeakerPortrait(28)
-        speaker_row.addWidget(self.speaker_portrait, 0, Qt.AlignmentFlag.AlignTop)
+        speaker_row.addWidget(self.speaker_portrait)
         speaker_row.addWidget(self.speaker, 1)
-        layout.addLayout(speaker_row)
-        layout.addWidget(self.dialogue)
-        layout.addWidget(self.action_reason)
-        secondary = QHBoxLayout()
-        secondary.addWidget(self.read_button)
-        secondary.addWidget(self.sequence_expected_button)
-        secondary.addStretch()
-        layout.addLayout(secondary)
+        speaker_row.addWidget(self.last_line)
+        speaker_row.addWidget(self.sequence_expected_button)
+        body.addLayout(speaker_row)
+        body.addWidget(self.dialogue, 1)
+        body.addWidget(self.placeholder, 1)
+        body.addWidget(self.action_reason)
+        layout.addWidget(self.card)
         self.setTabOrder(self.live_button, self.pause_button)
         self.setTabOrder(self.pause_button, self.full_button)
-        self.setTabOrder(self.full_button, self.speaker)
+        self.setTabOrder(self.full_button, self.read_button)
+        self.setTabOrder(self.read_button, self.speaker)
         self.setTabOrder(self.speaker, self.dialogue)
         self.setTabOrder(self.dialogue, self.action_reason)
-        self.setTabOrder(self.action_reason, self.read_button)
-        self.setTabOrder(self.read_button, self.sequence_expected_button)
+        self.setTabOrder(self.action_reason, self.sequence_expected_button)
 
     def set_sequence_status(self, status: LiveSequenceStatus) -> None:
         manual = (
@@ -2297,7 +2319,6 @@ class CompactController(QWidget):
         )
         self._update_notice()
         self._update_sequence_action()
-        self._fit_content()
 
     def _update_sequence_action(self) -> None:
         self.sequence_expected_button.setEnabled(
@@ -2313,12 +2334,6 @@ class CompactController(QWidget):
         )
 
     def show_for_game(self, geometry: WindowGeometry | None = None) -> None:
-        self.show()
-        QTimer.singleShot(0, self, lambda: self._finish_show(geometry))
-
-    def _finish_show(self, geometry: WindowGeometry | None) -> None:
-        configure_floating_window(self)
-        self._fit_content()
         screen = None
         if geometry is not None:
             center = QPoint(
@@ -2327,22 +2342,26 @@ class CompactController(QWidget):
             )
             screen = QApplication.screenAt(center)
         screen = screen or self.screen() or QApplication.primaryScreen()
-        if screen is None:
-            return
-        available = screen.availableGeometry()
-        right = (
-            min(geometry.left + geometry.width, available.right() + 1)
-            if geometry is not None
-            else available.right() + 1
-        )
-        top = (
-            max(geometry.top, available.top())
-            if geometry is not None
-            else available.top()
-        )
-        x = max(available.left(), right - self.width() - 12)
-        y = min(max(available.top(), top + 12), available.bottom() - self.height())
-        self.move(x, y)
+        if screen is not None:
+            available = screen.availableGeometry()
+            right = (
+                min(geometry.left + geometry.width, available.right() + 1)
+                if geometry is not None
+                else available.right() + 1
+            )
+            top = (
+                max(geometry.top, available.top())
+                if geometry is not None
+                else available.top()
+            )
+            x = max(available.left(), right - self.width() - 12)
+            y = min(max(available.top(), top + 12), available.bottom() - self.height())
+            self.move(x, y)
+        self.show()
+        QTimer.singleShot(0, self, self._finish_show)
+
+    def _finish_show(self) -> None:
+        configure_floating_window(self)
         # Cocoa already floats the panel above the game. Raising it takes keyboard focus.
         if QApplication.platformName() != "cocoa":
             self.raise_()
@@ -2350,7 +2369,6 @@ class CompactController(QWidget):
     def set_warning(self, message: str) -> None:
         self._warning = message
         self._update_notice()
-        self._fit_content()
 
     def clear_warning(self, expected: str) -> None:
         if self._warning == expected:
@@ -2365,13 +2383,13 @@ class CompactController(QWidget):
             self._sequence_expected_candidate_count = 0
             self.sequence_expected_button.hide()
         self.speaker.clear()
+        self.speaker.setAccessibleDescription("")
         self.speaker_portrait.set_speaker("")
         self.dialogue.clear()
         self.speaker.hide()
         self.dialogue.hide()
         self.last_line.hide()
         self._update_notice()
-        self._fit_content()
 
     def set_ready(self, ready: bool, *, reason: str | None = None) -> None:
         self.set_runtime_controls(
@@ -2381,6 +2399,8 @@ class CompactController(QWidget):
     def _update_notice(self) -> None:
         status = reading_status(self._state)
         self.mode.setText(status.compact_title)
+        set_style_flag(self.mode, "speaking", status.speaking)
+        set_style_flag(self.indicator, "speaking", status.speaking)
         text = (
             status.compact_hint
             or self._warning
@@ -2389,11 +2409,17 @@ class CompactController(QWidget):
         )
         if self.action_reason.toPlainText() != text:
             self.action_reason.setPlainText(text)
-        self.action_reason.setToolTip(text)
-        font = QFont(self.font())
-        font.setBold(bool(text and text == self._warning))
-        self.action_reason.setFont(font)
+        warning = bool(text and text == self._warning)
+        if self.action_reason.font().bold() != warning:
+            font = QFont()
+            font.setBold(warning)
+            self.action_reason.setFont(font)
         self.action_reason.setVisible(bool(text))
+        self.placeholder.setVisible(not self._last_text and not text)
+        if not self.placeholder.isHidden():
+            self.placeholder.setText(
+                status.hint or "The next spoken line will appear here."
+            )
 
     def set_runtime_controls(self, state: RuntimeControlState) -> None:
         self._state = state
@@ -2420,15 +2446,19 @@ class CompactController(QWidget):
         if self.speaker.toPlainText() != self._last_speaker:
             self.speaker.setPlainText(self._last_speaker)
             self.speaker.setAccessibleDescription(self._last_speaker)
-            self.speaker.setToolTip(self._last_speaker)
         if self.dialogue.toPlainText() != self._last_text:
             self.dialogue.setPlainText(self._last_text)
         for field in (self.speaker, self.dialogue):
             set_style_flag(field, "previousLine", has_line and not current)
         self._update_notice()
-        self._fit_content()
 
-    def _fit_content(self) -> None:
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and hasattr(self, "card"):
+            self._size_for_font()
+
+    def _size_for_font(self) -> None:
+        # Keep the game visible around a stable panel, including between lines.
         side = max(self.fontMetrics().lineSpacing() + 16, 32)
         for button in (self.live_button, self.pause_button, self.full_button):
             button.setFixedSize(side, side)
@@ -2437,22 +2467,48 @@ class CompactController(QWidget):
         self.speaker.setFont(speaker_font)
         dialogue_font = QFont(self.font())
         if dialogue_font.pointSizeF() > 0:
-            dialogue_font.setPointSizeF(dialogue_font.pointSizeF() * 1.08)
+            dialogue_font.setPointSizeF(dialogue_font.pointSizeF() * 1.12)
         self.dialogue.setFont(dialogue_font)
-        for field in (self.speaker, self.dialogue, self.action_reason):
-            lines = min(
-                max(1, ceil(field.document().size().height())),
-                field.property("visible_lines"),
-            )
-            field.setFixedHeight(field.fontMetrics().lineSpacing() * lines + 12)
-        right = self.x() + self.width()
-        top = self.y()
-        self.adjustSize()
+
+        def field_height(field: QPlainTextEdit, lines: int | None = None) -> int:
+            font = self.font() if field is self.action_reason else field.font()
+            line_height = ceil(QFontMetricsF(font, field).lineSpacing())
+            visible = lines or int(field.property("visible_lines"))
+            return line_height * visible + 6
+
+        self.speaker.setFixedHeight(field_height(self.speaker))
+        self._align_speaker()
+        self.action_reason.setFixedHeight(field_height(self.action_reason))
+        self.dialogue.setMinimumHeight(field_height(self.dialogue, 1))
+        self.setMinimumWidth(max(420, self.fontMetrics().averageCharWidth() * 52))
+        # A notice uses the lower lines of the card. Only the text viewport
+        # shrinks, so its first line and the controls keep their positions.
+        body = self.card.layout()
         layout = self.layout()
-        if layout is not None:
-            self.resize(self.width(), layout.totalHeightForWidth(self.width()))
-        if self.isVisible():
-            self.move(right - self.width(), top)
+        assert body is not None and layout is not None
+        text_height = max(
+            field_height(self.dialogue),
+            self.dialogue.minimumHeight()
+            + self.action_reason.height()
+            + body.spacing(),
+        )
+        margins = body.contentsMargins()
+        self.card.setFixedHeight(
+            margins.top()
+            + margins.bottom()
+            + 2
+            + body.spacing()
+            + max(self.speaker.height(), self.speaker_portrait.height())
+            + text_height
+        )
+        margins = layout.contentsMargins()
+        self.setFixedHeight(
+            margins.top()
+            + margins.bottom()
+            + side
+            + layout.spacing()
+            + self.card.height()
+        )
 
 
 def configure_floating_window(window: QWidget, *, platform: str | None = None) -> bool:

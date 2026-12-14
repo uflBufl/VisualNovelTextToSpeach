@@ -99,8 +99,10 @@ def _stylesheet(c: _Colors) -> str:
     QFrame[readingPlaceholder="true"] {{
         background: {c.panel}; border: 1px solid {c.divider}; border-radius: 12px;
     }}
-    QLabel[speaker="true"] {{ color: {c.accent}; }}
+    QLabel[speaker="true"], QPlainTextEdit[speaker="true"] {{ color: {c.accent}; }}
     QLabel[speaking="true"] {{ color: {c.speaking}; }}
+    QFrame[readingDot="true"] {{ background: {c.muted}; border-radius: 4px; }}
+    QFrame[readingDot="true"][speaking="true"] {{ background: {c.speaking}; }}
     QPlainTextEdit[previousLine="true"] {{ color: {c.muted}; }}
     QPlainTextEdit[reading="true"], QTextEdit[recent="true"] {{
         background: transparent; border: 1px solid transparent;

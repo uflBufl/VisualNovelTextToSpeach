@@ -2541,6 +2541,60 @@ class ControlDashboardTest(unittest.TestCase):
         controller.close()
         controller.deleteLater()
 
+    def test_compact_keeps_window_and_line_anchored_through_playback(self):
+        controller = CompactController()
+        self.addCleanup(controller.deleteLater)
+        self.addCleanup(controller.close)
+        controller.set_ready(True)
+        controller.move(80, 60)
+        controller.resize(controller.minimumWidth() + 40, controller.height())
+        controller.show()
+        self.application.processEvents()
+        initial = controller.geometry()
+        live = RuntimeControlState(ready=True, live=True)
+        speech = replace(
+            live, speaking=True, speaking_character="Marcus", speaking_text="Wait!"
+        )
+        positions = None
+        for state in (
+            RuntimeControlState(loading_voice=True),
+            live,
+            speech,
+            replace(speech, paused=True),
+            live,
+            replace(live, waiting_for_game=True),
+            replace(speech, speaking_text="A much longer line. " * 40),
+            replace(speech, output_available=False, output_interrupted=True),
+            replace(live, indexed_current=True),
+            RuntimeControlState(ready=True),
+        ):
+            controller.set_runtime_controls(state)
+            self.application.processEvents()
+            self.assertEqual(controller.geometry(), initial, controller.mode.text())
+            if controller.dialogue.isVisible():
+                current = [
+                    widget.mapTo(controller, QPoint())
+                    for widget in (
+                        controller.speaker_portrait,
+                        controller.speaker,
+                        controller.dialogue,
+                    )
+                ]
+                if positions is not None:
+                    self.assertEqual(current, positions)
+                positions = current
+        controller.set_warning("Reading interrupted. " * 20)
+        controller.set_sequence_status(
+            LiveSequenceStatus("audio-manual", "locked", expected_candidate_count=1)
+        )
+        self.application.processEvents()
+        self.assertEqual(controller.geometry(), initial)
+        controller.reset_session()
+        self.application.processEvents()
+        self.assertEqual(controller.geometry(), initial)
+        self.assertTrue(controller.placeholder.isVisible())
+        self.assertEqual(controller.speaker.accessibleDescription(), "")
+
     def test_compact_runtime_states_show_one_actionable_notice(self):
         controller = CompactController(platform="win32")
         cases = (
@@ -2586,7 +2640,7 @@ class ControlDashboardTest(unittest.TestCase):
                 RuntimeControlState(
                     window_hint="Open Reading and choose the game window."
                 ),
-                "Game window unavailable",
+                "No game window",
                 "choose the game window",
             ),
         )
@@ -3038,7 +3092,6 @@ class ControlDashboardTest(unittest.TestCase):
                 compact = CompactController(platform="win32")
                 compact.setFont(font)
                 compact.show()
-                compact._fit_content()
                 self.application.processEvents()
 
                 self.assertTrue(dashboard.action_reason.isVisibleTo(dashboard))
@@ -3046,6 +3099,17 @@ class ControlDashboardTest(unittest.TestCase):
                     dashboard.content_scroll.verticalScrollBar().maximum(), 0
                 )
                 self.assertTrue(compact.action_reason.isVisibleTo(compact))
+                width = compact.width()
+                compact.set_runtime_controls(
+                    RuntimeControlState(
+                        ready=True, indexed_current=True, window_hint="Choose game"
+                    )
+                )
+                self.application.processEvents()
+                self.assertEqual(compact.width(), width)
+                self.assertGreaterEqual(
+                    compact.mode.width(), compact.mode.sizeHint().width()
+                )
                 self.assertLessEqual(
                     compact.full_button.geometry().right(),
                     compact.contentsRect().right(),
