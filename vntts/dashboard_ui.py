@@ -11,7 +11,7 @@ from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -496,11 +496,15 @@ class ControlDashboard(QMainWindow):
                 self._fit_text_height(self.dialogue, 4)
             elif watched is self.recognition:
                 self._fit_text_height(self.recognition, 2)
+            elif watched is self.recent_toggle:
+                self._fit_history_actions()
         if event.type() == QEvent.Type.Resize:
             if watched is self.content_scroll.viewport():
                 self._arrange_reading()
             elif watched is self.sections:
                 self._arrange_navigation()
+            elif watched is self.history_slot:
+                self._fit_history_actions()
         return super().eventFilter(watched, event)
 
     def _build_action_buttons(self) -> None:
@@ -546,8 +550,13 @@ class ControlDashboard(QMainWindow):
             self.sequence_expected_requested.emit
         )
 
-        self.history_button = QPushButton("History")
-        set_action_icon(self.history_button, "list")
+        self.history_button = QPushButton("Full history…")
+        self.history_button.setAccessibleName(self.history_button.text())
+        set_action_icon(self.history_button, "external-link")
+        self.history_button.setToolTip(
+            "Open a separate window to search and replay spoken lines"
+        )
+        self.history_button.setAccessibleDescription(self.history_button.toolTip())
         self.history_button.setEnabled(False)
         self.prepare_reading_button = QPushButton("Set up and start")
         self.prepare_reading_button.setProperty("mainAction", True)
@@ -766,8 +775,11 @@ class ControlDashboard(QMainWindow):
         empty.addWidget(self.reading_voice)
         empty.addStretch()
 
-        self.recent_toggle = SectionButton("Recent dialogue")
-        self.recent_toggle.setToolTip("Show or hide the previous three spoken lines")
+        self.recent_toggle = QPushButton("Recent lines")
+        self.recent_toggle.setCheckable(True)
+        self.recent_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.recent_toggle.setIconSize(QSize(18, 18))
+        self.recent_toggle.setProperty("transport", True)
         self.recent_toggle.setChecked(True)
         self.recent_toggle.hide()
         self.recent_dialogue = QTextEdit(readOnly=True, tabChangesFocus=True)
@@ -817,12 +829,11 @@ class ControlDashboard(QMainWindow):
         self._reading_progress = QHBoxLayout()
         status.addLayout(self._reading_progress)
         status.addStretch()
-        # The toolbar keeps its height before the first live update.
-        policy = self.recent_toggle.sizePolicy()
+        policy = QSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         policy.setRetainSizeWhenHidden(True)
         self.recent_toggle.setSizePolicy(policy)
-        status.addWidget(self.recent_toggle)
         status.addWidget(self.recent_latest)
+        status.addWidget(self.recent_toggle)
         layout.addWidget(self.reading_status_bar)
         self.content_scroll = QScrollArea()
         self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -851,14 +862,40 @@ class ControlDashboard(QMainWindow):
         transport.addWidget(self.live_button)
         transport.addWidget(self.pause_button)
         transport.addWidget(self.read_button)
-        transport.addStretch()
-        transport.addWidget(self.history_button)
+        # Reserve only an icon in the minimum toolbar width. Indexed reading may
+        # need Stop, Pause and Read once simultaneously.
+        self.history_slot = QWidget()
+        self.history_slot.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.history_slot.setMinimumWidth(self.history_button.iconSize().width() + 20)
+        history_layout = QHBoxLayout(self.history_slot)
+        history_layout.setContentsMargins(0, 0, 0, 0)
+        history_layout.addWidget(self.history_button, 0, Qt.AlignmentFlag.AlignRight)
+        transport.addWidget(self.history_slot, 1)
+        self.history_slot.installEventFilter(self)
+        self.recent_toggle.installEventFilter(self)
+        self._fit_history_actions()
         controls.addLayout(transport)
         controls.addWidget(self.auto_advance_check)
         controls.addWidget(self.auto_advance_reason)
         layout.addWidget(self.reading_controls)
         self.content_scroll.viewport().installEventFilter(self)
         return page
+
+    def _fit_history_actions(self) -> None:
+        # Reserve the wider label even when the narrow view shows its back action.
+        metrics = self.recent_toggle.fontMetrics()
+        title = self.history_button.accessibleName()
+        caption = max(
+            metrics.horizontalAdvance(text)
+            for text in ("Recent lines", "Current line", title)
+        )
+        width = max(120, caption + self.recent_toggle.iconSize().width() + 24)
+        self.recent_toggle.setFixedWidth(width)
+        compact = self.history_slot.width() < width
+        self.history_button.setText("" if compact else title)
+        self.history_button.setMinimumWidth(0 if compact else width)
 
     def _build_first_reading_card(self) -> QFrame:
         self.first_reading_card = QFrame()
@@ -1146,8 +1183,8 @@ class ControlDashboard(QMainWindow):
             self.options_button,
             self.compact_button,
             self.show_game_button,
-            self.recent_toggle,
             self.recent_latest,
+            self.recent_toggle,
             self.dialogue,
             self.dialogue_info_button,
             self.recent_dialogue,
@@ -1734,9 +1771,28 @@ class ControlDashboard(QMainWindow):
         self.recent_dialogue.setVisible(visible)
         if opening:
             QTimer.singleShot(0, self, self._follow_recent)
-        self.recent_toggle.setText(
-            "Current line" if self._separate_history and visible else "Recent dialogue"
+        if self._separate_history:
+            icon = "chevron-left" if visible else "list"
+            hint = (
+                "Return to the line being read"
+                if visible
+                else "View the previous three lines here"
+            )
+        else:
+            icon = "panel-right-active" if visible else "panel-right"
+            hint = (
+                "Hide the right panel"
+                if visible
+                else "Show the previous three lines on the right"
+            )
+        toggle = self.recent_toggle
+        set_action_icon(toggle, icon)
+        toggle.setText(
+            "Current line" if self._separate_history and visible else "Recent lines"
         )
+        toggle.setAccessibleName(toggle.text())
+        toggle.setAccessibleDescription(hint)
+        toggle.setToolTip(hint)
         self._update_latest_button()
         self._update_line_visibility()
 

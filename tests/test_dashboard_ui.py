@@ -441,10 +441,14 @@ class ControlDashboardTest(unittest.TestCase):
             append()
         self.assertGreater(scroll.maximum(), 0)
         self.assertEqual(scroll.value(), scroll.maximum())
+        toggle_position = dashboard.recent_toggle.mapTo(dashboard, QPoint())
         second = QTextCursor(panel.document().findBlockByNumber(1))
         scroll.setValue(scroll.value() + panel.cursorRect(second).top() + 42)
         self.assertTrue(dashboard.recent_latest.isVisible())
         append()
+        self.assertEqual(
+            dashboard.recent_toggle.mapTo(dashboard, QPoint()), toggle_position
+        )
         first = QTextCursor(panel.document().begin())
         self.assertEqual(panel.cursorRect(first).top(), -42)
         self.assertEqual(panel.document().blockCount(), 3)
@@ -511,6 +515,15 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.show()
         self.application.processEvents()
         self.assertTrue(dashboard.recent_dialogue.isReadOnly())
+        toggle = dashboard.recent_toggle
+        self.assertEqual(toggle.text(), "Recent lines")
+        self.assertEqual(toggle.property("vnttsActionIcon"), "panel-right-active")
+        self.assertIn("Hide the right panel", toggle.accessibleDescription())
+        self.assertEqual(dashboard.history_button.text(), "Full history…")
+        self.assertEqual(
+            dashboard.history_button.property("vnttsActionIcon"), "external-link"
+        )
+        self.assertIn("separate window", dashboard.history_button.toolTip())
         self.assertGreater(
             dashboard.recent_dialogue.geometry().left(),
             dashboard.dialogue_card.geometry().right(),
@@ -524,7 +537,14 @@ class ControlDashboardTest(unittest.TestCase):
         pause = dashboard.pause_button.mapTo(dashboard, QPoint())
         self.assertTrue(dashboard.live_button.isEnabled())
         self.assertTrue(dashboard.history_button.isVisibleTo(dashboard))
-        dashboard.recent_toggle.click()
+        self.assertEqual(toggle.text(), "Recent lines")
+        self.assertEqual(toggle.property("vnttsActionIcon"), "list")
+        self.assertIn("here", toggle.toolTip())
+        toggle.setFocus()
+        QTest.keyClick(toggle, Qt.Key.Key_Space)
+        self.assertEqual(toggle.text(), "Current line")
+        self.assertEqual(toggle.property("vnttsActionIcon"), "chevron-left")
+        self.assertEqual(toggle.accessibleName(), toggle.text())
         history.add("Hoffman", "Next.")
         dashboard.set_recent_dialogue(history.recent())
         self.application.processEvents()
@@ -539,7 +559,10 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.resize(950, 620)
         self.application.processEvents()
         self.assertTrue(dashboard.recent_dialogue.isVisible())
+        self.assertEqual(toggle.property("vnttsActionIcon"), "panel-right-active")
         dashboard.recent_toggle.click()
+        self.assertEqual(toggle.property("vnttsActionIcon"), "panel-right")
+        self.assertIn("on the right", toggle.toolTip())
         for width in (480, 950):
             dashboard.resize(width, 620)
             self.application.processEvents()
@@ -589,11 +612,32 @@ class ControlDashboardTest(unittest.TestCase):
             dashboard.live_button.geometry().right(),
             dashboard.pause_button.geometry().left(),
         )
+        history = dashboard.history_button
+        self.assertEqual(history.text(), "Full history…")
         self.assertLess(
-            dashboard.pause_button.geometry().right(),
-            dashboard.history_button.geometry().left(),
+            dashboard.pause_button.mapTo(
+                dashboard, dashboard.pause_button.rect().topRight()
+            ).x(),
+            history.mapTo(dashboard, QPoint()).x(),
         )
         self.assertLessEqual(dashboard.width(), 480)
+        dashboard.set_runtime_controls(
+            RuntimeControlState(ready=True, live=True, indexed_current=True)
+        )
+        self.application.processEvents()
+        self.assertLessEqual(dashboard.width(), 480)
+        self.assertTrue(history.isVisible())
+        self.assertEqual(history.accessibleName(), "Full history…")
+        self.assertFalse(history.icon().isNull())
+        self.assertLess(
+            dashboard.read_button.mapTo(
+                dashboard, dashboard.read_button.rect().topRight()
+            ).x(),
+            history.mapTo(dashboard, QPoint()).x(),
+        )
+        dashboard.resize(920, 600)
+        self.application.processEvents()
+        self.assertEqual(history.text(), "Full history…")
         dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
