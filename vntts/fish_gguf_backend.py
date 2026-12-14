@@ -19,7 +19,7 @@ import soxr
 
 from vntts.fish_backend import FISH_NARRATOR, FishVoiceRouterBase, _FishChunk
 from vntts.fish_gguf_installation import ensure_fish_gguf, fish_gguf_paths
-from vntts.fish_gguf_server import RATE, SPEAKER_TAG, FishServer
+from vntts.fish_gguf_server import DEVICE, RATE, SPEAKER_TAG, FishServer
 from vntts.fish_model import MODEL_GGUF_IDENTITY, fish_gguf_requested
 from vntts.runtime_platform import is_windows_x64
 from vntts.runtime_preparation import (
@@ -72,7 +72,7 @@ def _reference(path: Path) -> tuple[str, int]:
 class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
     display_name = "Fish S2 Pro GGUF"
     model_identity = MODEL_GGUF_IDENTITY
-    device = "cuda"
+    device = DEVICE
     starts_on_demand = True
 
     def __init__(self, registry: CharacterVoiceRegistry, **options: Any) -> None:
@@ -105,6 +105,10 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
     @property
     def process(self) -> subprocess.Popen[bytes] | None:
         return self._server.process
+
+    @property
+    def runtime_status(self) -> str | None:
+        return self.device.upper() if self._server.has_rendered else None
 
     def set_volume(self, volume: object) -> None:
         self.volume = validate_volume(volume)

@@ -25,6 +25,7 @@ from vntts.subprocess_utils import terminate_running_process
 from vntts.support import performance_operation_id, record_background_operation
 
 RATE = 44100
+DEVICE = "cuda"
 SPEAKER_TAG = "<|speaker:0|>"
 _HOST = "127.0.0.1"
 _MAX_AUDIO_BYTES = RATE * 2 * 30
@@ -153,6 +154,18 @@ class FishServer:
         self._mode: str | None = None
         self._sampled_batch = False
 
+    @property
+    def has_rendered(self) -> bool:
+        # With lazy loading, /v1/models is available before CUDA initialization.
+        # Only a successful render sets _mode, and stop() clears it on restart.
+        process = self.process
+        return (
+            self._mode is not None
+            and process is not None
+            and process.poll() is None
+            and self.process is process
+        )
+
     def stop(self) -> None:
         with self._lock:
             process, self.process = self.process, None
@@ -174,7 +187,7 @@ class FishServer:
         config = {
             "host": _HOST,
             "port": self._port,
-            "backend": "cuda",
+            "backend": DEVICE,
             "model_spec_override": str(paths.server.parent / "model_specs"),
             "max_loaded_models": 1,
             "lazy_load": True,

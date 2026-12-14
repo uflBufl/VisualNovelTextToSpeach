@@ -24,6 +24,7 @@ from vntts.services.tts_engine import (
     TTSInputError,
     TTSSynthesisError,
 )
+from vntts.speech_presentation import speech_runtime_label
 from vntts.speech_worker import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,
@@ -160,10 +161,12 @@ class FishGgufBackendTests(unittest.TestCase):
         backend = self.backend(audio_output=output)
         self.assertEqual(backend.model_identity, MODEL_GGUF_IDENTITY)
         self.assertIsNone(backend.process)
+        self.assertIn("still loading", speech_runtime_label(backend))
         request = SynthesisRequest("Ada", "Hello", seed=0, preview=True)
         stream = backend.render(request)
         self.assertEqual(len(next(stream).pcm), 2048)
         result = stream.collect()
+        self.assertEqual(speech_runtime_label(backend), "Compute: CUDA")
         self.assertEqual(result.completion, SynthesisCompletion.COMPLETE)
         self.assertEqual(result.sample_rate, RATE)
         self.assertEqual(result.pcm.shape, (4096, 1))
@@ -181,6 +184,7 @@ class FishGgufBackendTests(unittest.TestCase):
         )
         handoff.close()
         self.assertIs(backend.process, process)
+        self.assertEqual(speech_runtime_label(backend), "Compute: CUDA")
         self.assertEqual(len(self.requests()), 2)
         story = replace(
             request,
@@ -199,6 +203,7 @@ class FishGgufBackendTests(unittest.TestCase):
         self.assertNotIn("My reference.", repr(self.metrics.call_args_list))
         self.assertEqual(len(self.launches), 1)
         config = self.launches[0]
+        self.assertEqual(config["backend"], "cuda")
         self.assertEqual(config["host"], "127.0.0.1")
         self.assertEqual(config["max_loaded_models"], 1)
         self.assertTrue(config["lazy_load"])
@@ -226,6 +231,32 @@ class FishGgufBackendTests(unittest.TestCase):
             )
         backend.shutdown()
         self.assertIsNotNone(process.poll())
+        self.assertIn("not running", speech_runtime_label(backend))
+
+    def test_device_confirmation_belongs_to_the_worker_that_generated_audio(self):
+        runtime = RetainedWorkerRuntime("fish-s2-pro")
+        self.addCleanup(runtime.shutdown)
+        lease = runtime(self.registry, **self.options)
+        rejected = SynthesisRequest("Ada", "Reject")
+        with self.assertRaises(TTSInputError):
+            lease.render(rejected).collect()
+        self.assertIsNone(lease.process.poll())
+        self.assertIn("still loading", speech_runtime_label(lease))
+        lease.render(SynthesisRequest("Ada", "First line")).collect()
+        self.assertEqual(speech_runtime_label(lease), "Compute: CUDA")
+        with self.assertRaises(TTSInputError):
+            lease.render(rejected).collect()
+        self.assertEqual(speech_runtime_label(lease), "Compute: CUDA")
+        process = lease.process
+        process.terminate()
+        process.wait(timeout=5)
+        self.assertIn("not running", speech_runtime_label(lease))
+        with self.assertRaises(TTSInputError):
+            lease.render(rejected).collect()
+        self.assertIsNot(lease.process, process)
+        self.assertIn("still loading", speech_runtime_label(lease))
+        lease.render(SynthesisRequest("Ada", "Next line")).collect()
+        self.assertEqual(speech_runtime_label(lease), "Compute: CUDA")
 
     def test_recording_without_words_keeps_audio_in_preview_story_and_batch(self):
         source = self.root / "sample.flac"
@@ -348,6 +379,7 @@ class FishGgufBackendTests(unittest.TestCase):
             SynthesisRequest("Ada", "Longer", seed=5),
         ]
         results = backend.render_batch(requests)
+        self.assertEqual(speech_runtime_label(backend), "Compute: CUDA")
         self.assertEqual([len(result.pcm) for result in results], [2048, 4096])
         self.assertTrue(
             all(result.completion is SynthesisCompletion.COMPLETE for result in results)
@@ -361,6 +393,7 @@ class FishGgufBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(TTSSynthesisError, "batch response"):
             backend.render_batch([replace(requests[0], text="Duplicate"), requests[1]])
         self.assertIsNone(backend.process)
+        self.assertIsNone(backend.runtime_status)
 
     def test_retained_runtime_and_platform_gate(self):
         runtime = RetainedWorkerRuntime("fish-s2-pro")
