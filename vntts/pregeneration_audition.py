@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
@@ -53,6 +53,7 @@ from vntts.authoring.speech_quality import (
     inspect_generated_speech_samples,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
+from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import (
     canonical_document_sha256,
     file_sha256,
@@ -68,7 +69,12 @@ from vntts.pregeneration_contract import (
     OfflineGenerationError,
     supports_generation_seed,
 )
-from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
+from vntts.pregeneration_voices import (
+    PregenerationVoiceError,
+    VoiceCandidate,
+    VoiceGroup,
+    VoicePlan,
+)
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
@@ -332,6 +338,14 @@ class VoiceAuditionPreview:
     sample_rate: int
     duration_seconds: float
     reused: bool
+    input_stamp: tuple[tuple[object, ...], ...] = field(
+        default=(), compare=False, repr=False
+    )
+
+    def check_inputs(self) -> None:
+        """Reject changes between worker completion and delivery to the player."""
+        if not _unchanged(self.input_stamp):
+            raise VoiceAuditionError("Voice inputs changed before playback")
 
 
 @dataclass
@@ -553,7 +567,7 @@ class VoiceAuditionPreviewService:
         _raise_if_cancelled(_CombinedCancellation(cancel_event))
         if not self.authorization_unchanged(stamp):
             raise VoiceAuditionError("Voice inputs changed during preview admission")
-        return preview
+        return replace(preview, input_stamp=stamp)
 
     def authorization_stamp(
         self, plan: VoicePlan, group: VoiceGroup, candidate_source_id: str
@@ -579,8 +593,43 @@ class VoiceAuditionPreviewService:
         ]
         return _file_stamps(paths)
 
+    def rebind_catalog_preview(
+        self, preview: VoiceAuditionPreview, plan: VoicePlan, group: VoiceGroup
+    ) -> VoiceAuditionPreview | None:
+        """Transfer an admitted recording only across checked catalog revisions."""
+        catalog = plan.catalog_choices
+        if catalog is None or catalog.signature is None:
+            return None
+        manifest_stamp = _file_stamps([catalog.manifest])
+        if reusable_file_signature(catalog.manifest) != catalog.signature:
+            return None
+        candidate = _validate_request(plan, group, preview.candidate_source_id)
+        try:
+            registry = plan.prepared_registry()
+            if registry is None:
+                return None
+            voice = _candidate_voice(plan, candidate, registry)
+        except PregenerationVoiceError, VoiceManifestError:
+            return None
+        if (
+            voice is None
+            or (voice.source_character or voice.character) != candidate.source_character
+            or voice.speaker != candidate.source_speaker
+            or (
+                candidate.reference_transcript is None
+                and voice.reference_transcript is not None
+            )
+        ):
+            return None
+        # The previous admission checked all reference bytes in order. Catalog
+        # revisions use the same immutable files for unchanged recordings.
+        references = _file_stamps(list(voice.references))
+        if references != preview.input_stamp[1:]:
+            return None
+        return replace(preview, input_stamp=manifest_stamp + references)
+
     def authorization_unchanged(self, stamp: tuple[tuple[object, ...], ...]) -> bool:
-        return stamp == _file_stamps([Path(str(entry[0])) for entry in stamp])
+        return _unchanged(stamp)
 
     def audio_stamp(
         self, preview: VoiceAuditionPreview
@@ -689,7 +738,7 @@ class VoiceAuditionPreviewService:
                         raise VoiceAuditionError(
                             "Voice inputs changed during preview preparation"
                         )
-                    return preview
+                    return replace(preview, input_stamp=stamp)
             except AdvisoryLockBusyError as error:
                 raise VoiceAuditionError(
                     "This voice preview is already being generated; retry shortly"
@@ -1206,6 +1255,12 @@ def _load_manifest_registry(
 ) -> CharacterVoiceRegistry:
     if not plan.voice_manifest:
         return CharacterVoiceRegistry()
+    try:
+        prepared = plan.prepared_registry()
+    except PregenerationVoiceError as error:
+        raise VoiceAuditionError("Character voices changed after planning") from error
+    if prepared is not None:
+        return prepared
     snapshot = capture_authority_file(plan.voice_manifest, "character voice manifest")
     _count_audition("files_examined")
     _count_audition("bytes_examined", len(snapshot.payload))
@@ -1428,6 +1483,10 @@ def preview_identity(
                     sha256_file(cached),
                 )
     return canonical_document_sha256(document)
+
+
+def _unchanged(stamp: tuple[tuple[object, ...], ...]) -> bool:
+    return stamp == _file_stamps([Path(str(entry[0])) for entry in stamp])
 
 
 def _file_stamps(paths: list[Path]) -> tuple[tuple[object, ...], ...]:

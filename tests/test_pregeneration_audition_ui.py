@@ -21,6 +21,7 @@ from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 
 from tests.pocket_model_fixtures import installed_speech_models  # noqa: E402
 from tests.pregeneration_fixtures import (  # noqa: E402
+    FakeBackend,
     ambiguous_fixture,
     clean_wav_bytes,
 )
@@ -1247,6 +1248,42 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             service.cancel.assert_called_once_with()
             pool.tasks.pop().run()
             self.application.processEvents()
+
+    def test_voices_reuses_story_preview_when_other_routes_change(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, group, _manifest = ambiguous_fixture(root)
+            backend = FakeBackend("moss-tts")
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=lambda *_args, **_kwargs: backend
+            )
+            owner = VoiceAuditionCoordinator(service)
+            self.addCleanup(owner.close)
+            ready = owner.session().generate(plan, group, group.candidates[0].source_id)
+            player, pool = Mock(), ManualThreadPool()
+            panel = VoiceAuditionPanel(
+                Mock(), preview_service=owner.session(), player=player, thread_pool=pool
+            )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            updated = replace(group, decision_context_sha256="a" * 64)
+            changed = replace(
+                plan, groups=(updated,), synthesis_controls_sha256="b" * 64
+            )
+            with patch.object(service, "lookup", wraps=service.lookup) as lookup:
+                panel.start(
+                    changed,
+                    group_id=updated.group_id,
+                    selected_reference_cache_only=True,
+                )
+                while pool.tasks:
+                    self.finish_task(pool.tasks.pop(0))
+                panel.play_a()
+                lookup.assert_not_called()
+            self.assertFalse(pool.tasks)
+            player.play_bytes.assert_called_once_with(
+                ready.path.read_bytes(), source=str(ready.path)
+            )
 
     def test_selected_reference_cache_restore_discovers_unvisited_previews_on_click(
         self,

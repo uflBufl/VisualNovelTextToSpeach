@@ -79,6 +79,8 @@ from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
     ReferenceTranscriber,
     VoiceAuditionCancelled,
+    VoiceAuditionError,
+    VoiceAuditionPreview,
     VoiceAuditionPreviewService,
     VoiceAuditionReference,
     preview_settings,
@@ -2134,7 +2136,9 @@ class VoiceAuditionPanel(QGroupBox):
             if guard is not None:
                 guard()
             payload = _read_verified_audio(preview.path, preview.audio_sha256)
-        except (OSError, ValueError, VoiceAuditionUIError) as error:
+            if isinstance(preview, VoiceAuditionPreview):
+                preview.check_inputs()
+        except (OSError, ValueError, VoiceAuditionError, VoiceAuditionUIError) as error:
             if current_voice:
                 self._current_previews.pop(self._sample_text, None)
             else:

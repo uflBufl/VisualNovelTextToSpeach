@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from secrets import token_hex
 from threading import Event, Lock, RLock
 from time import monotonic
@@ -51,23 +51,45 @@ class _DeferredPreview(VoiceAuditionCancelled):
 def _context_key(
     plan: VoicePlan, group: VoiceGroup, source: str, text: str | None
 ) -> str:
+    # Decisions, other candidates and the narrator can change independently of
+    # this phrase. Authorization of the selected recording is checked separately.
     candidate = _validate_request(plan, group, source)
     return canonical_document_sha256(
         {
-            "manifest": plan.voice_manifest_sha256,
-            "group": group.group_id,
-            "context": group.decision_context_sha256,
             "source": source,
+            "character": candidate.source_character,
+            "speaker": candidate.source_speaker,
             "references": candidate.reference_sha256s,
             "transcript": candidate.reference_transcript,
             "text": group.sample_text if text is None else text,
             "backend": plan.synthesis_backend,
             "model": plan.synthesis_model,
+            "recording_model": plan.recording_model,
             "language": plan.synthesis_language,
             "profile": plan.synthesis_profile,
-            "controls": plan.synthesis_controls_sha256,
+            "cloning": plan.pocket_voice_cloning,
+            "terms": plan.xtts_terms_accepted,
         }
     )
+
+
+def _authority(plan: VoicePlan) -> tuple[str | None, str | None]:
+    return plan.voice_manifest, plan.voice_manifest_sha256
+
+
+def _for_group(
+    preview: VoiceAuditionPreview, group: VoiceGroup
+) -> VoiceAuditionPreview:
+    if preview.group_id == group.group_id:
+        return preview
+    return replace(preview, group_id=group.group_id)
+
+
+@dataclass(frozen=True)
+class _ReadyPreview:
+    preview: VoiceAuditionPreview
+    audio_stamp: tuple[tuple[object, ...], ...]
+    authority: tuple[str | None, str | None]
 
 
 @dataclass
@@ -308,7 +330,9 @@ class VoiceAuditionCoordinator:
                     and not job.cancel.is_set()
                     and not job.session._closed
                 ):
-                    job.session._ready[job.key] = (job.preview, ready_stamp)
+                    job.session._ready[job.key] = _ReadyPreview(
+                        job.preview, ready_stamp, _authority(job.plan)
+                    )
                 if job.error is not None and not isinstance(
                     job.error, VoiceAuditionCancelled
                 ):
@@ -355,7 +379,7 @@ class VoiceAuditionCoordinator:
         job.preview = preview
         if stamp != self.service.authorization_stamp(job.plan, job.group, job.source):
             raise VoiceAuditionError("Voice inputs changed during preview preparation")
-        return stamp + self.service.audio_stamp(preview)
+        return self.service.audio_stamp(preview)
 
 
 class VoiceAuditionSession:
@@ -366,9 +390,7 @@ class VoiceAuditionSession:
     def __init__(self, owner: VoiceAuditionCoordinator) -> None:
         self.owner = owner
         self._jobs: dict[str, _Job] = {}
-        self._ready: dict[
-            str, tuple[VoiceAuditionPreview, tuple[tuple[object, ...], ...]]
-        ] = {}
+        self._ready: dict[str, _ReadyPreview] = {}
         self._closed = False
         self._failures: dict[str, str] = {}
 
@@ -440,6 +462,14 @@ class VoiceAuditionSession:
         with self.owner._lock:
             if self._closed or self.owner._closed:
                 raise VoiceAuditionError("Voice audition session is closed")
+        if automatic:
+            if cancel_event is not None and cancel_event.is_set():
+                raise VoiceAuditionCancelled("Voice audition generation was cancelled")
+            ready = self.peek(
+                plan, group, candidate_source_id, text=text, revalidate=False
+            )
+            if ready is not None:
+                return ready
         key = _context_key(plan, group, candidate_source_id, text)
         stamp = self.owner.service.authorization_stamp(plan, group, candidate_source_id)
         if not automatic:
@@ -459,9 +489,10 @@ class VoiceAuditionSession:
                     )
                 with self.owner._lock:
                     if not self._closed:
-                        self._ready[key] = (
+                        self._ready[key] = _ReadyPreview(
                             preview,
-                            stamp + self.owner.service.audio_stamp(preview),
+                            self.owner.service.audio_stamp(preview),
+                            _authority(plan),
                         )
                 return preview
         with self.owner._lock:
@@ -504,7 +535,17 @@ class VoiceAuditionSession:
         try:
             if progress is not None:
                 self.owner._replay_progress(job, progress)
-            return _wait_for_preview(job, cancel_event)
+            preview = _wait_for_preview(job, cancel_event)
+            if _authority(job.plan) != _authority(plan):
+                # The renderer may have started before another role was saved.
+                # Its admission cannot authorize playback under another manifest.
+                checked = self.peek(plan, group, candidate_source_id, text=text)
+                if checked is None:
+                    raise VoiceAuditionError(
+                        "Voice inputs changed during preview preparation"
+                    )
+                return checked
+            return _for_group(preview, group)
         finally:
             if progress is not None:
                 with self.owner._lock:
@@ -521,36 +562,60 @@ class VoiceAuditionSession:
     ) -> VoiceAuditionPreview | None:
         """Check admitted audio; only workers may opt into cache revalidation."""
         key = _context_key(plan, group, candidate_source_id, text)
+        authority = _authority(plan)
         with self.owner._lock:
+            if self._closed or self.owner._closed:
+                return None
             ready = self._ready.get(key)
+            if ready is None:
+                # A finished admission can be shared across Stories and Voices.
+                for session in self.owner._sessions:
+                    if key in session._ready:
+                        ready = self._ready[key] = session._ready[key]
+                        break
         if ready is None:
             return None
+        service = self.owner.service
         try:
-            if self.owner.service.authorization_unchanged(ready[1]):
-                return ready[0]
-            if not revalidate:
-                return None
-            # Hard-link creation can change ctime without changing the audio.
-            stamp = self.owner.service.authorization_stamp(
-                plan, group, candidate_source_id
-            ) + self.owner.service.audio_stamp(ready[0])
-            checked = self.owner.service.lookup(
-                plan, group, candidate_source_id, text=text
-            )
-            if (
-                checked is not None
-                and checked.audio_sha256 == ready[0].audio_sha256
-                and self.owner.service.authorization_unchanged(stamp)
+            preview: VoiceAuditionPreview | None = ready.preview
+            if ready.authority != authority:
+                preview = (
+                    service.rebind_catalog_preview(ready.preview, plan, group)
+                    if ready.authority[0]
+                    else None
+                )
+            audio_stamp = ready.audio_stamp
+            if preview is None or not service.authorization_unchanged(
+                preview.input_stamp + audio_stamp
             ):
+                if not revalidate:
+                    return None
+                # Hard-link creation can change ctime without changing the audio.
+                inputs = service.authorization_stamp(plan, group, candidate_source_id)
+                audio_stamp = service.audio_stamp(ready.preview)
+                checked = service.lookup(plan, group, candidate_source_id, text=text)
+                if (
+                    checked is not None
+                    and checked.audio_sha256 == ready.preview.audio_sha256
+                    and service.authorization_unchanged(inputs + audio_stamp)
+                ):
+                    preview = replace(checked, reused=ready.preview.reused)
+                else:
+                    preview = None
+            if preview is not None:
+                if preview is ready.preview:
+                    return _for_group(preview, group)
                 with self.owner._lock:
                     if not self._closed and self._ready.get(key) is ready:
-                        self._ready[key] = ready[0], stamp
-                        return ready[0]
+                        self._ready[key] = _ReadyPreview(
+                            preview, audio_stamp, authority
+                        )
+                        return _for_group(preview, group)
         except OSError, ValueError, VoiceAuditionError:
             if not revalidate:
                 return None
         with self.owner._lock:
-            if self._ready.get(key) is ready:
+            if self._ready.get(key) is ready and ready.authority == authority:
                 self._ready.pop(key)
         return None
 
@@ -585,6 +650,8 @@ class VoiceAuditionSession:
         text: str | None,
         cancel_event: _Cancellation | None,
     ) -> None:
+        if self.peek(plan, group, source, text=text, revalidate=False) is not None:
+            return
         key = _context_key(plan, group, source, text)
         with self.owner._cache_lock:
             if not self.owner.service.has_cached_preview(
@@ -599,7 +666,11 @@ class VoiceAuditionSession:
                 return
             if cancel_event is not None and cancel_event.is_set():
                 raise VoiceAuditionCancelled("Cached audition loading was cancelled")
-            ready = (preview, stamp + self.owner.service.audio_stamp(preview))
+            ready = _ReadyPreview(
+                preview,
+                self.owner.service.audio_stamp(preview),
+                _authority(plan),
+            )
             with self.owner._lock:
                 if not self._closed and not self.owner._closed:
                     self._ready[key] = ready
@@ -657,18 +728,19 @@ class VoiceAuditionSession:
         *,
         automatic: bool = False,
     ) -> None:
-        selected = tuple(dict.fromkeys(requests))[:3]
-        keys = {
-            _context_key(plan, group, source, text) for group, source, text in selected
-        }
+        selected: dict[str, PreviewInput] = {}
+        for group, source, text in requests:
+            key = _context_key(plan, group, source, text)
+            selected.setdefault(key, (group, source, text))
+            if len(selected) == 3:
+                break
         with self.owner._lock:
             if self._closed or self.owner._closed:
                 return
-            self._cancel_displaced_jobs(keys)
+            self._cancel_displaced_jobs(set(selected))
             if self.owner._suspended or not self.owner.background_available():
                 return
-            for group, source, text in selected:
-                key = _context_key(plan, group, source, text)
+            for key, (group, source, text) in selected.items():
                 if key in self._ready or key in self._failures:
                     continue
                 job = self._jobs.get(key)
@@ -682,10 +754,7 @@ class VoiceAuditionSession:
             pending = self.owner._pending
             prioritized = [
                 self._jobs[key]
-                for key in (
-                    _context_key(plan, group, source, text)
-                    for group, source, text in selected
-                )
+                for key in selected
                 if key in self._jobs and self._jobs[key] in pending
             ]
             self.owner._pending = prioritized + [

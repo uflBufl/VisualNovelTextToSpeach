@@ -389,6 +389,24 @@ def _source_queue_metadata(
             },
             "Source story-index document",
         ),
+        **voice_queue_metadata(entries, voice_manifest_path),
+    }
+    if document.game is not None:
+        metadata["game"] = document.game
+    if document.language is not None:
+        metadata["language"] = document.language
+    metadata["source_story_index"] = str(document_path)
+    metadata["source_story_index_sha256"] = _file_sha256(document_path)
+    return metadata
+
+
+def voice_queue_metadata(
+    entries: tuple[VoiceManifestEntry, ...], voice_manifest_path: Path
+) -> dict[str, object]:
+    """Bind the queue header to the voices independently of its dialogue rows."""
+    return {
+        "source_voice_manifest": str(voice_manifest_path),
+        "source_voice_manifest_sha256": _file_sha256(voice_manifest_path),
         "source_voice_manifest_entries_sha256": _source_document_sha256(
             [
                 {
@@ -402,15 +420,6 @@ def _source_queue_metadata(
             "Source voice-manifest entries",
         ),
     }
-    if document.game is not None:
-        metadata["game"] = document.game
-    if document.language is not None:
-        metadata["language"] = document.language
-    metadata["source_story_index"] = str(document_path)
-    metadata["source_story_index_sha256"] = _file_sha256(document_path)
-    metadata["source_voice_manifest"] = str(voice_manifest_path)
-    metadata["source_voice_manifest_sha256"] = _file_sha256(voice_manifest_path)
-    return metadata
 
 
 def inspect_generation_queue(

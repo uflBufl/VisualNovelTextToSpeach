@@ -2,6 +2,7 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import vntts.pregeneration_audition as audition_module
 from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
+from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.fish_model import MODEL_IDENTITY
 from vntts.game_narrator import narrator_preview_plan
@@ -25,9 +27,13 @@ from vntts.pregeneration_audition_queue import (
     _wait_for_preview,
 )
 from vntts.pregeneration_contract import OfflineGenerationCancelled
+from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration_voices import VoicePlanStore
 from vntts.settings import AppSettings
 from vntts.speech_worker import FatalSpeechWorkerError
 from vntts.support import PerformanceLog
+from vntts.voice_library import VoiceLibrary
+from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 
 
 class VoiceAuditionQueueTest(unittest.TestCase):
@@ -1217,6 +1223,129 @@ class VoiceAuditionQueueTest(unittest.TestCase):
             self.assertEqual(second.group_id, updated.group_id)
             self.assertEqual(len(backend.requests), 1)
             owner.close()
+
+    def test_catalog_edit_transfers_only_the_admitted_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            jobs = PregenerationJobStore(root / "jobs")
+            content = inspect_story_index(write_content(root / "content"))
+            job = jobs.create_or_resume(content, ("story",))
+            manifest = write_manifest(root / "voices", rhiannon=clean_wav_bytes())
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            library = VoiceLibrary(root / "library")
+            remember_voice_binding(library, registry, "Rhiannon", "character:rhiannon")
+            store = VoicePlanStore(jobs, voice_library=library)
+            settings = AppSettings(speech_backend="moss-tts", tts_profile="stable")
+
+            def planned():
+                plan = store.create(job, settings, manifest_path=manifest)
+                group = next(
+                    group for group in plan.groups if group.character == "Rhiannon"
+                )
+                return plan, group, group.source_id
+
+            initial = planned()
+            backend = FakeBackend("moss-tts")
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=lambda *_args, **_kwargs: backend
+            )
+            owner = VoiceAuditionCoordinator(service)
+            self.addCleanup(owner.close)
+            session = owner.session()
+            preview = session.generate(*initial)
+            remember_voice_binding(library, registry, "Hotelier", "character:centurion")
+            current = planned()
+            self.assertNotEqual(initial[0].voice_manifest, current[0].voice_manifest)
+            with patch.object(service, "lookup", wraps=service.lookup) as lookup:
+                ready = session.peek(*current, revalidate=False)
+                lookup.assert_not_called()
+            if current[0].catalog_choices.signature is None:
+                self.assertIsNone(ready)
+                ready = session.peek(*current)
+            self.assertEqual(ready.path, preview.path)
+            self.assertEqual(ready.input_stamp[0][0], current[0].voice_manifest)
+            ready.check_inputs()
+            path = Path(current[0].voice_manifest)
+            path.write_bytes(path.read_bytes() + b"\n")
+            with self.assertRaises(VoiceAuditionError):
+                ready.check_inputs()
+            self.assertIsNone(session.peek(*current, revalidate=False))
+            self.assertEqual(session.peek(*initial).path, preview.path)
+            self.assertEqual(len(backend.requests), 1)
+
+    def test_replanned_preview_requires_the_current_manifest_before_playback(self):
+        with TemporaryDirectory() as directory:
+            plan, group, manifest, backend, owner = self.fixture(Path(directory))
+            source = group.candidates[0].source_id
+            session = owner.session()
+            first = session.generate(plan, group, source)
+            updated = replace(
+                group, group_id="a" * 64, decision_context_sha256="b" * 64
+            )
+            current = replace(
+                plan, groups=(updated,), synthesis_controls_sha256="c" * 64
+            )
+            self.assertEqual(
+                session.peek(current, updated, source, revalidate=False),
+                replace(first, group_id=updated.group_id),
+            )
+            copy = manifest.with_name("updated.json")
+            copy.write_bytes(manifest.read_bytes() + b"\n")
+            current = replace(current, voice_manifest=str(copy))
+            self.assertIsNone(session.peek(current, updated, source, revalidate=False))
+            self.assertIsNone(session.peek(current, updated, source))
+            current = replace(
+                current, voice_manifest_sha256=sha256(copy.read_bytes()).hexdigest()
+            )
+            self.assertIsNone(session.peek(current, updated, source, revalidate=False))
+            self.assertEqual(session.peek(current, updated, source).path, first.path)
+            self.assertEqual(
+                session.peek(current, updated, source, revalidate=False).path,
+                first.path,
+            )
+            copy.write_bytes(copy.read_bytes() + b"\n")
+            self.assertIsNone(session.peek(current, updated, source, revalidate=False))
+            self.assertIsNone(session.peek(current, updated, source))
+            self.assertEqual(len(backend.requests), 1)
+
+    def test_matching_pending_render_is_reauthorized_for_another_manifest(self):
+        with TemporaryDirectory() as directory:
+            plan, group, manifest, backend, owner = self.fixture(Path(directory))
+            source = group.candidates[0].source_id
+            session = owner.session()
+            entered, release, joined = Event(), Event(), Event()
+            backend.on_render = lambda: (entered.set(), release.wait(5))
+            session.prefetch(plan, ((group, source, None),), automatic=True)
+            copy = manifest.with_name("updated.json")
+            copy.write_bytes(manifest.read_bytes() + b"\n")
+            current = replace(
+                plan,
+                voice_manifest=str(copy),
+                voice_manifest_sha256=sha256(copy.read_bytes()).hexdigest(),
+            )
+
+            def wait_for_preview(job, cancel_event):
+                joined.set()
+                return _wait_for_preview(job, cancel_event)
+
+            with (
+                ThreadPoolExecutor() as pool,
+                patch(
+                    "vntts.pregeneration_audition_queue._wait_for_preview",
+                    side_effect=wait_for_preview,
+                ),
+            ):
+                try:
+                    self.assertTrue(entered.wait(5))
+                    future = pool.submit(session.generate, current, group, source)
+                    self.assertTrue(joined.wait(5))
+                    copy.write_bytes(copy.read_bytes() + b"\n")
+                finally:
+                    release.set()
+                with self.assertRaises(VoiceAuditionError):
+                    future.result(timeout=5)
+            self.assertIsNotNone(session.peek(plan, group, source, revalidate=False))
+            self.assertEqual(len(backend.requests), 1)
 
     def test_metadata_change_readmits_ready_once_and_rejects_late_input_changes(self):
         for mutate in (False, True):

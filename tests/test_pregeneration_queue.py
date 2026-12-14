@@ -21,6 +21,7 @@ from vntts_artifacts.story_index import StoryIndexError, load_story_index_docume
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.audio_store as audio_store_module
+import vntts.pregeneration_queue as queue_module
 from tests.bulk_generation_fixtures import (
     SyntheticRenderer,
     audio_samples,
@@ -45,6 +46,7 @@ from vntts.authoring.generation_state import (
     load_stable_generation_queue,
 )
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
+from vntts.content_revision import reusable_file_signature
 from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, FISH_CONTEXT_VERSION
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import state_path as generation_state_path
@@ -1377,6 +1379,162 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     probe_pcm16_mono_wav(result.directory / relative)
             self.assertNotIn("not-selected", result.story_index.read_text())
 
+    @pocket_model_readiness(True)
+    def test_consecutive_voice_edits_match_clean_preparation_and_undo(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, manifest = self.fixture(root, semantic_evidence=True)
+            library = VoiceLibrary(root / "library")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            planner = VoicePlanStore(jobs, voice_library=library)
+            store = PregenerationInputStore(jobs)
+            clean_jobs = PregenerationJobStore(root / "clean")
+            clean_jobs.create_or_resume(
+                inspect_story_index(job.story_index), ("selected",)
+            )
+            first = store.materialize(job, plan)
+            baseline = {
+                path: path.read_bytes()
+                for path in (first.queue, first.voice_manifest, first.story_index)
+            }
+            for prepared in (
+                first,
+                PregenerationInputStore(clean_jobs).materialize(job, plan),
+            ):
+                generate_prepared(prepared, PocketRenderer())
+            for role, source in (
+                ("Rhiannon", "centurion"),
+                ("Narrator", "rhiannon"),
+                ("Rhiannon", "rhiannon"),
+            ):
+                remember_voice_binding(library, registry, role, f"character:{source}")
+                updated = planner.create(
+                    job,
+                    AppSettings(speech_backend="pocket-tts"),
+                    manifest_path=manifest,
+                )
+                with (
+                    self.subTest(role=role, source=source),
+                    patch.object(
+                        queue_module,
+                        "inspect_generation_queue",
+                        side_effect=AssertionError("unchanged dialogue"),
+                    ),
+                    patch.object(
+                        queue_module,
+                        "_write_projected_story",
+                        side_effect=AssertionError("unchanged selection"),
+                    ),
+                    patch.object(
+                        queue_module,
+                        "_normalized_reference_wav",
+                        wraps=queue_module._normalized_reference_wav,
+                    ) as normalize,
+                ):
+                    warm = store.materialize(job, updated)
+                    self.assertLessEqual(normalize.call_count, 1)
+                cold = PregenerationInputStore(clean_jobs).materialize(job, updated)
+                self.assertEqual(warm.identity, cold.identity)
+                self.assertEqual(warm.story_index_sha256, cold.story_index_sha256)
+                self.assertEqual(warm.voice_manifest_sha256, cold.voice_manifest_sha256)
+                self.assertEqual(
+                    warm.source_audio_semantic_evidence_sha256,
+                    cold.source_audio_semantic_evidence_sha256,
+                )
+                left, right = (
+                    VoiceGenerationQueue.load(item.queue) for item in (warm, cold)
+                )
+                self.assertEqual(left.items, right.items)
+                for key in ("source_story_index", "source_voice_manifest"):
+                    self.assertTrue(Path(left.metadata.pop(key)).is_file())
+                    self.assertTrue(Path(right.metadata.pop(key)).is_file())
+                self.assertEqual(left.metadata, right.metadata)
+                publisher = OfflinePackPublisher()
+                self.assertEqual(
+                    publisher.inspect_changes(job, warm),
+                    publisher.inspect_changes(job, cold),
+                )
+
+                def takes(item):
+                    path = generation_state_path(item.output_directory)
+                    if not path.exists():
+                        return {}
+                    state = load_generation_state(path, item.queue)
+                    return {
+                        key: (value["status"], value.get("file_sha256"))
+                        for key, value in state["items"].items()
+                    }
+
+                self.assertEqual(takes(warm), takes(cold))
+            self.assertEqual(store.materialize(job, plan), first)
+            for path, payload in baseline.items():
+                self.assertEqual(path.read_bytes(), payload)
+
+    def test_repeated_edits_preserve_line_decisions_until_saved_results_change(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self.fixture(root)
+            store = PregenerationInputStore(jobs)
+            first = store.materialize(job, plan)
+
+            def edit(digit):
+                return replace(
+                    plan,
+                    groups=tuple(
+                        replace(group, control_sha256=digit * 64)
+                        for group in plan.groups
+                    ),
+                )
+
+            generate_prepared(first, PocketRenderer(), include_characters=("Rhiannon",))
+            original_state = generation_state_path(first.output_directory)
+            second = store.materialize(job, edit("b"))
+            publisher = OfflinePackPublisher()
+            self.assertEqual(publisher.inspect_changes(job, second).reused, 2)
+            with patch.object(
+                queue_module,
+                "load_stable_generation_queue",
+                wraps=load_stable_generation_queue,
+            ) as loaded:
+                third = store.materialize(job, edit("c"))
+                self.assertNotIn(
+                    first.queue.resolve(),
+                    [call.args[0].resolve() for call in loaded.call_args_list],
+                )
+            self.assertEqual(publisher.inspect_changes(job, third).reused, 2)
+            generate_prepared(
+                first, PocketRenderer(), include_characters=("Hotelier", "Narrator")
+            )
+            fourth = store.materialize(job, edit("d"))
+            self.assertEqual(publisher.inspect_changes(job, fourth).reused, 4)
+            self.assertEqual(
+                len(load_generation_state(original_state, first.queue)["items"]), 4
+            )
+
+    def test_reused_catalog_admission_detects_a_changed_selected_reference(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            store.materialize(job, plan)
+            voice = plan.prepared_registry().resolve("Rhiannon")
+            path = voice.references[0]
+            with patch.object(
+                queue_module,
+                "read_voice_reference_bytes",
+                wraps=queue_module.read_voice_reference_bytes,
+            ) as read:
+                store.materialize(job, plan)
+                if reusable_file_signature(path) is not None:
+                    self.assertNotIn(
+                        path, [call.args[1] for call in read.call_args_list]
+                    )
+            before = path.stat()
+            payload = path.read_bytes()
+            path.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            with self.assertRaisesRegex(PregenerationQueueError, "reference changed"):
+                store.materialize(job, plan)
+
     def test_voice_revision_reuses_completed_other_characters_without_cache(self):
         for partial, cross_job in (
             (False, False),
@@ -2175,8 +2333,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 ) as load_queue,
             ):
                 result = PregenerationInputStore(jobs).materialize(job, plan)
-            load_queue.assert_called_once_with(result.queue)
-            self.assertLessEqual(parse_events.call_count, 2 * result.queue_items + 1)
+            load_queue.assert_not_called()
+            self.assertLessEqual(parse_events.call_count, result.queue_items + 1)
             queue = VoiceGenerationQueue.load(result.queue)
             queue_by_line = {item.line_id: item.queue_id for item in queue.items}
             omission = load_generation_state(

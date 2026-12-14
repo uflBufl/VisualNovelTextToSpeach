@@ -5,8 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
+import json
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter, process_time
@@ -28,6 +29,7 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import (
     VoiceManifestError,
     normalize_character_name,
+    validate_voice_manifest,
     write_voice_manifest,
 )
 
@@ -54,6 +56,7 @@ from vntts.authoring.generation_state import (
     BulkGenerationError,
     generation_state_file,
     generation_state_items,
+    generation_state_sha256,
     generation_state_snapshot,
     load_generation_state_from_snapshot,
     load_stable_generation_queue,
@@ -68,7 +71,9 @@ from vntts.authoring.queue_builder import (
     GenerationQueueBuildError,
     inspect_generation_queue,
     publish_generation_queue,
+    voice_queue_metadata,
 )
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
@@ -82,6 +87,7 @@ from vntts.fish_context import (
 )
 from vntts.generation_database import (
     read_state,
+    recorded_line_ids,
     require_registered_output,
     validate_database_path,
 )
@@ -96,7 +102,7 @@ from vntts.pregeneration_setup import (
     PregenerationSetupError,
     load_verified_story_records,
 )
-from vntts.pregeneration_voices import VoiceGroup, VoicePlan
+from vntts.pregeneration_voices import PregenerationVoiceError, VoiceGroup, VoicePlan
 from vntts.preparation_catalog import PreparationCatalog
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
@@ -202,9 +208,98 @@ class _FishGenerationContext:
         )
 
 
+@dataclass
+class _InputReferences:
+    """Only keep the files selected for the last successful preparation."""
+
+    admitted: dict[Path, tuple[SourceSignature, str]] = field(default_factory=dict)
+    normalized: dict[str, Path] = field(default_factory=dict)
+
+    @classmethod
+    def for_routes(
+        cls, effective: EffectiveVoiceRoutes, previous: _InputReferences | None
+    ) -> _InputReferences:
+        selected = cls()
+        if previous is not None:
+            for voice, hashes, _speaker in effective["routes"].values():
+                if voice is None:
+                    continue
+                for path, digest in zip(voice.references, hashes, strict=True):
+                    if path in previous.admitted:
+                        selected.admitted[path] = previous.admitted[path]
+                    if digest in previous.normalized:
+                        selected.normalized[digest] = previous.normalized[digest]
+        return selected
+
+    def admit(
+        self, voice: CharacterVoice, path: Path, digest: str, character: str
+    ) -> bytes | None:
+        signature = reusable_file_signature(path)
+        if signature is not None and self.admitted.get(path) == (signature, digest):
+            return None
+        payload = _read_reference(voice, path, digest, character)
+        if signature is not None:
+            self.admitted[path] = signature, digest
+        return payload
+
+
+@dataclass
+class _RecordingScan:
+    """Only keep the last selection's decisions, never entire historical queues."""
+
+    revision: tuple[object, ...]
+    checked: frozenset[str]
+    allowed: frozenset[str] = frozenset()
+    compatible: tuple[str, ...] = ()
+    characters: dict[str, str] = field(default_factory=dict)
+    voices: CharacterVoiceRegistry | None = None
+    recordings: _ReusableRecordings = field(default_factory=dict)
+    controls: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass
+class _RecordingHistory:
+    model: str | None
+    profile: str
+    identities: dict[str, QueueItemReuseIdentity] | None = None
+    sources: dict[Path, _RecordingScan] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _PreparedDialogue:
+    job: PregenerationJob
+    effective: EffectiveVoiceRoutes
+    backend: str
+    context: _FishGenerationContext | None
+    prepared: PregenerationInput
+    queue: VoiceGenerationQueue
+    references: _InputReferences
+    context_version: int
+    history: _RecordingHistory
+
+    def matches(
+        self, job: PregenerationJob, effective: EffectiveVoiceRoutes, backend: str
+    ) -> bool:
+        # A voice's samples and transcript live in the manifest. The queue only
+        # names roles. A split role can, however, change the projected story.
+        return (
+            self.job.job_id == job.job_id
+            and self.job.story_index_sha256 == job.story_index_sha256
+            and self.job.selected_line_ids == job.selected_line_ids
+            and self.job.created_at == job.created_at
+            and self.backend == backend
+            and self.context_version == FISH_CONTEXT_VERSION
+            and self.effective["line_voice_characters"]
+            == effective["line_voice_characters"]
+            and self.effective["routes"].keys() == effective["routes"].keys()
+            and self.effective["narrator_roles"] == effective["narrator_roles"]
+        )
+
+
 class PregenerationInputStore:
     def __init__(self, job_store: PregenerationJobStore) -> None:
         self.job_store = job_store
+        self._previous: _PreparedDialogue | None = None
 
     def load_for_review(self, job_id: str, identity: str) -> PregenerationInput:
         if not is_lowercase_sha256(identity):
@@ -262,18 +357,61 @@ class PregenerationInputStore:
         story, registry = self._load_materialize_sources(job, plan, cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
         selected = _selected_records(story, job.selected_line_ids)
+        prior = self._previous
         effective = _effective_voice_routes(plan, registry)
-        context = (
-            _prepare_fish_generation_context(
+        references = _InputReferences.for_routes(
+            effective, prior.references if prior else None
+        )
+        if prior is not None and not prior.matches(
+            job, effective, plan.synthesis_backend
+        ):
+            prior = None
+        context = None
+        if plan.synthesis_backend == "fish-s2-pro":
+            context = _prepare_fish_generation_context(
                 self.job_store.directory_for(job.job_id),
                 story,
                 selected,
                 effective,
                 cancellation,
+                previous=prior.context if prior else None,
             )
-            if plan.synthesis_backend == "fish-s2-pro"
-            else None
-        )
+            if prior is not None and context != prior.context:
+                prior = None
+
+        def finish(
+            result: PregenerationInput, queue: VoiceGenerationQueue
+        ) -> PregenerationInput:
+            history = _RecordingHistory(plan.recording_model, plan.synthesis_profile)
+            if (
+                prior is not None
+                and prior.history.model == history.model
+                and prior.history.profile == history.profile
+                and prior.prepared.story_index_sha256 == result.story_index_sha256
+                and prior.prepared.source_audio_semantic_evidence_sha256
+                == result.source_audio_semantic_evidence_sha256
+                and (
+                    queue.items is prior.queue.items or queue.items == prior.queue.items
+                )
+            ):
+                history.identities = prior.history.identities
+                history.sources = prior.history.sources.copy()
+            _reuse_completed_audio(
+                result, queue, plan, self.job_store, history, job.created_at
+            )
+            self._previous = _PreparedDialogue(
+                job,
+                effective,
+                plan.synthesis_backend,
+                context,
+                result,
+                queue,
+                references,
+                FISH_CONTEXT_VERSION,
+                history,
+            )
+            return result
+
         identity = _generation_input_identity(
             job, plan, fish_context_sha256=context.sha256 if context else None
         )
@@ -301,11 +439,11 @@ class PregenerationInputStore:
                 voice.character: voice.reference_transcript
                 for voice in saved_voices.unique_voices()
             }:
-                _reuse_completed_audio(result, queue, plan, self.job_store)
-                _initialize_audio_event_omissions(
-                    result, queue, decided_at=job.created_at
-                )
-                return result
+                for character, (voice, hashes, _speaker) in effective["routes"].items():
+                    if voice is not None:
+                        for path, digest in zip(voice.references, hashes, strict=True):
+                            references.admit(voice, path, digest, character)
+                return finish(result, queue)
             if isolated_transcripts:
                 raise PregenerationQueueError(
                     "Saved offline generation input voice transcripts changed"
@@ -321,18 +459,25 @@ class PregenerationInputStore:
                 story_path = staging / "story-index.jsonl"
                 voice_path = staging / "voice-manifest.json"
                 queue_path = staging / "queue.jsonl"
-                semantic_evidence = _write_projected_story(
-                    staging, story_path, story, selected, effective
-                )
+                if prior is not None:
+                    semantic_evidence = _copy_projected_story(
+                        story, prior.prepared, staging
+                    )
+                else:
+                    semantic_evidence = _write_projected_story(
+                        staging, story_path, story, selected, effective
+                    )
                 if context is not None and context.plan_payload is not None:
                     context_path = staging / "live-sequence.json"
                     context_path.write_bytes(context.plan_payload)
-                    verified_context = _fish_context_snapshot(context_path, story_path)
-                    if verified_context != context:
+                    if (
+                        prior is None
+                        and _fish_context_snapshot(context_path, story_path) != context
+                    ):
                         raise PregenerationQueueError("Fish scene context changed")
                 _raise_if_cancelled(cancellation)
                 phase_started, cpu_started = perf_counter(), process_time()
-                voices = _write_effective_voices(staging, effective)
+                voices = _write_effective_voices(staging, effective, references)
                 write_voice_manifest(
                     voice_path,
                     {"version": 2, "voices": voices},
@@ -352,38 +497,52 @@ class PregenerationInputStore:
                     ),
                 )
                 phase_started, cpu_started = perf_counter(), process_time()
-                queue_plan = inspect_generation_queue(
-                    story_path,
-                    voice_path,
-                    backend=plan.synthesis_backend,
-                    model_name=plan.synthesis_model,
-                    unknown_action="resolve_audio",
-                    generated_at=job.created_at,
-                )
-                if context is not None:
-                    queue_plan = replace(
-                        queue_plan,
-                        items=tuple(
-                            {
-                                **item,
-                                **(
-                                    {
-                                        FISH_CONTEXT_INSTRUCTION_FIELD: context.instructions[
-                                            str(item["line_id"])
-                                        ]
-                                    }
-                                    if item["line_id"] in context.instructions
-                                    else {}
-                                ),
-                            }
-                            for item in queue_plan.items
-                        ),
+                if prior is not None:
+                    queue = _rebind_queue(
+                        prior, queue_path, destination, voice_path, voices
                     )
-                publish_generation_queue(queue_plan, queue_path)
-                queue = VoiceGenerationQueue.load(queue_path)
-                projection_ids, omission_ids, ready_items = _generation_queue_routes(
-                    queue, effective, backend=plan.synthesis_backend
-                )
+                    projection_ids = prior.prepared.audio_event_projection_queue_ids
+                    omission_ids = prior.prepared.audio_event_omission_queue_ids
+                    ready_items = prior.prepared.ready_items
+                else:
+                    queue_plan = inspect_generation_queue(
+                        story_path,
+                        voice_path,
+                        backend=plan.synthesis_backend,
+                        model_name=plan.synthesis_model,
+                        unknown_action="resolve_audio",
+                        generated_at=job.created_at,
+                    )
+                    if context is not None:
+                        queue_plan = replace(
+                            queue_plan,
+                            items=tuple(
+                                {
+                                    **item,
+                                    **(
+                                        {
+                                            FISH_CONTEXT_INSTRUCTION_FIELD: context.instructions[
+                                                str(item["line_id"])
+                                            ]
+                                        }
+                                        if item["line_id"] in context.instructions
+                                        else {}
+                                    ),
+                                }
+                                for item in queue_plan.items
+                            ),
+                        )
+                    queue_plan.metadata.update(
+                        source_story_index=str(destination / story_path.name),
+                        source_voice_manifest=str(destination / voice_path.name),
+                    )
+                    publish_generation_queue(queue_plan, queue_path)
+                    queue = VoiceGenerationQueue.load(queue_path)
+                    projection_ids, omission_ids, ready_items = (
+                        _generation_queue_routes(
+                            queue, effective, backend=plan.synthesis_backend
+                        )
+                    )
                 _record_input_phase(
                     "queue-build",
                     phase_started,
@@ -404,7 +563,7 @@ class PregenerationInputStore:
                     "story_index_sha256": sha256_file(story_path),
                     "voice_manifest_sha256": sha256_file(voice_path),
                     "queue_sha256": sha256_file(queue_path),
-                    "queue_items": queue_plan.summary.queue_items,
+                    "queue_items": len(queue.items),
                     "ready_items": ready_items,
                     "narrator_fallback_roles": list(effective["narrator_roles"]),
                     "audio_event_projection_queue_ids": list(projection_ids),
@@ -426,14 +585,40 @@ class PregenerationInputStore:
                         else sha256_file(semantic_evidence)
                     ),
                 }
-                _publish_input(
+                if _publish_input(
                     self.job_store.catalog, job.job_id, document, staging, destination
-                )
-                result, queue = _load_existing(destination, identity, effective)
-                _reuse_completed_audio(result, queue, plan, self.job_store)
-                _initialize_audio_event_omissions(
-                    result, queue, decided_at=job.created_at
-                )
+                ):
+                    result = PregenerationInput(
+                        identity=identity,
+                        directory=destination,
+                        story_index=destination / story_path.name,
+                        voice_manifest=destination / voice_path.name,
+                        queue=destination / queue_path.name,
+                        queue_sha256=str(document["queue_sha256"]),
+                        queue_items=len(queue.items),
+                        ready_items=ready_items,
+                        narrator_fallback_roles=effective["narrator_roles"],
+                        story_index_sha256=str(document["story_index_sha256"]),
+                        voice_manifest_sha256=str(document["voice_manifest_sha256"]),
+                        source_audio_semantic_evidence_sha256=(
+                            str(document["source_audio_semantic_evidence_sha256"])
+                            if semantic_evidence
+                            else None
+                        ),
+                        source_audio_semantic_evidence=destination
+                        / semantic_evidence.name
+                        if semantic_evidence
+                        else None,
+                        audio_event_projection_queue_ids=projection_ids,
+                        audio_event_omission_queue_ids=omission_ids,
+                        fish_context_plan_sha256=context.plan_sha256
+                        if context
+                        else None,
+                    )
+                else:
+                    # Another publisher won the race. Its actual files are authoritative.
+                    result, queue = _load_existing(destination, identity, effective)
+                finish(result, queue)
                 _record_input_phase(
                     "publish",
                     phase_started,
@@ -553,6 +738,59 @@ def _recording_fingerprint(path: Path) -> tuple[int, ...]:
     )
 
 
+def _admitted_bytes(path: Path, expected: str | None) -> bytes:
+    payload = read_regular_bytes(path)
+    if hashlib.sha256(payload).hexdigest() != expected:
+        raise PregenerationQueueError(f"Prepared {path.name} changed")
+    return payload
+
+
+def _copy_projected_story(
+    story: StoryIndexDocument, prepared: PregenerationInput, staging: Path
+) -> Path | None:
+    binding = story.metadata.get("source_audio_semantics")
+    if isinstance(binding, dict):
+        source = story.path.parent / "source-audio-semantic-evidence.json"
+        if sha256_file(source) != binding.get("evidence_sha256"):
+            raise PregenerationQueueError(
+                "Selected source-audio semantic evidence changed"
+            )
+    (staging / "story-index.jsonl").write_bytes(
+        _admitted_bytes(prepared.story_index, prepared.story_index_sha256)
+    )
+    evidence = prepared.source_audio_semantic_evidence
+    if evidence is None:
+        return None
+    target = staging / evidence.name
+    target.write_bytes(
+        _admitted_bytes(evidence, prepared.source_audio_semantic_evidence_sha256)
+    )
+    return target
+
+
+def _rebind_queue(
+    previous: _PreparedDialogue,
+    queue_path: Path,
+    destination: Path,
+    voice_path: Path,
+    voices: list[dict[str, object]],
+) -> VoiceGenerationQueue:
+    """Keep the exact admitted JSONL rows. Only the source binding changes."""
+    prepared = previous.prepared
+    payload = _admitted_bytes(prepared.queue, prepared.queue_sha256)
+    entries = validate_voice_manifest({"version": 2, "voices": voices})
+    metadata = {
+        **previous.queue.metadata,
+        **voice_queue_metadata(tuple(entries), voice_path),
+        "source_story_index": str(destination / prepared.story_index.name),
+        "source_voice_manifest": str(destination / voice_path.name),
+    }
+    with queue_path.open("wb") as stream:
+        stream.write(json.dumps(metadata, ensure_ascii=False, sort_keys=True).encode())
+        stream.write(memoryview(payload)[payload.index(b"\n") :])
+    return VoiceGenerationQueue(queue_path, metadata, previous.queue.items)
+
+
 def _write_projected_story(
     staging: Path,
     story_path: Path,
@@ -624,9 +862,24 @@ def _prepare_fish_generation_context(
     selected: Sequence[StoryIndexRecord],
     effective: EffectiveVoiceRoutes,
     cancellation: _Cancellation | None,
+    *,
+    previous: _FishGenerationContext | None = None,
 ) -> _FishGenerationContext:
     """Retry unavailable sequence preparation, reusing verified immutable plans."""
     root.mkdir(parents=True, exist_ok=True)
+    source_bundle = story.metadata.get("source_bundle")
+    source_sha256 = None
+    if isinstance(source_bundle, str) and source_bundle.strip():
+        try:
+            source_sha256 = sha256_file(Path(source_bundle).expanduser())
+        except OSError:
+            pass
+    if (
+        previous is not None
+        and previous.plan_payload is not None
+        and (source_sha256 is None or previous.source_sha256 == source_sha256)
+    ):
+        return previous
     saved: list[tuple[Path, dict[str, object]]] = []
     for candidate in sorted(root.glob("generation-input-*")):
         try:
@@ -635,13 +888,6 @@ def _prepare_fish_generation_context(
             continue
         if document.get("fish_context_plan_sha256") is not None:
             saved.append((candidate, document))
-    source_bundle = story.metadata.get("source_bundle")
-    source_sha256 = None
-    if isinstance(source_bundle, str) and source_bundle.strip():
-        try:
-            source_sha256 = sha256_file(Path(source_bundle).expanduser())
-        except OSError:
-            pass
     if not saved and source_sha256 is None:
         return _FishGenerationContext({})
     with staged_directory(root, prefix=".fish-context-") as staging:
@@ -686,6 +932,8 @@ def _reuse_completed_audio(
     queue: VoiceGenerationQueue,
     plan: VoicePlan,
     job_store: PregenerationJobStore,
+    history: _RecordingHistory,
+    decided_at: str,
 ) -> None:
     """Carry verified completed lines across voice-plan revisions without rendering."""
     state_path = generation_state_path(current.output_directory)
@@ -699,27 +947,37 @@ def _reuse_completed_audio(
     )
     protected = {} if existing is None else generation_state_items(existing)
     if existing is not None and existing.get("active") is not None:
+        _initialize_audio_event_omissions(current, queue, decided_at=decided_at)
         return
     recordings, controls = _select_reusable_recordings(
-        current, plan, job_store, queue, protected.keys()
+        current, plan, job_store, queue, protected.keys(), history
     )
     if recordings:
         _publish_reused_recordings(
-            current.output_directory,
+            current,
             queue,
-            queue_sha256,
             recordings,
             controls,
+            decided_at,
             new_output=existing is None,
         )
+        if existing is None:
+            return
+    elif current.audio_event_omission_queue_ids and all(
+        key in protected for key in current.audio_event_omission_queue_ids
+    ):
+        # The checked state includes the existing decisions. No lease or rewrite.
+        for key in current.audio_event_omission_queue_ids:
+            _check_saved_omission(current, key, protected[key])
+        return
+    _initialize_audio_event_omissions(current, queue, decided_at=decided_at)
 
 
-def _generation_controls_match(document: Mapping[str, object], plan: VoicePlan) -> bool:
-    model = plan.synthesis_model
-    if plan.synthesis_backend == "fish-s2-pro":
-        from vntts.fish_model import fish_model_identity
-
-        model = fish_model_identity(model)
+def _generation_controls_match(
+    document: Mapping[str, object], plan: VoicePlan, *, model: str | None = None
+) -> bool:
+    if model is None:
+        model = plan.recording_model
     return (
         document.get("provider") == plan.synthesis_backend
         and document.get("generation_profile") == plan.synthesis_profile
@@ -733,16 +991,22 @@ def _select_reusable_recordings(
     job_store: PregenerationJobStore,
     queue: VoiceGenerationQueue,
     protected: Collection[str],
+    history: _RecordingHistory,
 ) -> tuple[_ReusableRecordings, dict[str, object]]:
     pending = {
         item.queue_id: item for item in queue.items if item.queue_id not in protected
     }
     if not pending:
         return {}, {}
-    voices = CharacterVoiceRegistry.from_file(current.voice_manifest)
-    current_reuse: dict[str, QueueItemReuseIdentity] | None = None
-    semantic_cache: _SemanticReuseCache = {}
-    voice_identities: dict[str, object] = {}
+    selection = _RecordingSelection(
+        current,
+        plan,
+        job_store,
+        queue,
+        pending,
+        history,
+        CharacterVoiceRegistry.from_file(current.voice_manifest),
+    )
     recordings: _ReusableRecordings = {}
     controls: dict[str, object] = {}
     try:
@@ -754,6 +1018,7 @@ def _select_reusable_recordings(
             f"Unable to find saved offline audio: {error}"
         ) from error
     current_directory = current.directory.resolve()
+    prior_sources, history.sources = history.sources, {}
     for previous in previous_inputs:
         if previous == current_directory or not previous.is_dir():
             continue
@@ -766,134 +1031,22 @@ def _select_reusable_recordings(
             continue
         try:
             document = load_generation_input_metadata(previous)
-            if not _may_have_saved_recordings(
-                job_store,
-                previous,
-                previous_state,
-                document,
-                pending,
-            ):
-                continue
-            old_queue, old_sha256 = load_stable_generation_queue(
-                previous / "queue.jsonl"
+            revision = _recording_revision(previous, previous_state, document)
+            saved = prior_sources.get(previous)
+            if saved is not None and saved.revision != revision:
+                saved = None
+            scan, eligible = selection.from_source(
+                previous, previous_state, document, revision, saved
             )
-            if any(
-                old_queue.metadata.get(field) != queue.metadata.get(field)
-                for field in ("game", "game_id", "language")
-            ):
-                continue
-            candidates = {
-                item.queue_id for item in old_queue.items if item.queue_id in pending
-            }
-            if not candidates:
-                continue
-            story_payload = read_regular_bytes(previous / "story-index.jsonl")
-            story_digest = hashlib.sha256(story_payload).hexdigest()
-            if story_digest != document.get("story_index_sha256"):
-                raise ValueError("Previous story_index changed")
-            if sha256_file(previous / "voice-manifest.json") != document.get(
-                "voice_manifest_sha256"
-            ):
-                raise ValueError("Previous voice_manifest changed")
-            if old_sha256 != document.get("queue_sha256"):
-                raise ValueError("Previous queue changed")
-            if current_reuse is None:
-                current_reuse = _queue_item_reuse_identities(
-                    current.directory, queue, semantic_cache=semantic_cache
-                )
-            previous_reuse = _queue_item_reuse_identities(
-                previous,
-                old_queue,
-                semantic_cache=semantic_cache,
-                story_snapshot=(story_payload, story_digest),
-            )
-            compatible = {
-                queue_id
-                for queue_id in candidates
-                if current_reuse[queue_id] == previous_reuse[queue_id]
-            }
-            if not compatible:
-                continue
-            state = read_state(
-                previous_state,
-                selected_line_ids=frozenset(
-                    pending[queue_id].line_id for queue_id in compatible
-                ),
-                allowed_queue_ids=frozenset(item.queue_id for item in old_queue.items),
-            )
-            old_items = generation_state_items(state)
-            old_voices = CharacterVoiceRegistry.from_file(
-                previous / "voice-manifest.json"
-            )
-            old_roles = document.get("narrator_fallback_roles")
-            if not isinstance(old_roles, list):
-                raise ValueError("Previous narrator roles are invalid")
-            eligible: list[str] = []
-            old_identities: dict[str, object] = {}
-            for item in old_queue.items:
-                result = old_items.get(item.queue_id)
-                if (
-                    item.queue_id not in compatible
-                    or not isinstance(result, dict)
-                    or result.get("status") not in {"generated", "approved"}
-                    or "audio_event_composition" in result
-                    or not _generation_controls_match(result, plan)
-                    or (
-                        plan.synthesis_backend == "fish-s2-pro"
-                        and item.queue_id
-                        not in current.audio_event_projection_queue_ids
-                        and fish_audio_event_renderable(item)
-                        and result.get("text_transform") != FISH_AUDIO_EVENTS_TRANSFORM
-                    )
-                ):
-                    continue
-                requested = synthesis_character_for_line(
-                    item.speaker, item.voice_character
-                )
-                old_character = "Narrator" if requested in old_roles else requested
-                current_character = (
-                    "Narrator"
-                    if requested in current.narrator_fallback_roles
-                    else requested
-                )
-                if (
-                    old_character != current_character
-                    or result.get("voice_character") != old_character
-                ):
-                    continue
-                if current_character not in voice_identities:
-                    voice_identities[current_character] = _voice_content_identity(
-                        voices, current_character
-                    )
-                if old_character not in old_identities:
-                    old_identities[old_character] = _voice_content_identity(
-                        old_voices, old_character
-                    )
-                identity = voice_identities[current_character]
-                if identity is not None and old_identities[old_character] == identity:
-                    eligible.append(item.queue_id)
-            if not eligible:
-                continue
-            state = load_generation_state_from_snapshot(
-                previous_state,
-                old_queue,
-                old_sha256,
-                state_document=state,
-                selected_line_ids=frozenset(
-                    pending[queue_id].line_id for queue_id in eligible
-                ),
-                validate_files=False,
-            )
-            for queue_id in eligible:
-                result = old_items[queue_id]
-                recordings[queue_id] = (
-                    previous_state.parent / str(result["path"]),
-                    result,
-                )
-                del pending[queue_id]
-            registry = state.get("synthesis_controls")
-            if isinstance(registry, dict):
-                controls.update(registry)
+            history.sources[previous] = scan
+            if eligible:
+                # Preserve source order for the SQLite snapshot used by omissions.
+                for key in scan.compatible:
+                    if key not in eligible:
+                        continue
+                    recordings[key] = scan.recordings[key]
+                    del pending[key]
+                controls.update(scan.controls)
             if not pending:
                 break
         except (
@@ -910,15 +1063,256 @@ def _select_reusable_recordings(
     return recordings, controls
 
 
+def _recording_revision(
+    directory: Path, state: Path, document: dict[str, object]
+) -> tuple[object, ...]:
+    validate_database_path(state)
+    files = [
+        directory / name
+        for name in ("queue.jsonl", "story-index.jsonl", "voice-manifest.json")
+    ]
+    if document.get("source_audio_semantic_evidence_sha256") is not None:
+        files.append(directory / "source-audio-semantic-evidence.json")
+    files.append(state)
+    files.extend(
+        sidecar
+        for suffix in ("-wal", "-shm", "-journal")
+        if (sidecar := state.with_name(state.name + suffix)).exists()
+    )
+    return (
+        document,
+        *(reusable_file_signature(path) or sha256_file(path) for path in files),
+    )
+
+
+@dataclass
+class _RecordingSelection:
+    """Compare saved takes in catalog order, sharing work across source inputs."""
+
+    current: PregenerationInput
+    plan: VoicePlan
+    job_store: PregenerationJobStore
+    queue: VoiceGenerationQueue
+    pending: dict[str, VoiceGenerationQueueItem]
+    history: _RecordingHistory
+    voices: CharacterVoiceRegistry
+    voice_identities: dict[str, object] = field(default_factory=dict)
+    semantic_cache: _SemanticReuseCache = field(default_factory=dict)
+
+    def from_source(
+        self,
+        previous: Path,
+        state: Path,
+        document: dict[str, object],
+        revision: tuple[object, ...],
+        saved: _RecordingScan | None,
+    ) -> tuple[_RecordingScan, set[str]]:
+        needed = set(self.pending)
+        retained: set[str] = set()
+        if saved is not None and saved.allowed:
+            eligible = self.matching(saved)
+            retained = eligible.intersection(saved.recordings)
+            needed.difference_update(saved.checked)
+            needed.update(eligible - retained)
+            if not needed:
+                return saved, retained
+        elif saved is not None and saved.checked.issuperset(needed):
+            return saved, retained
+        scan = self.scan(previous, state, document, revision, saved, needed)
+        if revision != _recording_revision(previous, state, document):
+            raise PregenerationQueueError(
+                "Saved recording source changed during inspection"
+            )
+        if saved is not None and saved.allowed:
+            scan.checked |= saved.checked
+            scan.characters.update(saved.characters)
+            scan.voices = saved.voices or scan.voices
+            if retained:
+                scan.recordings.update((key, saved.recordings[key]) for key in retained)
+                scan.controls = saved.controls
+        return scan, set(scan.recordings)
+
+    def scan(
+        self,
+        previous: Path,
+        previous_state: Path,
+        document: dict[str, object],
+        revision: tuple[object, ...],
+        saved: _RecordingScan | None,
+        needed: set[str],
+    ) -> _RecordingScan:
+        scan = _RecordingScan(revision, frozenset(self.pending))
+        old_queue = None
+        if saved is not None and saved.allowed:
+            scan.allowed, scan.compatible = saved.allowed, saved.compatible
+        else:
+            if not _may_have_saved_recordings(
+                self.job_store,
+                previous,
+                previous_state,
+                document,
+                self.pending,
+            ):
+                return scan
+            if recorded_line_ids(previous_state).isdisjoint(
+                item.line_id for item in self.pending.values()
+            ):
+                return scan
+            old_queue, old_sha256 = load_stable_generation_queue(
+                previous / "queue.jsonl"
+            )
+            if any(
+                old_queue.metadata.get(field) != self.queue.metadata.get(field)
+                for field in ("game", "game_id", "language")
+            ):
+                return scan
+            candidates = {
+                item.queue_id
+                for item in old_queue.items
+                if item.queue_id in self.pending
+            }
+            if not candidates:
+                return scan
+            story_payload = read_regular_bytes(previous / "story-index.jsonl")
+            story_digest = hashlib.sha256(story_payload).hexdigest()
+            if story_digest != document.get("story_index_sha256"):
+                raise ValueError("Previous story_index changed")
+            if sha256_file(previous / "voice-manifest.json") != document.get(
+                "voice_manifest_sha256"
+            ):
+                raise ValueError("Previous voice_manifest changed")
+            if old_sha256 != document.get("queue_sha256"):
+                raise ValueError("Previous queue changed")
+            if self.history.identities is None:
+                self.history.identities = _queue_item_reuse_identities(
+                    self.current.directory,
+                    self.queue,
+                    semantic_cache=self.semantic_cache,
+                )
+            previous_reuse = _queue_item_reuse_identities(
+                previous,
+                old_queue,
+                semantic_cache=self.semantic_cache,
+                story_snapshot=(story_payload, story_digest),
+            )
+            scan.allowed = frozenset(previous_reuse)
+            scan.compatible = tuple(
+                key
+                for key in previous_reuse
+                if self.history.identities.get(key) == previous_reuse[key]
+            )
+        compatible = [key for key in scan.compatible if key in needed]
+        if not compatible:
+            return scan
+        state = read_state(
+            previous_state,
+            selected_line_ids=frozenset(
+                self.pending[queue_id].line_id for queue_id in compatible
+            ),
+            allowed_queue_ids=scan.allowed,
+        )
+        old_items = generation_state_items(state)
+        old_voices = saved.voices if saved is not None else None
+        if old_voices is None:
+            old_voices = CharacterVoiceRegistry.from_file(
+                previous / "voice-manifest.json"
+            )
+        old_roles = document.get("narrator_fallback_roles")
+        if not isinstance(old_roles, list):
+            raise ValueError("Previous narrator roles are invalid")
+        scan.voices = old_voices
+        for key in compatible:
+            item = self.pending[key]
+            result = old_items.get(key)
+            if (
+                not isinstance(result, dict)
+                or result.get("status") not in {"generated", "approved"}
+                or "audio_event_composition" in result
+                or not _generation_controls_match(
+                    result, self.plan, model=self.history.model
+                )
+                or (
+                    self.plan.synthesis_backend == "fish-s2-pro"
+                    and item.queue_id
+                    not in self.current.audio_event_projection_queue_ids
+                    and fish_audio_event_renderable(item)
+                    and result.get("text_transform") != FISH_AUDIO_EVENTS_TRANSFORM
+                )
+            ):
+                continue
+            requested = synthesis_character_for_line(item.speaker, item.voice_character)
+            old_character = "Narrator" if requested in old_roles else requested
+            current_character = (
+                "Narrator"
+                if requested in self.current.narrator_fallback_roles
+                else requested
+            )
+            if (
+                old_character != current_character
+                or result.get("voice_character") != old_character
+            ):
+                continue
+            scan.characters[item.queue_id] = old_character
+        eligible = self.matching(scan)
+        if eligible:
+            if old_queue is None:
+                old_queue, old_sha256 = load_stable_generation_queue(
+                    previous / "queue.jsonl"
+                )
+                if old_sha256 != document.get("queue_sha256"):
+                    raise ValueError("Previous queue changed")
+            load_generation_state_from_snapshot(
+                previous_state,
+                old_queue,
+                old_sha256,
+                state_document=state,
+                validate_files=False,
+            )
+            for queue_id in eligible:
+                result = old_items[queue_id]
+                scan.recordings[queue_id] = (
+                    previous_state.parent / str(result["path"]),
+                    result,
+                )
+            controls = state.get("synthesis_controls")
+            if isinstance(controls, dict):
+                scan.controls = controls
+        return scan
+
+    def matching(self, scan: _RecordingScan) -> set[str]:
+        if scan.voices is None:
+            return set()
+        matching: dict[str, bool] = {}
+        eligible = set()
+        for key, character in scan.characters.items():
+            if key not in self.pending:
+                continue
+            if character not in matching:
+                if character not in self.voice_identities:
+                    self.voice_identities[character] = _voice_content_identity(
+                        self.voices, character
+                    )
+                identity = self.voice_identities[character]
+                matching[character] = (
+                    identity is not None
+                    and _voice_content_identity(scan.voices, character) == identity
+                )
+            if matching[character]:
+                eligible.add(key)
+        return eligible
+
+
 def _publish_reused_recordings(
-    output: Path,
+    current: PregenerationInput,
     queue: VoiceGenerationQueue,
-    queue_sha256: str,
     recordings: _ReusableRecordings,
     controls: dict[str, object],
+    decided_at: str,
     *,
     new_output: bool,
 ) -> None:
+    output = current.output_directory
+    queue_sha256 = current.queue_sha256
     try:
         with staged_directory(output.parent, prefix=".generation-reuse-") as staging:
             items = {}
@@ -927,25 +1321,35 @@ def _publish_reused_recordings(
                 relative = f"audio/{digest}.wav"
                 link_shared_audio(source, staging / relative, expected_sha256=digest)
                 items[queue_id] = {**result, "path": relative}
-            state = {
-                "schema": STATE_SCHEMA,
-                "schema_version": STATE_VERSION,
-                "queue_sha256": queue_sha256,
-                "game": queue.metadata.get("game"),
-                "language": queue.metadata.get("language"),
-                "items": items,
-                "active": None,
-                "synthesis_controls": controls,
-            }
-            staged_state = generation_state_path(staging)
-            write_generation_state(staged_state, state)
-            load_generation_state_from_snapshot(
-                staged_state,
-                queue,
-                queue_sha256,
-                validate_files=False,
-            )
             if new_output:
+                # The selected takes were already admitted against these exact
+                # dialogue and synthesis identities. Finish in private staging.
+                state = {
+                    "schema": STATE_SCHEMA,
+                    "schema_version": STATE_VERSION,
+                    "queue_sha256": queue_sha256,
+                    "game": queue.metadata.get("game"),
+                    "language": queue.metadata.get("language"),
+                    "items": items,
+                    "active": None,
+                    "synthesis_controls": controls,
+                }
+                staged_state = generation_state_path(staging)
+                write_generation_state(staged_state, state)
+                if current.audio_event_omission_queue_ids:
+                    changed = _apply_omissions(
+                        current,
+                        queue,
+                        decided_at,
+                        generation_state_sha256(staged_state),
+                        state,
+                    )
+                    write_generation_state(
+                        staged_state,
+                        state,
+                        changed_items=changed,
+                        controls_unchanged=True,
+                    )
                 rename_directory_no_replace(staging, output)
                 return
             with GenerationLease(
@@ -1115,45 +1519,9 @@ def _initialize_audio_event_omissions(
                 state_document=state,
                 validate_files=False,
             )
-            items = generation_state_items(state)
-            changed = []
-            for record in _self_service_omission_decisions(
-                decided_at, generation_input, state_sha256, queue
-            ):
-                queue_id = record["queue_id"]
-                assert isinstance(queue_id, str)
-                existing = items.get(queue_id)
-                if existing is not None:
-                    if existing.get("status") != "omitted":
-                        raise PregenerationQueueError(
-                            f"Omission cannot replace an existing result: {queue_id!r}"
-                        )
-                    saved_decision = existing["audio_event_omission"]
-                    assert isinstance(saved_decision, dict)
-                    authority = saved_decision["authority"]
-                    assert isinstance(authority, dict)
-                    if (
-                        authority["queue_sha256"] != queue_sha256
-                        or authority["base_workspace_sha256"]
-                        != generation_input.identity
-                        or authority["base_workspace_id"]
-                        != f"self-service:{generation_input.identity}"
-                    ):
-                        raise PregenerationQueueError(
-                            "Saved audio-event omission authority changed"
-                        )
-                    continue
-                items[queue_id] = {
-                    "status": "omitted",
-                    "review_status": "omitted",
-                    "attempts": 0,
-                    "line_id": record["line_id"],
-                    "text_sha256": record["text_sha256"],
-                    "speaker": record["speaker"],
-                    "audio_event_omission": record,
-                    "updated_at": decided_at,
-                }
-                changed.append(queue_id)
+            changed = _apply_omissions(
+                generation_input, queue, decided_at, state_sha256, state
+            )
             lease.assert_owned()
             if sha256_file(generation_input.queue) != queue_sha256:
                 raise PregenerationQueueError(
@@ -1163,13 +1531,64 @@ def _initialize_audio_event_omissions(
                 write_generation_state(
                     state_path,
                     state,
-                    changed_items=tuple(changed),
+                    changed_items=changed,
                     controls_unchanged=True,
                 )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise PregenerationQueueError(
             f"Unable to prepare audio-event omissions: {error}"
         ) from error
+
+
+def _check_saved_omission(
+    generation_input: PregenerationInput, queue_id: str, existing: dict[str, object]
+) -> None:
+    if existing.get("status") != "omitted":
+        raise PregenerationQueueError(
+            f"Omission cannot replace an existing result: {queue_id!r}"
+        )
+    saved_decision = existing["audio_event_omission"]
+    assert isinstance(saved_decision, dict)
+    authority = saved_decision["authority"]
+    assert isinstance(authority, dict)
+    if (
+        authority["queue_sha256"] != generation_input.queue_sha256
+        or authority["base_workspace_sha256"] != generation_input.identity
+        or authority["base_workspace_id"] != f"self-service:{generation_input.identity}"
+    ):
+        raise PregenerationQueueError("Saved audio-event omission authority changed")
+
+
+def _apply_omissions(
+    generation_input: PregenerationInput,
+    queue: VoiceGenerationQueue,
+    decided_at: str,
+    state_sha256: str,
+    state: dict[str, object],
+) -> tuple[str, ...]:
+    items = generation_state_items(state)
+    changed = []
+    for record in _self_service_omission_decisions(
+        decided_at, generation_input, state_sha256, queue
+    ):
+        queue_id = record["queue_id"]
+        assert isinstance(queue_id, str)
+        existing = items.get(queue_id)
+        if existing is not None:
+            _check_saved_omission(generation_input, queue_id, existing)
+            continue
+        items[queue_id] = {
+            "status": "omitted",
+            "review_status": "omitted",
+            "attempts": 0,
+            "line_id": record["line_id"],
+            "text_sha256": record["text_sha256"],
+            "speaker": record["speaker"],
+            "audio_event_omission": record,
+            "updated_at": decided_at,
+        }
+        changed.append(queue_id)
+    return tuple(changed)
 
 
 def _self_service_omission_decisions(
@@ -1266,6 +1685,9 @@ def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
         )
     path = resolve_data_reference(plan.voice_manifest)
     try:
+        prepared = plan.prepared_registry()
+        if prepared is not None:
+            return prepared
         before = sha256_file(path)
         if before != plan.voice_manifest_sha256:
             raise PregenerationQueueError("Character voice inventory changed")
@@ -1277,7 +1699,7 @@ def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
         return registry
     except PregenerationQueueError:
         raise
-    except (OSError, VoiceManifestError, ValueError) as error:
+    except (OSError, PregenerationVoiceError, VoiceManifestError, ValueError) as error:
         raise PregenerationQueueError(
             f"Unable to read character voices: {error}"
         ) from error
@@ -1333,7 +1755,8 @@ def _generation_input_identity(
 
 
 def _effective_voice_routes(
-    plan: VoicePlan, registry: CharacterVoiceRegistry
+    plan: VoicePlan,
+    registry: CharacterVoiceRegistry,
 ) -> EffectiveVoiceRoutes:
     selections: list[tuple[VoiceGroup, str, VoiceChoice]] = []
     narrator_roles: dict[str, str] = {}
@@ -1345,8 +1768,8 @@ def _effective_voice_routes(
         target = "Narrator" if group.route == "narrator" else group.character
         if group.route == "narrator" and group.character != "Narrator":
             key = normalize_character_name(group.character)
-            previous = narrator_roles.get(key)
-            if previous is None or len(group.character) < len(previous):
+            previous_role = narrator_roles.get(key)
+            if previous_role is None or len(group.character) < len(previous_role):
                 narrator_roles[key] = group.character
         selections.append((group, target, _voice_choice(group, plan, registry)))
 
@@ -1391,15 +1814,22 @@ def _voice_choice(
                 f"The selected voice for {group.character} has no usable reference"
             )
         return (voice, (), embedded)
-    observed = tuple(
-        hashlib.sha256(read_voice_reference_bytes(voice, path)).hexdigest()
-        for path in voice.references
-    )
-    if observed != group.reference_sha256s:
+    if len(voice.references) != len(group.reference_sha256s):
         raise PregenerationQueueError(
             f"The selected voice reference changed for {group.character}"
         )
-    return (voice, observed, voice.speaker)
+    return (voice, group.reference_sha256s, voice.speaker)
+
+
+def _read_reference(
+    voice: CharacterVoice, path: Path, expected: str, character: str
+) -> bytes:
+    payload = read_voice_reference_bytes(voice, path)
+    if hashlib.sha256(payload).hexdigest() != expected:
+        raise PregenerationQueueError(
+            f"The selected voice reference changed for {character}"
+        )
+    return payload
 
 
 def _collect_effective_routes(
@@ -1451,8 +1881,11 @@ def _routed_story_records(
 
 
 def _write_effective_voices(
-    staging: Path, effective: EffectiveVoiceRoutes
+    staging: Path,
+    effective: EffectiveVoiceRoutes,
+    prepared: _InputReferences | None = None,
 ) -> list[dict[str, object]]:
+    prepared = prepared or _InputReferences()
     references = staging / "references"
     references.mkdir()
     copied: dict[str, str] = {}
@@ -1469,21 +1902,22 @@ def _write_effective_voices(
                 raise PregenerationQueueError(
                     f"The selected voice for {character} has no reference source"
                 )
-            payload = read_voice_reference_bytes(voice, source)
-            if hashlib.sha256(payload).hexdigest() != expected:
-                raise PregenerationQueueError(
-                    f"The selected voice reference changed for {character}"
-                )
+            payload = prepared.admit(voice, source, expected, character)
             relative = copied.get(expected)
             if relative is None:
                 relative = f"references/{expected}.wav"
-                _write_reference_wav(
-                    staging / relative,
-                    payload,
-                    character,
-                    store=store,
-                    raw_sha256=expected,
-                )
+                saved = prepared.normalized.get(expected)
+                if saved is None:
+                    saved = _normalized_reference_wav(
+                        voice,
+                        source,
+                        character,
+                        store=store,
+                        raw_sha256=expected,
+                        payload=payload,
+                    )
+                    prepared.normalized[expected] = saved
+                link_shared_audio(saved, staging / relative)
                 copied[expected] = relative
             relative_references.append(relative)
         entry: dict[str, object] = {
@@ -1542,14 +1976,15 @@ def _generation_queue_routes(
     return tuple(sorted(projections)), tuple(sorted(omissions)), ready_items
 
 
-def _write_reference_wav(
-    path: Path,
-    payload: bytes,
+def _normalized_reference_wav(
+    voice: CharacterVoice,
+    source: Path,
     character: str,
     *,
     store: SharedAudioStore,
     raw_sha256: str,
-) -> None:
+    payload: bytes | None,
+) -> Path:
     key = f"reference-pcm16-v1-{raw_sha256}"
     store.directory.mkdir(parents=True, exist_ok=True)
     with exclusive_advisory_lock(
@@ -1558,6 +1993,8 @@ def _write_reference_wav(
         store.initialize()
         saved = store.get(key)
         if saved is None:
+            if payload is None:
+                payload = _read_reference(voice, source, raw_sha256, character)
             with NamedTemporaryFile(
                 suffix=".wav", dir=store.directory, delete=False
             ) as output:
@@ -1567,7 +2004,7 @@ def _write_reference_wav(
                 saved = store.put(key, temporary)
             finally:
                 temporary.unlink(missing_ok=True)
-    link_shared_audio(saved, path)
+    return saved
 
 
 def _normalize_reference_wav(path: Path, payload: bytes, character: str) -> None:
@@ -1593,7 +2030,7 @@ def _publish_input(
     document: dict[str, object],
     staging: Path,
     destination: Path,
-) -> None:
+) -> bool:
     _sync_input_directory(staging)
     with exclusive_advisory_lock(_input_publication_lock(destination), blocking=True):
         _recover_input_publication(catalog, destination)
@@ -1607,6 +2044,8 @@ def _publish_input(
                     catalog.discard_unpublished_input(destination)
                 raise
             catalog.save_input(job_id, document, destination)
+            return True
+    return False
 
 
 def _input_publication_lock(directory: Path) -> Path:

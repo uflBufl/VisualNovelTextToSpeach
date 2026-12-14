@@ -1284,6 +1284,10 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self._voice_editor_open = opened
         if self._awaiting_voice_confirmation:
+            if opened:
+                self.summary_voice_preview.pause_preparation()
+            else:
+                self.summary_voice_preview.resume_preparation()
             self._refresh_voice_confirmation()
         elif not self.has_pending_work():
             self._set_import_controls(True)
@@ -2402,6 +2406,7 @@ class OfflineAudioPreparationDialog(QDialog):
         ):
             self._replan_voice_choices()
             return
+        self.summary_voice_preview.cancel_preparation()
         self.pocket_setup.refresh()
         self.clear_reading_position()
         self._refresh_engine_choices()
@@ -2678,6 +2683,7 @@ class OfflineAudioPreparationDialog(QDialog):
         try:
             choices = self._voice_choices(plan)
         except (OSError, ValueError, PregenerationVoiceError) as error:
+            self.summary_voice_preview.cancel_preparation()
             self._awaiting_voice_confirmation = False
             self.voice_confirmation.hide()
             self._set_progress_visible(False)
@@ -2740,6 +2746,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if self.model_setup and not self.model_setup.is_ready_for_use(
             plan.synthesis_backend, model_name=plan.synthesis_model
         ):
+            self.summary_voice_preview.cancel_preparation()
             return
         requests: list[tuple[VoicePlan, VoiceGroup, str, str]] = []
         narrator_requests: list[tuple[VoicePlan, VoiceGroup, str, str]] = []
@@ -6238,6 +6245,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if error is None:
             return False
         self._voice_plan_before_edit = None
+        self.summary_voice_preview.cancel_preparation()
         self._awaiting_voice_confirmation = False
         self._update_pocket_setup_visibility()
         self.cancel_button.setText("Cancel")
@@ -6295,6 +6303,7 @@ class OfflineAudioPreparationDialog(QDialog):
             self._replan_voice_choices(ignore_decisions=True)
 
     def _replan_voice_choices(self, *, ignore_decisions: bool = False) -> None:
+        self.summary_voice_preview.pause_preparation()
         self.clear_reading_position()
         self._voice_plan_before_edit = self._voice_plan
         self._voice_plan = None

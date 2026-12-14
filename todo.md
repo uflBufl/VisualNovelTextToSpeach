@@ -1,9 +1,9 @@
 # TODO
 
-## Incremental voice updates in Stories
+## Saved audio after a Stories voice edit
 
-- [ ] Trace `_prepare_summary_previews`, `StoryVoicePreview.prepare` and the manifest-wide key in `pregeneration_audition_queue._context_key`. Keep pending and ready previews for unchanged roles across edits in Stories and Voices. Test changed recordings, transcripts, narrator and engine settings, explicit stop and late results. Preserve current manifest checks at playback.
-- [ ] In `PregenerationInputStore.materialize`, trace `_load_source_registry` and `_select_reusable_recordings`. Reuse unchanged line identities and admitted references. Keep the old audio intact. Compare the queue, reuse decisions and saved-audio counts with a clean preparation after consecutive saves, including changing back to an earlier voice. Keep generation tied to the latest checked input.
+- [ ] Profile the first edit after reopening a partially generated story. In `_reuse_completed_audio`, the current output protects its existing results, so the first new output may need to admit most of the same lines from older inputs. Reuse verified results where catalog precedence and review decisions permit. Compare first edit, later edits, newly reviewed audio and undo against independent preparation.
+- [ ] In `_publish_reused_recordings`, measure creating and syncing a hard link per retained recording. Check whether private staging can sync directories once per batch. Trace the subsequent state reload in `OfflinePackPublisher.inspect_changes`. Preserve atomic recovery, old playable outputs and accurate progress if generation or review updates the state concurrently.
 
 ## Desktop UX follow-up
 

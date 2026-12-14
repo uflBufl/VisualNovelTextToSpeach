@@ -222,6 +222,7 @@ class _VoiceReferenceFacts:
         self.files_read = self.bytes_read = 0
         self.catalog: dict[Path, tuple[str, float | None]] = {}
         self.choices: list[tuple[VoiceChoice, float | None]] = []
+        self.catalog_voices: list[CharacterVoice] = []
         self._managed: dict[Path, tuple[str, float | None]] = {}
 
     def read(self, voice: CharacterVoice, path: Path) -> bytes:
@@ -493,8 +494,10 @@ class VoiceGroup:
 @dataclass(frozen=True)
 class _CatalogChoices:
     manifest: Path
+    sha256: str
     signature: SourceSignature | None
     rows: tuple[tuple[VoiceChoice, float | None], ...]
+    registry: CharacterVoiceRegistry
 
 
 @dataclass(frozen=True)
@@ -520,15 +523,37 @@ class VoicePlan:
         default=None, repr=False, compare=False
     )
 
-    def prepared_narrator_choices(self) -> tuple[VoiceChoice, ...] | None:
+    def _prepared_catalog(self) -> _CatalogChoices | None:
         catalog = self.catalog_choices
-        if catalog is None or str(catalog.manifest) != self.voice_manifest:
+        if (
+            catalog is None
+            or str(catalog.manifest) != self.voice_manifest
+            or catalog.sha256 != self.voice_manifest_sha256
+        ):
             return None
         if (
             catalog.signature is None
             or reusable_file_signature(catalog.manifest) != catalog.signature
         ) and sha256_file(catalog.manifest) != self.voice_manifest_sha256:
             raise PregenerationVoiceError("Character voice inventory changed")
+        return catalog
+
+    def prepared_registry(self) -> CharacterVoiceRegistry | None:
+        catalog = self._prepared_catalog()
+        return catalog.registry if catalog else None
+
+    @property
+    def recording_model(self) -> str | None:
+        if self.synthesis_backend == "fish-s2-pro":
+            from vntts.fish_model import fish_model_identity
+
+            return fish_model_identity(self.synthesis_model)
+        return self.synthesis_model
+
+    def prepared_narrator_choices(self) -> tuple[VoiceChoice, ...] | None:
+        catalog = self._prepared_catalog()
+        if catalog is None:
+            return None
         return tuple(
             choice
             for choice, duration in catalog.rows
@@ -1064,11 +1089,21 @@ class VoicePlanStore:
                 cancellation=cancellation,
                 reference_facts=reference_facts,
             )
-            manifest_sha256 = sha256_file(manifest_path)
+            signature = reusable_file_signature(manifest_path)
+            try:
+                snapshot = capture_authority_file(manifest_path, "story voice catalog")
+                catalog_digest = _digest(snapshot.json_document("story voice catalog"))
+            except AuthoringAuthorityError as error:
+                raise PregenerationVoiceError(str(error)) from error
+            if manifest_path.stem != f"manifest-{catalog_digest}":
+                raise PregenerationVoiceError("Character voice inventory changed")
+            manifest_sha256 = snapshot.sha256
             catalog_choices = _CatalogChoices(
                 manifest_path,
-                reusable_file_signature(manifest_path),
+                manifest_sha256,
+                signature,
                 tuple(reference_facts.choices),
+                CharacterVoiceRegistry(reference_facts.catalog_voices),
             )
         _record_plan_phase(
             "voice-inventory",
@@ -2076,6 +2111,7 @@ def _materialize_voice_catalog(
         if directory.is_symlink() or directory.is_junction():
             raise PregenerationVoiceError("Voice catalog directory must not redirect")
     reuse_catalog = catalog.is_dir()
+    catalog_root = catalog.resolve()
     facts = reference_facts or _VoiceReferenceFacts()
     pending: dict[str, tuple[CharacterVoice, Path, str]] = {}
     linked_managed: set[str] = set()
@@ -2131,6 +2167,17 @@ def _materialize_voice_catalog(
             if voice.reference_transcript:
                 entry["vntts.reference_transcript"] = voice.reference_transcript
             voices.append(entry)
+            # Use the published paths, never the mutable import or library originals.
+            facts.catalog_voices.append(
+                CharacterVoice(
+                    voice.character,
+                    voice.speaker,
+                    references=tuple(catalog_root / name for name in references),
+                    reference_root=catalog_root,
+                    source_character=voice.source_character,
+                    reference_transcript=voice.reference_transcript,
+                )
+            )
 
         # A binding changes the manifest, not the immutable WAVs of this job.
         document = {"version": 2, "voices": voices}

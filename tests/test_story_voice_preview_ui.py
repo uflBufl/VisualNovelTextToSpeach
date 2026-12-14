@@ -453,6 +453,91 @@ class StoryVoicePreviewTest(unittest.TestCase):
         )
         self.player.play_bytes.assert_not_called()
 
+    def test_editing_another_voice_keeps_ready_and_pending_story_requests(self):
+        session = Mock(supports_prefetch=True)
+        self.service.supports_prefetch = True
+        self.service.new_session.return_value = session
+        self.dialog._prepare_summary_previews(self.plan)
+        self.pool.run_next()
+        current = self.dialog.summary_voice_preview.preparation_cancellation
+        self.dialog.set_voice_editor_open(True)
+        self.application.sendEvent(
+            self.dialog.voice_confirmation, QEvent(QEvent.Type.Hide)
+        )
+        self.assertFalse(current.is_set())
+        self.run_tasks()
+        self.assertEqual(session.generate.call_count, 2)
+
+        narrator = VoiceCandidate("preset:alba", "Alba", "alba", ())
+        groups = tuple(
+            replace(
+                group, narrator_candidate=narrator, decision_context_sha256="a" * 64
+            )
+            for group in self.plan.groups
+        )
+        updated = replace(self.plan, groups=groups, synthesis_controls_sha256="b" * 64)
+        self.dialog.voice_library.select(
+            "Narrator", route="voice", source_id="preset:alba"
+        )
+        self.dialog._show_voice_confirmation(updated)
+        self.dialog.set_voice_editor_open(False)
+        self.run_tasks()
+        self.assertEqual(
+            [call.args[2] for call in session.generate.call_args_list],
+            [self.group.source_id, "preset:marius", "preset:alba", "preset:alba"],
+        )
+        self.dialog._show_voice_confirmation(updated)
+        self.assertFalse(self.pool.tasks)
+        self.player.play_bytes.assert_not_called()
+
+    def test_replacement_retains_pending_request_and_discards_obsolete_work(self):
+        session = Mock(supports_prefetch=True)
+        self.service.supports_prefetch = True
+        self.service.new_session.return_value = session
+        preview = self.dialog.summary_voice_preview
+        candidate = self.group.candidates[0]
+        request = (self.plan, self.group, candidate.source_id, "First.")
+        preview.prepare((request, (*request[:3], "Old.")))
+        cancellation = preview.preparation_cancellation
+        revised = replace(self.plan, voice_manifest_sha256="b" * 64)
+        preview.prepare(((revised, *request[1:]), (revised, *request[1:3], "New.")))
+        self.assertFalse(cancellation.is_set())
+        self.assertEqual(len(self.pool.tasks), 1)
+        self.run_tasks()
+        self.assertEqual(
+            [call.kwargs["text"] for call in session.generate.call_args_list],
+            ["First.", "New."],
+        )
+        self.assertIs(session.generate.call_args.args[0], revised)
+        session.generate.reset_mock()
+        for change in (
+            {"reference_transcript": "New transcript."},
+            {"reference_sha256s": ("c" * 64,)},
+            {"source_speaker": "another-speaker"},
+        ):
+            updated = replace(candidate, **change)
+            group = replace(
+                self.group, candidates=(updated,), candidate_inventory=(updated,)
+            )
+            plan = replace(revised, groups=(group,))
+            preview.prepare(((plan, group, updated.source_id, "First."),))
+            self.run_tasks()
+            session.generate.assert_called_once()
+            session.generate.reset_mock()
+        for change in (
+            {"synthesis_language": "French"},
+            {"synthesis_model": "different-model"},
+            {"synthesis_profile": "another-profile"},
+            {"synthesis_backend": "fish-s2-pro"},
+            {"pocket_voice_cloning": not plan.pocket_voice_cloning},
+        ):
+            plan = replace(plan, **change)
+            preview.prepare(((plan, group, updated.source_id, "First."),))
+            self.run_tasks()
+            session.generate.assert_called_once()
+            session.generate.reset_mock()
+        self.player.play_bytes.assert_not_called()
+
     def test_background_ready_preview_plays_without_another_worker(self):
         preparing = Mock(supports_prefetch=True)
         preparing.peek.return_value = self.preview
@@ -914,6 +999,29 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertTrue(cancellation.is_set())
         self.player.play_bytes.assert_not_called()
         self.assertFalse(self.dialog.summary_voice_preview.active)
+
+    def test_manifest_change_before_queued_result_is_delivered_blocks_playback(self):
+        plan, group, manifest = ambiguous_fixture(self.root / "late")
+        backend = FakeBackend("moss-tts")
+        service = VoiceAuditionPreviewService(
+            self.root / "late-previews",
+            backend_factory=lambda *_args, **_kwargs: backend,
+        )
+        self.addCleanup(service.close)
+        preview = self.dialog.summary_voice_preview
+        preview.service = service
+        preview.play(plan, group, group.candidates[0].source_id, group.sample_text)
+        with ThreadPoolExecutor() as pool:
+            pool.submit(self.pool.run_next).result(timeout=5)
+        self.player.play_bytes.assert_not_called()
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with self.assertLogs("vntts.story_voice_preview_ui", level="ERROR"):
+            self.application.processEvents()
+        self.player.play_bytes.assert_not_called()
+        self.assertFalse(preview.active)
+        self.assertIn(
+            "inputs changed", self.dialog.voice_confirmation_status.toPlainText()
+        )
 
     def test_changed_preview_is_rejected_before_playback(self):
         self.select(self.group)
