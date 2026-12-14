@@ -2077,7 +2077,7 @@ class DiagnosticsComponent:
         if controller.uncertain_frame_recorder is not None:
             controller.uncertain_frame_recorder.reset()
         if is_empty(text):
-            raise OCRError("No dialogue text was detected in the calibrated region")
+            raise OCRError("No dialogue text was detected in the dialogue box")
         self.test_dialog_audio(character, text, prepare_live)
         return character, text
 

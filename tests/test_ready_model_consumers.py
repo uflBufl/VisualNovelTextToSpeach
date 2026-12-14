@@ -30,6 +30,7 @@ from vntts.pregeneration_setup import (  # noqa: E402
     inspect_story_index,
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 
@@ -182,8 +183,13 @@ class ReadyModelConsumersTest(unittest.TestCase):
             capture.assert_called_once_with()
         setup.models.clear()
         setup.models_changed.emit()
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.8, 0.3))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.85))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.6, 0.8, 0.3),
+                DialogRegion(0.05, 0.1, 0.9, 0.85),
+                True,
+            )
+        )
         self.assertEqual(wizard.next_button.text(), "Next")
         wizard.next_button.click()
         self.assertTrue(page.choose_model_button.isVisibleTo(wizard))

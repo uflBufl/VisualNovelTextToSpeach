@@ -1,216 +1,351 @@
 import os
-import time
 import unittest
+from threading import Event
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image, ImageDraw  # noqa: E402
-from PySide6.QtCore import QPoint, QSize  # noqa: E402
+from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool  # noqa: E402
+from PySide6.QtGui import QAccessible  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+from PySide6.QtWidgets import QDialog, QScrollArea  # noqa: E402
 
-from vntts.calibration import CalibrationReviewDialog  # noqa: E402
+from tests.qt_task_fixtures import release_and_wait_for_pool  # noqa: E402
+from tests.test_calibration import CalibrationEditorCase  # noqa: E402
 from vntts.dialog_capture import ShortDialogueModelRequired  # noqa: E402
-from vntts.ocr import OCRResult  # noqa: E402
+from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
 from vntts.text_detection import StoryTextModelRequired  # noqa: E402
 
 
-class CalibrationReviewPreviewTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.application = QApplication.instance() or QApplication([])
-
-    def wait_for(self, predicate):
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            self.application.processEvents()
-            if predicate():
-                return
-            QTest.qWait(5)
-        self.fail("Timed out waiting for calibration layout")
-
-    def review(self, image, **kwargs):
-        dialog = CalibrationReviewDialog(
-            image,
-            recognizer=lambda _image: OCRResult("Name", "A line.", 95, "gray", 1),
-            **kwargs,
-        )
-        self.addCleanup(dialog.deleteLater)
-        self.addCleanup(dialog.close)
-        dialog.show()
+class CalibrationPreviewTest(CalibrationEditorCase):
+    def preview(self, **options):
+        dialog = self.editor(**options)
+        self.wait_for(dialog.save_button.isEnabled)
         return dialog
 
-    @staticmethod
-    def fills_width(preview):
-        pixmap = preview.pixmap()
-        return (
-            pixmap is not None
-            and abs(pixmap.width() / pixmap.devicePixelRatio() - preview.width()) <= 1
-        )
-
-    def test_first_dialogue_and_story_capture_use_width_without_enlarging_dialog(self):
-        for story_area, image_size in ((False, (1200, 360)), (True, (1920, 1080))):
-            with self.subTest(story_area=story_area):
-                dialog = self.review(
-                    Image.new("RGB", image_size), story_area=story_area
-                )
-                original_size = QSize(760, 560 if story_area else 380)
-                for width, height in (
-                    (760, original_size.height()),
-                    (980, 700),
-                    (600, 320),
-                    (760, original_size.height()),
-                ):
-                    dialog.resize(width, height)
-                    self.wait_for(lambda: self.fills_width(dialog.preview))
-                    for _ in range(5):
-                        self.application.processEvents()
-                    self.assertEqual(dialog.size(), QSize(width, height))
-                    self.assertGreater(dialog.preview.pixmap().width(), 500)
-                    self.assertAlmostEqual(
-                        dialog.preview.height() / dialog.preview.width(),
-                        image_size[1] / image_size[0],
-                        delta=0.005,
-                    )
-                    for button in (
-                        dialog.save_button,
-                        dialog.retry_button,
-                        dialog.cancel_button,
-                    ):
-                        self.assertTrue(
-                            dialog.rect().contains(
-                                button.rect().translated(button.mapTo(dialog, QPoint()))
-                            )
-                        )
-
-    def test_detected_story_crop_tracks_width_and_keeps_native_source_after_resizing(
-        self,
-    ):
-        crop = Image.new("RGB", (1400, 180), "white")
-        draw = ImageDraw.Draw(crop)
-        for x in range(0, crop.width, 3):
-            draw.line((x, 0, x, crop.height), fill="black")
+    def test_dialogue_preview_is_literal_selectable_and_shows_both_confidences(self):
         result = OCRResult(
-            "Narrator", "A story phrase.", 95, "caption-ppocr", 1, processed_image=crop
+            "<b>Marcus</b>",
+            "A line with <tags> & numbers.",
+            68,
+            "gray",
+            1,
+            speaker_confidence=0,
+            dialogue_confidence=96.2,
         )
-        dialog = self.review(
-            Image.new("RGB", (1920, 1080)),
-            story_area=True,
-            story_preview=lambda _cancelled: result,
-        )
-        dialog.check_story_button.click()
-        self.wait_for(lambda: not dialog.story_text_preview.isHidden())
-        self.wait_for(lambda: self.fills_width(dialog.story_text_preview))
-        initial = dialog.story_text_preview.pixmap().toImage()
-        for width in (980, 580, 760):
-            dialog.resize(width, 560)
-            self.wait_for(lambda: self.fills_width(dialog.story_text_preview))
-            self.assertEqual(dialog.size(), QSize(width, 560))
-        self.assertEqual(dialog.story_text_preview.pixmap().toImage(), initial)
-        self.assertEqual(dialog.story_preview_pixmap.size(), QSize(*crop.size))
-
-    def test_high_density_preview_retains_physical_pixels(self):
-        dialog = self.review(Image.new("RGB", (1400, 300)))
-        self.wait_for(lambda: self.fills_width(dialog.preview))
-        with (
-            patch.object(dialog.preview, "devicePixelRatioF", return_value=2.0),
-            patch.object(
-                dialog.preview, "setPixmap", wraps=dialog.preview.setPixmap
-            ) as setter,
+        dialog = self.preview(recognizer=lambda _image: result)
+        text = dialog.result_text.toPlainText()
+        self.assertIn(result.character, text)
+        self.assertIn(result.text, text)
+        self.assertIn("96.2%", text)
+        self.assertIn("0.0%", text)
+        self.assertEqual(dialog.save_button.shortcut().toString(), "Ctrl+Return")
+        self.assertTrue(dialog.result_text.isReadOnly())
+        self.assertTrue(dialog.result_text.tabChangesFocus())
+        dialog.result_text.selectAll()
+        self.assertTrue(dialog.result_text.textCursor().hasSelection())
+        for widget in (
+            dialog.canvas,
+            dialog.scene_toggle,
+            dialog.undo_button,
+            dialog.enlarge_button,
+            dialog.result_text,
+            dialog.save_button,
+            dialog.cancel_button,
         ):
-            dialog._scale_preview()
-        pixmap = setter.call_args.args[0] if setter.called else dialog.preview.pixmap()
-        self.assertEqual(pixmap.devicePixelRatio(), 2.0)
-        self.assertEqual(pixmap.width(), dialog.preview.width() * 2)
-        self.assertEqual(dialog.preview_pixmap.size(), QSize(1400, 300))
+            interface = QAccessible.queryAccessibleInterface(widget)
+            self.assertTrue(interface.text(QAccessible.Text.Name), widget)
 
-    def test_review_keeps_the_end_visible_only_if_already_scrolled_there(self):
-        dialog = self.review(Image.new("RGB", (1200, 250)))
-        self.wait_for(
-            lambda: not dialog.runner.active and self.fills_width(dialog.preview)
-        )
-        text = dialog.result_text
-        text.setPlainText("\n".join(f"Dialogue line {i}" for i in range(80)))
-        scroll = text.verticalScrollBar()
-        self.wait_for(lambda: scroll.maximum() > 0)
-        scroll.setValue(scroll.maximum())
-        previous = scroll.maximum()
-        dialog.resize(dialog.width(), dialog.height() - 50)
-        self.wait_for(lambda: scroll.maximum() > previous)
-        self.assertEqual(scroll.value(), scroll.maximum())
-        scroll.setValue(scroll.maximum() // 2)
-        previous = scroll.maximum()
-        dialog.resize(dialog.width(), dialog.height() + 50)
-        self.wait_for(lambda: scroll.maximum() < previous)
-        self.assertGreater(scroll.value(), 0)
-        self.assertLess(scroll.value(), scroll.maximum())
-
-    def test_missing_ocr_files_offer_desktop_recovery_and_still_allow_save(self):
-        for story_area, error in (
+    def test_failed_or_empty_ocr_requires_explicit_save_and_keeps_speaker_warning(self):
+        note = "Visible name could not be read"
+        for recognizer, message, draft in (
+            (Mock(side_effect=OSError("OCR unavailable")), "OCR unavailable", False),
             (
-                False,
-                ShortDialogueModelRequired("Missing files. Run `developer-command`."),
+                Mock(
+                    return_value=OCRResult(
+                        "Narrator", "", 0, "gray", 1, speaker_note=note
+                    )
+                ),
+                note,
+                True,
             ),
-            (True, StoryTextModelRequired("Missing files. Run `developer-command`.")),
         ):
-            with self.subTest(story_area=story_area):
-                setup = Mock()
-                dialog = self.review(
-                    Image.new("RGB", (1200, 300)),
-                    story_area=story_area,
-                    model_setup=setup,
+            with self.subTest(message=message):
+                save = Mock()
+                dialog = self.preview(
+                    recognizer=recognizer, save_areas=save, draft=draft
                 )
-                self.wait_for(lambda: not dialog.runner.active)
-                dialog._recognition_finished(None, error)
+                self.assertIn(message, dialog.result_text.toPlainText())
+                self.assertNotIn("Speaker: Narrator", dialog.result_text.toPlainText())
+                self.assertEqual(
+                    dialog.save_button.text(),
+                    "Use areas" if draft else "Save areas",
+                )
+                self.assertFalse(dialog.save_button.isDefault())
+                self.assertFalse(dialog.progress.isVisible())
+                QTest.keyClick(dialog.canvas, Qt.Key.Key_Return)
+                save.assert_not_called()
+                QTest.keySequence(dialog.canvas, "Ctrl+Return")
+                self.wait_for(lambda: not dialog.isVisible())
+                save.assert_called_once_with(dialog.canvas.areas)
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    @patch("vntts.model_download_ui.ModelSetup.request_ready")
+    def test_missing_ocr_files_offer_desktop_recovery_without_speech_model_download(
+        self,
+        request_ready,
+    ):
+        message = "Missing files. Run `developer-command`."
+        for source in ("dialogue", "sparse", "scene"):
+            with self.subTest(source=source):
+                options = {}
+                if source == "scene":
+                    options["story_recognizer"] = Mock(
+                        side_effect=StoryTextModelRequired(message)
+                    )
+                elif source == "sparse":
+                    options["recognizer"] = Mock(
+                        return_value=OCRResult(
+                            "Narrator", "", 0, "gray", 1, sparse_model_needed=True
+                        )
+                    )
+                else:
+                    options["recognizer"] = Mock(
+                        side_effect=ShortDialogueModelRequired(message)
+                    )
+                dialog = self.preview(**options)
+                if source == "scene":
+                    dialog.check_scene_button.click()
+                    self.wait_for(lambda: not dialog.runner.active)
+                else:
+                    self.assertEqual(dialog.save_button.text(), "Save areas")
                 text = dialog.result_text.toPlainText()
                 self.assertIn("Install a VNTTS desktop build", text)
                 self.assertIn("check the area again", text)
                 self.assertNotIn("developer-command", text)
-                setup.request_ready.assert_not_called()
+                request_ready.assert_not_called()
                 self.assertTrue(dialog.save_button.isEnabled())
                 dialog.save_button.click()
                 self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
 
-    def test_tall_story_capture_keeps_actions_visible_and_result_reachable(self):
-        dialog = self.review(Image.new("RGB", (700, 1600)), story_area=True)
-        dialog.resize(600, 380)
-        dialog._recognition_finished(
-            OCRResult("Narrator", "Readable story phrase.", 95, "caption-ppocr", 1),
-            None,
-        )
-        self.wait_for(
-            lambda: (
-                self.fills_width(dialog.preview)
-                and dialog.body_scroll.verticalScrollBar().maximum() > 0
+    def test_switching_scene_keeps_frame_fixed_and_reuses_dialogue_ocr(self):
+        recognize = Mock(return_value=OCRResult("Mira", "Hello.", 95, "gray", 1))
+        dialog = self.preview(recognizer=recognize, story_recognizer=Mock())
+        for width in (820, 520):
+            dialog.resize(width, 650)
+            QTest.qWait(20)
+            frame = dialog.canvas.geometry()
+            dialog.scene_toggle.click()
+            QTest.qWait(20)
+            self.assertEqual(frame, dialog.canvas.geometry())
+            self.assertFalse(dialog.check_scene_button.isVisible())
+            dialog.undo_button.click()
+            QTest.qWait(20)
+            self.assertEqual(frame, dialog.canvas.geometry())
+            self.assertTrue(dialog.check_scene_button.isVisible())
+            self.assertFalse(dialog._debounce.isActive())
+        recognize.assert_called_once()
+
+    def test_scene_check_is_explicit_and_receives_frozen_frame_with_both_areas(self):
+        image = Image.new("RGB", (1600, 900), "navy")
+        crop = Image.new("RGB", (1400, 180), "white")
+        draw = ImageDraw.Draw(crop)
+        for x in range(0, crop.width, 3):
+            draw.line((x, 0, x, crop.height), fill="black")
+        recognize = Mock(
+            return_value=OCRResult(
+                "Narrator",
+                "A scene phrase.",
+                95,
+                "caption-ppocr",
+                1,
+                processed_image=crop,
             )
         )
-        self.assertEqual(dialog.size(), QSize(600, 380))
+        save = Mock()
+        dialog = self.preview(
+            background=image,
+            recognizer=lambda _image: OCRResult("Narrator", "", 0, "gray", 1),
+            story_recognizer=recognize,
+            save_areas=save,
+        )
+        self.application.processEvents()
+        frame = dialog.canvas.geometry()
+        recognize.assert_not_called()
+        self.assertTrue(dialog.check_scene_button.isVisible())
+        dialog.check_scene_button.click()
+        self.wait_for(lambda: "A scene phrase." in dialog.result_text.toPlainText())
+        frozen, scene, dialogue, cancelled = recognize.call_args.args
+        self.assertEqual(frozen, image)
+        self.assertEqual(scene, dialog.canvas.areas.scene)
+        self.assertEqual(dialogue, dialog.canvas.areas.dialogue)
+        self.assertFalse(cancelled.is_set())
+        preview = dialog.story_text_preview
+        self.assertTrue(preview.isVisible())
 
-        def result_reachable():
-            scroll = dialog.body_scroll.verticalScrollBar()
-            scroll.setValue(scroll.maximum())
-            result_bounds = dialog.result_text.rect().translated(
-                dialog.result_text.mapTo(dialog.body_scroll.viewport(), QPoint())
+        def fits_preview():
+            pixmap = preview.pixmap()
+            if pixmap.isNull():
+                return False
+            actual = pixmap.deviceIndependentSize()
+            expected = QSize(*crop.size).scaled(
+                preview.contentsRect().size(), Qt.AspectRatioMode.KeepAspectRatio
             )
-            return dialog.body_scroll.viewport().rect().contains(result_bounds)
+            return (
+                abs(actual.width() - expected.width()) <= 1
+                and abs(actual.height() - expected.height()) <= 1
+            )
 
-        self.wait_for(result_reachable)
-        self.assertIn("Readable story phrase.", dialog.result_text.toPlainText())
-        for button in (dialog.save_button, dialog.retry_button, dialog.cancel_button):
-            self.assertTrue(
-                dialog.rect().contains(
-                    button.rect().translated(button.mapTo(dialog, QPoint()))
+        self.wait_for(fits_preview)
+        self.assertEqual(dialog.canvas.geometry(), frame)
+        self.assertEqual(dialog.save_button.text(), "Save areas")
+        original = dialog.size()
+        initial = preview.pixmap().toImage()
+        for size in (QSize(980, 710), QSize(520, 460), original):
+            dialog.resize(size)
+            self.wait_for(fits_preview)
+            self.assertEqual(
+                preview.pixmap().devicePixelRatio(), preview.devicePixelRatioF()
+            )
+        self.assertEqual(preview.pixmap().toImage(), initial)
+        save.assert_not_called()
+        dialog.save_button.click()
+        save.assert_called_once_with(dialog.canvas.areas)
+        self.assertTrue(cancelled.is_set())
+
+    def test_optional_scene_results_explain_why_no_phrase_was_selected(self):
+        recognize = Mock(
+            side_effect=[
+                OCRResult("Narrator", "", 0, "story-area-empty", 0),
+                OCRResult("Narrator", "", 0, "dialogue-active", 0),
+                OCRResult("Narrator", "", 0, "layout-pending", 0),
+                OSError("model unavailable"),
+            ]
+        )
+        dialog = self.preview(story_recognizer=recognize)
+        for message in (
+            "No scene text is visible",
+            "takes priority",
+            "multiple text blocks",
+            "model unavailable",
+        ):
+            with self.subTest(message=message):
+                dialog.check_scene_button.click()
+                self.wait_for(lambda: not dialog.runner.active)
+                self.assertIn(message, dialog.result_text.toPlainText())
+                self.assertTrue(dialog.story_text_preview.isHidden())
+                self.assertTrue(dialog.save_button.isEnabled())
+                self.assertTrue(dialog.check_scene_button.isEnabled())
+
+    def test_scene_check_can_be_interrupted_without_applying_a_late_result(self):
+        for action in ("disable", "save", "cancel"):
+            with self.subTest(action=action):
+                started, release = Event(), Event()
+
+                def recognize(_image, _scene, _dialogue, _cancelled):
+                    started.set()
+                    release.wait(5)
+                    return OCRResult("Narrator", "Late phrase.", 99, "caption-ppocr", 1)
+
+                pool = QThreadPool()
+                check, save = Mock(side_effect=recognize), Mock()
+                with release_and_wait_for_pool(pool, release):
+                    dialog = self.preview(
+                        story_recognizer=check, save_areas=save, thread_pool=pool
+                    )
+                    dialog.check_scene_button.click()
+                    self.wait_for(started.is_set)
+                    self.assertFalse(dialog.check_scene_button.isEnabled())
+                    if action == "disable":
+                        dialog.scene_toggle.click()
+                        self.assertFalse(dialog.canvas.areas.enabled)
+                        self.assertFalse(dialog.check_scene_button.isVisible())
+                        self.assertTrue(dialog.save_button.isEnabled())
+                    elif action == "save":
+                        dialog.save_button.click()
+                    else:
+                        dialog.cancel_button.click()
+                    self.assertTrue(check.call_args.args[-1].is_set())
+                    self.assertFalse(dialog.runner.active)
+                self.application.processEvents()
+                self.assertNotIn("Late phrase.", dialog.result_text.toPlainText())
+                self.assertEqual(dialog.isVisible(), action == "disable")
+                if action == "disable":
+                    self.assertIn("Hello.", dialog.result_text.toPlainText())
+                if action == "save":
+                    save.assert_called_once_with(dialog.canvas.areas)
+                else:
+                    save.assert_not_called()
+
+    def test_full_size_capture_preserves_pixels_and_closes_with_editor(self):
+        image = Image.new("RGB", (1200, 900), "black")
+        dialog = self.preview(
+            background=image,
+            capture_region=DialogRegion(0, 0, 1, 1),
+            discover_text_layouts=False,
+        )
+        dialog.enlarge_button.click()
+        self.application.processEvents()
+        enlarged = dialog.capture_preview
+        self.assertTrue(enlarged.isVisible())
+        scroll = enlarged.findChild(QScrollArea)
+        self.assertEqual(scroll.widget().pixmap().size().toTuple(), image.size)
+        self.assertGreater(scroll.horizontalScrollBar().maximum(), 0)
+        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+        QTest.keyClick(enlarged, Qt.Key.Key_Escape)
+        self.assertFalse(enlarged.isVisible())
+        self.assertTrue(dialog.isVisible())
+        dialog.enlarge_button.click()
+        dialog.reject()
+        self.assertFalse(dialog.capture_preview.isVisible())
+        self.assertFalse(dialog.runner.active)
+
+    def test_wide_and_tall_frames_keep_preview_reachable_and_actions_visible(self):
+        for size in ((1920, 600), (700, 1600)):
+            with self.subTest(size=size):
+                dialog = self.preview(background=Image.new("RGB", size))
+                font = dialog.font()
+                font.setPointSize(18)
+                dialog.setFont(font)
+                dialog.resize(700, 470)
+                self.application.processEvents()
+                self.assertTrue(dialog.canvas.isVisible())
+                self.assertGreater(dialog.canvas.height(), 0)
+                dialog.body_scroll.ensureWidgetVisible(dialog.result_text)
+                self.application.processEvents()
+                viewport = dialog.body_scroll.viewport()
+                result = dialog.result_text
+                result_bounds = result.rect().translated(
+                    result.mapTo(viewport, QPoint())
                 )
-            )
+                self.assertTrue(viewport.rect().intersects(result_bounds))
+                for button in (
+                    dialog.save_button,
+                    dialog.undo_button,
+                    dialog.cancel_button,
+                ):
+                    self.assertTrue(button.isVisible())
+                    self.assertTrue(
+                        dialog.rect().contains(
+                            button.rect().translated(button.mapTo(dialog, QPoint()))
+                        )
+                    )
+                dialog.close()
 
-    def test_missing_short_dialogue_files_reported_by_ocr_result_offer_recovery(self):
-        dialog = self.review(Image.new("RGB", (1400, 300)))
-        self.wait_for(lambda: not dialog.runner.active)
-        dialog._recognition_finished(
-            OCRResult("Narrator", "", 0, "gray", 1, sparse_model_needed=True),
-            None,
-        )
-        self.assertIn("Install a VNTTS desktop build", dialog.result_text.toPlainText())
-        self.assertEqual(dialog.save_button.text(), "Save without OCR")
-        self.assertTrue(dialog.save_button.isEnabled())
+    def test_long_ocr_result_can_scroll_to_the_last_line(self):
+        text = "\n".join(f"Dialogue line {i}" for i in range(80))
+        result = OCRResult("Mira", text, 95, "gray", 1)
+        dialog = self.preview(recognizer=lambda _image: result)
+        self.assertIn("Dialogue line 79", dialog.result_text.toPlainText())
+        scroll = dialog.result_text.verticalScrollBar()
+        self.wait_for(lambda: scroll.maximum() > 0)
+        dialog.result_text.setFocus()
+        QTest.keyClick(dialog.result_text, Qt.Key.Key_End)
+        self.wait_for(lambda: scroll.value() == scroll.maximum())
+        self.assertTrue(dialog.save_button.isVisible())
+        self.assertTrue(dialog.cancel_button.isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()

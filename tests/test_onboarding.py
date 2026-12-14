@@ -17,8 +17,10 @@ from PySide6.QtGui import QFont, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
+    QCheckBox,
     QDialog,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QWidget,
@@ -46,6 +48,7 @@ from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.services.tts_engine import TTSSynthesisError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
@@ -1020,8 +1023,13 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.previous_page()
         self.assertFalse(wizard.calibration_page.capture_timer.isActive())
         wizard.next_page()
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.2, 0.4, 0.16))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.2, 0.4, 0.16),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.next_page()
         wizard.test_page.set_result(True, "Spoke one line")
         wizard.previous_page()
@@ -1046,8 +1054,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.addCleanup(wizard.deleteLater)
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
         story = DialogRegion(0.05, 0.1, 0.9, 0.85)
-        wizard.calibration_page.finish_calibration(dialogue)
-        wizard.calibration_page.finish_story_area(story)
+        wizard.calibration_page.finish_calibration(ReadingAreas(dialogue, story, True))
         wizard.test_page.set_result(True, "Read the dialogue")
         wizard.configuration_page.auto_advance.toggle()
 
@@ -1077,8 +1084,8 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.isVisible())
         self.assertFalse(page.isComplete())
         self.assertIn("permission denied", page.status.text())
-        self.assertEqual(page.button.text(), "Retry capture")
-        self.assertTrue(page.button.isEnabled())
+        self.assertEqual(page.summary.edit_button.text(), "Retry capture")
+        self.assertTrue(page.summary.edit_button.isEnabled())
         wizard.close()
         wizard.deleteLater()
 
@@ -1200,23 +1207,12 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertFalse(wizard.next_button.isEnabled())
         region = DialogRegion(0.1, 0.7, 0.8, 0.2)
 
-        wizard.calibration_page.finish_calibration(region)
-
-        self.assertFalse(wizard.calibration_page.isComplete())
-        self.assertIsNone(wizard.calibration_page.story_region)
-        self.assertIn("story", wizard.calibration_page.status.text().lower())
-        self.assertIn(
-            "before a caption appears",
-            wizard.calibration_page.story_instructions.text(),
-        )
-        self.assertFalse(wizard.next_button.isEnabled())
-        self.assertFalse(wizard.calibration_page.story_button.isDefault())
-        self.assertTrue(wizard.dialogue_only_button.isDefault())
         wizard.next_page(read_line=True)
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.calibration_page)
         self.assertEqual(requests, [])
         story = DialogRegion(0.05, 0.1, 0.9, 0.85)
-        wizard.calibration_page.finish_story_area(story)
+        wizard.calibration_page.finish_calibration(ReadingAreas(region, story, True))
+        self.assertTrue(wizard.draft_settings.discover_text_layouts)
 
         self.assertTrue(wizard.calibration_page.isComplete())
         self.assertEqual(wizard.next_button.text(), "Read this line")
@@ -1224,6 +1220,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.next_button.click()
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.test_page)
         self.assertEqual(requests, [wizard.draft_settings])
+        self.assertTrue(requests[0].discover_text_layouts)
         self.assertTrue(wizard.test_page.running)
         self.assertFalse(wizard.finish_button.isEnabled())
         wizard.reject()
@@ -1252,15 +1249,10 @@ class OnboardingWizardTest(unittest.TestCase):
 
         self.assertFalse(page.isComplete())
         self.assertEqual(wizard.capture_regions(), (None, None))
-        page.finish_story_area(story)
-        self.assertFalse(page.story_calibrated)
-        page.finish_calibration(dialogue)
-        self.assertFalse(page.isComplete())
-        self.assertEqual(wizard.capture_regions(), (dialogue, None))
         wizard.test_page.set_result(True, "Old result")
         wizard.accept()
         self.assertIsNone(wizard.completed_settings)
-        page.finish_story_area(story)
+        page.finish_calibration(ReadingAreas(dialogue, story, True))
         self.assertTrue(page.isComplete())
         self.assertFalse(wizard.test_page.successful)
 
@@ -1279,7 +1271,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.calibration_page.isComplete())
         self.assertEqual(wizard.capture_regions(), (dialogue, story))
 
-    def test_area_notice_and_buttons_follow_calibration_in_both_flows(self):
+    def test_one_area_editor_and_summary_in_both_flows(self):
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
         story = DialogRegion(0.05, 0.1, 0.9, 0.85)
         for reading_setup in (False, True):
@@ -1291,41 +1283,27 @@ class OnboardingWizardTest(unittest.TestCase):
                 wizard.show()
                 self.application.processEvents()
 
-                self.assertTrue(page.status.isVisibleTo(wizard))
-                self.assertIn("dialogue", page.status.text().lower())
-                self.assertEqual(page.button.text(), "Set dialogue area...")
-                self.assertEqual(page.story_button.text(), "Set story area...")
-                if reading_setup:
-                    self.assertFalse(page.story_button.isVisibleTo(wizard))
-                    page.story_options.click()
-                    self.application.processEvents()
-                self.assertTrue(page.story_button.isVisibleTo(wizard))
-                self.assertEqual(page.button.width(), page.story_button.width())
-                self.assertEqual(
-                    page.button.mapTo(page, page.button.rect().topLeft()).x(),
-                    page.story_button.mapTo(
-                        page, page.story_button.rect().topLeft()
-                    ).x(),
-                )
-                self.assertLess(
-                    page.status.mapTo(page, page.status.rect().topLeft()).y(),
-                    page.button.mapTo(page, page.button.rect().topLeft()).y(),
-                )
-
-                page.finish_calibration(dialogue)
-                self.assertTrue(page.status.isVisibleTo(wizard))
-                self.assertIn("story", page.status.text().lower())
-                self.assertEqual(page.button.text(), "Adjust dialogue area...")
-                page.finish_story_area(DialogRegion(0, 0, 0.2, 0.2))
-                self.assertIn("include", page.status.text().lower())
-                self.assertFalse(page.isComplete())
-                page.finish_story_area(story)
+                self.assertFalse(page.status.isVisibleTo(wizard))
+                self.assertIn("dialogue", page.summary.hint.text().lower())
+                edit = page.summary.edit_button
+                self.assertEqual(edit.text(), "Set reading areas…")
+                self.assertEqual(page.findChildren(QPushButton), [edit])
+                self.assertEqual(page.findChildren(QCheckBox), [])
+                self.assertTrue(edit.isVisibleTo(wizard))
+                self.assertTrue(edit.isDefault())
+                self.assertFalse(page.summary.diagram.isVisibleTo(wizard))
+                areas = ReadingAreas(dialogue, story, True)
+                page.finish_calibration(areas)
+                self.assertTrue(page.summary.diagram.isVisibleTo(wizard))
+                self.assertEqual(page.summary.diagram.areas, areas)
+                self.assertEqual(edit.text(), "Edit reading areas…")
                 self.assertTrue(page.isComplete())
                 self.assertFalse(page.status.isVisibleTo(wizard))
-                self.assertEqual(page.story_button.text(), "Adjust story area...")
+                self.assertFalse(edit.isDefault())
+                self.assertTrue(wizard.next_button.isDefault())
                 wizard.close()
 
-    def test_area_notice_returns_after_cancel_and_source_change(self):
+    def test_area_summary_returns_after_cancel_and_source_change(self):
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
         story = DialogRegion(0.05, 0.1, 0.9, 0.85)
         for reading_setup in (False, True):
@@ -1341,17 +1319,18 @@ class OnboardingWizardTest(unittest.TestCase):
                 wizard.show()
                 overlay = Mock()
                 page.overlay = overlay
-                page._capture_story_area = False
                 page._overlay_closed(overlay)
-                self.assertIn("dialogue", page.status.text().lower())
-                self.assertTrue(page.status.isVisibleTo(wizard))
+                self.assertIn("dialogue", page.summary.hint.text().lower())
+                self.assertFalse(page.status.isVisibleTo(wizard))
+                self.assertFalse(page.summary.diagram.isVisibleTo(wizard))
                 wizard._restore_capture_areas()
                 self.assertTrue(page.isComplete())
-                self.assertFalse(page.status.isVisibleTo(wizard))
+                self.assertTrue(page.summary.diagram.isVisibleTo(wizard))
                 wizard._restore_capture_areas(use_remembered=False)
                 self.assertFalse(page.isComplete())
-                self.assertIn("dialogue", page.status.text().lower())
-                self.assertTrue(page.status.isVisibleTo(wizard))
+                self.assertIn("dialogue", page.summary.hint.text().lower())
+                self.assertFalse(page.status.isVisibleTo(wizard))
+                self.assertFalse(page.summary.diagram.isVisibleTo(wizard))
                 wizard.close()
 
     def test_finish_requires_successful_end_to_end_test(self):
@@ -1360,11 +1339,14 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.accept()
         self.assertFalse(wizard.settings().onboarding_completed)
 
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
         wizard.test_page.set_result(True, "Read the dialogue")
         wizard.accept()
         self.assertFalse(wizard.settings().onboarding_completed)
-        wizard.calibration_page.finish_story_area(DialogRegion(0.1, 0.2, 0.8, 0.7))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2), DialogRegion(0.1, 0.2, 0.8, 0.7), True
+            )
+        )
         wizard.accept()
         self.assertFalse(wizard.settings().onboarding_completed)
         wizard.test_page.set_result(True, "Success")
@@ -1399,8 +1381,13 @@ class OnboardingWizardTest(unittest.TestCase):
 
     def test_failed_test_can_be_retried_and_late_progress_cannot_replace_result(self):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.show_page(len(wizard.pages) - 1)
         page = wizard.test_page
         for successful, message in ((False, "No dialogue"), (True, "Read a line")):
@@ -1442,8 +1429,13 @@ class OnboardingWizardTest(unittest.TestCase):
 
     def test_cancelled_test_ignores_late_updates_and_allows_retry(self):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.show_page(len(wizard.pages) - 1)
         requests = []
         wizard.cancel_requested.connect(lambda: requests.append(True))
@@ -1502,12 +1494,12 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard = OnboardingWizard(AppSettings(), reading_setup=True)
         first = DialogRegion(0.1, 0.2, 0.4, 0.16)
         changed = DialogRegion(0.1, 0.4, 0.4, 0.2)
-        wizard.calibration_page.finish_calibration(first)
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        scene = DialogRegion(0.05, 0.1, 0.9, 0.8)
+        wizard.calibration_page.finish_calibration(ReadingAreas(first, scene, True))
         wizard.show_page(len(wizard.pages) - 1)
         wizard.test_page.set_result(True, "Spoke from first area")
         wizard.previous_page()
-        wizard.calibration_page.finish_calibration(changed)
+        wizard.calibration_page.finish_calibration(ReadingAreas(changed, scene, True))
         self.assertEqual(wizard.calibration_page.capture_region, changed)
         wizard.next_page()
         self.assertFalse(wizard.test_page.successful)
@@ -1518,7 +1510,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(wizard.test_page.button.text(), "Read this line")
         wizard.test_page.set_result(True, "Spoke from changed area")
         wizard.previous_page()
-        wizard.calibration_page.finish_calibration(changed)
+        wizard.calibration_page.finish_calibration(ReadingAreas(changed, scene, True))
         wizard.next_page()
         self.assertTrue(wizard.finish_button.isEnabled())
         wizard.deleteLater()
@@ -1651,12 +1643,11 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.next_button.isDefault())
         QTest.keyClick(wizard, Qt.Key.Key_Return)
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.calibration_page)
-        self.assertTrue(wizard.calibration_page.button.isDefault())
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.2, 0.4, 0.16))
-        self.assertFalse(wizard.next_button.isEnabled())
-        self.assertFalse(wizard.calibration_page.story_button.isDefault())
-        self.assertTrue(wizard.dialogue_only_button.isDefault())
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        self.assertTrue(wizard.calibration_page.summary.edit_button.isDefault())
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(DialogRegion(0.1, 0.2, 0.4, 0.16), None, False)
+        )
+        self.assertFalse(wizard.calibration_page.summary.edit_button.isDefault())
         self.assertTrue(wizard.next_button.isEnabled())
         self.assertTrue(wizard.next_button.isDefault())
         self.assertEqual(wizard.next_button.text(), "Read this line")
@@ -2142,12 +2133,11 @@ class OnboardingWizardTest(unittest.TestCase):
         )
         self.addCleanup(wizard.deleteLater)
         page = wizard.calibration_page
-        page.finish_calibration(dialogue)
-        page.finish_story_area(story)
+        page.finish_calibration(ReadingAreas(dialogue, story, True))
         page._capture_binding = wizard.capture_binding()
         with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
             page._capture_finished((None, Image.new("RGB", (100, 100))), None)
-            save_first_frame = show.call_args.kwargs["save_region"]
+            save_first_frame = show.call_args.kwargs["save_areas"]
             page._overlay_closed(show.return_value)
         wizard.test_page.set_result(True, "First window")
         picker = wizard.configuration_page.game_window
@@ -2158,7 +2148,7 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertEqual(wizard.capture_regions(), (None, None))
         self.assertFalse(wizard.test_page.successful)
         with self.assertRaisesRegex(ValueError, "selected game changed"):
-            save_first_frame(dialogue)
+            save_first_frame(ReadingAreas(dialogue, story, True))
 
     def test_game_pack_is_applied_as_one_verified_configuration(self):
         def apply(settings, path=None):
@@ -2646,8 +2636,13 @@ class OnboardingWizardTest(unittest.TestCase):
         self.assertTrue(wizard.diagnostics_page.complete)
 
         wizard.next_page()
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.2, 0.4, 0.16))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.8, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.2, 0.4, 0.16),
+                DialogRegion(0.05, 0.1, 0.8, 0.8),
+                True,
+            )
+        )
         wizard.next_page()
         wizard.test_page.button.click()
         self.assertEqual(len(test_requests), 1)
@@ -2699,84 +2694,79 @@ class OnboardingWizardTest(unittest.TestCase):
         backend.get_client_geometry.return_value = WindowGeometry(0, 0, 1000, 600)
         target = WindowCaptureTarget(window.title, backend)
         fresh_geometry = WindowGeometry(30, 40, 800, 500)
-        with TemporaryDirectory() as temporary_directory:
-            wizard = OnboardingWizard(
-                AppSettings(
-                    capture_mode="window",
-                    game_window_title="Reverse: 1999",
+        wizard = OnboardingWizard(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Reverse: 1999",
+            ),
+            capture_target_factory=Mock(return_value=target),
+        )
+        background = Image.new("RGB", (800, 500))
+        overlay = DialogRegionOverlay(
+            background=background, platform="darwin", thread_pool=ManualThreadPool()
+        )
+        pool = ManualThreadPool()
+        wizard.calibration_page.capture_runner.thread_pool = pool
+        wizard.show()
+        other, hidden = QWidget(), QWidget()
+        other.show()
+
+        def show_overlay(_geometry, **_kwargs):
+            overlay.show()
+            return overlay
+
+        with (
+            patch(
+                "vntts.onboarding_ui.show_calibration_overlay",
+                side_effect=show_overlay,
+            ) as show,
+            patch.object(
+                target,
+                "capture_native",
+                return_value=SimpleNamespace(
+                    width=800,
+                    height=500,
+                    desktop_bounds=(30, 40, 800, 500),
+                    content_rect=(0, 0, 800, 500),
+                    to_image=lambda: background,
                 ),
-                capture_target_factory=Mock(return_value=target),
-            )
-            overlay = DialogRegionOverlay(
-                Path(temporary_directory) / "region.json",
-                platform="darwin",
-            )
-            pool = ManualThreadPool()
-            wizard.calibration_page.capture_runner.thread_pool = pool
-            wizard.show()
-            other, hidden = QWidget(), QWidget()
-            other.show()
-            background = Image.new("RGB", (800, 500))
-
-            def show_overlay(_geometry, **_kwargs):
-                overlay.show()
-                return overlay
-
-            with (
-                patch(
-                    "vntts.onboarding_ui.show_calibration_overlay",
-                    side_effect=show_overlay,
-                ) as show,
-                patch.object(
-                    target,
-                    "capture_native",
-                    return_value=SimpleNamespace(
-                        width=800,
-                        height=500,
-                        desktop_bounds=(30, 40, 800, 500),
-                        content_rect=(0, 0, 800, 500),
-                        to_image=lambda: background,
-                    ),
-                ) as capture,
-            ):
-                wizard.calibration_page.calibrate()
-                self.assertTrue(wizard.isVisible())
-                self.assertTrue(other.isVisible())
-                self.assertTrue(wizard.calibration_page.capture_timer.isActive())
-                backend.get_client_geometry.assert_not_called()
-                capture.assert_not_called()
-                backend.get_client_geometry.return_value = WindowGeometry(
-                    999, 999, 1000, 600
-                )
-                wizard.calibration_page.open_overlay()
-                backend.get_client_geometry.assert_not_called()
-                pool.run_next()
-                self.application.processEvents()
-                capture.assert_called_once()
-                self.assertEqual(show.call_args.args[0], fresh_geometry)
-                backend.get_client_geometry.assert_not_called()
-                self.assertIs(
-                    capture.call_args.kwargs["cancel"],
-                    wizard.calibration_page._capture_cancelled,
-                )
-                self.assertEqual(
-                    show.call_args.kwargs["background"].tobytes(), background.tobytes()
-                )
-
-            self.assertTrue(overlay.isVisible())
-            self.assertTrue(wizard.isVisible())
-
-            overlay.close()
-            self.application.processEvents()
-
+            ) as capture,
+        ):
+            wizard.calibration_page.calibrate()
             self.assertTrue(wizard.isVisible())
             self.assertTrue(other.isVisible())
-            self.assertFalse(hidden.isVisible())
-            other.close()
-            other.deleteLater()
-            hidden.deleteLater()
-            wizard.close()
-            wizard.deleteLater()
+            self.assertTrue(wizard.calibration_page.capture_timer.isActive())
+            backend.get_client_geometry.assert_not_called()
+            capture.assert_not_called()
+            backend.get_client_geometry.return_value = WindowGeometry(
+                999, 999, 1000, 600
+            )
+            wizard.calibration_page.open_overlay()
+            backend.get_client_geometry.assert_not_called()
+            pool.run_next()
+            self.application.processEvents()
+            capture.assert_called_once()
+            self.assertEqual(show.call_args.args[0], fresh_geometry)
+            backend.get_client_geometry.assert_not_called()
+            self.assertIs(
+                capture.call_args.kwargs["cancel"],
+                wizard.calibration_page._capture_cancelled,
+            )
+            self.assertEqual(
+                show.call_args.kwargs["background"].tobytes(), background.tobytes()
+            )
+        self.assertTrue(overlay.isVisible())
+        self.assertTrue(wizard.isVisible())
+        overlay.close()
+        self.application.processEvents()
+        self.assertTrue(wizard.isVisible())
+        self.assertTrue(other.isVisible())
+        self.assertFalse(hidden.isVisible())
+        other.close()
+        other.deleteLater()
+        hidden.deleteLater()
+        wizard.close()
+        wizard.deleteLater()
 
     def test_native_calibration_failure_retries_same_selected_window(self):
         window = WindowInfo(17, "Game", 42)
@@ -2839,9 +2829,9 @@ class OnboardingWizardTest(unittest.TestCase):
                 self.assertTrue(other.isVisible())
                 self.assertFalse(page.isComplete())
                 self.assertIn("Unlock the screen", page.status.text())
-                self.assertEqual(page.button.text(), "Retry capture")
+                self.assertEqual(page.summary.edit_button.text(), "Retry capture")
                 capture.side_effect = capture_after_window_moves
-                page.button.click()
+                page.summary.edit_button.click()
                 page.open_overlay()
                 pool.run_next()
                 self.application.processEvents()
@@ -2866,14 +2856,15 @@ class OnboardingWizardTest(unittest.TestCase):
                 widget.close()
                 widget.deleteLater()
 
-    def test_story_capture_permission_recovery_keeps_the_confirmed_dialogue(self):
+    def test_capture_permission_recovery_keeps_both_confirmed_areas(self):
         wizard = OnboardingWizard(
             AppSettings(capture_mode="screen"), reading_setup=True
         )
         self.addCleanup(wizard.deleteLater)
         page = wizard.calibration_page
         region = DialogRegion(0.1, 0.7, 0.8, 0.2)
-        page.finish_calibration(region)
+        scene = DialogRegion(0, 0, 1, 1)
+        page.finish_calibration(ReadingAreas(region, scene, True))
         pool = ManualThreadPool()
         page.capture_runner.thread_pool = pool
         with (
@@ -2883,17 +2874,16 @@ class OnboardingWizardTest(unittest.TestCase):
                 side_effect=CaptureError("Permission denied", code="permission_denied"),
             ),
         ):
-            page.story_button.click()
+            page.summary.edit_button.click()
             page.open_overlay()
             pool.run_next()
             self.application.processEvents()
         self.assertIn("Screen Recording", page.status.text())
-        self.assertEqual(page.story_button.text(), "Retry capture")
-        self.assertEqual(wizard.capture_regions(), (region, None))
-        self.assertNotEqual(page.button.text(), "Retry capture")
-        page.story_button.click()
+        self.assertEqual(page.summary.edit_button.text(), "Retry capture")
+        self.assertEqual(wizard.capture_regions(), (region, scene))
+        page.summary.edit_button.click()
         self.assertTrue(page.capture_timer.isActive())
-        self.assertTrue(page._capture_story_area)
+        self.assertEqual(page.summary.edit_button.text(), "Edit reading areas…")
         page.cancel_calibration()
 
     def test_calibration_invalid_background_restores_survivors_without_opening_overlay(

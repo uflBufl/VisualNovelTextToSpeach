@@ -11,9 +11,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
 from vntts.ocr import (
     DialogRegion,
+    OCRResult,
     get_story_region,
     save_dialog_region,
     save_story_region,
@@ -26,6 +29,7 @@ from vntts.profiles import (  # noqa: E402
     profiles_schema_version,
 )
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
@@ -72,6 +76,7 @@ class StoryAreaSetupTest(unittest.TestCase):
         wizard = OnboardingWizard(
             settings or self.settings,
             reading_setup=True,
+            needs_live_speech=False,
             auto_discover_windows=False,
             diagnostics=Mock(),
             capture_region=self.dialogue,
@@ -82,175 +87,161 @@ class StoryAreaSetupTest(unittest.TestCase):
         wizard.show_page(wizard.pages.index(wizard.calibration_page))
         return wizard
 
-    def test_dialogue_only_tries_the_line_without_saving_or_requiring_captions(self):
+    def _show_editor(self, _geometry, **options):
+        self.ocr_pool = ManualThreadPool()
+        overlay = DialogRegionOverlay(
+            **options,
+            thread_pool=self.ocr_pool,
+            recognizer=lambda _: OCRResult("Ada", "Hello.", 95, "gray", 1),
+        )
+        overlay.show()
+        return overlay
+
+    def test_dialogue_only_tries_the_line_without_changing_permissions(self):
         wizard = self.wizard()
         page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        self.assertTrue(wizard.dialogue_only_button.isVisibleTo(wizard))
-        self.assertTrue(wizard.next_button.isHidden())
-        self.assertIn("later in Settings", page.status.text())
+        page.finish_calibration(ReadingAreas(self.dialogue, None, False))
+        self.assertFalse(wizard.draft_settings.discover_text_layouts)
+        self.assertTrue(wizard.next_button.isDefault())
+        self.assertEqual(wizard.next_button.text(), "Read this line")
         with patch.object(wizard.test_page, "run_test") as run:
-            wizard.dialogue_only_button.click()
+            wizard.next_button.click()
             run.assert_called_once_with()
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.test_page)
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
         self.assertTrue(self.settings.discover_text_layouts)
         self.assertEqual(wizard.capture_regions(), (self.dialogue, None))
         wizard.previous_page()
-        self.assertTrue(wizard.dialogue_only_button.isHidden())
-        page.discover_text_layouts.setChecked(True)
-        self.assertTrue(wizard.dialogue_only_button.isVisibleTo(wizard))
-        page.finish_story_area(self.story)
-        self.assertTrue(wizard.dialogue_only_button.isHidden())
-        self.assertTrue(wizard.next_button.isVisibleTo(wizard))
-
-    def test_story_area_is_explicit_and_separate_from_dialogue(self):
-        wizard = self.wizard()
-        page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        self.assertFalse(page.isComplete())
-        self.assertFalse(wizard.next_button.isEnabled())
-        self.assertFalse(page.story_button.isDefault())
-        self.assertTrue(wizard.dialogue_only_button.isDefault())
-        self.assertEqual(wizard.dialogue_only_button.text(), "Read this line")
-        self.assertTrue(page.story_button.isEnabled())
-        self.assertIn("outside the dialogue box", page.story_instructions.text())
-        self.assertIn("before a caption appears", page.story_instructions.text())
-        page.finish_story_area(self.story)
-        self.assertTrue(page.isComplete())
-        self.assertTrue(wizard.next_button.isEnabled())
+        self.assertTrue(wizard.next_button.isDefault())
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, True))
+        self.assertTrue(wizard.draft_settings.discover_text_layouts)
+        self.assertTrue(wizard.next_button.isDefault())
         self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
-        self.assertEqual(page.capture_region, self.dialogue)
 
-    def test_story_selection_passes_draft_preview_to_frozen_overlay(self):
-        wizard = self.wizard()
-        page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
+    def test_frozen_frame_editor_applies_both_areas_together_to_draft_only(self):
         preview = Mock()
-        page.story_recognizer = preview
-        page._capture_story_area = True
-        page._capture_binding = (
-            self.settings.capture_mode,
-            self.settings.game_window_title,
-        )
-        image = Image.new("RGB", (640, 480))
-        with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
-            page._capture_finished((None, image), None)
-        self.assertIs(show.call_args.kwargs["background"], image)
-        self.assertIs(show.call_args.kwargs["story_recognizer"], preview)
-        self.assertEqual(show.call_args.kwargs["story_dialogue_region"], self.dialogue)
-        self.assertIsNone(show.call_args.kwargs["capture_region"])
-        self.assertIsNone(page.story_region)
-        self.assertFalse(page.isComplete())
-
-    def test_story_area_stays_optional_after_back_navigation(self):
-        wizard = self.wizard(self.settings.updated(discover_text_layouts=False))
+        wizard = self.wizard(story_recognizer=preview)
         page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        self.assertFalse(page.discover_text_layouts.isChecked())
+        page._capture_binding = wizard.capture_binding()
+        image = Image.new("RGB", (640, 480))
+        with patch(
+            "vntts.onboarding_ui.show_calibration_overlay",
+            side_effect=self._show_editor,
+        ) as shown:
+            page._capture_finished((None, image), None)
+        options = shown.call_args.kwargs
+        self.assertIs(options["background"], image)
+        self.assertIs(options["story_recognizer"], preview)
+        self.assertEqual(options["language"], wizard.draft_settings.ocr_language)
         self.assertEqual(
-            page.discover_text_layouts.text(), "Read text outside the dialogue box"
+            options["minimum_confidence"], wizard.draft_settings.ocr_minimum_confidence
         )
+        overlay = page.overlay
+        self.assertIsNotNone(overlay, page.status.text())
+        self.assertEqual(overlay.canvas.areas, ReadingAreas(self.dialogue, None, False))
+        self.assertFalse(page.isComplete())
+        self.ocr_pool.run_next()
+        self.application.processEvents()
+        self.assertEqual(overlay.save_button.text(), "Use areas")
+        overlay.scene_toggle.click()
+        areas = overlay.canvas.areas
+        self.assertTrue(areas.enabled)
+        self.assertTrue(areas.scene.contains(self.dialogue))
+        self.assertEqual(wizard.capture_regions(), (None, None))
+        overlay.save_button.click()
+        self.assertIsNone(page.overlay)
+        self.assertEqual(wizard.capture_regions(), (self.dialogue, areas.scene))
         self.assertTrue(page.isComplete())
-        self.assertTrue(wizard.next_button.isEnabled())
-        self.assertFalse(page.story_button.isEnabled())
-        self.assertEqual(page.status.text(), "")
-        with patch.object(page.capture_timer, "start") as capture:
-            page.calibrate(story_area=True)
-        capture.assert_not_called()
-        wizard.show_page(0)
-        wizard.next_page()
-        self.assertFalse(wizard.draft_settings.discover_text_layouts)
-        wizard.show_page(wizard.pages.index(page))
-        page.finish_calibration(self.dialogue)
-        self.assertTrue(page.isComplete())
-        self.assertEqual(wizard.capture_regions(), (self.dialogue, None))
-        wizard.test_page.set_result(True, "Read the dialogue")
-        wizard.accept()
-        self.assertTrue(wizard.settings().onboarding_completed)
-        self.assertFalse(wizard.settings().discover_text_layouts)
-        self.assertEqual(wizard.capture_regions(), (self.dialogue, None))
+        self.assertFalse(self.region_file.exists())
 
-    def test_toggling_story_reading_preserves_the_confirmed_area(self):
+    def test_cancel_reediting_keeps_disabled_scene_and_previous_test(self):
         wizard = self.wizard()
         page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        page.finish_story_area(self.story)
+        areas = ReadingAreas(self.dialogue, self.story, False)
+        page.finish_calibration(areas)
         wizard.test_page.set_result(True, "Read the dialogue")
+        page._capture_binding = wizard.capture_binding()
+        with patch(
+            "vntts.onboarding_ui.show_calibration_overlay",
+            side_effect=self._show_editor,
+        ):
+            page._capture_finished((None, Image.new("RGB", (640, 480))), None)
+        overlay = page.overlay
+        self.assertIsNotNone(overlay, page.status.text())
+        self.assertEqual(overlay.canvas.areas, areas)
+        overlay.scene_toggle.click()
+        overlay.cancel_button.click()
+        self.assertIsNone(page.overlay)
+        self.assertTrue(page.isComplete())
+        self.assertTrue(wizard.test_page.successful)
+        self.assertFalse(wizard.draft_settings.discover_text_layouts)
+        self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
 
-        page.discover_text_layouts.setChecked(False)
+    def test_remembered_dialogue_without_scene_is_ready_for_the_test(self):
+        wizard = self.wizard(remembered_capture_areas=lambda *_: (self.dialogue, None))
+        wizard._restore_capture_areas()
+        self.assertTrue(wizard.calibration_page.isComplete())
+        self.assertFalse(wizard.draft_settings.discover_text_layouts)
+        self.assertTrue(wizard.next_button.isDefault())
+        self.assertEqual(wizard.capture_regions(), (self.dialogue, None))
 
+    def test_disabling_scene_preserves_bounds_across_back_navigation(self):
+        wizard = self.wizard()
+        page = wizard.calibration_page
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, True))
+        wizard.test_page.set_result(True, "Read the dialogue")
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, False))
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
         self.assertFalse(wizard.configuration_page.settings().discover_text_layouts)
         self.assertFalse(wizard.test_page.successful)
-        self.assertFalse(page.story_button.isEnabled())
         self.assertTrue(page.isComplete())
         self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
         wizard.show_page(0)
         wizard.next_page()
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
-        page.discover_text_layouts.setChecked(True)
+        self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, True))
         self.assertTrue(wizard.draft_settings.discover_text_layouts)
-        self.assertTrue(page.story_button.isEnabled())
         self.assertTrue(page.isComplete())
         self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
 
-    def test_enabling_story_reading_requires_a_permitted_area(self):
-        wizard = self.wizard(self.settings.updated(discover_text_layouts=False))
-        page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        page.discover_text_layouts.setChecked(True)
-
-        self.assertFalse(page.isComplete())
-        self.assertFalse(wizard.next_button.isEnabled())
-        self.assertIn("story area", page.status.text())
-        page.finish_story_area(self.story)
-        self.assertTrue(page.isComplete())
-
-    def test_story_reading_choice_survives_capture_target_changes(self):
+    def test_scene_reading_choice_survives_capture_target_changes(self):
         areas = {"Game": (self.dialogue, self.story)}
         wizard = self.wizard(
             remembered_capture_areas=lambda _mode, title: areas.get(title, (None, None))
         )
         page = wizard.calibration_page
-        page.discover_text_layouts.setChecked(False)
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, False))
         wizard.show_page(0)
         wizard.configuration_page.game_window.setCurrentText("Other game")
         with patch.object(page, "calibrate"):
             wizard.next_page()
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
-        self.assertFalse(page.discover_text_layouts.isChecked())
-        self.assertFalse(page.story_button.isEnabled())
+        self.assertEqual(wizard.capture_regions(), (None, None))
         self.assertFalse(page.isComplete())
-        page.finish_calibration(self.dialogue)
-        self.assertTrue(page.isComplete())
+        page.finish_calibration(ReadingAreas(self.dialogue, None, False))
         wizard.show_page(0)
         wizard.configuration_page.game_window.setCurrentText("Game")
         wizard.next_page()
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
         self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
-        page.discover_text_layouts.setChecked(True)
         self.assertTrue(page.isComplete())
 
-    def test_editor_return_merges_story_reading_choice(self):
+    def test_editor_return_merges_scene_reading_choice(self):
         wizard = self.wizard()
         page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        page.finish_story_area(self.story)
-        page.discover_text_layouts.setChecked(False)
+        page.finish_calibration(ReadingAreas(self.dialogue, self.story, False))
         with (
             patch.object(wizard, "show"),
             patch.object(wizard, "raise_"),
             patch.object(wizard, "activateWindow"),
         ):
             wizard.resume_after_editor(self.settings)
-            self.assertFalse(page.discover_text_layouts.isChecked())
             self.assertFalse(wizard.draft_settings.discover_text_layouts)
-            page.discover_text_layouts.setChecked(True)
+            page.finish_calibration(ReadingAreas(self.dialogue, self.story, True))
             wizard.resume_after_editor(
                 self.settings.updated(discover_text_layouts=False)
             )
-        self.assertFalse(page.discover_text_layouts.isChecked())
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
         self.assertEqual(wizard.capture_regions(), (self.dialogue, self.story))
 
@@ -264,28 +255,38 @@ class StoryAreaSetupTest(unittest.TestCase):
                     diagnostics=Mock(),
                 )
                 self.addCleanup(wizard.deleteLater)
-                wizard.calibration_page.finish_calibration(self.dialogue)
+                wizard.calibration_page.finish_calibration(
+                    ReadingAreas(self.dialogue, None, False)
+                )
                 wizard.test_page.set_result(True, "Read the dialogue")
                 wizard.accept()
                 self.assertTrue(wizard.settings().onboarding_completed)
                 self.assertFalse(wizard.settings().discover_text_layouts)
                 self.assertIsNone(wizard.calibration_page.story_region)
 
-    def test_incoming_story_area_must_contain_dialogue_to_complete_setup(self):
-        wizard = self.wizard()
-        page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        page.finish_story_area(self.story)
-        page.story_region = DialogRegion(0.1, 0.1, 0.2, 0.2)
-        self.assertFalse(page.isComplete())
-        wizard.test_page.set_result(True, "Read the dialogue")
-        wizard.accept()
-        self.assertIsNone(wizard.completed_settings)
+    def test_remembered_scene_must_contain_dialogue_even_when_disabled(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                wizard = self.wizard(
+                    self.settings.updated(discover_text_layouts=enabled),
+                    remembered_capture_areas=lambda *_: (
+                        self.dialogue,
+                        DialogRegion(0.1, 0.1, 0.2, 0.2),
+                    ),
+                )
+                wizard._restore_capture_areas()
+                page = wizard.calibration_page
+                self.assertFalse(page.isComplete())
+                self.assertIn("include the dialogue box", page.status.text())
+                wizard.test_page.set_result(True, "Read the dialogue")
+                wizard.accept()
+                self.assertIsNone(wizard.completed_settings)
 
     def test_cancel_does_not_publish_the_story_area(self):
         wizard = self.wizard()
-        wizard.calibration_page.finish_calibration(self.dialogue)
-        wizard.calibration_page.finish_story_area(self.story)
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(self.dialogue, self.story, True)
+        )
         wizard.reject()
         self.assertIsNone(
             get_story_region(capture_mode="window", game_window_title="Game")
@@ -294,8 +295,9 @@ class StoryAreaSetupTest(unittest.TestCase):
 
     def test_new_target_invalidates_story_permission_and_profile_selection(self):
         wizard = self.wizard(self.settings.updated(active_profile_id="old-profile"))
-        wizard.calibration_page.finish_calibration(self.dialogue)
-        wizard.calibration_page.finish_story_area(self.story)
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(self.dialogue, self.story, True)
+        )
         wizard.show_page(0)
         wizard.configuration_page.game_window.setCurrentText("Other game")
         wizard.next_page()
@@ -329,17 +331,10 @@ class StoryAreaSetupTest(unittest.TestCase):
         self.assertFalse(wizard.calibration_page.calibrated)
         self.assertFalse(self.region_file.exists())
 
-    def test_story_area_must_include_dialogue_and_rejects_stale_capture_target(self):
+    def test_rejects_stale_capture_target_before_opening_editor(self):
         wizard = self.wizard()
         page = wizard.calibration_page
-        page.finish_calibration(self.dialogue)
-        page.finish_story_area(DialogRegion(0.1, 0.1, 0.2, 0.2))
-        self.assertIsNone(page.story_region)
-        self.assertFalse(page.isComplete())
         page._capture_binding = ("window", "Other game")
-        page.finish_story_area(self.story)
-        self.assertIsNone(page.story_region)
-        self.assertFalse(page.isComplete())
         with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
             page._capture_finished((None, Image.new("RGB", (640, 480))), None)
         show.assert_not_called()
@@ -826,28 +821,28 @@ class StoryAreaSetupTest(unittest.TestCase):
         page._checks_finished(
             (
                 DiagnosticResult(
-                    "Story area", "warning", "Select Story area", "story-area"
+                    "Scene area", "warning", "Select scene area", "story-area"
                 ),
             ),
             None,
         )
-        self.assertEqual(page.remediation_button.text(), "Set Reading areas")
+        self.assertEqual(page.remediation_button.text(), "Edit reading areas…")
         page._run_remediation()
         self.assertIs(wizard.pages[wizard.current_page_index], wizard.calibration_page)
         dialog = ReadinessDialog(self.settings, Mock(), suspended=True)
         self.addCleanup(dialog.deleteLater)
         requested = Mock()
-        dialog.story_area_requested.connect(requested)
+        dialog.calibration_requested.connect(requested)
         dialog._suspended = False
         dialog._cancellation.clear()
         dialog._checks_finished(
             (
                 DiagnosticResult(
-                    "Story area", "warning", "Select Story area", "story-area"
+                    "Scene area", "warning", "Select scene area", "story-area"
                 ),
             ),
             None,
         )
-        self.assertEqual(dialog.remediation_button.text(), "Set story area")
+        self.assertEqual(dialog.remediation_button.text(), "Edit reading areas…")
         dialog._run_selected_remediation()
         requested.assert_called_once_with()

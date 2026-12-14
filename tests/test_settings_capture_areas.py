@@ -11,8 +11,10 @@ from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
+from vntts.configuration_apply import EDIT_READING_AREAS  # noqa: E402
 from vntts.ocr import DialogRegion, save_dialog_region  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 
 
@@ -46,17 +48,16 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
 
-    def test_capture_areas_are_adjacent_and_window_selector_tracks_source(self):
+    def test_area_summary_and_window_selector_track_capture_source(self):
         dialog = self.dialog()
         dialog.show()
         self.application.processEvents()
-        form = dialog.capture_form
-        row, _role = form.getWidgetPosition(dialog.dialogue_area_button)
-        self.assertGreaterEqual(row, 0)
-        self.assertEqual(
-            form.getWidgetPosition(dialog.discover_text_layouts)[0], row + 1
-        )
-        self.assertEqual(form.getWidgetPosition(dialog.story_area_button)[0], row + 2)
+        summary = dialog.area_summary
+        self.assertGreaterEqual(dialog.capture_form.getWidgetPosition(summary)[0], 0)
+        self.assertEqual(summary.status.text(), "No reading areas selected")
+        self.assertFalse(summary.diagram.isVisibleTo(dialog))
+        self.assertTrue(summary.edit_button.isVisibleTo(dialog))
+        self.assertEqual(summary.edit_button.text(), "Set reading areas…")
         self.assertFalse(dialog.game_window.isVisibleTo(dialog))
         self.assertFalse(dialog.refresh_windows_button.isVisibleTo(dialog))
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
@@ -77,83 +78,84 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertNotIn("OCR language", dialog.validation_summary.toPlainText())
         self.assertEqual(dialog.settings().ocr_language, "jpn")
 
-    def test_area_summaries_describe_saved_selection_and_changed_source(self):
-        dialog = self.dialog(
-            dialogue_region=DialogRegion(0, 0.7, 1, 0.3),
-            story_region=DialogRegion(0, 0, 1, 1),
-        )
-        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
-        self.assertIn("height 100%", dialog.story_area_button.toolTip())
-        self.assertIn("top 70%", dialog.dialogue_area_button.accessibleDescription())
-        self.assertEqual(dialog.dialogue_area_button.text(), "Adjust dialogue area...")
-        dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
-        self.assertEqual(dialog.dialogue_area_button.text(), "Set dialogue area...")
-        self.assertIn("Not set", dialog.dialogue_area_button.toolTip())
-        self.assertIn("Not set", dialog.story_area_button.toolTip())
-        self.assertIn("Not set", dialog.dialogue_area_button.accessibleDescription())
-        dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
-        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
-
-    def test_story_reading_toggle_gates_its_picker_and_keeps_saved_area(self):
+    def test_summary_retains_scene_bounds_when_scene_reading_is_disabled(self):
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
-        story = DialogRegion(0, 0, 1, 1)
-        dialog = self.dialog(dialogue_region=dialogue, story_region=story)
+        scene = DialogRegion(0, 0, 1, 1)
+        dialog = self.dialog(dialogue_region=dialogue, story_region=scene)
         dialog.show()
-        toggle = dialog.discover_text_layouts
-        self.assertTrue(dialog.story_area_button.isVisibleTo(dialog))
-        toggle.click()
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertFalse(dialog.story_area_button.isVisibleTo(dialog))
-        self.assertTrue(dialog.dialogue_area_button.isEnabled())
-        self.assertFalse(dialog.settings().discover_text_layouts)
-        self.assertEqual(dialog.capture_areas(), (dialogue, story))
-        toggle.click()
-        self.assertTrue(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.story_area_button.isVisibleTo(dialog))
-        self.assertEqual(dialog.story_area_button.text(), "Adjust story area...")
+        summary = dialog.area_summary
+        self.assertEqual(summary.status.text(), "Dialogue and scene text")
+        self.assertEqual(summary.edit_button.text(), "Edit reading areas…")
+        self.assertEqual(
+            summary.edit_button.accessibleDescription(), summary.status.text()
+        )
+        self.assertTrue(summary.diagram.isVisibleTo(dialog))
+        self.assertEqual(summary.diagram.areas, ReadingAreas(dialogue, scene, True))
 
-    def test_area_summaries_follow_remembered_draft_target(self):
-        remembered = Mock(
-            side_effect=lambda mode, title: (
-                (DialogRegion(0.2, 0.3, 0.4, 0.5), None)
+        dialog.select_draft_areas(ReadingAreas(dialogue, scene, False))
+        self.assertEqual(summary.status.text(), "Dialogue only")
+        self.assertIn("saved for later", summary.hint.text())
+        self.assertFalse(summary.diagram.areas.enabled)
+        self.assertFalse(dialog.scene_enabled())
+        self.assertFalse(dialog.settings().discover_text_layouts)
+        self.assertEqual(dialog.capture_areas(), (dialogue, scene))
+        self.assertTrue(summary.edit_button.isEnabled())
+
+        dialog.select_draft_areas(ReadingAreas(dialogue, scene, True))
+        self.assertTrue(dialog.settings().discover_text_layouts)
+        self.assertEqual(summary.diagram.areas, ReadingAreas(dialogue, scene, True))
+
+    def test_remembered_areas_and_drafts_follow_the_selected_target(self):
+        original = DialogRegion(0, 0.7, 1, 0.3)
+        remembered = DialogRegion(0.2, 0.3, 0.4, 0.5)
+        dialog = self.dialog(
+            dialogue_region=original,
+            remembered_capture_areas=lambda mode, title: (
+                (remembered, None)
                 if (mode, title) == ("window", "Other game")
                 else (None, None)
-            )
+            ),
         )
-        dialog = self.dialog(
-            dialogue_region=DialogRegion(0, 0.7, 1, 0.3),
-            remembered_capture_areas=remembered,
-        )
+        summary = dialog.area_summary
+        self.assertEqual(summary.diagram.areas.dialogue, original)
+        screen = ReadingAreas(DialogRegion(0, 0.6, 1, 0.4), None, False)
+        dialog.select_draft_areas(screen)
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("window"))
         dialog.game_window.setCurrentText("Other game")
-        remembered.assert_called_with("window", "Other game")
-        self.assertIn("left 20%", dialog.dialogue_area_button.toolTip())
-        self.assertEqual(dialog.dialogue_area_button.text(), "Adjust dialogue area...")
-        self.assertIn("Not set", dialog.story_area_button.toolTip())
-        self.assertEqual(dialog.story_area_button.text(), "Set story area...")
+        self.assertEqual(summary.diagram.areas.dialogue, remembered)
+        self.assertEqual(summary.status.text(), "Dialogue only")
+        game = ReadingAreas(
+            DialogRegion(0.1, 0.6, 0.8, 0.2), DialogRegion(0, 0, 1, 1), True
+        )
+        dialog.select_draft_areas(game)
         dialog.game_window.setCurrentText("Unknown game")
-        self.assertIn("Not set", dialog.dialogue_area_button.toolTip())
+        self.assertIsNone(summary.diagram.areas)
+        self.assertEqual(dialog.capture_areas(), (None, None))
+        self.assertEqual(summary.edit_button.text(), "Set reading areas…")
+        dialog.game_window.setCurrentText("OTHER GAME")
+        self.assertEqual(summary.diagram.areas, game)
+        self.assertTrue(dialog.settings().discover_text_layouts)
         dialog.capture_mode.setCurrentIndex(dialog.capture_mode.findData("screen"))
-        self.assertIn("top 70%", dialog.dialogue_area_button.toolTip())
+        self.assertEqual(summary.diagram.areas, screen)
+        self.assertFalse(dialog.settings().discover_text_layouts)
+        self.assertEqual(
+            dialog.area_edits,
+            {
+                ("screen", None): (screen.dialogue, screen.scene),
+                ("window", "other game"): (game.dialogue, game.scene),
+            },
+        )
 
     def test_area_selection_preserves_unsaved_settings_until_explicit_save(self):
-        from vntts.configuration_apply import AreaSelection
-
         dialog = self.dialog()
         dialog.voice_manifest.setText(str(self.root / "missing-voices.json"))
-        dialog.story_area_button.click()
-        self.assertIn("dialogue area first", dialog.validation_summary.toPlainText())
-        dialog.dialogue_area_button.click()
-        self.assertEqual(dialog.result(), AreaSelection.DIALOGUE)
+        dialog.area_summary.edit_button.click()
+        self.assertEqual(dialog.result(), EDIT_READING_AREAS)
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
-        dialog.select_draft_region(AreaSelection.DIALOGUE, dialogue)
-        dialog.story_area_button.click()
-        self.assertEqual(dialog.result(), AreaSelection.STORY)
-        self.assertEqual(dialog.edited_capture_areas(), (dialogue, None))
-        story = DialogRegion(0, 0, 1, 1)
-        dialog.select_draft_region(AreaSelection.STORY, story)
-        self.assertEqual(dialog.edited_capture_areas(), (dialogue, story))
-        self.assertTrue(dialog.discover_text_layouts.isChecked())
+        scene = DialogRegion(0, 0, 1, 1)
+        dialog.select_draft_areas(ReadingAreas(dialogue, scene, True))
+        self.assertEqual(dialog.capture_areas(), (dialogue, scene))
+        self.assertTrue(dialog.scene_enabled())
         dialog.validate_and_accept()
         self.assertIn("Voice manifest", dialog.validation_summary.toPlainText())
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)

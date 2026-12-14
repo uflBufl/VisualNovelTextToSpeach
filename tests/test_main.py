@@ -8248,7 +8248,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(dialogs, [])
         self.assertEqual(
             statuses[-1],
-            "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the dialogue and Story areas if the text moved.",
+            "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the reading areas if the text moved.",
         )
         for confidence, displayed in ((59.78, "59.8%"), (59.999, "59.999%")):
             controller._ocr_uncertain(
@@ -8257,7 +8257,7 @@ class MainTest(unittest.TestCase):
             self.assertIn(f"{displayed} (requires 60%)", statuses[-1])
         controller.settings = controller.settings.updated(discover_text_layouts=False)
         controller._ocr_uncertain(OCRResult("Marcus", "Text", 42, "balanced", 3), 60)
-        self.assertIn("Check the dialogue area if the text moved", statuses[-1])
+        self.assertIn("Check the dialogue box if the text moved", statuses[-1])
         self.assertNotIn("Possibly incorrect", repr(statuses))
         self.assertNotIn("Marcus", repr(statuses))
         self.assertIsNone(reader.suppressed_generation)

@@ -720,7 +720,7 @@ class UiCatalogTest(unittest.TestCase):
             platform = sys.platform
             states = (
                 "shortcuts", "shortcuts-windows", "application", "advanced-speech",
-                "basic-offline-moss", "advanced-offline-moss", "compact-capture",
+                "basic-offline-moss", "advanced-offline-moss", "capture", "compact-capture",
                 "compact-shortcuts", "compact-playback", "compact-application",
                 "compact-advanced-speech-scrolled", "compact-validation-errors",
                 "compact-validation-errors-end", "validation-recovered",
@@ -774,6 +774,17 @@ class UiCatalogTest(unittest.TestCase):
                     elif state == "advanced-speech":
                         assert not dialog.tts_model.isHidden()
                         assert not dialog.offline_tts_model.isHidden()
+                    elif state in {"capture", "compact-capture"}:
+                        expected_status = (
+                            "Dialogue only" if state == "capture" else "Dialogue and scene text"
+                        )
+                        assert dialog.area_summary.status.text() == expected_status
+                        assert dialog.area_summary.edit_button.text() == "Edit reading areas…"
+                        assert dialog.area_summary.edit_button.isVisibleTo(dialog)
+                        assert not any(
+                            check.text() == "Also read scene text"
+                            for check in dialog.findChildren(QCheckBox)
+                        )
                     if state == "compact-advanced-speech-scrolled":
                         bar = dialog.settings_scroll.verticalScrollBar()
                         assert bar.maximum() > 0 and bar.value() == bar.maximum()
@@ -1224,7 +1235,7 @@ class UiCatalogTest(unittest.TestCase):
             self.assertEqual(
                 {story["id"] for story in packet["target"]["stories"]},
                 {
-                    "calibration.overlay-empty",
+                    "calibration.overlay-default",
                     "calibration.overlay-selected",
                     "calibration.overlay-top-selected",
                     "calibration.overlay-save-failure",
@@ -1232,6 +1243,7 @@ class UiCatalogTest(unittest.TestCase):
                     "calibration.overlay-compact-save-error",
                     "calibration.review-loading",
                     "calibration.review-recognized",
+                    "calibration.review-scene-recognized",
                     "calibration.review-empty",
                     "calibration.review-unreadable-name",
                     "calibration.review-failure-compact",
@@ -1285,8 +1297,12 @@ class UiCatalogTest(unittest.TestCase):
                     dialog, "calibration.review-long-compact-scrolled", app
                 )
                 assert scrollbar.value() > 0
-                assert text.viewport().rect().contains(text.cursorRect(cursor))
-                for button in (dialog.save_button, dialog.retry_button, dialog.cancel_button):
+                marker = text.cursorRect(cursor)
+                assert text.viewport().rect().contains(marker)
+                editor_viewport = dialog.body_scroll.viewport()
+                marker.moveTopLeft(text.viewport().mapTo(editor_viewport, marker.topLeft()))
+                assert editor_viewport.rect().contains(marker)
+                for button in (dialog.save_button, dialog.undo_button, dialog.cancel_button):
                     rect = button.rect().translated(
                         button.mapTo(dialog, button.rect().topLeft())
                     )

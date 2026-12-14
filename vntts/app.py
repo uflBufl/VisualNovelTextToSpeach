@@ -105,9 +105,8 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
-from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.configuration_apply import AreaSelection, ConfigurationApplyMixin
+from vntts.configuration_apply import EDIT_READING_AREAS, ConfigurationApplyMixin
 from vntts.controller import (
     AUTO_ADVANCE_CONFIRMED_STATUS,
     AUTO_ADVANCE_DISPATCHED_STATUS,
@@ -174,11 +173,8 @@ from vntts.moss_runtime import RetainedMossRuntime
 from vntts.ocr import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
-    default_dialog_region,
     get_dialog_region_file,
     load_dialog_region,
-    save_dialog_region,
-    save_story_region,
 )
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_corrections import OCRCorrectionStore
@@ -204,6 +200,7 @@ from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.qt_dialogs import confirm_export_destination
 from vntts.readiness_ui import ReadinessDialog
+from vntts.reading_areas import ReadingAreas, ReadingAreasSummary
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -488,7 +485,7 @@ class SettingsDialog(QDialog):
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.dialogue_region = dialogue_region
         self.story_region = story_region
-        self.area_edits: CaptureAreaEdits = {}
+        self._area_drafts: dict[tuple[str, str | None], ReadingAreas] = {}
         self._initialize_settings(settings)
         window_layout = self._build_capture_controls(settings)
         self._build_engine_controls(settings)
@@ -663,17 +660,8 @@ class SettingsDialog(QDialog):
 
     def _build_speech_routing_controls(self, settings: AppSettings) -> None:
         self.ocr_language = OcrLanguagePicker(settings.ocr_language)
-        self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
-        self.discover_text_layouts.setChecked(settings.discover_text_layouts)
-        self.discover_text_layouts.setToolTip(STORY_READING_HINT)
-        self.story_area_button = QPushButton()
-        self.story_area_button.clicked.connect(
-            lambda: self._request_area(AreaSelection.STORY)
-        )
-        self.dialogue_area_button = QPushButton()
-        self.dialogue_area_button.clicked.connect(
-            lambda: self._request_area(AreaSelection.DIALOGUE)
-        )
+        self.area_summary = ReadingAreasSummary()
+        self.area_summary.edit_button.clicked.connect(self._request_area)
         self.tts_language = QLineEdit(settings.tts_language or "")
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
@@ -830,76 +818,56 @@ class SettingsDialog(QDialog):
         shortcuts_form.addRow("Start / stop", self.live_hotkey)
         return shortcuts_form
 
-    def _request_area(self, selection: AreaSelection) -> None:
-        if (
-            selection == AreaSelection.STORY
-            and not self.discover_text_layouts.isChecked()
-        ):
-            return
+    def _request_area(self) -> None:
         if (
             self.capture_mode.currentData() == "window"
             and not self.game_window.selected_text().strip()
         ):
             self._show_validation_message(
-                "Choose a game window before selecting an area."
+                "Choose a game window before selecting reading areas."
             )
             self.game_window.setFocus()
             return
-        if selection == AreaSelection.STORY and self.capture_areas()[0] is None:
-            self._show_validation_message(
-                "Set the dialogue area first so the Story area can include it."
-            )
-            self.dialogue_area_button.setFocus()
-            return
-        button = (
-            self.story_area_button
-            if selection == AreaSelection.STORY
-            else self.dialogue_area_button
-        )
-        button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.done(selection)
+        self.area_summary.edit_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.done(EDIT_READING_AREAS)
 
-    def edited_capture_areas(self) -> tuple[DialogRegion, DialogRegion | None] | None:
-        return self.area_edits.get(
-            capture_target_identity(
-                self.capture_mode.currentData(), self.game_window.selected_text()
-            )
+    def area_target(self) -> tuple[str, str | None]:
+        return capture_target_identity(
+            self.capture_mode.currentData(), self.game_window.selected_text()
+        )
+
+    @property
+    def area_edits(self) -> CaptureAreaEdits:
+        return {
+            key: (areas.dialogue, areas.scene)
+            for key, areas in self._area_drafts.items()
+        }
+
+    def scene_enabled(self) -> bool:
+        edited = self._area_drafts.get(self.area_target())
+        return (
+            edited.enabled if edited else self.original_settings.discover_text_layouts
         )
 
     def capture_areas(self) -> tuple[DialogRegion | None, DialogRegion | None]:
-        if edited := self.edited_capture_areas():
-            return edited
-        mode, title = self.capture_mode.currentData(), self.game_window.selected_text()
-        if capture_target_identity(mode, title) == capture_target_identity(
+        target = self.area_target()
+        if edited := self._area_drafts.get(target):
+            return edited.dialogue, edited.scene
+        if target == capture_target_identity(
             self.original_settings.capture_mode,
             self.original_settings.game_window_title,
         ):
             return self.dialogue_region, self.story_region
         return (
-            self.remembered_capture_areas(mode, title)
+            self.remembered_capture_areas(
+                self.capture_mode.currentData(), self.game_window.selected_text()
+            )
             if self.remembered_capture_areas
             else (None, None)
         )
 
-    def select_draft_region(
-        self, selection: AreaSelection, region: DialogRegion
-    ) -> None:
-        dialogue, story = self.capture_areas()
-        if selection == AreaSelection.STORY:
-            if dialogue is None or not region.contains(dialogue):
-                raise ValueError(
-                    "The story area must include the entire dialogue area."
-                )
-            story = region
-        else:
-            dialogue = region
-            if story is not None and not story.contains(dialogue):
-                story = None
-        self.area_edits[
-            capture_target_identity(
-                self.capture_mode.currentData(), self.game_window.selected_text()
-            )
-        ] = dialogue, story
+    def select_draft_areas(self, areas: ReadingAreas) -> None:
+        self._area_drafts[self.area_target()] = areas
         self.update_capture_controls()
 
     def _build_capture_form(
@@ -915,13 +883,8 @@ class SettingsDialog(QDialog):
         )
         self.game_window_layout = window_layout
         capture_form.addRow(self.game_window_help)
-        add_section_heading(capture_form, "Text areas", divider=True)
-        for button in (self.dialogue_area_button, self.story_area_button):
-            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            set_action_icon(button, "scan")
-        capture_form.addRow(self.dialogue_area_button)
-        capture_form.addRow(self.discover_text_layouts)
-        capture_form.addRow(self.story_area_button)
+        add_section_heading(capture_form, "Reading areas", divider=True)
+        capture_form.addRow(self.area_summary)
         add_section_heading(capture_form, "Text recognition", divider=True)
         capture_form.addRow("OCR language", self.ocr_language)
         self.ocr_options = SectionButton("OCR options")
@@ -1186,7 +1149,6 @@ class SettingsDialog(QDialog):
         self.offline_speech_backend.currentIndexChanged.connect(
             self._offline_backend_changed
         )
-        self.discover_text_layouts.toggled.connect(self._update_area_availability)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.auto_advance_key.currentIndexChanged.connect(
             self.update_auto_advance_controls
@@ -1680,12 +1642,7 @@ class SettingsDialog(QDialog):
         self.update_validation_summary()
 
     def _update_area_availability(self) -> None:
-        can_select = self._pending_pack_settings is None
-        story_enabled = self.discover_text_layouts.isChecked()
-        self.discover_text_layouts.setEnabled(can_select)
-        self.dialogue_area_button.setEnabled(can_select)
-        self.story_area_button.setEnabled(can_select and story_enabled)
-        self.story_area_button.setVisible(story_enabled)
+        self.area_summary.edit_button.setEnabled(self._pending_pack_settings is None)
 
     def update_capture_controls(self) -> None:
         window_capture = self.capture_mode.currentData() == "window"
@@ -1698,29 +1655,7 @@ class SettingsDialog(QDialog):
         )
         self.refresh_windows_button.setEnabled(window_capture)
         self._update_area_availability()
-        dialogue_region, story_region = self.capture_areas()
-        for button, region, name in (
-            (self.dialogue_area_button, dialogue_region, "dialogue"),
-            (self.story_area_button, story_region, "story"),
-        ):
-            button.setText(
-                f"{'Adjust' if region is not None else 'Set'} {name} area..."
-            )
-            summary = (
-                f"Selection: left {region.left:.0%}, top {region.top:.0%}, "
-                f"width {region.width:.0%}, height {region.height:.0%}."
-                if region is not None
-                else "Not set for this capture source."
-            )
-            guidance = (
-                "Select where story text may appear. Keep game controls and menus "
-                "outside the area."
-                if button is self.story_area_button
-                else "Select the dialogue text area."
-            )
-            description = f"{summary}\n{guidance} Save Settings to keep the selection."
-            button.setToolTip(description)
-            button.setAccessibleDescription(description)
+        self.area_summary.update_areas(*self.capture_areas(), self.scene_enabled())
         self.update_auto_advance_controls()
 
     def _offline_backend_changed(self) -> None:
@@ -1860,7 +1795,7 @@ class SettingsDialog(QDialog):
                 "game_window_title": self.game_window.selected_text().strip() or None,
                 "ocr_minimum_confidence": self.ocr_minimum_confidence.value(),
                 "ocr_language": self.ocr_language.code(),
-                "discover_text_layouts": self.discover_text_layouts.isChecked(),
+                "discover_text_layouts": self.scene_enabled(),
                 "speech_backend": live,
                 "live_model_selected": self._live_model_selected,
                 "offline_speech_backend": offline,
@@ -2315,10 +2250,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._calibration_cancelled = Event()
         self._calibration_capture_pending = False
         self._settings_area_dialog: SettingsDialog | None = None
-        self._calibrating_story_area = False
-        self._calibration_story_binding: tuple[str | None, str, str | None] | None = (
-            None
-        )
+        self._calibration_binding: tuple[str | None, str, str | None] | None = None
         self._notification_recovery: str | None = None
         self._background_notification_shown = False
         self.model_setup = ModelSetup(self)
@@ -2354,13 +2286,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.auto_advance_action.setChecked(self.settings.auto_advance_enabled)
         self.auto_advance_reason_action = QAction(self)
         self.auto_advance_reason_action.setEnabled(False)
-        self.calibrate_action = QAction("Calibrate dialogue region...", self)
-        self.story_reading_action = QAction(STORY_READING_LABEL, self)
-        self.story_reading_action.setCheckable(True)
-        self.story_reading_action.setChecked(self.settings.discover_text_layouts)
-        self.story_reading_action.setToolTip(STORY_READING_HINT)
-        self.story_area_action = QAction("Set story area...", self)
-        self.story_area_action.setEnabled(self.settings.discover_text_layouts)
+        self.calibrate_action = QAction("Edit reading areas…", self)
         self.diagnostics_action = QAction("Live diagnostics", self)
         self.readiness_action = QAction("Check readiness", self)
         self.settings_action = QAction("Settings...", self)
@@ -2389,8 +2315,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             (self.sequence_expected_action, "skip-forward"),
             (self.auto_advance_action, "skip-forward"),
             (self.calibrate_action, "scan"),
-            (self.story_reading_action, "scan"),
-            (self.story_area_action, "scan"),
             (self.diagnostics_action, "scan"),
             (self.readiness_action, "circle-check"),
             (self.settings_action, "settings"),
@@ -2450,8 +2374,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.setup_menu.addAction(self.pregeneration_action)
         self.setup_menu.addSeparator()
         self.setup_menu.addAction(self.calibrate_action)
-        self.setup_menu.addAction(self.story_reading_action)
-        self.setup_menu.addAction(self.story_area_action)
         self.setup_menu.addAction(self.settings_action)
         self.setup_menu.addAction(self.profiles_action)
         self.setup_menu.addSeparator()
@@ -2495,8 +2417,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.auto_advance_action.toggled.connect(self.toggle_auto_advance)
         self.calibrate_action.triggered.connect(self.calibrate)
-        self.story_area_action.triggered.connect(self.calibrate_story_area)
-        self.story_reading_action.triggered.connect(self._set_story_reading)
         self.diagnostics_action.triggered.connect(self.open_diagnostics)
         self.readiness_action.triggered.connect(self.open_readiness)
         self.settings_action.triggered.connect(self.open_settings)
@@ -3416,8 +3336,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 story_area = None
             if story_area is None:
                 message += (
-                    " Reading uses the dialogue area. To read text outside it, "
-                    "choose Set story area in Settings when ready."
+                    " Reading uses the dialogue box. To include scene text, "
+                    "edit the reading areas in Settings."
                 )
         self.set_status(message)
         if self.pregeneration_dialog is not None:
@@ -4014,13 +3934,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if failure == "no-dialog-text":
             message = (
                 "Live reading could not start: no dialog text was recognized "
-                "in the dialogue area"
+                "in the dialogue box"
             )
         elif failure == "ocr-uncertain":
             message = (
                 "Live reading could not start: dialogue text or speaker name "
                 "was not recognized confidently. Wait for the full dialogue "
-                "or check the capture area."
+                "or check the reading areas."
             )
         elif failure == "capture-target-unavailable":
             message = (
@@ -4176,9 +4096,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 )
         return True
 
-    def _pick_settings_area(
-        self, dialog: SettingsDialog, selection: AreaSelection
-    ) -> None:
+    def _pick_settings_area(self, dialog: SettingsDialog) -> None:
         if (
             self._calibration_capture_pending
             or self.calibration_overlay is not None
@@ -4192,53 +4110,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return
         self._settings_area_dialog = dialog
-        self._begin_calibration(
-            selection == AreaSelection.STORY, dialog.capture_mode.currentData()
-        )
+        self._begin_calibration(dialog.capture_mode.currentData())
 
-    def calibrate_story_area(self) -> None:
-        self.calibrate(story_area=True)
-
-    def _set_story_reading(self, enabled: bool) -> None:
-        if (
-            enabled == self.settings.discover_text_layouts
-            or not self.story_reading_action.isEnabled()
-            or self._calibration_capture_pending
-            or self.calibration_overlay is not None
-        ):
-            self._sync_story_reading_controls(self.calibrate_action.isEnabled())
-            return
-        candidate = self.settings.updated(discover_text_layouts=enabled)
-        try:
-            self._save_settings_candidate(candidate)
-        except (OSError, ValueError) as error:
-            self._sync_story_reading_controls(self.calibrate_action.isEnabled())
-            self.show_error(f"Unable to save the story reading setting: {error}")
-            return
-        self.settings = candidate
-        self._sync_active_profile()
-        self._start_configuration_apply(
-            candidate, progress_status=None, success_status=None
-        )
-
-    def _sync_story_reading_controls(self, available: bool) -> None:
-        enabled = self.settings.discover_text_layouts
-        self.story_reading_action.setChecked(enabled)
-        self.story_reading_action.setEnabled(available)
-        self.story_area_action.setEnabled(available and enabled)
+    def _sync_capture_controls(self, available: bool) -> None:
         if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_story_reading_enabled(enabled)
             self.diagnostics_dialog.set_capture_controls_available(available)
-        if self.readiness_dialog is not None:
-            self.readiness_dialog.set_story_reading_enabled(enabled)
 
-    def calibrate(self, *, story_area: bool = False) -> None:
-        if story_area and not self.settings.discover_text_layouts:
-            return
+    def calibrate(self) -> None:
         if self._calibration_capture_pending:
             return
         if self.calibration_overlay is not None:
-            self.set_status("Calibration is already open; finish or cancel it first")
+            self.set_status("Finish editing the reading areas first.")
             return
         if self._controller_busy or self._shutting_down:
             self.set_status("Controller reconfiguration is already in progress")
@@ -4250,20 +4132,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if self.diagnostics_dialog is not None:
                 self.diagnostics_dialog.set_calibration_pending(True)
             started = self._stop_live_then(
-                (self.calibrate_story_area if story_area else self.calibrate),
-                "Stopping reading before capture calibration...",
+                self.calibrate,
+                "Stopping reading before editing the areas…",
                 wait_for_speech=False,
             )
             if not started and self.diagnostics_dialog is not None:
                 self.diagnostics_dialog.set_calibration_pending(False)
             return
-        self._begin_calibration(story_area, self.settings.capture_mode)
+        self._begin_calibration(self.settings.capture_mode)
 
-    def _begin_calibration(self, story_area: bool, capture_mode: str) -> None:
-        self._calibrating_story_area = story_area
-        self._calibration_story_binding = (
-            self._story_area_binding() if story_area else None
-        )
+    def _begin_calibration(self, capture_mode: str) -> None:
+        self._calibration_binding = self._reading_area_binding()
         self._calibration_capture_pending = True
         self._cancel_diagnostics_refresh()
         self._calibration_visibility = (
@@ -4274,9 +4153,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             else None
         )
         self.set_status(
-            "Capturing screen for calibration..."
+            "Capturing the screen…"
             if capture_mode == "screen"
-            else "Capturing game window for calibration..."
+            else "Capturing the game window…"
         )
         visibility = self._calibration_visibility
         cancelled = self._calibration_cancelled = Event()
@@ -4347,9 +4226,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._open_calibration_overlay(*result)
 
     def _calibration_error(self, error: Exception | None) -> None:
-        message = (
-            f"Unable to capture a calibration preview: {error or 'no image returned'}"
-        )
+        message = f"Unable to capture the game image: {error or 'no image returned'}"
         if self._settings_area_dialog is not None:
             self._settings_area_dialog._show_validation_message(message)
         self.restore_control_window()
@@ -4360,48 +4237,48 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         try:
             dialog = self._settings_area_dialog
-            story_area = self._calibrating_story_area
-            save: Callable[[DialogRegion], None]
             if dialog is not None:
-                dialogue, story = dialog.capture_areas()
-                selection = (
-                    AreaSelection.STORY if story_area else AreaSelection.DIALOGUE
-                )
-                save = partial(dialog.select_draft_region, selection)
+                dialogue, scene = dialog.capture_areas()
+                enabled = dialog.scene_enabled()
+                language = dialog.ocr_language.code()
+                minimum = dialog.ocr_minimum_confidence.value()
+                target = dialog.area_target()
+
+                def save(areas: ReadingAreas) -> None:
+                    if target != dialog.area_target():
+                        raise ValueError(
+                            "The selected game changed. Edit the reading areas again."
+                        )
+                    dialog.select_draft_areas(areas)
             else:
+                binding = self._calibration_binding
+                if binding is None or binding != self._reading_area_binding():
+                    raise ValueError(
+                        "The selected game changed. Edit the reading areas again."
+                    )
                 try:
                     dialogue = self.controller._capture_region()
+                    scene = self.controller._story_region()
                 except CaptureRegionNeedsCalibration:
-                    if story_area:
-                        raise
-                    dialogue = default_dialog_region
-                story = None
-                save = self._save_calibration_region
-                if story_area:
-                    binding = self._calibration_story_binding
-                    if binding is None or binding != self._story_area_binding():
-                        raise ValueError(
-                            "The selected game changed. Open story area setup again"
-                        )
-                    story = self.controller._story_region()
-                    save = partial(self._save_story_area, binding=binding)
-            if story_area:
-                overlay = show_calibration_overlay(
-                    geometry,
-                    background=background,
-                    save_region=save,
-                    capture_region=story or dialogue,
-                    story_dialogue_region=dialogue,
-                    story_recognizer=self.controller.preview_story_area,
-                    model_setup=self.model_setup,
-                )
-            else:
-                overlay = show_calibration_overlay(
-                    geometry,
-                    background=background,
-                    save_region=save,
-                    capture_region=dialogue or default_dialog_region,
-                )
+                    dialogue, scene = None, None
+                enabled = self.settings.discover_text_layouts
+                language = self.settings.ocr_language
+                minimum = self.settings.ocr_minimum_confidence
+                save = partial(self._save_reading_areas, binding=binding)
+            overlay = show_calibration_overlay(
+                geometry,
+                background=background,
+                save_areas=save,
+                capture_region=dialogue,
+                story_region=scene,
+                discover_text_layouts=enabled,
+                story_recognizer=partial(
+                    self.controller.preview_story_area, minimum_confidence=minimum
+                ),
+                draft=dialog is not None,
+                language=language,
+                minimum_confidence=minimum,
+            )
         except Exception as error:
             self._calibration_error(error)
             return
@@ -4412,8 +4289,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
         )
         overlay.save_failed.connect(self.set_status)
-        area = "story" if overlay.story_dialogue_region is not None else "dialogue"
-        self.set_status(f"Select the {area} area, then save or cancel calibration.")
+        self.set_status("Adjust the reading areas on the frozen image.")
 
     def _calibration_overlay_closed(self, overlay: DialogRegionOverlay) -> None:
         is_current = self.calibration_overlay is overlay
@@ -4421,18 +4297,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.calibration_overlay = None
         overlay.deleteLater()
         if is_current and not self._shutting_down:
-            if overlay.saved_region is None:
-                message = overlay.save_error or "Calibration cancelled"
-            elif self._settings_area_dialog is not None:
-                message = "Area selected. Save Settings to keep it."
-            elif overlay.story_dialogue_region is None:
-                message = "Dialogue area saved"
-            else:
-                message = "Story area saved"
-            self.set_status(message)
             saved_to_runtime = (
-                overlay.saved_region is not None and self._settings_area_dialog is None
+                overlay.saved_areas is not None and self._settings_area_dialog is None
             )
+            if overlay.saved_areas is None:
+                message = "Reading area changes cancelled"
+            elif saved_to_runtime:
+                message = "Reading areas saved"
+            else:
+                message = "Reading areas selected. Save Settings to keep them."
+            self.set_status(message)
             self.restore_control_window()
             if (
                 saved_to_runtime
@@ -4452,53 +4326,38 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._calibration_visibility.restore()
             self._calibration_visibility = None
 
-    def _save_calibration_region(self, region: DialogRegion) -> None:
-        if (
-            self._capture_setup_pending
-            and self.settings.capture_mode == "screen"
-            and not self.settings.onboarding_completed
-        ):
-            candidate = self.settings.updated(onboarding_completed=True)
-            self._save_settings_candidate(candidate, dialog_region=region)
-            self.settings = candidate
-            self._capture_setup_pending = False
-            self.dashboard.set_configuration(self._runtime_settings())
-            self._apply_controller_action_state()
-            return
-        profile_id = self.settings.active_profile_id
-        profile = self.profile_store.get(profile_id) if profile_id else None
-        if profile is not None:
-            self.profile_store.update_region(profile.id, region)
-        else:
-            save_dialog_region(region, get_dialog_region_file())
-
-    def _story_area_binding(self) -> tuple[str | None, str, str | None]:
+    def _reading_area_binding(self) -> tuple[str | None, str, str | None]:
         return (
             self.settings.active_profile_id,
             self.settings.capture_mode,
             self.settings.game_window_title,
         )
 
-    def _save_story_area(
-        self, region: DialogRegion, binding: tuple[str | None, str, str | None]
+    def _save_reading_areas(
+        self, areas: ReadingAreas, *, binding: tuple[str | None, str, str | None]
     ) -> None:
-        if binding != self._story_area_binding():
-            raise ValueError("The selected game changed. Open story area setup again")
-        if not region.contains(self.controller._capture_region()):
-            raise ValueError("The story area must include the entire dialogue region")
-        profile_id = self.settings.active_profile_id
-        if profile_id is not None:
-            if self.profile_store.get(profile_id) is None:
-                raise ValueError(
-                    "The game profile is no longer available. Select a game again"
-                )
-            self.profile_store.update_story_region(profile_id, region)
-        else:
-            save_story_region(
-                region,
-                get_dialog_region_file(),
-                capture_mode=self.settings.capture_mode,
-                game_window_title=self.settings.game_window_title,
+        if binding != self._reading_area_binding():
+            raise ValueError("The selected game changed. Edit the reading areas again.")
+        complete_setup = (
+            self._capture_setup_pending and self.settings.capture_mode == "screen"
+        )
+        changed = areas.enabled != self.settings.discover_text_layouts
+        candidate = self.settings.updated(
+            onboarding_completed=complete_setup or self.settings.onboarding_completed,
+            discover_text_layouts=areas.enabled,
+        )
+        self._save_settings_candidate(
+            candidate, dialog_region=areas.dialogue, story_region=areas.scene
+        )
+        self.settings = candidate
+        if complete_setup:
+            self._capture_setup_pending = False
+            self.dashboard.set_configuration(self._runtime_settings())
+            self._apply_controller_action_state()
+        if changed:
+            self._sync_active_profile()
+            self._start_configuration_apply(
+                candidate, progress_status=None, success_status=None
             )
 
     def restore_control_window(self) -> None:
@@ -4510,11 +4369,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if settings_dialog is not None:
             self._settings_area_dialog = None
             if not self._shutting_down:
-                button = (
-                    settings_dialog.story_area_button
-                    if self._calibrating_story_area
-                    else settings_dialog.dialogue_area_button
-                )
+                button = settings_dialog.area_summary.edit_button
                 button.setFocus(Qt.FocusReason.OtherFocusReason)
                 QTimer.singleShot(
                     0,
@@ -4532,19 +4387,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.diagnostics_dialog = DiagnosticsDialog()
             self.diagnostics_dialog.refresh_requested.connect(self.refresh_diagnostics)
             self.diagnostics_dialog.calibration_requested.connect(self.calibrate)
-            self.diagnostics_dialog.story_area_requested.connect(
-                self.calibrate_story_area
-            )
-            self.diagnostics_dialog.story_reading_changed.connect(
-                self._set_story_reading
-            )
             self.diagnostics_dialog.remediation_requested.connect(
                 self._run_diagnostics_remediation
             )
             self.diagnostics_dialog.closed.connect(
                 lambda dialog=self.diagnostics_dialog: self._diagnostics_closed(dialog)
             )
-        self._sync_story_reading_controls(self.calibrate_action.isEnabled())
+        self._sync_capture_controls(self.calibrate_action.isEnabled())
         if self.diagnostics_dialog.refresh_in_flight:
             return
         snapshot = self.controller.get_latest_diagnostic()
@@ -4647,7 +4496,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _run_diagnostics_remediation(self, remediation: str) -> None:
         if remediation == "story-area":
-            self.calibrate_story_area()
+            self.calibrate()
         elif remediation == "macos-permissions":
             self.open_macos_permissions()
         elif remediation == "settings":
@@ -4777,7 +4626,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if self._calibration_capture_pending or self.calibration_overlay is not None:
             self.signals.onboarding_test_finished.emit(
-                False, "Finish or cancel calibration before testing speech."
+                False, "Finish editing the reading areas before testing speech."
             )
             return
         settings = self._onboarding_runtime_settings(settings)
@@ -5608,10 +5457,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.open_macos_permissions
             )
             self.readiness_dialog.calibration_requested.connect(self.calibrate)
-            self.readiness_dialog.story_area_requested.connect(
-                self.calibrate_story_area
-            )
-            self.readiness_dialog.story_reading_changed.connect(self._set_story_reading)
             self.readiness_dialog.voices_requested.connect(self.open_speaker_mapping)
             self.readiness_dialog.reading_requested.connect(
                 self._open_reading_from_readiness
@@ -7021,7 +6866,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return (
             self.pregeneration_action,
             self.calibrate_action,
-            self.story_area_action,
             self.diagnostics_action,
             self.readiness_action,
             self.settings_action,
@@ -7331,7 +7175,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             or self.live_stop_runner.active
         )
         self.calibrate_action.setEnabled(capture_configuration_enabled)
-        self._sync_story_reading_controls(capture_configuration_enabled)
+        self._sync_capture_controls(capture_configuration_enabled)
         self.settings_action.setEnabled(capture_configuration_enabled)
         current_sequence_status = getattr(
             self.controller,
@@ -7359,7 +7203,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.speaker_mapping_action.setEnabled(available)
         self.history_action.setEnabled(available)
         self.calibrate_action.setEnabled(available)
-        self._sync_story_reading_controls(available)
+        self._sync_capture_controls(available)
         self.settings_action.setEnabled(available)
         self.capture_settings_action.setEnabled(available)
         self.dashboard.settings_button.setEnabled(available)

@@ -712,13 +712,13 @@ class ControlDashboard(QMainWindow):
         recognition_label = QLabel("Last recognized on screen")
         recognition_label.setBuddy(self.recognition)
         self.recognition_note = QLabel(
-            "Can’t read the text reliably. Check that the dialogue area covers the text."
+            "Can’t read the text reliably. Check that the reading areas cover the text."
         )
         self.recognition_note.setWordWrap(True)
         recognition_layout.addWidget(self.recognition_note)
         recognition_layout.addWidget(recognition_label)
         recognition_layout.addWidget(self.recognition)
-        self.check_dialogue_area_button = QPushButton("Check dialogue area")
+        self.check_dialogue_area_button = QPushButton("Check reading areas")
         set_action_icon(self.check_dialogue_area_button, "scan")
         self.check_dialogue_area_button.clicked.connect(
             self.check_dialogue_area_requested.emit

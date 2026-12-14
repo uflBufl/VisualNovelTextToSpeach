@@ -1386,7 +1386,7 @@ class ControlDashboardTest(unittest.TestCase):
                 self.assertEqual(dashboard.recognition.toPlainText(), text)
                 self.assertIn("Check", dashboard.recognition_note.text())
                 self.assertEqual(
-                    dashboard.check_dialogue_area_button.text(), "Check dialogue area"
+                    dashboard.check_dialogue_area_button.text(), "Check reading areas"
                 )
                 dashboard.check_dialogue_area_button.click()
         self.assertEqual(requests, [True, True])
@@ -1450,7 +1450,7 @@ class ControlDashboardTest(unittest.TestCase):
             FOCUS_LOST,
             FOCUS_RESTORED,
             OUTPUT_CHANGED,
-            "OCR uncertain: Waiting for readable text. Check the dialogue area.",
+            "OCR uncertain: Waiting for readable text. Check the reading areas.",
             "Audio source for Speaker: Generated audio (line private-id)\nRecorded with: moss-tts; model: model",
         ):
             dashboard.set_status(message)

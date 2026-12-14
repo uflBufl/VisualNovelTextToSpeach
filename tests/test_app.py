@@ -116,6 +116,7 @@ from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import resolve_pregeneration_settings  # noqa: E402
 from vntts.prepared_sequence_status import SequenceUnavailableReason  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.rust_audio import AudioRuntimeUnavailable  # noqa: E402
 from vntts.services.tts_engine import SpeechRuntimeError  # noqa: E402
 from vntts.settings import (  # noqa: E402
@@ -1252,7 +1253,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray_application.live_action.text(), "Start reading")
         self.assertEqual(
             tray_application.calibrate_action.text(),
-            "Calibrate dialogue region...",
+            "Edit reading areas…",
         )
         self.assertEqual(
             tray_application.diagnostics_action.text(),
@@ -3805,8 +3806,10 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         )
         tray._set_reading_status("Reading is ready.")
-        self.assertIn("Reading uses the dialogue area", tray.dashboard.status.text())
-        self.assertIn("Set story area in Settings", tray.dashboard.status.text())
+        self.assertIn("Reading uses the dialogue box", tray.dashboard.status.text())
+        self.assertIn(
+            "edit the reading areas in Settings", tray.dashboard.status.text()
+        )
         region = DialogRegion(0, 0, 1, 1)
         save_dialog_region(region, Path(os.environ["VNTTS_DIALOG_REGION_FILE"]))
         save_story_region(
@@ -3864,7 +3867,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller = tray.controller
         self.assertFalse(controller.allow_model_downloads)
         uncertain = OCRResult("Untrusted name", "Private OCR fragment", 42.4, "test", 3)
-        warning = "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the dialogue and Story areas if the text moved."
+        warning = "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the reading areas if the text moved."
         for previous in (None, ("Marcus", "Previously recognized dialogue.")):
             with self.subTest(previous=previous):
                 if previous is not None:
@@ -4814,7 +4817,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         message = tray_application.dashboard.status.text()
         self.assertIn("not recognized confidently", message)
-        self.assertIn("check the capture area", message)
+        self.assertIn("check the reading areas", message)
         self.assertNotIn("cancelled", message)
         controller.toggle_live.assert_not_called()
         tray_application.shutdown()
@@ -6734,7 +6737,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.show()
         groups = {
             "Game": dialog.capture_mode,
-            "Text areas": dialog.dialogue_area_button,
+            "Reading areas": dialog.area_summary,
             "Text recognition": dialog.ocr_language,
             "Speech models": dialog.speech_backend,
             "Audio routing": dialog.audio_source_policy,
@@ -9756,8 +9759,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertFalse(tray.settings.onboarding_completed)
             self.assertIsNone(tray.controller._story_region())
             if window is None:
-                tray._save_calibration_region(dialogue)
-                tray._save_story_area(story, tray._story_area_binding())
+                tray._save_reading_areas(
+                    ReadingAreas(dialogue, story, True),
+                    binding=tray._reading_area_binding(),
+                )
             else:
                 candidate = tray.settings.updated(onboarding_completed=True)
                 tray._save_settings_candidate(
@@ -12294,111 +12299,83 @@ class TrayApplicationTest(unittest.TestCase):
         tray.shutdown()
         listener.stop.assert_called_once_with()
 
-    def test_story_area_setup_is_exposed_and_requires_confirmation_for_same_game(self):
+    def test_unified_area_editor_confirms_both_bounds_for_the_same_game(self):
         controller = Mock()
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
+        scene = DialogRegion(0, 0.1, 1, 0.9)
         controller._capture_region.return_value = dialogue
-        controller._story_region.return_value = None
+        controller._story_region.return_value = scene
         tray = TrayApplication(
             self.application,
             AppSettings(capture_mode="window", game_window_title="Selected game"),
             controller_factory=Mock(return_value=controller),
         )
-        self.assertIn(tray.story_area_action, tray.setup_menu.actions())
-        tray._calibrating_story_area = True
-        tray._calibration_story_binding = tray._story_area_binding()
-        with patch("vntts.app.show_calibration_overlay") as show:
+        self.assertIn(tray.calibrate_action, tray.setup_menu.actions())
+        tray._calibration_binding = tray._reading_area_binding()
+        with (
+            patch("vntts.app.show_calibration_overlay") as show,
+            patch.object(tray, "_save_settings_candidate") as persist,
+        ):
             tray._open_calibration_overlay(None, Image.new("RGB", (800, 600)))
-            self.assertEqual(show.call_args.kwargs["story_dialogue_region"], dialogue)
+            args = show.call_args.kwargs
+            self.assertEqual(args["story_region"], scene)
+            self.assertEqual(args["capture_region"], dialogue)
             self.assertEqual(
-                show.call_args.kwargs["story_recognizer"], controller.preview_story_area
+                args["story_recognizer"].func, controller.preview_story_area
             )
-            self.assertEqual(show.call_args.kwargs["capture_region"], dialogue)
-            save = show.call_args.kwargs["save_region"]
-            with patch("vntts.app.save_story_region") as persist:
-                persist.assert_not_called()
-                story = DialogRegion(0, 0.1, 1, 0.9)
-                save(story)
-                self.assertEqual(persist.call_args.args[0], story)
-                tray.settings = tray.settings.updated(game_window_title="Another game")
-                with self.assertRaisesRegex(ValueError, "selected game changed"):
-                    save(story)
-                self.assertEqual(persist.call_count, 1)
+            persist.assert_not_called()
+            args["save_areas"](ReadingAreas(dialogue, scene, True))
+            persist.assert_called_once_with(
+                tray.settings, dialog_region=dialogue, story_region=scene
+            )
+            tray.settings = tray.settings.updated(game_window_title="Another game")
+            with self.assertRaisesRegex(ValueError, "selected game changed"):
+                args["save_areas"](ReadingAreas(dialogue, scene, True))
+            self.assertEqual(persist.call_count, 1)
 
-    def test_diagnostics_story_action_opens_story_calibration(self):
-        controller = Mock()
-        controller.get_latest_diagnostic.return_value = None
+    def test_reading_areas_toggle_preserves_bounds_and_applies_only_after_save(self):
+        controller = Mock(is_live_running=False)
+        settings = AppSettings(discover_text_layouts=True)
         tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
+            self.application, settings, controller_factory=Mock(return_value=controller)
         )
-        self.addCleanup(tray.shutdown)
-        with (
-            patch.object(tray, "refresh_diagnostics"),
-            patch.object(tray, "calibrate_story_area") as calibrate,
-            patch("vntts.app.macos_permission_warnings", return_value=()),
-        ):
-            tray.open_diagnostics()
-            tray.diagnostics_dialog.story_area_button.click()
-            calibrate.assert_called_once_with()
-
-    def test_story_reading_toggle_syncs_diagnostics_and_tray_and_guards_calibration(
-        self,
-    ):
-        controller = Mock(is_live_running=True)
-        controller.get_latest_diagnostic.return_value = None
-        tray = TrayApplication(
-            self.application,
-            AppSettings(discover_text_layouts=False),
-            controller_factory=Mock(return_value=controller),
-        )
-        self.addCleanup(tray.shutdown)
-        with (
-            patch.object(tray, "refresh_diagnostics"),
-            patch("vntts.app.macos_permission_warnings", return_value=()),
-            patch.object(tray, "_stop_live_then") as stop,
-            patch.object(tray.configuration_runner, "start") as apply,
-        ):
-            tray.calibrate_story_area()
-            stop.assert_not_called()
-            self.assertFalse(tray.story_area_action.isEnabled())
-            tray.open_diagnostics()
-            checkbox = tray.diagnostics_dialog.story_reading
-            self.assertFalse(checkbox.isChecked())
-            self.assertFalse(tray.diagnostics_dialog.story_area_button.isEnabled())
-            checkbox.click()
-            self.assertTrue(tray.settings.discover_text_layouts)
-            self.assertTrue(tray._last_saved_settings.discover_text_layouts)
-            self.assertTrue(tray.story_reading_action.isChecked())
-            apply.assert_called_once()
-            tray._finish_controller_lifecycle()
-            self.assertTrue(tray.story_area_action.isEnabled())
-            self.assertTrue(tray.diagnostics_dialog.story_area_button.isEnabled())
-            with (
-                patch.object(
-                    tray, "_save_settings_candidate", side_effect=OSError("disk full")
-                ),
-                patch.object(tray, "show_error") as error,
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        scene = DialogRegion(0, 0.1, 1, 0.9)
+        selection = ReadingAreas(dialogue, scene, False)
+        binding = tray._reading_area_binding()
+        with patch.object(tray, "_start_configuration_apply") as apply:
+            with patch.object(
+                tray, "_save_settings_candidate", side_effect=OSError("disk full")
             ):
-                tray.story_reading_action.trigger()
-                error.assert_called_once()
-                self.assertTrue(checkbox.isChecked())
-                self.assertTrue(tray.story_reading_action.isChecked())
-                apply.assert_called_once()
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    tray._save_reading_areas(selection, binding=binding)
+            self.assertTrue(tray.settings.discover_text_layouts)
+            apply.assert_not_called()
+            tray._save_reading_areas(selection, binding=binding)
+            self.assertFalse(tray.settings.discover_text_layouts)
+            self.assertFalse(tray._last_saved_settings.discover_text_layouts)
+            apply.assert_called_once()
+            from vntts.ocr import get_story_region
 
-    def test_story_area_missing_profile_reports_error_without_global_fallback(self):
-        controller = Mock()
-        controller._capture_region.return_value = DialogRegion(0, 0.7, 1, 0.3)
+            self.assertEqual(
+                get_story_region(
+                    capture_mode=settings.capture_mode,
+                    game_window_title=settings.game_window_title,
+                ),
+                scene,
+            )
+
+    def test_reading_areas_missing_profile_reports_error_without_global_fallback(self):
         tray = TrayApplication(
             self.application,
             AppSettings(active_profile_id="removed"),
-            controller_factory=Mock(return_value=controller),
+            controller_factory=Mock(return_value=Mock()),
         )
-        with patch("vntts.app.save_story_region") as global_save:
-            with self.assertRaisesRegex(ValueError, "profile is no longer available"):
-                tray._save_story_area(
-                    DialogRegion(0, 0, 1, 1), tray._story_area_binding()
+        with patch("vntts.durable_settings.save_dialog_region") as global_save:
+            with self.assertRaisesRegex(ValueError, "profile changed"):
+                tray._save_reading_areas(
+                    ReadingAreas(DialogRegion(0, 0, 1, 1), None, False),
+                    binding=tray._reading_area_binding(),
                 )
             global_save.assert_not_called()
 
@@ -12447,26 +12424,36 @@ class TrayApplicationTest(unittest.TestCase):
             show_overlay.assert_called_once_with(
                 geometry,
                 background=background,
-                save_region=tray_application._save_calibration_region,
+                save_areas=ANY,
                 capture_region=controller._capture_region.return_value,
+                story_region=controller._story_region.return_value,
+                draft=False,
+                language=tray_application.settings.ocr_language,
+                minimum_confidence=tray_application.settings.ocr_minimum_confidence,
+                discover_text_layouts=tray_application.settings.discover_text_layouts,
+                story_recognizer=ANY,
             )
         tray_application.shutdown()
 
     def test_calibration_completion_reports_outcome_after_capture(self):
-        for story_area in (False, True):
+        for scene_on in (False, True):
             for outcome in ("save", "cancel", "retry", "error-cancel"):
                 with (
-                    self.subTest(story_area=story_area, outcome=outcome),
+                    self.subTest(scene_on=scene_on, outcome=outcome),
                     TemporaryDirectory() as directory,
                 ):
                     dialogue = DialogRegion(0.1, 0.7, 0.8, 0.25)
-                    selected = DialogRegion(0.1, 0.1, 0.8, 0.9)
-                    settings = AppSettings(capture_mode="window")
+                    scene = DialogRegion(0.04, 0.1, 0.92, 0.87)
+                    settings = AppSettings(
+                        capture_mode="window",
+                        game_window_title="Game",
+                        discover_text_layouts=scene_on,
+                    )
                     store = GameProfileStore(Path(directory) / "profiles.json")
                     profile = store.create("Game", settings, region=dialogue)
                     controller = Mock(is_live_running=False)
                     controller._capture_region.return_value = dialogue
-                    controller._story_region.return_value = None
+                    controller._story_region.return_value = scene if scene_on else None
                     tray = TrayApplication(
                         self.application,
                         settings.updated(active_profile_id=profile.id),
@@ -12475,88 +12462,80 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     pool = ManualThreadPool()
                     tray.calibration_capture_runner.thread_pool = pool
+
+                    def editor(_geometry, **kwargs):
+                        return DialogRegionOverlay(
+                            recognizer=lambda image: OCRResult(
+                                "Mira", "Hello.", 99, "gray", 1
+                            ),
+                            **kwargs,
+                        )
+
                     with (
                         patch("vntts.app.QTimer.singleShot") as schedule,
                         patch(
                             "vntts.app.capture_calibration_preview",
                             return_value=(None, Image.new("RGB", (800, 600))),
                         ),
-                        patch(
-                            "vntts.app.show_calibration_overlay",
-                            side_effect=lambda _geometry, **kwargs: DialogRegionOverlay(
-                                reviewer=lambda _image: QDialog(), **kwargs
-                            ),
-                        ),
+                        patch("vntts.app.show_calibration_overlay", side_effect=editor),
                     ):
-                        tray.calibrate(story_area=story_area)
+                        tray.calibrate()
                         self.assertEqual(
                             tray.dashboard.status.text(),
-                            "Capturing game window for calibration...",
+                            "Capturing the game window…",
                         )
                         schedule.call_args.args[-1]()
                         pool.run_next()
                         self.application.processEvents()
-                        overlay = tray.calibration_overlay
-                        self.assertIsNotNone(overlay)
-                        self.assertFalse(tray._calibration_capture_pending)
-                        area = "story" if story_area else "dialogue"
+                    overlay = tray.calibration_overlay
+                    self.assertIsNotNone(overlay)
+                    self.assertFalse(tray._calibration_capture_pending)
+                    self.assertIn(
+                        "Adjust the reading areas", tray.dashboard.status.text()
+                    )
+                    overlay.show()
+                    QTest.keyClick(overlay.canvas, Qt.Key.Key_Left)
+                    self.wait_until(overlay.save_button.isEnabled)
+                    areas = overlay.canvas.areas
+                    self.assertEqual(areas.enabled, scene_on)
+                    self.assertNotEqual(
+                        areas.scene if scene_on else areas.dialogue,
+                        scene if scene_on else dialogue,
+                    )
+                    if outcome in ("retry", "error-cancel"):
+                        with patch.object(
+                            store, "_save_profiles", side_effect=OSError("disk full")
+                        ):
+                            overlay.save_button.click()
+                        self.assertIs(tray.calibration_overlay, overlay)
+                        self.assertTrue(overlay.isVisible())
+                        self.assertIsNone(overlay.saved_areas)
+                        self.assertIn("disk full", tray.dashboard.status.text())
+                        self.assertEqual(store.get(profile.id), profile)
                         self.assertEqual(
-                            tray.dashboard.status.text(),
-                            f"Select the {area} area, then save or cancel calibration.",
+                            GameProfileStore.load(store.path).get(profile.id), profile
                         )
-                        overlay.resize(800, 600)
-                        overlay.show()
-                        overlay._review_rectangle(QRect(80, 60, 640, 540))
-                        if outcome in ("retry", "error-cancel"):
-                            with patch.object(
-                                store,
-                                "_save_profiles",
-                                side_effect=OSError("disk full"),
-                            ):
-                                overlay._review.accept()
-                            self.assertIs(tray.calibration_overlay, overlay)
-                            self.assertTrue(overlay.isVisible())
-                            self.assertIsNone(overlay.saved_region)
-                            self.assertIn("disk full", tray.dashboard.status.text())
-                            self.assertEqual(store.get(profile.id), profile)
-                            self.assertEqual(
-                                GameProfileStore.load(store.path).get(profile.id),
-                                profile,
-                            )
-                        if outcome == "cancel":
-                            overlay._review.reject()
-                            expected = "Calibration cancelled"
-                        elif outcome == "error-cancel":
-                            expected = overlay.save_error
-                            QTest.keyClick(overlay, Qt.Key.Key_Escape)
-                        else:
-                            if outcome == "retry":
-                                overlay._review_rectangle(QRect(80, 60, 640, 540))
-                            overlay._review.accept()
-                            expected = (
-                                "Story area saved"
-                                if story_area
-                                else "Dialogue area saved"
-                            )
-                        self.assertIsNone(tray.calibration_overlay)
-                        self.assertFalse(tray._calibration_capture_pending)
-                        self.assertEqual(tray.dashboard.status.text(), expected)
-                        self.assertEqual(tray.status_action.text(), expected)
-                        self.assertNotIn(
-                            expected,
-                            tray.compact_controller.action_reason.toPlainText(),
-                        )
-                        saved = GameProfileStore.load(store.path).get(profile.id)
-                        if outcome in ("save", "retry"):
-                            self.assertEqual(overlay.saved_region, selected)
-                            self.assertEqual(
-                                saved.story_region
-                                if story_area
-                                else saved.dialog_region,
-                                selected,
-                            )
-                        else:
-                            self.assertEqual(saved, profile)
+                    if outcome in ("cancel", "error-cancel"):
+                        QTest.keyClick(overlay, Qt.Key.Key_Escape)
+                        expected = "Reading area changes cancelled"
+                    else:
+                        overlay.save_button.click()
+                        expected = "Reading areas saved"
+                    self.assertIsNone(tray.calibration_overlay)
+                    self.assertFalse(tray._calibration_capture_pending)
+                    self.assertEqual(tray.dashboard.status.text(), expected)
+                    self.assertEqual(tray.status_action.text(), expected)
+                    self.assertNotIn(
+                        "Adjust the reading areas",
+                        tray.compact_controller.action_reason.toPlainText(),
+                    )
+                    saved = GameProfileStore.load(store.path).get(profile.id)
+                    if outcome in ("save", "retry"):
+                        self.assertEqual(overlay.saved_areas, areas)
+                        self.assertEqual(saved.dialog_region, areas.dialogue)
+                        self.assertEqual(saved.story_region, areas.scene)
+                    else:
+                        self.assertEqual(saved, profile)
                     tray.shutdown()
 
     def test_calibration_capture_and_overlay_errors_replace_pending_status(self):
@@ -12587,7 +12566,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertFalse(tray._calibration_capture_pending)
                 self.assertEqual(
                     tray.dashboard.status.text(),
-                    f"Unable to capture a calibration preview: {failure}",
+                    f"Unable to capture the game image: {failure}",
                 )
                 tray.shutdown()
 
@@ -12597,13 +12576,14 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=Mock(is_live_running=False)),
         )
-        overlay = Mock(saved_region=None, save_error=None, story_dialogue_region=None)
+        overlay = Mock(saved_areas=None, save_error=None)
         try:
             with (
                 patch("vntts.app.show_calibration_overlay", return_value=overlay),
                 patch("vntts.app.QTimer.singleShot") as schedule_capture,
                 patch.object(tray, "restore_control_window") as restore,
             ):
+                tray._calibration_binding = tray._reading_area_binding()
                 tray._open_calibration_overlay(None, Mock())
                 close_overlay = overlay.closed.connect.call_args.args[0]
 
@@ -12705,9 +12685,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.dashboard.show()
                 visible.show()
                 closed.show()
-                overlay = Mock(
-                    saved_region=None, save_error=None, story_dialogue_region=None
-                )
+                overlay = Mock(saved_areas=None, save_error=None)
                 background = object()
 
                 def capture(_target, *, cancel):
@@ -12807,12 +12785,13 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=Mock()),
         )
-        overlay = Mock(saved_region=None, save_error=None, story_dialogue_region=None)
+        overlay = Mock(saved_areas=None, save_error=None)
         try:
             with (
                 patch("vntts.app.show_calibration_overlay", return_value=overlay),
                 patch.object(tray, "restore_control_window") as restore,
             ):
+                tray._calibration_binding = tray._reading_area_binding()
                 tray._open_calibration_overlay(None, Mock())
                 close_overlay = overlay.closed.connect.call_args.args[0]
                 overlay.close.side_effect = close_overlay
@@ -12922,7 +12901,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray.live_stop_runner.active)
         self.assertIsNone(tray._live_stop_generation)
         self.assertTrue(dialog.calibrate_button.isEnabled())
-        self.assertEqual(dialog.calibrate_button.text(), "Change dialogue area...")
+        self.assertEqual(dialog.calibrate_button.text(), "Edit reading areas…")
         self.assertIn("pool unavailable", dialog.warning.toPlainText())
         self.assertIn("pool unavailable", tray.dashboard.status.text())
 
@@ -12963,10 +12942,10 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = tray_application.diagnostics_dialog
         self.assertTrue(dialog.calibrate_button.isVisible())
         self.assertEqual(
-            dialog.calibrate_button.accessibleName(),
-            "Change the capture area containing speaker and dialogue",
+            dialog.calibrate_button.accessibleDescription(),
+            "Edit the dialogue box and the optional scene area.",
         )
-        overlay = Mock(saved_region=None, save_error=None, story_dialogue_region=None)
+        overlay = Mock(saved_areas=None, save_error=None)
         background = object()
 
         with (
@@ -12987,8 +12966,14 @@ class TrayApplicationTest(unittest.TestCase):
             show.assert_called_once_with(
                 geometry,
                 background=background,
-                save_region=tray_application._save_calibration_region,
+                save_areas=ANY,
                 capture_region=controller._capture_region.return_value,
+                story_region=controller._story_region.return_value,
+                draft=False,
+                language=tray_application.settings.ocr_language,
+                minimum_confidence=tray_application.settings.ocr_minimum_confidence,
+                discover_text_layouts=tray_application.settings.discover_text_layouts,
+                story_recognizer=ANY,
             )
 
             overlay.closed.connect.call_args.args[0]()
@@ -13016,13 +13001,25 @@ class TrayApplicationTest(unittest.TestCase):
                 controller_factory=Mock(return_value=Mock()),
                 profile_store=store,
             )
-            tray_application._save_calibration_region(region)
+            scene = DialogRegion(0, 0.1, 1, 0.9)
+            binding = tray_application._reading_area_binding()
+            tray_application._save_reading_areas(
+                ReadingAreas(region, scene, True), binding=binding
+            )
+            edited = GameProfileStore.load(store.path).get(profile.id)
+            self.assertEqual(edited.ocr_regions, profile.ocr_regions)
+            self.assertEqual(edited.story_region, scene)
+            moved = DialogRegion(0.1, 0.65, 0.8, 0.3)
+            tray_application._save_reading_areas(
+                ReadingAreas(moved, scene, False), binding=binding
+            )
 
-            self.assertEqual(store.get(profile.id).dialog_region, region)
+            self.assertEqual(store.get(profile.id).dialog_region, moved)
             self.assertIsNone(store.get(profile.id).ocr_regions)
             reloaded = GameProfileStore.load(store.path)
-            self.assertEqual(reloaded.get(profile.id).dialog_region, region)
+            self.assertEqual(reloaded.get(profile.id).dialog_region, moved)
             self.assertIsNone(reloaded.get(profile.id).ocr_regions)
+            self.assertEqual(reloaded.get(profile.id).story_region, scene)
             tray_application.shutdown()
 
     def test_calibration_profile_save_failure_keeps_previous_region(self):
@@ -13046,7 +13043,10 @@ class TrayApplicationTest(unittest.TestCase):
                 store, "_save_profiles", side_effect=OSError("disk full")
             ):
                 with self.assertRaisesRegex(OSError, "disk full"):
-                    tray_application._save_calibration_region(region)
+                    tray_application._save_reading_areas(
+                        ReadingAreas(region, None, False),
+                        binding=tray_application._reading_area_binding(),
+                    )
 
             self.assertEqual(store.get(profile.id).dialog_region, profile.dialog_region)
             self.assertEqual(store.get(profile.id).ocr_regions, profile.ocr_regions)
@@ -13069,10 +13069,23 @@ class TrayApplicationTest(unittest.TestCase):
                 AppSettings(),
                 controller_factory=Mock(return_value=Mock()),
             )
-            with patch("vntts.app.get_dialog_region_file", return_value=path):
-                tray._save_calibration_region(region)
+            with patch.dict(os.environ, {"VNTTS_DIALOG_REGION_FILE": str(path)}):
+                manual = load_ocr_regions(path)
+                self.assertIsNotNone(manual)
+                scene = DialogRegion(0, 0.1, 1, 0.9)
+                binding = tray._reading_area_binding()
+                tray._save_reading_areas(
+                    ReadingAreas(region, scene, True),
+                    binding=binding,
+                )
+                self.assertEqual(load_ocr_regions(path), manual)
+                moved = DialogRegion(0.1, 0.65, 0.8, 0.3)
+                tray._save_reading_areas(
+                    ReadingAreas(moved, scene, False),
+                    binding=binding,
+                )
 
-            self.assertEqual(load_dialog_region(path), region)
+            self.assertEqual(load_dialog_region(path), moved)
             self.assertIsNone(load_ocr_regions(path))
             tray.shutdown()
 
@@ -13103,7 +13116,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.app.save_dialog_region") as save_region,
+                patch("vntts.durable_settings.save_dialog_region") as save_region,
             ):
                 tray_application.open_profiles()
                 self.wait_until(
@@ -14059,7 +14072,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.app.save_dialog_region"),
+                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(started.wait(1))
@@ -14376,7 +14389,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.app.save_dialog_region"),
+                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(entered.wait(1))
@@ -14426,7 +14439,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.app.save_dialog_region"),
+                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(entered.wait(1))
@@ -14983,7 +14996,7 @@ class TrayApplicationTest(unittest.TestCase):
             patch("vntts.onboarding_ui.show_calibration_overlay") as show,
         ):
             page._capture_finished((None, image), None)
-            show.call_args.kwargs["save_region"](region)
+            show.call_args.kwargs["save_areas"](ReadingAreas(region, None, False))
             page._overlay_closed(show.return_value)
         save.assert_not_called()
         story = DialogRegion(0, 0.1, 1, 0.9)
@@ -15096,8 +15109,13 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.run_onboarding()
         wizard = tray_application.onboarding_wizard
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.test_page.set_result(True, "Rhiannon: Hello.")
 
         with patch(
@@ -15192,8 +15210,13 @@ class TrayApplicationTest(unittest.TestCase):
         return saved, controller, tray, pool, wizard
 
     def _complete_onboarding_preview(self, wizard, pool):
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.show_page(len(wizard.pages) - 1)
         wizard.test_page.run_test()
         pool.run_next()
@@ -15216,7 +15239,13 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.assertEqual(page.sample_text.text(), "Narrator: Test dialogue.")
         wizard.previous_page()
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.7, 0.25))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.6, 0.7, 0.25),
+                wizard.calibration_page.story_region,
+                True,
+            )
+        )
         wizard.next_button.click()
         pool.run_next()
         self.application.processEvents()
@@ -15240,10 +15269,9 @@ class TrayApplicationTest(unittest.TestCase):
         page._capture_binding = wizard.capture_binding()
         with patch("vntts.onboarding_ui.show_calibration_overlay") as show:
             page._capture_finished((None, Image.new("RGB", (800, 600))), None)
-        show.call_args.kwargs["save_region"](draft_dialogue)
-        page.story_region = None
-        page.finish_calibration(draft_dialogue)
-        page.finish_story_area(draft_story)
+        areas = ReadingAreas(draft_dialogue, draft_story, True)
+        show.call_args.kwargs["save_areas"](areas)
+        show.return_value.selected.connect.call_args.args[0](areas)
         self.assertEqual(path.read_bytes(), saved_bytes)
         wizard.show_page(len(wizard.pages) - 1)
         wizard.test_page.run_test()

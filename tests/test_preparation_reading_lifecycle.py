@@ -19,6 +19,7 @@ from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
 from vntts.game_pack import import_game_pack  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 
 
@@ -206,8 +207,13 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         pool = ManualThreadPool()
         tray.onboarding_test_runner.thread_pool = pool
         tray.configuration_runner.thread_pool = pool
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.7, 0.8, 0.2))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.8))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.7, 0.8, 0.2),
+                DialogRegion(0.05, 0.1, 0.9, 0.8),
+                True,
+            )
+        )
         wizard.show_page(len(wizard.pages) - 1)
         wizard.test_page.run_test()
         pool.run_next()

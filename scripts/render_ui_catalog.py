@@ -35,8 +35,9 @@ if TYPE_CHECKING:
     )
     from vntts.authoring.source_reference_quality_ui import SourceReferenceQualityDialog
     from vntts.authoring.workbench_ui import AuthoringWorkbenchDialog
-    from vntts.calibration import CalibrationReviewDialog, DialogRegionOverlay
+    from vntts.calibration import DialogRegionOverlay
     from vntts.game_narrator_ui import GameNarratorDialog
+    from vntts.ocr import OCRResult
     from vntts.ocr_review_ui import OCRReviewDialog
     from vntts.onboarding_ui import OnboardingWizard
     from vntts.pregeneration_audition_ui import VoiceAuditionPanel
@@ -831,79 +832,81 @@ def _shared_character_overview_story(
     return _voice_overview_story(dialog, state)
 
 
-def _calibration_overlay_story(state: str, scene: Image.Image) -> DialogRegionOverlay:
+def _finish_calibration_preview(
+    editor: DialogRegionOverlay,
+    result: OCRResult | None,
+    error: Exception | None = None,
+) -> None:
+    editor.runner.cancel()
+    editor._recognition_finished(result, error)
+
+
+def _calibration_overlay_story(
+    state: str, scene: Image.Image, pool: QThreadPool
+) -> DialogRegionOverlay:
     from PIL import Image, ImageDraw
-    from PySide6.QtCore import QEvent, QPoint, QRect, Qt
-    from PySide6.QtGui import QKeyEvent
-    from PySide6.QtWidgets import QDialog
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
 
     from vntts.calibration import DialogRegionOverlay
-    from vntts.ocr import DialogRegion
-    from vntts.qt_images import pixmap_from_pil
+    from vntts.ocr import DialogRegion, OCRResult
 
-    overlay = DialogRegionOverlay(
-        output=Path("/private/tmp/vntts-ui-catalog-unused-region.json"),
-        background=scene,
-        capture_region=DialogRegion(0.1, 0.6, 0.8, 0.35),
-    )
-    overlay.resize(800, 450)
+    dialogue = DialogRegion(0.1, 0.62, 0.82, 0.32)
+    story = DialogRegion(0.04, 0.28, 0.92, 0.68)
+    text = "I have returned. We can continue our journey."
     if state == "overlay-top-selected":
         scene = Image.new("RGB", (800, 450), "#272936")
         painter = ImageDraw.Draw(scene)
         painter.rectangle((75, 25, 730, 170), fill="#141822", outline="#7a8198")
         painter.text((105, 50), "SELONE", fill="#e9e9e9", font_size=20)
-        painter.text(
-            (105, 95), "The dialogue appears at the top.", fill="#e9e9e9", font_size=20
-        )
-        overlay.background = scene
-        overlay.background_pixmap = pixmap_from_pil(scene)
-        overlay.origin = QPoint(85, 35)
-        overlay.current = QPoint(735, 175)
-    if state in {
-        "overlay-selected",
-        "overlay-save-failure",
-        "overlay-compact-save-error",
-    }:
-        overlay.origin = QPoint(85, 285)
-        overlay.current = QPoint(735, 425)
-    if state == "overlay-compact-save-error":
-        overlay.resize(620, 440)
-        overlay.origin = QPoint(66, 278)
-        overlay.current = QPoint(570, 415)
+        text = "The dialogue appears at the top."
+        painter.text((105, 95), text, fill="#e9e9e9", font_size=20)
+        dialogue = DialogRegion(0.1, 0.05, 0.82, 0.34)
+
+    save_errors = {
+        "overlay-save-failure": "The configuration folder is not writable",
+        "overlay-compact-save-error": (
+            "The temporary file could not be opened because the configuration "
+            "folder is not writable"
+        ),
+    }
+    save_error = save_errors.get(state)
+    editor = DialogRegionOverlay(
+        background=scene,
+        capture_region=None if state == "overlay-default" else dialogue,
+        story_region=story if state == "overlay-selected" else None,
+        save_areas=Mock(side_effect=OSError(save_error)) if save_error else None,
+        recognizer=Mock(),
+        story_recognizer=Mock() if state == "overlay-selected" else None,
+        thread_pool=pool,
+    )
     if state == "overlay-keyboard-selection":
-        overlay.keyPressEvent(
-            QKeyEvent(
-                QEvent.Type.KeyPress,
-                Qt.Key.Key_Return,
-                Qt.KeyboardModifier.NoModifier,
-            )
-        )
-    if state in {"overlay-save-failure", "overlay-compact-save-error"}:
-        overlay.reviewer = Mock(
-            return_value=Mock(exec=Mock(return_value=QDialog.DialogCode.Accepted))
-        )
-        overlay.save_region = Mock(
-            side_effect=OSError("The configuration folder is not writable")
-        )
-        assert overlay.origin is not None and overlay.current is not None
-        overlay._review_rectangle(QRect(overlay.origin, overlay.current))
+        QTest.keyClick(editor.canvas, Qt.Key.Key_Left)
+        editor._debounce.stop()
+        editor._preview_dialogue()
     if state == "overlay-compact-save-error":
-        font = overlay.font()
+        editor.resize(620, 440)
+        font = editor.font()
         font.setPointSize(font.pointSize() + 4)
-        overlay.setFont(font)
-    return overlay
+        editor.setFont(font)
+    _finish_calibration_preview(editor, OCRResult("Selone", text, 94.5, "balanced", 1))
+    if save_error:
+        editor.save_button.click()
+    return editor
 
 
 def _calibration_review_story(
     state: str, scene: Image.Image, pool: QThreadPool
-) -> CalibrationReviewDialog:
+) -> DialogRegionOverlay:
     from PIL import Image, ImageDraw
 
-    from vntts.calibration import CalibrationReviewDialog
-    from vntts.ocr import OCRResult
+    from vntts.calibration import DialogRegionOverlay
+    from vntts.ocr import DialogRegion, OCRResult
 
     long_review = state.startswith("review-long-")
+    scene_review = state == "review-scene-recognized"
     text = "I have returned. We can continue our journey."
+    dialogue = DialogRegion(0.1, 0.62, 0.82, 0.32)
     if long_review:
         lines = [
             f"{index + 1}. We crossed the northern library and waited for the storm to pass."
@@ -914,33 +917,54 @@ def _calibration_review_story(
         painter = ImageDraw.Draw(scene)
         painter.text((40, 30), "SELONE", fill="#e9e9e9", font_size=30)
         painter.multiline_text((40, 90), text, fill="#e9e9e9", spacing=22, font_size=20)
-    crop = scene if long_review else scene.crop((85, 285, 735, 425))
-    dialog = CalibrationReviewDialog(crop, thread_pool=pool)
-    if state in {"review-recognized", "review-compact"} or long_review:
-        dialog._recognition_finished(
-            OCRResult(
-                "Selone",
-                text,
-                94.5,
-                "balanced",
-                1,
-            ),
-            None,
+        dialogue = DialogRegion(0, 0, 1, 1)
+    if scene_review:
+        scene = Image.new("RGB", (800, 450), "#272936")
+        painter = ImageDraw.Draw(scene)
+        painter.text(
+            (230, 195), "The library fell silent.", fill="#e9e9e9", font_size=24
         )
-    elif state in {"review-failure", "review-failure-compact"}:
-        dialog._recognition_finished(
-            None,
-            OSError(
-                "OCR runtime unavailable while checking the selected dialogue area"
-            ),
-        )
-    elif state == "review-empty":
-        dialog._recognition_finished(OCRResult("Narrator", "", 0.0, "none", 0), None)
-    elif state == "review-unreadable-name":
-        dialog._recognition_finished(
+    editor = DialogRegionOverlay(
+        background=scene,
+        capture_region=dialogue,
+        recognizer=Mock(),
+        story_recognizer=Mock() if scene_review else None,
+        thread_pool=pool,
+    )
+    if scene_review:
+        empty_dialogue = OCRResult("Narrator", "", 0.0, "none", 0)
+        _finish_calibration_preview(editor, empty_dialogue)
+        editor.scene_toggle.click()
+        editor.check_scene_button.click()
+        _finish_calibration_preview(
+            editor,
             OCRResult(
                 "Narrator",
-                "I have returned. We can continue our journey.",
+                "The library fell silent.",
+                96.0,
+                "caption-ppocr",
+                1,
+                processed_image=scene.crop((220, 187, 560, 226)),
+            ),
+        )
+    elif state in {"review-recognized", "review-compact"} or long_review:
+        _finish_calibration_preview(
+            editor, OCRResult("Selone", text, 94.5, "balanced", 1)
+        )
+    elif state in {"review-failure", "review-failure-compact"}:
+        _finish_calibration_preview(
+            editor,
+            None,
+            OSError("OCR runtime unavailable while checking the dialogue box"),
+        )
+    elif state == "review-empty":
+        _finish_calibration_preview(editor, OCRResult("Narrator", "", 0.0, "none", 0))
+    elif state == "review-unreadable-name":
+        _finish_calibration_preview(
+            editor,
+            OCRResult(
+                "Narrator",
+                text,
                 47.25,
                 "balanced",
                 1,
@@ -948,35 +972,33 @@ def _calibration_review_story(
                 dialogue_confidence=94.5,
                 speaker_note="Visible name could not be read",
             ),
-            None,
         )
     if state in {"review-compact", "review-failure-compact"} or long_review:
-        dialog.resize(620, 430)
-        font = dialog.font()
+        editor.resize(620, 430)
+        font = editor.font()
         font.setPointSize(18 if long_review else font.pointSize() + 4)
-        dialog.setFont(font)
-    return dialog
+        editor.setFont(font)
+    return editor
 
 
 def _scroll_calibration_review_to_end(widget: QWidget, app: QApplication) -> None:
     from PySide6.QtWidgets import QScrollArea
 
-    from vntts.calibration import CalibrationReviewDialog
+    from vntts.calibration import DialogRegionOverlay
 
-    if isinstance(widget, CalibrationReviewDialog):
-        widget.body_scroll.ensureWidgetVisible(widget.result_text)
-        scroll = widget.result_text.verticalScrollBar()
-    else:
-        image_scroll = widget.findChild(QScrollArea)
-        assert image_scroll is not None
-        scroll = image_scroll.verticalScrollBar()
-    scroll.setValue(scroll.maximum())
-    if isinstance(widget, CalibrationReviewDialog):
+    if isinstance(widget, DialogRegionOverlay):
         cursor = widget.result_text.document().find("END OF DIALOGUE")
         assert not cursor.isNull()
         cursor.clearSelection()
         widget.result_text.setTextCursor(cursor)
         widget.result_text.ensureCursorVisible()
+        scroll = widget.body_scroll.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
+    else:
+        image_scroll = widget.findChild(QScrollArea)
+        assert image_scroll is not None
+        scroll = image_scroll.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
     app.processEvents()
 
 
@@ -985,6 +1007,7 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     from PySide6.QtWidgets import QApplication
 
     from vntts.app import SettingsDialog
+    from vntts.ocr import DialogRegion
     from vntts.settings import AppSettings
 
     root = Path(
@@ -1003,6 +1026,7 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     settings = AppSettings(
         onboarding_completed=True,
         capture_mode="window",
+        discover_text_layouts=state != "capture",
         speech_backend="pocket-tts" if "offline-moss" in state else "moss-tts",
         offline_speech_backend="moss-tts",
         tts_profile="stable",
@@ -1029,9 +1053,14 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
             side_effect=lambda backend, **_kw: backend in ready,
         )
     )
+    saved_areas = state in {"capture", "advanced-capture", "compact-capture"}
+    dialogue = DialogRegion(0.1, 0.62, 0.82, 0.32) if saved_areas else None
+    story = DialogRegion(0.04, 0.28, 0.92, 0.68) if saved_areas else None
     with patch("vntts.app.sys", SimpleNamespace(platform=platform)):
         dialog = SettingsDialog(
             settings,
+            dialogue_region=dialogue,
+            story_region=story,
             model_setup=setup,
         )
         section = {
@@ -2347,6 +2376,7 @@ def _onboarding_test_story(
 def _onboarding_story(state: str) -> QWidget:
     from vntts.ocr import DialogRegion
     from vntts.onboarding_ui import OnboardingWizard
+    from vntts.reading_areas import ReadingAreas
     from vntts.settings import AppSettings
 
     first_run = state.startswith("first-run-")
@@ -2368,8 +2398,13 @@ def _onboarding_story(state: str) -> QWidget:
         and not state.startswith(("diagnostics", "compact-error")),
     )
     if state == "calibration-complete" or state.startswith("test"):
-        wizard.calibration_page.finish_calibration(DialogRegion(0.1, 0.6, 0.8, 0.3))
-        wizard.calibration_page.finish_story_area(DialogRegion(0.05, 0.1, 0.9, 0.85))
+        wizard.calibration_page.finish_calibration(
+            ReadingAreas(
+                DialogRegion(0.1, 0.6, 0.8, 0.3),
+                DialogRegion(0.05, 0.1, 0.9, 0.85),
+                True,
+            )
+        )
     if state.startswith("game-window-error"):
         wizard.configuration_page.game_window.setCurrentText("")
         wizard.configuration_page.update_validation_summary()
@@ -3050,15 +3085,15 @@ def _render_stories(
             (105, 345), "I have returned. We can continue our journey.", fill="#e9e9e9"
         )
         if state.startswith("overlay-"):
-            return _calibration_overlay_story(state, scene)
+            return _calibration_overlay_story(state, scene, IdlePool())
         dialog = _calibration_review_story(state, scene, IdlePool())
         if state.startswith("review-long-enlarged"):
             dialog.show_enlarged_capture()
             enlarged = dialog.capture_preview
             assert enlarged is not None
             enlarged.setParent(None)
-            dialog.deleteLater()
-            QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+            dialog.capture_preview = None
+            _close_catalog_widget(dialog)
             return enlarged
         return dialog
 
@@ -4025,7 +4060,7 @@ def _render_stories(
         "voice-import.compact-replacement": lambda: _voice_import_story(
             "compact-replacement"
         ),
-        "calibration.overlay-empty": lambda: calibration("overlay-empty"),
+        "calibration.overlay-default": lambda: calibration("overlay-default"),
         "calibration.overlay-selected": lambda: calibration("overlay-selected"),
         "calibration.overlay-top-selected": lambda: calibration("overlay-top-selected"),
         "calibration.overlay-save-failure": lambda: calibration("overlay-save-failure"),
@@ -4037,6 +4072,9 @@ def _render_stories(
         ),
         "calibration.review-loading": lambda: calibration("review-loading"),
         "calibration.review-recognized": lambda: calibration("review-recognized"),
+        "calibration.review-scene-recognized": lambda: calibration(
+            "review-scene-recognized"
+        ),
         "calibration.review-empty": lambda: calibration("review-empty"),
         "calibration.review-unreadable-name": lambda: calibration(
             "review-unreadable-name"

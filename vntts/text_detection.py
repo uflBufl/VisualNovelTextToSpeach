@@ -75,7 +75,7 @@ def cached_text_detection_models(
         )
     except (AssetError, OSError) as error:
         raise StoryTextModelRequired(
-            f"Story text recognition files are missing or damaged. {recognition_repair_hint()}"
+            f"Scene text recognition files are missing or damaged. {recognition_repair_hint()}"
         ) from error
     return directory / _DETECTOR_FILENAME, recognizer_path
 

@@ -67,9 +67,9 @@ class StoryAreaReadinessTest(unittest.TestCase):
         self.assertEqual(result.status, "warning")
         self.assertTrue(result.passed)
         self.assertEqual(result.remediation, "story-area")
-        self.assertIn("Set the story area", result.message)
+        self.assertIn("Set the scene area", result.message)
         self.assertIn("outside the dialogue box", result.message)
-        self.assertIn("reading uses the dialogue area", result.message)
+        self.assertIn("reading uses only the dialogue box", result.message)
 
     def test_disabled_discovery_needs_no_profile_or_extra_permission(self):
         loader = Mock(
@@ -81,14 +81,15 @@ class StoryAreaReadinessTest(unittest.TestCase):
         )
         self.assertEqual(result.status, "ok")
         self.assertIsNone(result.remediation)
+        self.assertIn("Scene text is off", result.message)
         loader.assert_not_called()
 
     def test_valid_target_bound_global_and_profile_story_areas_are_ready(self):
         self.global_story_area()
         before = (self.directory / "region.json").read_bytes()
-        self.assertEqual(
-            self.diagnostics()._check_story_area(self.settings).status, "ok"
-        )
+        result = self.diagnostics()._check_story_area(self.settings)
+        self.assertEqual(result.status, "ok")
+        self.assertIn("gives priority to the dialogue box", result.message)
         self.assertEqual((self.directory / "region.json").read_bytes(), before)
         self.profile(story=self.story)
         self.assertEqual(
@@ -154,7 +155,7 @@ class StoryAreaReadinessTest(unittest.TestCase):
         diagnostics._check_platform_permissions = Mock(return_value=None)
         results = diagnostics.run(self.settings)
         self.assertTrue(all(result.passed for result in results))
-        self.assertEqual(results[-1].name, "Story area")
+        self.assertEqual(results[-1].name, "Scene area")
         self.assertEqual(results[-1].status, "warning")
 
     def test_capture_report_contains_only_effective_authorized_geometry(self):

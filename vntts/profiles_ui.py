@@ -409,7 +409,7 @@ class GameProfilesDialog(QDialog):
             if profile.capture_mode == "window"
             else "Screen region"
         )
-        capture += "; saved dialogue area"
+        capture += "; saved dialogue box"
         narrator_routing = (
             "Always live TTS" if profile.force_live_narrator else "Follows audio source"
         )

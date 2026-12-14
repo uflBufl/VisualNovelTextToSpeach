@@ -10,7 +10,12 @@ from PIL import Image
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.model_assets import ModelDownloadCancelled
-from vntts.ocr import DialogRegion, OCRPreviewCancelled, OCRRegions
+from vntts.ocr import (
+    CaptureRegionNeedsCalibration,
+    DialogRegion,
+    OCRPreviewCancelled,
+    OCRRegions,
+)
 from vntts.settings import AppSettings
 from vntts.text_detection import ScreenTextDetection, ScreenTextDetector, TextLine
 
@@ -144,20 +149,19 @@ class StoryAreaPreviewTest(unittest.TestCase):
 
     def test_changed_draft_does_not_reuse_another_crop_body_split(self):
         self.worker.detect.return_value = ScreenTextDetection((), True)
-        with (
-            patch.object(
-                self.controller,
-                "_capture_region",
-                return_value=DialogRegion(0, 0.5, 1, 0.5),
-            ),
-            patch.object(self.controller, "_capture_ocr_regions") as regions,
-        ):
-            result = self.preview()
-        self.assertEqual(result.profile, "dialogue-active")
-        self.assertEqual(
-            self.worker.detect.call_args.kwargs["dialogue_region"], self.dialogue
-        )
-        regions.assert_not_called()
+        for saved in (DialogRegion(0, 0.5, 1, 0.5), CaptureRegionNeedsCalibration()):
+            with (
+                self.subTest(saved=saved),
+                patch.object(self.controller, "_capture_region", side_effect=[saved]),
+                patch.object(self.controller, "_capture_ocr_regions") as regions,
+            ):
+                result = self.preview()
+                self.assertEqual(result.profile, "dialogue-active")
+                self.assertEqual(
+                    self.worker.detect.call_args.kwargs["dialogue_region"],
+                    self.dialogue,
+                )
+                regions.assert_not_called()
 
     def test_draft_confidence_applies_only_to_preview(self):
         self.worker.detect.return_value = ScreenTextDetection(

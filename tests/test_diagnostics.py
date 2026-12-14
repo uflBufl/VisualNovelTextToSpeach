@@ -126,14 +126,14 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("No speaker image", dialog.speaker_processed_preview.text())
         self.assertTrue(dialog.speaker_processed_preview.isHidden())
         self.assertTrue(dialog.enlarge_speaker_button.isHidden())
-        self.assertEqual(dialog.processed_label.text(), "Detected story text crop")
+        self.assertEqual(dialog.processed_label.text(), "Detected scene text crop")
         self.assertIn("internally", dialog.processed_preview.toolTip())
         self.assertEqual(
             dialog.enlarge_processed_button.accessibleName(),
-            "Enlarge detected story text crop",
+            "Enlarge detected scene text crop",
         )
         self.assertIn(
-            "Detected story text crop",
+            "Detected scene text crop",
             dialog._capture_dialog(processed=True).windowTitle(),
         )
         dialog.set_snapshot(
@@ -146,88 +146,38 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertFalse(dialog.enlarge_speaker_button.isHidden())
         dialog.close()
 
-    def test_area_actions_and_pending_lifecycle(self):
+    def test_reading_areas_action_and_pending_lifecycle(self):
         dialog = DiagnosticsDialog(refresh_timeout_ms=60_000)
-        story_requested = Mock()
-        dialogue_requested = Mock()
-        dialog.story_area_requested.connect(story_requested)
-        dialog.calibration_requested.connect(dialogue_requested)
-        dialog.story_area_button.click()
+        edit_requested = Mock()
+        dialog.calibration_requested.connect(edit_requested)
+        self.assertEqual(dialog.calibrate_button.text(), "Edit reading areas…")
         dialog.calibrate_button.click()
-        story_requested.assert_called_once_with()
-        dialogue_requested.assert_called_once_with()
+        edit_requested.assert_called_once_with()
         dialog.request_refresh()
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertFalse(dialog.story_reading.isEnabled())
         self.assertFalse(dialog.calibrate_button.isEnabled())
         dialog.set_calibration_pending(True)
         dialog.cancel_refresh()
-        self.assertFalse(dialog.story_area_button.isEnabled())
         self.assertFalse(dialog.calibrate_button.isEnabled())
         self.assertFalse(dialog.refresh_button.isEnabled())
+        self.assertEqual(dialog.calibrate_button.text(), "Stopping reading...")
         dialog.set_calibration_pending(False)
-        self.assertTrue(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.story_reading.isEnabled())
         self.assertTrue(dialog.calibrate_button.isEnabled())
         self.assertTrue(dialog.refresh_button.isEnabled())
-        dialog.close()
-
-    def test_story_reading_toggle_gates_selection_and_sync_is_silent(self):
-        dialog = DiagnosticsDialog()
-        changed = Mock()
-        selected = Mock()
-        dialog.story_reading_changed.connect(changed)
-        dialog.story_area_requested.connect(selected)
-        dialog.set_story_reading_enabled(False)
-        self.assertFalse(dialog.story_reading.isChecked())
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.calibrate_button.isEnabled())
-        self.assertTrue(dialog.refresh_button.isEnabled())
-        dialog.story_area_button.click()
-        selected.assert_not_called()
-        changed.assert_not_called()
-
-        dialog.story_reading.click()
-        changed.assert_called_once_with(True)
-        self.assertTrue(dialog.story_area_button.isEnabled())
-        dialog.story_area_button.click()
-        selected.assert_called_once_with()
-        dialog.story_reading.click()
-        self.assertEqual(changed.call_args.args, (False,))
-        dialog.request_refresh()
-        dialog.cancel_refresh()
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        dialog.set_calibration_pending(True)
-        dialog.set_story_reading_enabled(True)
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertFalse(dialog.story_reading.isEnabled())
-        dialog.set_calibration_pending(False)
-        self.assertTrue(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.story_reading.isEnabled())
-        self.assertEqual(changed.call_count, 2)
+        self.assertEqual(dialog.calibrate_button.text(), "Edit reading areas…")
         dialog.close()
 
     def test_capture_availability_preserves_refresh_and_calibration_state(self):
         dialog = DiagnosticsDialog()
         refresh_requested = Mock()
         dialog.refresh_requested.connect(refresh_requested)
-        controls = (
-            dialog.story_reading,
-            dialog.story_area_button,
-            dialog.calibrate_button,
-            dialog.refresh_button,
-        )
+        controls = (dialog.calibrate_button, dialog.refresh_button)
         dialog.set_capture_controls_available(False)
         self.assertTrue(all(not control.isEnabled() for control in controls))
         dialog.request_refresh()
         refresh_requested.assert_not_called()
-        dialog.set_story_reading_enabled(False)
         dialog.set_capture_controls_available(True)
-        self.assertFalse(dialog.story_area_button.isEnabled())
-        self.assertTrue(dialog.story_reading.isEnabled())
-        self.assertTrue(dialog.calibrate_button.isEnabled())
+        self.assertTrue(all(control.isEnabled() for control in controls))
 
-        dialog.set_story_reading_enabled(True)
         dialog.request_refresh()
         dialog.set_capture_controls_available(False)
         dialog.set_capture_controls_available(True)

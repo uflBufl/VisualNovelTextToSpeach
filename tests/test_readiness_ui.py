@@ -17,84 +17,65 @@ from vntts.window_capture import WindowInfo  # noqa: E402
 
 
 class ReadinessDialogTest(unittest.TestCase):
-    def test_story_option_gates_stale_remediation_and_other_checks_hide_it(self):
+    def test_reading_area_checks_open_the_same_editor(self):
         pool = ManualThreadPool()
         diagnostics = Mock()
         diagnostics.run.return_value = (
-            DiagnosticResult("Story area", "warning", "Choose an area", "story-area"),
+            DiagnosticResult("Scene area", "warning", "Choose an area", "story-area"),
+            DiagnosticResult("Dialogue box", "warning", "Choose a box", "calibration"),
             DiagnosticResult("OCR", "warning", "Review settings", "settings"),
         )
-        dialog = ReadinessDialog(
-            AppSettings(discover_text_layouts=True), diagnostics, thread_pool=pool
-        )
-        changed = Mock()
-        selected = Mock()
-        dialog.story_reading_changed.connect(changed)
-        dialog.story_area_requested.connect(selected)
+        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
+        edit_requested = Mock()
+        dialog.calibration_requested.connect(edit_requested)
         pool.run_next()
         self.application.processEvents()
-        dialog.select_check("Story area")
-        self.assertFalse(dialog.story_reading.isHidden())
-        self.assertTrue(dialog.story_reading.isChecked())
-        self.assertEqual(dialog.remediation_button.text(), "Set story area")
-        dialog.remediation_button.click()
-        selected.assert_called_once_with()
-
-        dialog.story_reading.click()
-        changed.assert_called_once_with(False)
-        self.assertFalse(dialog.settings.discover_text_layouts)
-        self.assertFalse(dialog.remediation_button.isEnabled())
-        dialog._run_selected_remediation()
-        selected.assert_called_once_with()
-        self.assertFalse(dialog.remediation_reason.isVisibleTo(dialog))
-
-        dialog.set_story_reading_enabled(True)
-        changed.assert_called_once_with(False)
-        self.assertTrue(dialog.remediation_button.isEnabled())
+        dialog.show()
+        for check in ("Scene area", "Dialogue box"):
+            with self.subTest(check=check):
+                edit_requested.reset_mock()
+                dialog.select_check(check)
+                self.assertEqual(
+                    dialog.remediation_button.text(), "Edit reading areas…"
+                )
+                dialog.remediation_button.click()
+                edit_requested.assert_called_once_with()
+                self.assertTrue(dialog.isVisible())
         dialog.select_check("OCR")
-        self.assertTrue(dialog.story_reading.isHidden())
         self.assertTrue(dialog.remediation_button.isEnabled())
         self.assertEqual(dialog.remediation_button.text(), "Open Settings")
         dialog.close()
 
-    def test_story_option_syncs_across_settings_refresh_and_suspend(self):
+    def test_reading_areas_action_waits_for_current_checks(self):
         pool = ManualThreadPool()
         diagnostics = Mock()
         diagnostics.run.return_value = (
-            DiagnosticResult("Story area", "ok", "Dialogue only"),
+            DiagnosticResult("Scene area", "warning", "Choose an area", "story-area"),
         )
-        dialog = ReadinessDialog(
-            AppSettings(discover_text_layouts=False), diagnostics, thread_pool=pool
-        )
-        changed = Mock()
-        dialog.story_reading_changed.connect(changed)
-        self.assertTrue(dialog.story_reading.isHidden())
+        dialog = ReadinessDialog(AppSettings(), diagnostics, thread_pool=pool)
+        edit_requested = Mock()
+        dialog.calibration_requested.connect(edit_requested)
+        self.assertTrue(dialog.remediation_button.isHidden())
         pool.run_next()
         self.application.processEvents()
-        self.assertFalse(dialog.story_reading.isHidden())
-        self.assertFalse(dialog.story_reading.isChecked())
+        self.assertTrue(dialog.remediation_button.isEnabled())
 
         dialog.update_settings(AppSettings(discover_text_layouts=True))
-        self.assertTrue(dialog.story_reading.isChecked())
-        self.assertTrue(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.remediation_button.isHidden())
         pool.run_next()
         self.application.processEvents()
-        self.assertFalse(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.remediation_button.isEnabled())
 
         dialog.suspend_checks()
-        self.assertTrue(dialog.story_reading.isHidden())
-        self.assertFalse(dialog.story_reading.isEnabled())
-        dialog.set_story_reading_enabled(False)
-        self.assertTrue(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.remediation_button.isHidden())
+        dialog.remediation_button.click()
+        edit_requested.assert_not_called()
         dialog.show()
         dialog.resume_checks(AppSettings(discover_text_layouts=False))
-        self.assertTrue(dialog.story_reading.isHidden())
+        self.assertTrue(dialog.remediation_button.isHidden())
         pool.run_next()
         self.application.processEvents()
-        self.assertFalse(dialog.story_reading.isHidden())
-        self.assertFalse(dialog.story_reading.isChecked())
-        self.assertTrue(dialog.story_reading.isEnabled())
-        changed.assert_not_called()
+        self.assertTrue(dialog.remediation_button.isEnabled())
         dialog.close()
 
     def test_each_refresh_checks_the_window_selected_when_queued(self):

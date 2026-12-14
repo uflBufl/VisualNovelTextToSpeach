@@ -1,7 +1,6 @@
 """Background application of already-persisted desktop configuration."""
 
 from collections.abc import Callable
-from enum import IntEnum
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Protocol
@@ -30,9 +29,7 @@ if TYPE_CHECKING:
     from vntts.pregeneration_ui import OfflineAudioPreparationDialog
 
 
-class AreaSelection(IntEnum):
-    DIALOGUE = 2
-    STORY = 3
+EDIT_READING_AREAS = 2
 
 
 class _ConfigurationDialog(Protocol):
@@ -140,9 +137,7 @@ class ConfigurationApplyMixin:
 
         def _create_settings_dialog(self) -> SettingsDialog: ...
 
-        def _pick_settings_area(
-            self, dialog: SettingsDialog, selection: AreaSelection
-        ) -> None: ...
+        def _pick_settings_area(self, dialog: SettingsDialog) -> None: ...
 
         def _create_asset_manager_dialog(self) -> _ConfigurationDialog: ...
 
@@ -410,8 +405,8 @@ class ConfigurationApplyMixin:
             result = dialog.exec()
         finally:
             self._active_settings_dialog = None
-        if result in (AreaSelection.DIALOGUE, AreaSelection.STORY):
-            self._pick_settings_area(dialog, AreaSelection(result))
+        if result == EDIT_READING_AREAS:
+            self._pick_settings_area(dialog)
             return
         try:
             if result == QDialog.DialogCode.Accepted:

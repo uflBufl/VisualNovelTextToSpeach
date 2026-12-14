@@ -1067,7 +1067,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             summary = plain_label_text(dialog.summary)
             self.assertIn("Window not selected", summary)
             self.assertNotIn("Full screen", summary)
-            self.assertIn("saved dialogue area", summary)
+            self.assertIn("saved dialogue box", summary)
             self.assertIn("Narrator: Follows audio source", summary)
             self.assertNotIn("prepared audio first", summary)
             self.assertIn("Game content: story.json", summary)

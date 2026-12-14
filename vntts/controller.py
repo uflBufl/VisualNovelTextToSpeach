@@ -115,6 +115,7 @@ from vntts.live_speech import (
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr import (
+    CaptureRegionNeedsCalibration,
     DialogRegion,
     OCRPreviewCancelled,
     OCRRegions,
@@ -1899,7 +1900,7 @@ class AppController:
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
         if not story_region.contains(dialogue_region):
-            raise ValueError("The Story area must contain the dialogue area")
+            raise ValueError("The scene area must contain the dialogue box")
         minimum = optional_finite_number(
             self.settings.ocr_minimum_confidence
             if minimum_confidence is None
@@ -1907,12 +1908,17 @@ class AppController:
         )
         if minimum is None or not 0 <= minimum <= 100:
             raise ValueError("OCR minimum confidence must be between 0 and 100")
+        # A draft can be the replacement for an obsolete saved coordinate space.
+        try:
+            saved_dialogue = self._capture_region()
+        except CaptureRegionNeedsCalibration:
+            saved_dialogue = None
         frame = CapturedDialogFrame(
             dialogue_region.crop(image),
             0,
             ocr_regions=(
                 self._capture_ocr_regions()
-                if self._capture_region() == dialogue_region
+                if saved_dialogue == dialogue_region
                 else None
             ),
             canonical_image=image,
@@ -2048,8 +2054,8 @@ class AppController:
                 self.caption_discovery_unavailable = True
                 self.error_handler(
                     RuntimeError(
-                        f"Text outside the dialogue area is unavailable: {error}. "
-                        "The calibrated dialogue area remains available."
+                        f"Scene text is unavailable: {error}. "
+                        "Reading can continue in the dialogue box."
                     )
                 )
                 return frame
@@ -5373,9 +5379,9 @@ class AppController:
                         )
         confidence = format_ocr_confidence(result.confidence, minimum_confidence)
         areas = (
-            "the dialogue and Story areas"
+            "the reading areas"
             if self.settings.discover_text_layouts
-            else "the dialogue area"
+            else "the dialogue box"
         )
         self.status_handler(
             f"OCR uncertain: {confidence} (requires {minimum_confidence:g}%). "

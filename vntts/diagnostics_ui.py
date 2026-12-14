@@ -1,7 +1,6 @@
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QPalette, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -16,7 +15,6 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
-from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.inline_notice import WARNING_ACCENT, notice_tint
 from vntts.qt_images import pixmap_from_pil
@@ -27,8 +25,6 @@ from vntts.ui_text import copy_text_button, make_text_copyable
 class DiagnosticsDialog(QDialog):
     refresh_requested = Signal()
     calibration_requested = Signal()
-    story_area_requested = Signal()
-    story_reading_changed = Signal(bool)
     remediation_requested = Signal(str)
     closed = Signal()
 
@@ -60,7 +56,7 @@ class DiagnosticsDialog(QDialog):
 
     def _create_preview_controls(self) -> None:
         self.preview = self._image_preview(
-            "Waiting for a captured dialogue region...", min_height=120
+            "Waiting for a captured dialogue box...", min_height=120
         )
         self.processed_preview = self._image_preview(
             "Waiting for a processed dialogue OCR image...", min_height=120
@@ -73,7 +69,7 @@ class DiagnosticsDialog(QDialog):
         self.speaker_preview = self.speaker_processed_preview
         self.enlarge_button = QPushButton("Enlarge")
         set_action_icon(self.enlarge_button, "expand")
-        self.enlarge_button.setAccessibleName("Enlarge captured dialogue region")
+        self.enlarge_button.setAccessibleName("Enlarge captured dialogue box")
         self.enlarge_button.setEnabled(False)
         self.enlarge_button.clicked.connect(self.enlarge_capture)
         self.enlarge_processed_button = QPushButton("Enlarge")
@@ -91,20 +87,12 @@ class DiagnosticsDialog(QDialog):
         self.enlarge_speaker_button.setEnabled(False)
         self.enlarge_speaker_button.clicked.connect(self.enlarge_speaker_image)
         self.enlarge_speaker_processed_button = self.enlarge_speaker_button
-        self.calibrate_button = QPushButton("Change dialogue area...")
+        self.calibrate_button = QPushButton("Edit reading areas…")
         set_action_icon(self.calibrate_button, "scan")
-        self.calibrate_button.setAccessibleName(
-            "Change the capture area containing speaker and dialogue"
+        self.calibrate_button.setAccessibleDescription(
+            "Edit the dialogue box and the optional scene area."
         )
         self.calibrate_button.clicked.connect(self.calibration_requested.emit)
-        self.story_area_button = QPushButton("Set / change story area...")
-        set_action_icon(self.story_area_button, "scan")
-        self.story_area_button.setAccessibleName("Set or change the story text area")
-        self.story_area_button.clicked.connect(self.story_area_requested.emit)
-        self.story_reading = QCheckBox(STORY_READING_LABEL)
-        self.story_reading.setToolTip(STORY_READING_HINT)
-        self.story_reading.setChecked(True)
-        self.story_reading.toggled.connect(self._story_reading_toggled)
 
     def _create_text_fields(self) -> None:
         self.speaker = QLabel("-")
@@ -228,17 +216,12 @@ class DiagnosticsDialog(QDialog):
         capture_header.addStretch()
         capture_header.addWidget(self.calibrate_button)
         capture_header.addWidget(self.enlarge_button)
-        story_header = QHBoxLayout()
-        story_header.addWidget(self.story_reading)
-        story_header.addWidget(self.story_area_button)
-        story_header.addStretch()
         self._create_technical_details()
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(12, 12, 12, 12)
         body_layout.setSpacing(10)
         body_layout.addLayout(capture_header)
-        body_layout.addLayout(story_header)
         body_layout.addWidget(self.preview)
         body_layout.addLayout(summary)
         body_layout.addWidget(self.speaker_note)
@@ -316,33 +299,17 @@ class DiagnosticsDialog(QDialog):
             and not self.refresh_in_flight
         )
         self.calibrate_button.setEnabled(enabled)
-        self.story_reading.setEnabled(enabled)
-        self.story_area_button.setEnabled(enabled and self.story_reading.isChecked())
         self.refresh_button.setEnabled(enabled)
 
     def set_capture_controls_available(self, available: bool) -> None:
         self.capture_controls_available = available
         self._update_action_state()
 
-    def set_story_reading_enabled(self, enabled: bool) -> None:
-        with QSignalBlocker(self.story_reading):
-            self.story_reading.setChecked(enabled)
-        self._update_action_state()
-
-    def _story_reading_toggled(self, enabled: bool) -> None:
-        self._update_action_state()
-        self.story_reading_changed.emit(enabled)
-
     def set_calibration_pending(self, pending: bool) -> None:
         self.calibration_pending = pending
         self._update_action_state()
         self.calibrate_button.setText(
-            "Stopping reading..." if pending else "Change dialogue area..."
-        )
-        self.calibrate_button.setAccessibleName(
-            "Stopping reading before capture calibration"
-            if pending
-            else "Change the capture area containing speaker and dialogue"
+            "Stopping reading..." if pending else "Edit reading areas…"
         )
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -444,23 +411,23 @@ class DiagnosticsDialog(QDialog):
         self.enlarge_speaker_button.setVisible(not self.story_profile)
         self.speaker_processed_preview.setVisible(not self.story_profile)
         self.processed_label.setText(
-            "Detected story text crop" if self.story_profile else "Dialogue OCR image"
+            "Detected scene text crop" if self.story_profile else "Dialogue OCR image"
         )
         self.speaker_processed_label.setText(
             "Speaker image" if self.story_profile else "Speaker OCR image"
         )
         self.processed_preview.setToolTip(
-            "Detected story text crop; the model handles preprocessing internally."
+            "Detected scene text crop. The model handles preprocessing internally."
             if self.story_profile
             else "The OCR input after preprocessing and any dialogue crop."
         )
         self.enlarge_button.setAccessibleName(
-            "Enlarge captured story region"
+            "Enlarge captured scene area"
             if self.story_profile
-            else "Enlarge captured dialogue region"
+            else "Enlarge captured dialogue box"
         )
         self.enlarge_processed_button.setAccessibleName(
-            "Enlarge detected story text crop"
+            "Enlarge detected scene text crop"
             if self.story_profile
             else "Enlarge processed dialogue OCR image"
         )
@@ -530,14 +497,14 @@ class DiagnosticsDialog(QDialog):
         if self.processed_pixmap is None:
             self.processed_preview.clear()
             self.processed_preview.setText(
-                "No detected story text image is available for this snapshot."
+                "No detected scene text image is available for this snapshot."
                 if self.story_profile
                 else "No processed OCR image is available for this snapshot."
             )
         if self.speaker_processed_pixmap is None:
             self.speaker_processed_preview.clear()
             self.speaker_processed_preview.setText(
-                "No speaker image is available for story text."
+                "No speaker image is available for scene text."
                 if self.story_profile
                 else "No processed speaker OCR image is available for this snapshot."
             )
@@ -616,15 +583,15 @@ class DiagnosticsDialog(QDialog):
             title = "Processed speaker OCR image - enlarged"
         elif processed:
             title = (
-                "Detected story text crop - enlarged"
+                "Detected scene text crop - enlarged"
                 if self.story_profile
                 else "Processed OCR dialogue image - enlarged"
             )
         else:
             title = (
-                "Captured story region - enlarged"
+                "Captured scene area - enlarged"
                 if self.story_profile
-                else "Captured dialogue region - enlarged"
+                else "Captured dialogue box - enlarged"
             )
         dialog.setWindowTitle(title)
         dialog.resize(900, 540)

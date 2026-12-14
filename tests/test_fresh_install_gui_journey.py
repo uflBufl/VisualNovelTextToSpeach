@@ -52,6 +52,7 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoicePlanStore,
 )
 from vntts.prepared_audio_discovery import discover_prepared_audio  # noqa: E402
+from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
 
@@ -177,6 +178,7 @@ def _complete_fresh_onboarding(application, settings):
     onboarding_controller = Mock(
         is_ready=False, is_live_running=False, voice_library=application_voice_library()
     )
+    onboarding_controller._capture_region.return_value = None
     onboarding_controller._story_region.return_value = None
     onboarding_controller.apply_settings.return_value = True
     onboarding_controller.start.return_value = True
@@ -260,11 +262,11 @@ def _complete_fresh_onboarding(application, settings):
                 raise AssertionError("Capture selection did not open the reading areas")
             diagnostics.run.assert_not_called()
             wizard.calibration_page.finish_calibration(
-                DialogRegion(0.1, 0.2, 0.4, 0.16)
+                ReadingAreas(DialogRegion(0.1, 0.2, 0.4, 0.16), None, False)
             )
-            if not wizard.dialogue_only_button.isDefault():
-                raise AssertionError("Preview should be available without a story area")
-            wizard.dialogue_only_button.click()
+            if not wizard.next_button.isDefault():
+                raise AssertionError("Preview should be available without a scene area")
+            wizard.next_button.click()
             _wait_until(
                 application,
                 lambda: wizard.test_page.successful,

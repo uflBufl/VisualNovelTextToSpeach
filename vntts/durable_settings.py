@@ -568,7 +568,7 @@ class DurableSettingsMixin:
         replace_story: bool = False,
     ) -> None:
         if story_region is not None and not story_region.contains(dialog_region):
-            raise ValueError("The story area must include the entire dialogue region")
+            raise ValueError("The scene area must include the entire dialogue box")
         profile_id = settings.active_profile_id
         if profile_id is not None:
             profile = self.profile_store.get(profile_id)
@@ -579,24 +579,26 @@ class DurableSettingsMixin:
                 raise ValueError(
                     "The game profile changed. Select the reading areas again"
                 )
-            _capture_write(
-                self.profile_store.path,
-                profile_id,
-                {
-                    "dialog_region": dialog_region.to_json(),
-                    "ocr_regions": None,
-                    "coordinate_space": CAPTURE_COORDINATE_SPACE,
-                    "story_region": None
-                    if profile.needs_recalibration
-                    else (
-                        profile.story_region.to_json()
-                        if profile.story_region is not None
-                        else None
-                    ),
-                },
-                lambda: self.profile_store.update_region(profile_id, dialog_region),
-                rollback,
-            )
+            # A scene-only edit must not erase the saved speaker/body split.
+            if profile.needs_recalibration or profile.dialog_region != dialog_region:
+                _capture_write(
+                    self.profile_store.path,
+                    profile_id,
+                    {
+                        "dialog_region": dialog_region.to_json(),
+                        "ocr_regions": None,
+                        "coordinate_space": CAPTURE_COORDINATE_SPACE,
+                        "story_region": None
+                        if profile.needs_recalibration
+                        else (
+                            profile.story_region.to_json()
+                            if profile.story_region is not None
+                            else None
+                        ),
+                    },
+                    lambda: self.profile_store.update_region(profile_id, dialog_region),
+                    rollback,
+                )
             if story_region is not None or replace_story:
                 _capture_write(
                     self.profile_store.path,
@@ -609,17 +611,25 @@ class DurableSettingsMixin:
                 )
         else:
             path = get_dialog_region_file()
-            _capture_write(
-                path,
+            snapshot = _capture_snapshot(path)
+            current, _ = snapshot
+            bounds = dialog_region.to_json()
+            if current.get("coordinate_space") not in (
                 None,
-                {
-                    **dialog_region.to_json(),
-                    "coordinate_space": CAPTURE_COORDINATE_SPACE,
-                    "ocr_regions": _MISSING,
-                },
-                lambda: save_dialog_region(dialog_region, path),
-                rollback,
-            )
+                CAPTURE_COORDINATE_SPACE,
+            ) or any(current.get(key) != value for key, value in bounds.items()):
+                _capture_write(
+                    path,
+                    None,
+                    {
+                        **bounds,
+                        "coordinate_space": CAPTURE_COORDINATE_SPACE,
+                        "ocr_regions": _MISSING,
+                    },
+                    lambda: save_dialog_region(dialog_region, path),
+                    rollback,
+                    snapshot=snapshot,
+                )
             if story_region is not None or replace_story:
                 _capture_write(
                     path,

@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -63,7 +62,6 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
-from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import (
     GamePackError,
@@ -86,6 +84,7 @@ from vntts.onboarding import (
     is_diagnostic_results,
 )
 from vntts.playback_button import set_playback_button_state
+from vntts.reading_areas import ReadingAreas, ReadingAreasSummary
 from vntts.reading_install_ui import ReadingModelInstall
 from vntts.release_backends import POCKET_18M_MODEL, speech_model_selection
 from vntts.section_button import SectionButton
@@ -1126,7 +1125,7 @@ class ConfigurationPage(QWizardPage):
         settings = self._base_settings()
         if hasattr(self, "flow"):
             settings = settings.updated(
-                discover_text_layouts=self.flow.calibration_page.discover_text_layouts.isChecked()
+                discover_text_layouts=self.flow.draft_settings.discover_text_layouts
             )
         if capture_target_identity(
             settings.capture_mode, settings.game_window_title
@@ -1486,7 +1485,7 @@ class DiagnosticsPage(QWizardPage):
         self.remediation_reason.setText(result.message)
         labels = {
             "retry-capture": "Retry capture",
-            "story-area": "Set Reading areas",
+            "story-area": "Edit reading areas…",
             "settings": "Open setup options",
             "voices": "Open Voices",
             "permissions": "Open macOS permissions",
@@ -1559,21 +1558,15 @@ class CalibrationPage(QWizardPage):
         capture_target_factory: CaptureTargetFactory,
         capture_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
-        story_recognizer: StoryAreaRecognizer | None = None,
-        *,
-        discover_text_layouts: bool = True,
-        reading_setup: bool = False,
     ) -> None:
         super().__init__()
         self.capture_target_factory = capture_target_factory
         self.capture_region = capture_region
         self.story_region = story_region
-        self.story_recognizer = story_recognizer
-        self._capture_story_area = False
+        self.story_recognizer: StoryAreaRecognizer | None = None
         self._capture_binding: CaptureBinding | None = None
         self.flow: OnboardingWizard
         self.calibrated = False
-        self.story_calibrated = False
         self.overlay: DialogRegionOverlay | None = None
         self.pending_capture_target: WindowCaptureTarget | None = None
         self._calibration_cancelled = False
@@ -1588,94 +1581,29 @@ class CalibrationPage(QWizardPage):
         self.status_notice = InlineNotice()
         self.status = self.status_notice.label
         self.status.setAccessibleName("Reading area status")
-        self.instructions = QLabel("Where the speaker name and dialogue appear.")
-        self.instructions.setWordWrap(True)
-        self.button = QPushButton("Set dialogue area...")
-        set_action_icon(self.button, "scan")
-        self.button.clicked.connect(self.calibrate)
-        self.story_instructions = QLabel(
-            "Optional. Include captions outside the dialogue box. "
-            "You can set this before a caption appears."
-        )
-        self.story_instructions.setWordWrap(True)
-        self.discover_text_layouts = QCheckBox(STORY_READING_LABEL)
-        self.discover_text_layouts.setToolTip(STORY_READING_HINT)
-        self.discover_text_layouts.setChecked(discover_text_layouts)
-        self.discover_text_layouts.toggled.connect(self._discovery_toggled)
-        self.story_button = QPushButton("Set story area...")
-        set_action_icon(self.story_button, "scan")
-        self.story_button.clicked.connect(lambda: self.calibrate(story_area=True))
-        areas = QGridLayout()
-        areas.setHorizontalSpacing(12)
-        areas.setVerticalSpacing(10)
-        areas.setColumnStretch(1, 1)
-        for row, button, description in (
-            (0, self.button, self.instructions),
-            (3, self.story_button, self.story_instructions),
-        ):
-            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-            areas.addWidget(button, row, 0)
-            areas.addWidget(description, row, 1)
-        self.story_options = None
-        if reading_setup:
-            self.story_options = SectionButton("Story captions (optional)")
-            areas.addWidget(self.story_options, 1, 0, 1, 2)
-            for widget in (
-                self.discover_text_layouts,
-                self.story_button,
-                self.story_instructions,
-            ):
-                widget.hide()
-                self.story_options.toggled.connect(widget.setVisible)
-        areas.addWidget(self.discover_text_layouts, 2, 0, 1, 2)
+        self.summary = ReadingAreasSummary()
+        self.summary.edit_button.clicked.connect(self.calibrate)
         layout = QVBoxLayout(self)
         layout.addWidget(self.status_notice)
-        layout.addLayout(areas)
+        layout.addWidget(self.summary)
         layout.addStretch()
-        self._refresh_areas()
 
     def initializePage(self) -> None:
         self._refresh_areas()
 
-    def _discovery_toggled(self, enabled: bool) -> None:
-        if not enabled and self._capture_story_area:
-            self.cancel_calibration()
-        self.flow.draft_settings = self.flow.draft_settings.updated(
-            discover_text_layouts=enabled
-        )
-        self.flow.test_page.invalidate_result()
-        if self.flow.diagnostics_page is not None:
-            self.flow.diagnostics_page.complete = False
-        self._refresh_areas()
-        self.completeChanged.emit()
-
     def _refresh_areas(self) -> None:
-        self.button.setText(
-            "Adjust dialogue area..." if self.calibrated else "Set dialogue area..."
+        dialogue, scene = self.flow.capture_regions()
+        self.summary.update_areas(
+            dialogue, scene, self.flow.draft_settings.discover_text_layouts
         )
-        self.story_button.setText(
-            "Adjust story area..." if self.story_calibrated else "Set story area..."
-        )
-        discovery_enabled = self.discover_text_layouts.isChecked()
-        if self.story_options is not None:
-            self.story_options.setText(
-                "Story captions · Area selected"
-                if discovery_enabled and self.story_calibrated
-                else "Story captions (optional)"
-            )
-        self.story_button.setEnabled(discovery_enabled and self.calibrated)
-        self.story_instructions.setEnabled(discovery_enabled)
         self.status_notice.show_message(
-            "Set the dialogue area first."
-            if not self.calibrated
-            else "Dialogue area ready. Keep a line on screen to hear it. "
-            "You can add a story area later in Settings."
-            if discovery_enabled and not self.story_calibrated
+            "Adjust the scene area to include the dialogue box."
+            if self.calibrated and not self.isComplete()
             else "",
             QStyle.StandardPixmap.SP_MessageBoxInformation,
         )
 
-    def calibrate(self, *, story_area: bool = False) -> None:
+    def calibrate(self) -> None:
         if (
             self.capture_timer.isActive()
             or self.capture_runner.active
@@ -1683,12 +1611,6 @@ class CalibrationPage(QWizardPage):
         ):
             return
         settings = self.flow.draft_settings
-        if story_area and (
-            not self.calibrated or not self.discover_text_layouts.isChecked()
-        ):
-            self._refresh_areas()
-            return
-        self._capture_story_area = story_area
         self._capture_binding = self.flow.capture_binding()
         self._refresh_areas()
         self.status_notice.show_message(
@@ -1784,39 +1706,33 @@ class CalibrationPage(QWizardPage):
             )
             return
 
-        def validate_selection(_region: DialogRegion) -> None:
+        def validate_selection(_areas: ReadingAreas) -> None:
             if binding != self.flow.capture_binding():
                 raise ValueError(
                     "The selected game changed. Capture the reading areas again."
                 )
 
+        settings = self.flow.draft_settings
         try:
-            if self._capture_story_area:
-                overlay = show_calibration_overlay(
-                    geometry,
-                    background=background,
-                    save_region=validate_selection,
-                    capture_region=self.story_region,
-                    story_dialogue_region=self.capture_region,
-                    story_recognizer=self.story_recognizer,
-                    model_setup=self.flow.model_setup,
-                )
-            else:
-                overlay = show_calibration_overlay(
-                    geometry,
-                    background=background,
-                    save_region=validate_selection,
-                    capture_region=self.capture_region,
-                )
+            overlay = show_calibration_overlay(
+                geometry,
+                background=background,
+                capture_region=self.capture_region,
+                story_region=self.story_region,
+                discover_text_layouts=(
+                    self.story_region is not None and settings.discover_text_layouts
+                ),
+                language=settings.ocr_language,
+                minimum_confidence=settings.ocr_minimum_confidence,
+                save_areas=validate_selection,
+                story_recognizer=self.story_recognizer,
+                draft=True,
+            )
         except Exception as error:
             self._capture_failed(error)
             return
         self.overlay = overlay
-        overlay.selected.connect(
-            self.finish_story_area
-            if self._capture_story_area
-            else self.finish_calibration
-        )
+        overlay.selected.connect(self.finish_calibration)
         overlay.closed.connect(
             lambda closed_overlay=overlay: self._overlay_closed(closed_overlay)
         )
@@ -1841,7 +1757,7 @@ class CalibrationPage(QWizardPage):
             message = "The game window is unavailable. Restore it and retry, or go back to choose another window."
         else:
             message = f"Capture failed: {error or 'no image returned'}"
-        button = self.story_button if self._capture_story_area else self.button
+        button = self.summary.edit_button
         self._show_area_error(message)
         button.setText("Retry capture")
         button.setFocus()
@@ -1867,38 +1783,22 @@ class CalibrationPage(QWizardPage):
             self.overlay.close()
         self.restore_wizard()
 
-    def finish_calibration(self, region: DialogRegion) -> None:
-        if region != self.capture_region or not self.calibrated:
-            self.flow.test_page.invalidate_result()
-        self.capture_region = region
-        self.calibrated = True
-        if self.story_region is not None and not self.story_region.contains(region):
-            self.story_region = None
-            self.story_calibrated = False
-        self._refresh_areas()
-        self.completeChanged.emit()
-
-    def finish_story_area(self, region: DialogRegion) -> None:
+    def finish_calibration(self, areas: ReadingAreas) -> None:
+        settings = self.flow.draft_settings
+        scene_toggled = areas.enabled != settings.discover_text_layouts
+        if scene_toggled:
+            self.flow.draft_settings = settings.updated(
+                discover_text_layouts=areas.enabled
+            )
+            if self.flow.diagnostics_page is not None:
+                self.flow.diagnostics_page.complete = False
         if (
-            self._capture_binding is not None
-            and self._capture_binding != self.flow.capture_binding()
+            scene_toggled
+            or (areas.dialogue, areas.scene) != self.flow.capture_regions()
         ):
-            self._show_area_error(
-                "The selected game changed. Select the story area again."
-            )
-            return
-        if not self.calibrated or self.capture_region is None:
-            self._refresh_areas()
-            return
-        if not region.contains(self.capture_region):
-            self._show_area_error(
-                "The story area must include the entire dialogue area."
-            )
-            return
-        if region != self.story_region or not self.story_calibrated:
             self.flow.test_page.invalidate_result()
-        self.story_region = region
-        self.story_calibrated = True
+        self.capture_region, self.story_region = areas.dialogue, areas.scene
+        self.calibrated = True
         self._refresh_areas()
         self.completeChanged.emit()
 
@@ -1909,18 +1809,11 @@ class CalibrationPage(QWizardPage):
             visibility.restore()
 
     def isComplete(self) -> bool:
-        return (
-            self.calibrated
-            and self.capture_region is not None
-            and (
-                not self.discover_text_layouts.isChecked()
-                or (
-                    self.story_calibrated
-                    and self.story_region is not None
-                    and self.story_region.contains(self.capture_region)
-                )
-            )
-        )
+        if not self.calibrated or self.capture_region is None:
+            return False
+        if self.story_region is None:
+            return not self.flow.draft_settings.discover_text_layouts
+        return self.story_region.contains(self.capture_region)
 
     def validatePage(self) -> bool:
         return self.isComplete()
@@ -2241,8 +2134,8 @@ class OnboardingWizard(QDialog):
         welcome = QWizardPage()
         welcome.setTitle("Set up Visual Novel Text to Speech")
         welcome_text = QLabel(
-            "This wizard selects the game, verifies OCR and audio, calibrates "
-            "the dialogue area and optional story area, and runs a complete speech test.\n\n"
+            "This wizard selects the game, verifies OCR and audio, sets up "
+            "the dialogue box and optional scene area, and runs a complete speech test.\n\n"
             "After setup: Prepare offline audio -> choose stories and narrator -> "
             "generate and activate audio -> Start reading in the game. "
             "You can also read immediately with live TTS."
@@ -2268,8 +2161,6 @@ class OnboardingWizard(QDialog):
             capture_target_factory,
             capture_region,
             story_region,
-            discover_text_layouts=settings.discover_text_layouts,
-            reading_setup=reading_setup,
         )
         self.test_page = EndToEndTestPage(
             self.configuration_page.speech_controls,
@@ -2347,13 +2238,6 @@ class OnboardingWizard(QDialog):
         set_action_icon(self.cancel_button, "x")
         self.back_button.clicked.connect(self.previous_page)
         self.next_button.clicked.connect(lambda: self.next_page(read_line=True))
-        self.dialogue_only_button = QPushButton("Read this line")
-        set_action_icon(self.dialogue_only_button, "play")
-        self.dialogue_only_button.setAccessibleDescription(
-            "Try the selected dialogue now. Add a story area later in Settings."
-        )
-        self.dialogue_only_button.setAutoDefault(False)
-        self.dialogue_only_button.clicked.connect(self._read_dialogue_only)
         self.finish_button.clicked.connect(self.accept)
         self.cancel_button.clicked.connect(self.reject)
         navigation = QHBoxLayout()
@@ -2361,7 +2245,6 @@ class OnboardingWizard(QDialog):
         navigation.addStretch()
         navigation.addWidget(self.back_button)
         navigation.addWidget(self.next_button)
-        navigation.addWidget(self.dialogue_only_button)
         navigation.addWidget(self.finish_button)
         return navigation
 
@@ -2436,10 +2319,6 @@ class OnboardingWizard(QDialog):
         if self.current_page_index:
             self.show_page(self.current_page_index - 1)
 
-    def _read_dialogue_only(self) -> None:
-        self.calibration_page.discover_text_layouts.setChecked(False)
-        self.next_page(read_line=True)
-
     def next_page(self, *, read_line: bool = False) -> None:
         page = self.pages[self.current_page_index]
         if (
@@ -2504,11 +2383,10 @@ class OnboardingWizard(QDialog):
             else (None, None)
         )
         page.calibrated = page.capture_region is not None
-        page.story_calibrated = (
-            page.capture_region is not None
-            and page.story_region is not None
-            and page.story_region.contains(page.capture_region)
-        )
+        if page.calibrated and page.story_region is None:
+            self.draft_settings = self.draft_settings.updated(
+                discover_text_layouts=False
+            )
         page._refresh_areas()
         page.completeChanged.emit()
 
@@ -2551,15 +2429,7 @@ class OnboardingWizard(QDialog):
         self.back_button.setEnabled(self.current_page_index > 0 and not test_running)
         self.back_button.setVisible(self.current_page_index > 0)
         self.cancel_button.setEnabled(not test_running)
-        offer_dialogue_only = (
-            self.reading_setup
-            and page is self.calibration_page
-            and self.calibration_page.calibrated
-            and not complete
-        )
-        self.dialogue_only_button.setVisible(offer_dialogue_only)
-        self.dialogue_only_button.setText("Read this line" if speech_ready else "Next")
-        self.next_button.setVisible(not final and not offer_dialogue_only)
+        self.next_button.setVisible(not final)
         self.next_button.setText(
             "Read this line"
             if self.reading_setup
@@ -2573,12 +2443,7 @@ class OnboardingWizard(QDialog):
         self.finish_button.setEnabled(bool(complete))
         actions = {
             self.configuration_page: self.configuration_page.refresh_button,
-            self.calibration_page: (
-                self.calibration_page.story_button
-                if self.calibration_page.calibrated
-                and not self.calibration_page.story_calibrated
-                else self.calibration_page.button
-            ),
+            self.calibration_page: self.calibration_page.summary.edit_button,
             self.test_page: self.test_page.button,
         }
         if self.diagnostics_page is not None:
@@ -2588,8 +2453,6 @@ class OnboardingWizard(QDialog):
             if complete
             else actions.get(page)
         )
-        if offer_dialogue_only:
-            primary = self.dialogue_only_button
         if primary is not None and (not primary.isEnabled() or primary.isHidden()):
             primary = None
         if test_running:
@@ -2618,10 +2481,7 @@ class OnboardingWizard(QDialog):
                 else ()
             ),
             self.next_button,
-            self.dialogue_only_button,
             self.finish_button,
-            self.calibration_page.button,
-            self.calibration_page.story_button,
             *actions.values(),
         ):
             button.setAutoDefault(False)
@@ -2651,18 +2511,17 @@ class OnboardingWizard(QDialog):
 
     def capture_regions(self) -> tuple[DialogRegion | None, DialogRegion | None]:
         page = self.calibration_page
-        return (
-            page.capture_region if page.calibrated else None,
-            page.story_region if page.story_calibrated else None,
-        )
+        if not page.calibrated:
+            return None, None
+        return page.capture_region, page.story_region
 
     def resume_after_editor(self, settings: AppSettings) -> None:
         page = self.configuration_page
         before = page.original_settings
         draft_before = page.settings()
         if settings.discover_text_layouts != before.discover_text_layouts:
-            self.calibration_page.discover_text_layouts.setChecked(
-                settings.discover_text_layouts
+            self.draft_settings = self.draft_settings.updated(
+                discover_text_layouts=settings.discover_text_layouts
             )
         if settings.live_model_choice != before.live_model_choice:
             page.live_model_choice = None

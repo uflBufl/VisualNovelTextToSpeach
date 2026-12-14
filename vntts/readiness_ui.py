@@ -5,7 +5,6 @@ from threading import Event
 from PySide6.QtCore import (
     QEvent,
     QObject,
-    QSignalBlocker,
     Qt,
     QThreadPool,
     QTimer,
@@ -23,7 +22,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -43,7 +41,6 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.calibration_help import STORY_READING_HINT, STORY_READING_LABEL
 from vntts.ocr_language_ui import LANGUAGE_NAMES
 from vntts.onboarding import (
     DiagnosticResult,
@@ -58,8 +55,6 @@ from vntts.window_capture import WindowInfo
 
 
 class ReadinessDialog(QDialog):
-    story_area_requested = Signal()
-    story_reading_changed = Signal(bool)
     reading_requested = Signal()
     settings_requested = Signal()
     permissions_requested = Signal()
@@ -182,12 +177,6 @@ class ReadinessDialog(QDialog):
         self.remediation_reason.setAutoFillBackground(False)
         self.reason_scroll.viewport().setAutoFillBackground(False)
         guidance.addWidget(self.reason_scroll)
-        self.story_reading = QCheckBox(STORY_READING_LABEL)
-        self.story_reading.setToolTip(STORY_READING_HINT)
-        self.story_reading.setChecked(settings.discover_text_layouts)
-        self.story_reading.toggled.connect(self._story_reading_toggled)
-        self.story_reading.hide()
-        guidance.addWidget(self.story_reading)
         remediation.addLayout(guidance, 1)
         self.remediation_button = QPushButton("Fix selected issue")
         self.remediation_button.setAccessibleName("Fix selected readiness issue")
@@ -270,24 +259,7 @@ class ReadinessDialog(QDialog):
 
     def update_settings(self, settings: AppSettings) -> None:
         self.settings = settings
-        self.set_story_reading_enabled(settings.discover_text_layouts)
         self.refresh()
-
-    def set_story_reading_enabled(self, enabled: bool) -> None:
-        if (
-            self.settings.discover_text_layouts == enabled
-            and self.story_reading.isChecked() == enabled
-        ):
-            return
-        self.settings = self.settings.updated(discover_text_layouts=enabled)
-        with QSignalBlocker(self.story_reading):
-            self.story_reading.setChecked(enabled)
-        self._update_remediation()
-
-    def _story_reading_toggled(self, enabled: bool) -> None:
-        self.settings = self.settings.updated(discover_text_layouts=enabled)
-        self._update_remediation()
-        self.story_reading_changed.emit(enabled)
 
     def suspend_checks(self) -> None:
         self._suspended = True
@@ -295,7 +267,6 @@ class ReadinessDialog(QDialog):
 
     def resume_checks(self, settings: AppSettings) -> None:
         self.settings = settings
-        self.set_story_reading_enabled(settings.discover_text_layouts)
         if not self._suspended:
             return
         self._suspended = False
@@ -503,17 +474,8 @@ class ReadinessDialog(QDialog):
         has_result = (
             not self._checks_running and not self._suspended and result is not None
         )
-        story_selected = (
-            has_result
-            and result is not None
-            and (result.name == "Story area" or result.remediation == "story-area")
-        )
-        self.story_reading.setVisible(story_selected)
-        self.story_reading.setEnabled(bool(story_selected))
         self.next_step.setVisible(
-            has_result
-            and result is not None
-            and (story_selected or result.status != "ok")
+            has_result and result is not None and result.status != "ok"
         )
         self.check_name.setText(result.name if result is not None else "")
         set_style_flag(
@@ -543,8 +505,6 @@ class ReadinessDialog(QDialog):
                 "Select a warning or error to see whether VNTTS can open its fix."
             )
             return
-        if story_selected and not self.story_reading.isChecked():
-            return
         if result.status == "ok":
             self.remediation_reason.setText(
                 f"{result.name} is ready; no remediation is needed."
@@ -572,10 +532,10 @@ class ReadinessDialog(QDialog):
             return
         actions = {
             "retry-capture": ("Retry capture", "refresh-cw"),
-            "story-area": ("Set story area", "scan"),
+            "story-area": ("Edit reading areas…", "scan"),
             "settings": ("Open Settings", "settings"),
             "permissions": ("Open Permissions", "key-round"),
-            "calibration": ("Open Calibration", "scan"),
+            "calibration": ("Edit reading areas…", "scan"),
             "voices": ("Open Voices", "audio-lines"),
         }
         remediation = result.remediation
@@ -613,10 +573,6 @@ class ReadinessDialog(QDialog):
             or self._suspended
             or result is None
             or result.status == "ok"
-            or (
-                result.remediation == "story-area"
-                and not self.story_reading.isChecked()
-            )
         ):
             return
         if result.remediation == "retry-capture":
@@ -633,7 +589,7 @@ class ReadinessDialog(QDialog):
                 )
             return
         signals = {
-            "story-area": self.story_area_requested,
+            "story-area": self.calibration_requested,
             "settings": self.settings_requested,
             "permissions": self.permissions_requested,
             "calibration": self.calibration_requested,

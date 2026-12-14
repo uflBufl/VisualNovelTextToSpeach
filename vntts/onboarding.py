@@ -138,32 +138,33 @@ class OnboardingDiagnostics:
     def _check_story_area(self, settings: AppSettings) -> DiagnosticResult:
         if not settings.discover_text_layouts:
             return DiagnosticResult(
-                "Story area",
+                "Scene area",
                 "ok",
-                "Only the dialogue box is read.",
+                "Scene text is off. Reading uses only the dialogue box.",
             )
         try:
             region = resolve_story_region(settings, self.profile_store_loader())
         except CaptureRegionNeedsCalibration:
             return DiagnosticResult(
-                "Story area",
+                "Scene area",
                 "warning",
-                "Saved capture areas need recalibration. Set Story area for the current game window. "
-                "Dialogue-only reading remains available after Dialogue area calibration.",
+                "Saved reading areas need recalibration for the current capture source. "
+                "Set the dialogue box to restore dialogue reading.",
                 "story-area",
             )
         if region is None:
             return DiagnosticResult(
-                "Story area",
+                "Scene area",
                 "warning",
-                "Set the story area to read text outside the dialogue box. "
-                "Until then, reading uses the dialogue area.",
+                "Set the scene area to read text outside the dialogue box. "
+                "Until then, reading uses only the dialogue box.",
                 "story-area",
             )
         return DiagnosticResult(
-            "Story area",
+            "Scene area",
             "ok",
-            "Story area is permitted for this capture target and contains Dialogue area.",
+            "Reading gives priority to the dialogue box. "
+            "It reads text in the scene area when it finds no dialogue.",
         )
 
     def moss_installation_space(
@@ -375,7 +376,7 @@ class OnboardingDiagnostics:
         description = (
             settings.game_window_title or ""
             if settings.capture_mode == "window"
-            else "Calibrated screen region"
+            else "Screen region"
         )
         return DiagnosticResult("Capture source", "ok", description)
 
