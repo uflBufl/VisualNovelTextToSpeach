@@ -50,6 +50,7 @@ from vntts.authoring.speech_quality import (
 from vntts.document_identity import is_lowercase_sha256
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.numeric_values import optional_finite_number
+from vntts.services.tts_engine import TTSInputError
 from vntts.synthesis import SynthesisCompletion, SynthesisResult
 from vntts.voices import synthesis_character_for_line
 
@@ -127,6 +128,9 @@ class SpeechContentMismatch(BulkGenerationError):
 def failure_kind(error: object, completion: SynthesisCompletion | None = None) -> str:
     if completion is SynthesisCompletion.CANCELLED:
         return "cancelled"
+    if isinstance(error, TTSInputError):
+        # A rejected input can mention limits without having generated any audio.
+        return "backend_error"
     if isinstance(error, IncompleteSynthesisError):
         return (
             "cancelled"

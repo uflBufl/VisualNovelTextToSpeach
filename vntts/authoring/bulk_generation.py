@@ -302,6 +302,7 @@ from vntts.fish_context import (
     FISH_CONTEXT_INSTRUCTION_FIELD,
     validate_fish_instruction,
 )
+from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
     measure_generation_phase,
     measure_generation_run,
@@ -318,12 +319,13 @@ from vntts.pregeneration_contract import (
     supports_generation_seed,
 )
 from vntts.reading_diagnostics import record_diagnostic_event
-from vntts.services.tts_engine import TTSError
+from vntts.services.tts_engine import TTSError, TTSInputError
 from vntts.speech_content_advice import (
     is_unrelated_speech_transcript,
     normalize_speech_text,
 )
 from vntts.speech_presentation import speech_runtime_label
+from vntts.support import record_background_operation
 from vntts.synthesis import (
     SynthesisCachePolicy,
     SynthesisCancellation,
@@ -1727,13 +1729,27 @@ def _store_failed_generation_attempt(
     attempt_seed: int,
     request_seed: int | None,
     attempt_repair: JsonDocument | None,
-    run_attempts: int,
+    retry_now: bool,
     defer_retry: bool = False,
 ) -> _GenerationFailureResult:
     captured_partial: bytes | None = None
     is_cancelled = (
         completion is SynthesisCompletion.CANCELLED or request.cancellation_requested()
     )
+    if (
+        not is_cancelled
+        and run.provider == "fish-s2-pro"
+        and fish_gguf_requested(run.model)
+    ):
+        record_background_operation(
+            "fish-gguf-line-failure",
+            0,
+            "failed",
+            queue_id_sha256=request.queue_id_sha256,
+            line_id=plan.item.line_id,
+            speaker=plan.item.speaker,
+            error_type=type(error).__name__,
+        )
     failure_audio = _retain_generation_failure_audio(
         run, plan, rendered, partial, is_cancelled
     )
@@ -1804,7 +1820,7 @@ def _store_failed_generation_attempt(
         _retain_previous_failure(failure, run.items.get(plan.queue_id, plan.existing))
     _retain_failure_plan_metadata(run, plan, value, attempt_repair)
     run.items[plan.queue_id] = value
-    if run_attempts < plan.attempt_limit and not is_cancelled and not defer_retry:
+    if retry_now and not is_cancelled:
         _write_active_phase(
             run.state_path,
             run.state,
@@ -2389,11 +2405,12 @@ def _execute_generation_item(
             except BulkGenerationError:
                 attempt.partial.unlink(missing_ok=True)
                 raise
+            retry = run_attempts < plan.attempt_limit and not isinstance(
+                error, TTSInputError
+            )
             defer_to = (
                 fish_batch.retry_queue(item_index)
-                if fish_batch is not None
-                and run_attempts == 1
-                and run_attempts < plan.attempt_limit
+                if retry and fish_batch is not None and run_attempts == 1
                 else None
             )
             failure = _store_failed_generation_attempt(
@@ -2413,7 +2430,7 @@ def _execute_generation_item(
                 attempt_seed=attempt.attempt_seed,
                 request_seed=attempt.request_seed,
                 attempt_repair=attempt.attempt_repair,
-                run_attempts=run_attempts,
+                retry_now=retry and defer_to is None,
                 defer_retry=defer_to is not None,
             )
             last_error = failure.last_error
@@ -2428,6 +2445,8 @@ def _execute_generation_item(
                     captured_silence_failure=captured_silence_failure,
                     prefetched_render=prefetched_render,
                 )
+            if not retry:
+                break
             if defer_to is not None:
                 defer_to.append(plan.queue_id)
                 break

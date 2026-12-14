@@ -1582,6 +1582,37 @@ class DesktopSessionTimingLogTest(unittest.TestCase):
 
 
 class PerformanceLogTest(unittest.TestCase):
+    def test_gguf_error_details_are_scoped_to_render_or_line_without_dialogue(self):
+        log = PerformanceLog()
+        details = dict(
+            queue_id_sha256="b" * 64,
+            http_status=500,
+            failure_reason="missing_reference_text",
+            reference_transcript_present=False,
+            reference_text="private sample",
+            input="private dialogue",
+            response_body="private error",
+            speaker="Ada",
+            line_id="chapter:42",
+        )
+        for operation in ("fish-gguf-offline", "fish-gguf-line-failure", "other"):
+            log.record(operation, 0, "failed", **details)
+        render, line, other = log.report()["events"]
+        self.assertEqual(render["http_status"], 500)
+        self.assertEqual(render["failure_reason"], "missing_reference_text")
+        self.assertIs(render["reference_transcript_present"], False)
+        self.assertEqual(render["queue_id_sha256"], line["queue_id_sha256"])
+        self.assertEqual(line["speaker"], "Ada")
+        self.assertEqual(line["line_id"], "chapter:42")
+        for event in (render, other):
+            self.assertNotIn("speaker", event)
+            self.assertNotIn("line_id", event)
+        for event in (line, other):
+            self.assertNotIn("failure_reason", event)
+            self.assertNotIn("http_status", event)
+        self.assertNotIn("private", repr(log.snapshot()))
+        self.assertNotIn("private", repr(log.report()))
+
     def test_append_and_rotation_keep_cold_start_and_recent_events_in_order(self):
         for limits in ({"maximum_entries": 16}, {"maximum_bytes": 4096}):
             with self.subTest(limits=limits), TemporaryDirectory() as directory:
@@ -2121,6 +2152,40 @@ class SupportBundleBuilderTest(unittest.TestCase):
         self.assertEqual(binding["provenance"]["method"], "manual")
         self.assertEqual(
             binding["provenance"]["evidence"], {"selected_in": "voice-picker"}
+        )
+
+    def test_reference_text_availability_excludes_both_original_and_edited_words(self):
+        with TemporaryDirectory() as directory:
+            library = VoiceLibrary(Path(directory) / "voices")
+            for role, value in (("Ada", None), ("Ben", ""), ("Cara", "private text")):
+                evidence = {"source_excerpts": ["private subtitle"]}
+                if value is not None:
+                    evidence["reference_transcript"] = value
+                library.select(
+                    role,
+                    route="voice",
+                    source_id="preset:alba",
+                    method="manual",
+                    evidence=evidence,
+                    algorithm="voice-picker-v1",
+                )
+            report = collect_voice_bindings(library)
+        self.assertNotIn("private", repr(report))
+        flags = {
+            entry["role"]: (
+                entry["reference_transcript_present"],
+                entry["reference_transcript_cleared"],
+                entry["source_excerpts_present"],
+            )
+            for entry in report["bindings"]
+        }
+        self.assertEqual(
+            flags,
+            {
+                "Ada": (False, False, True),
+                "Ben": (False, True, True),
+                "Cara": (True, False, True),
+            },
         )
 
     def test_every_sensitive_settings_path_is_redacted_by_metadata(self):

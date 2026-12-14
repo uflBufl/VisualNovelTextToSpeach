@@ -80,7 +80,11 @@ from vntts.runtime_platform import (
     uses_chatterbox_mlx,
 )
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
-from vntts.services.tts_engine import SpeechRuntimeError
+from vntts.services.tts_engine import (
+    SpeechRuntimeError,
+    TTSInputError,
+    is_fatal_cuda_message,
+)
 from vntts.speech_backend import (
     ChatterboxNanoVoiceRouterBackend,
     MossTTSVoiceRouterBackend,
@@ -240,24 +244,6 @@ StartupProgress: TypeAlias = Callable[[str], None] | None
 
 class FatalSpeechWorkerError(TTSSynthesisError):
     """The worker cannot safely accept another synthesis request."""
-
-
-def _fatal_cuda_error(error: Exception) -> bool:
-    message = str(error).lower()
-    return (
-        isinstance(error, RuntimeError)
-        and "cuda" in message
-        and any(
-            marker in message
-            for marker in (
-                "device-side assert",
-                "illegal memory access",
-                "misaligned address",
-                "launch failure",
-                "context is destroyed",
-            )
-        )
-    )
 
 
 class _ReadableBinaryStream(Protocol):
@@ -1319,7 +1305,11 @@ def worker_main(
                         f"Unsupported speech worker command: {command_type!r}"
                     )
             except Exception as error:
-                fatal = _fatal_cuda_error(error)
+                fatal = (
+                    isinstance(error, RuntimeError)
+                    and not isinstance(error, TTSInputError)
+                    and is_fatal_cuda_message(str(error))
+                )
                 _write_frame(
                     protocol_out,
                     {
@@ -2997,13 +2987,15 @@ class IsolatedSpeechBackend:
         self, process: WorkerProcess, document: FrameDocument, command_type: str
     ) -> None:
         fatal = document.get("type") != "error"
-        error_type = (
-            FatalSpeechWorkerError
-            if fatal
-            else TTSConfigurationError
-            if document.get("error_type") == "TTSConfigurationError"
-            else TTSSynthesisError
-        )
+        error_type: type[TTSSynthesisError | TTSConfigurationError]
+        if fatal:
+            error_type = FatalSpeechWorkerError
+        elif document.get("error_type") == "TTSConfigurationError":
+            error_type = TTSConfigurationError
+        elif document.get("error_type") == "TTSInputError":
+            error_type = TTSInputError
+        else:
+            error_type = TTSSynthesisError
         error = error_type(
             document.get("error")
             or f"{self.name} isolated worker stopped during {command_type}"

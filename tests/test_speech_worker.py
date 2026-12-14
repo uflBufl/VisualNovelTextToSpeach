@@ -23,7 +23,7 @@ from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.model_assets import ModelAssetManager
 from vntts.playback import replay_audio_capture_context
 from vntts.playback_observer import playback_preparation_context
-from vntts.services.tts_engine import SpeechRuntimeError
+from vntts.services.tts_engine import SpeechRuntimeError, TTSInputError
 from vntts.speech_backend import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_worker import (
     _REQUIRED_MODULES,
@@ -1890,11 +1890,15 @@ class SpeechWorkerTest(unittest.TestCase):
                 self.assertIn("asynchronously reported", failure["traceback"])
                 self.assertIsNone(_read_frame(outgoing))
 
-    def test_cuda_out_of_memory_keeps_worker_available_for_next_request(self):
+    def test_nonfatal_errors_keep_worker_available_for_next_request(self):
         registry = CharacterVoiceRegistry()
         backend = FakeWorkerBackend(registry)
         backend.prime = MagicMock(
-            side_effect=(RuntimeError("CUDA out of memory"), True)
+            side_effect=(
+                RuntimeError("CUDA out of memory"),
+                TTSInputError("Rejected input mentioning CUDA launch failure"),
+                True,
+            )
         )
         incoming, outgoing = BytesIO(), BytesIO()
         _write_frame(
@@ -1907,7 +1911,7 @@ class SpeechWorkerTest(unittest.TestCase):
                 "options": {},
             },
         )
-        for request_id in ("first", "second"):
+        for request_id in ("first", "second", "third"):
             _write_frame(
                 incoming,
                 {
@@ -1930,9 +1934,12 @@ class SpeechWorkerTest(unittest.TestCase):
         outgoing.seek(0)
         self.assertEqual(_read_frame(outgoing)[0]["type"], "health")
         self.assertEqual(_read_frame(outgoing)[0]["type"], "error")
+        failure, _ = _read_frame(outgoing)
+        self.assertEqual(failure["type"], "error")
+        self.assertEqual(failure["error_type"], "TTSInputError")
         self.assertEqual(
             _read_frame(outgoing)[0],
-            {"type": "primed", "request_id": "second", "value": True},
+            {"type": "primed", "request_id": "third", "value": True},
         )
 
     def test_parent_retires_fatal_worker_and_preserves_remote_traceback(self):
@@ -2029,10 +2036,11 @@ class SpeechWorkerTest(unittest.TestCase):
             [("set-live-mode", False), ("prime", None)],
         )
 
-    def test_parent_preserves_only_explicit_configuration_errors_from_worker(self):
+    def test_parent_preserves_known_worker_error_types(self):
         for command in ("prime", "render"):
             for wire_error, expected in (
                 ("TTSConfigurationError", TTSConfigurationError),
+                ("TTSInputError", TTSInputError),
                 ("TTSSynthesisError", TTSSynthesisError),
                 ("ValueError", TTSSynthesisError),
                 (None, TTSSynthesisError),

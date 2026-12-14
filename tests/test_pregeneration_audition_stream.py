@@ -52,7 +52,8 @@ class StreamingPreviewTest(unittest.TestCase):
         ).return_value
         self.server.process = None
 
-        def chunks(body, *, streaming, cancelled):
+        def chunks(body, *, streaming, cancelled, queue_id_sha256=None):
+            self.assertIsNone(queue_id_sha256)
             self.assertTrue(streaming)
             yield self.samples[:3528].tobytes()
             yield self.samples[3528:7056].tobytes()

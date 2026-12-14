@@ -1596,6 +1596,21 @@ performance_fields = (
     "reason",
 )
 
+_fish_render_fields = (
+    "http_status",
+    "failure_reason",
+    "reference_transcript_present",
+)
+_fish_line_fields = ("line_id", "speaker")
+
+
+def _performance_fields(operation: object) -> tuple[str, ...]:
+    if operation == "fish-gguf-line-failure":
+        return performance_fields + _fish_line_fields
+    if operation in ("fish-gguf-offline", "fish-gguf-streaming", "fish-gguf-batch"):
+        return performance_fields + _fish_render_fields
+    return performance_fields
+
 
 _PERFORMANCE_LOG_BYTES = 2 * 1024 * 1024
 
@@ -1613,7 +1628,7 @@ class PerformanceLog(RuntimeSupportLog):
     ) -> None:
         super().__init__(
             maximum_entries=maximum_entries,
-            detail_fields=performance_fields,
+            detail_fields=performance_fields + _fish_render_fields + _fish_line_fields,
             maximum_bytes=maximum_bytes,
             clock=clock,
             path=path,
@@ -1695,7 +1710,11 @@ class PerformanceLog(RuntimeSupportLog):
             operation=operation,
             outcome=outcome,
             elapsed_ms=round(elapsed_ms, 3),
-            **{key: details[key] for key in performance_fields if key in details},
+            **{
+                key: details[key]
+                for key in _performance_fields(operation)
+                if key in details
+            },
         )
 
     def report(self) -> SupportDocument:
@@ -3304,6 +3323,15 @@ def collect_capture_configuration(
     return report
 
 
+def _reference_text_summary(evidence: SupportDocument) -> SupportDocument:
+    transcript = evidence.get("reference_transcript")
+    return {
+        "reference_transcript_present": bool(transcript),
+        "reference_transcript_cleared": transcript == "",
+        "source_excerpts_present": bool(evidence.get("source_excerpts")),
+    }
+
+
 def collect_voice_bindings(library: VoiceLibrary | None) -> SupportDocument:
     """Expose effective voice decisions without exporting paths or audio."""
     if library is None:
@@ -3330,6 +3358,9 @@ def collect_voice_bindings(library: VoiceLibrary | None) -> SupportDocument:
                 "route": binding.route,
                 "source_id": binding.source_id,
                 "source_sha256s": list(binding.source_sha256s),
+                **_reference_text_summary(
+                    _support_mapping(binding.provenance.get("evidence"))
+                ),
                 "provenance": {
                     "method": binding.provenance.get("method"),
                     "algorithm": binding.provenance.get("algorithm"),
@@ -3391,7 +3422,7 @@ def sanitize_event(entry: SupportDetails) -> SupportDocument:
     if entry.get("level") == "performance":
         sanitized.update(
             (key, _sanitize_event_value(entry[key]))
-            for key in performance_fields
+            for key in _performance_fields(entry.get("operation"))
             if key in entry
         )
     if entry.get("level") == "desktop-timing":

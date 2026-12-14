@@ -317,6 +317,7 @@ def game_character_inventory_plan(
             selected,
             source_speaker=actual.source_speaker,
             reference_sha256s=actual.reference_sha256s,
+            reference_transcript=actual.reference_transcript,
             first_reference_duration_seconds=actual.first_reference_duration_seconds,
         )
         group = replace(
@@ -373,7 +374,7 @@ def merge_voice_plans(primary: VoicePlan, *others: VoicePlan) -> VoicePlan:
         for candidate in group.candidates_by_source.values():
             transcript = " ".join((candidate.reference_transcript or "").split())
             duplicate = None
-            for existing in candidates if plan_index else ():
+            for index, existing in enumerate(candidates if plan_index else ()):
                 previous_plan, _group, original_id = origins[existing.source_id]
                 known_transcripts = transcripts[existing.source_id]
                 if (
@@ -401,6 +402,19 @@ def merge_voice_plans(primary: VoicePlan, *others: VoicePlan) -> VoicePlan:
                     == sorted(existing.source_line_ids)
                 )
                 if same_origin or same_audio or same_game_reference:
+                    # The imported WAV can arrive before its exact game transcript.
+                    # Keep the original route and any explicitly chosen text (even
+                    # an empty string). A saved voice is a separate user decision.
+                    if (
+                        transcript
+                        and existing.reference_transcript is None
+                        and existing.candidate_origin != "saved"
+                        and (same_audio or same_game_reference)
+                    ):
+                        candidates[index] = replace(
+                            existing,
+                            reference_transcript=candidate.reference_transcript,
+                        )
                     duplicate = existing.source_id
                     break
             if duplicate is not None:
@@ -419,7 +433,7 @@ def merge_voice_plans(primary: VoicePlan, *others: VoicePlan) -> VoicePlan:
             transcripts[source_id] = {transcript} if transcript else set()
             candidates.append(replace(candidate, source_id=source_id))
 
-    if len(candidates) == len(primary.groups[0].candidates_by_source):
+    if candidates == list(primary.groups[0].candidates_by_source.values()):
         return primary
 
     def resolve(

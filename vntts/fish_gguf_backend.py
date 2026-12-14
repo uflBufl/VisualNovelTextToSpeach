@@ -19,7 +19,7 @@ import soxr
 
 from vntts.fish_backend import FISH_NARRATOR, FishVoiceRouterBase, _FishChunk
 from vntts.fish_gguf_installation import ensure_fish_gguf, fish_gguf_paths
-from vntts.fish_gguf_server import RATE, FishServer
+from vntts.fish_gguf_server import RATE, SPEAKER_TAG, FishServer
 from vntts.fish_model import MODEL_GGUF_IDENTITY, fish_gguf_requested
 from vntts.runtime_platform import is_windows_x64
 from vntts.runtime_preparation import (
@@ -29,6 +29,7 @@ from vntts.runtime_preparation import (
 )
 from vntts.services.tts_engine import (
     TTSConfigurationError,
+    TTSInputError,
     TTSSynthesisError,
     validate_volume,
 )
@@ -150,7 +151,11 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             assert conditioning.source is not None
             try:
                 reference = _reference(conditioning.source)
-            except (OSError, RuntimeError, ValueError) as error:
+            except ValueError as error:
+                raise TTSInputError(
+                    f"Fish GGUF cannot use the recording for {character!r}: {error}"
+                ) from error
+            except (OSError, RuntimeError) as error:
                 raise TTSConfigurationError(
                     f"Fish GGUF could not prepare voice {character!r}: {error}"
                 ) from error
@@ -218,11 +223,13 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
         prepared: MossTTSPreparedSpeech, *, batch: bool = False
     ) -> dict[str, object]:
         reference, transcript = cast(tuple[str, str], prepared.prompt_audio_codes)
-        text = "<|speaker:0|>" + prepared.text
+        text = SPEAKER_TAG + prepared.text
         body: dict[str, object] = {
             ("text" if batch else "input"): text,
             "voice_ref": {"type": "base64", "data": reference},
-            "reference_text": transcript,
+            # audio.cpp drops empty options but requires reference_text for inline
+            # audio. Its Fish prompt builder prefixes even wordless audio with this tag.
+            "reference_text": transcript or SPEAKER_TAG,
             "temperature": 0.7,
             "top_p": 0.7,
             "top_k": 30,
@@ -264,6 +271,8 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
                 clips = list(
                     self._server.render(body, streaming=False, cancelled=cancelled)
                 )
+        except TTSInputError:
+            raise
         except Exception as error:
             # Stories handles a failed native batch by retrying individual lines.
             raise TTSSynthesisError(str(error)) from error
@@ -311,7 +320,12 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
         # playback, accumulate a small lead against jitter between CUDA frames.
         initial = bytearray() if self.playback_active and not request.preview else None
         with closing(
-            self._server.render(body, streaming=streaming, cancelled=cancelled)
+            self._server.render(
+                body,
+                streaming=streaming,
+                cancelled=cancelled,
+                queue_id_sha256=request.queue_id_sha256,
+            )
         ) as chunks:
             for pcm in chunks:
                 if initial is not None:

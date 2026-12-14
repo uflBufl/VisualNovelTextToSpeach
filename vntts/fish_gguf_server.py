@@ -20,13 +20,55 @@ from time import monotonic
 from vntts.fish_gguf_installation import FishGgufPaths
 from vntts.moss_cpp_backend import _launch_owned_process, _WindowsKillOnCloseJob
 from vntts.native_resources import NativeResourceSampler
+from vntts.services.tts_engine import TTSInputError, is_fatal_cuda_message
 from vntts.subprocess_utils import terminate_running_process
 from vntts.support import performance_operation_id, record_background_operation
 
 RATE = 44100
+SPEAKER_TAG = "<|speaker:0|>"
 _HOST = "127.0.0.1"
 _MAX_AUDIO_BYTES = RATE * 2 * 30
+_MAX_ERROR_BYTES = 8192
 _MODES = ("streaming", "offline")
+
+
+def _rejection_reason(response: http.client.HTTPResponse) -> str:
+    # audio.cpp may include the request text or a local path in error.message.
+    # Only use known signatures and never propagate the payload to diagnostics.
+    fallback = (
+        "invalid_request" if response.status in (400, 413, 415, 422) else "server_error"
+    )
+    data = response.read(_MAX_ERROR_BYTES + 1)
+    if len(data) > _MAX_ERROR_BYTES:
+        return fallback
+    if response.length:
+        raise ValueError("Incomplete Fish GGUF error response")
+    try:
+        payload = json.loads(data)
+    except ValueError, RecursionError:
+        return fallback
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return fallback
+    message = error.get("message")
+    # v0.9.8 reports these input errors as server_error (HTTP 500).
+    if message in (
+        "Fish Audio prepare with inline reference audio requires reference_text option",
+        "Fish Audio request with inline reference audio requires reference_text option",
+    ):
+        return "missing_reference_text"
+    if (
+        error.get("type") == "invalid_request_error"
+        or message == "Fish Audio request text must not be empty"
+    ):
+        return "invalid_request"
+    if (
+        isinstance(message, str)
+        and response.status >= 500
+        and is_fatal_cuda_message(message)
+    ):
+        return "fatal_cuda"
+    return fallback
 
 
 def _wav_pcm(data: bytes) -> bytes:
@@ -221,6 +263,11 @@ class FishServer:
         watcher.start()
         try:
             yield
+            # A response can arrive between two watcher polls.
+            if cancelled():
+                raise InterruptedError("Fish GGUF request cancelled")
+            if monotonic() >= deadline:
+                raise TimeoutError("Fish GGUF generation timed out")
         except BaseException:
             self.stop()
             if monotonic() >= deadline and not cancelled():
@@ -231,7 +278,12 @@ class FishServer:
             watcher.join()
 
     def render(
-        self, body: dict[str, object], *, streaming: bool, cancelled: Callable[[], bool]
+        self,
+        body: dict[str, object],
+        *,
+        streaming: bool,
+        cancelled: Callable[[], bool],
+        queue_id_sha256: str | None = None,
     ) -> Generator[bytes]:
         mode = "streaming" if streaming else "offline"
         process = self.process
@@ -245,6 +297,8 @@ class FishServer:
         started = monotonic()
         first_ms = None
         outcome = "failed"
+        http_status = None
+        failure_reason = None
         previous = self._mode
         samples = 0
         sampler = None
@@ -269,11 +323,18 @@ class FishServer:
                     {"Content-Type": "application/json"},
                 )
                 with conn.getresponse() as response:
-                    if response.status != 200:
+                    http_status = response.status
+                    if 400 <= http_status < 600:
+                        failure_reason = _rejection_reason(response)
+                        if failure_reason == "fatal_cuda":
+                            raise RuntimeError(
+                                f"Fish GGUF {mode} fatal CUDA error (HTTP {http_status})"
+                            )
+                    elif http_status != 200:
                         raise RuntimeError(
-                            f"Fish GGUF {mode} generation failed (HTTP {response.status})"
+                            f"Unexpected Fish GGUF response (HTTP {http_status})"
                         )
-                    if streaming:
+                    elif streaming:
                         for chunk in _stream_pcm(response):
                             if first_ms is None:
                                 first_ms = (monotonic() - started) * 1000
@@ -287,12 +348,27 @@ class FishServer:
                         )
                         samples = sum(len(clip) // 2 for clip in clips)
                         first_ms = (monotonic() - started) * 1000
+            # A complete rejection ends the request cleanly. Raise only after
+            # leaving the guard so the next line can reuse the loaded model.
+            if failure_reason:
+                message = f"Fish GGUF {mode} generation failed (HTTP {http_status})"
+                if failure_reason == "missing_reference_text":
+                    raise TTSInputError(f"{message}: voice requires reference_text")
+                if failure_reason == "invalid_request":
+                    raise TTSInputError(f"{message}: invalid request")
+                raise RuntimeError(message)
             self._mode = mode
             if batch_size:
                 self._sampled_batch = True
             outcome = "complete"
             if not streaming:
                 yield from clips
+        except TimeoutError:
+            failure_reason = "timeout"
+            raise
+        except OSError, http.client.HTTPException:
+            failure_reason = "transport_error"
+            raise
         finally:
             elapsed_ms = (monotonic() - started) * 1000
             audio_ms = samples * 1000 / RATE
@@ -307,11 +383,26 @@ class FishServer:
                             memory.update(
                                 device_total_bytes=total, device_free_bytes=total - used
                             )
+            details: dict[str, object] = {}
+            if not batch_size:
+                transcript = body.get("reference_text")
+                details["reference_transcript_present"] = bool(
+                    isinstance(transcript, str)
+                    and transcript.strip().removeprefix(SPEAKER_TAG).strip()
+                )
+            if cancelled():
+                outcome = failure_reason = "cancelled"
+            if outcome != "complete":
+                details["failure_reason"] = failure_reason or "protocol_error"
+                if http_status is not None:
+                    details["http_status"] = http_status
             record_background_operation(
                 "fish-gguf-batch" if batch_size else "fish-gguf-" + mode,
                 elapsed_ms,
-                "cancelled" if cancelled() else outcome,
+                outcome,
                 operation_id=performance_operation_id.get() or secrets.token_hex(16),
+                queue_id_sha256=queue_id_sha256,
+                **details,
                 worker_pid=process.pid,
                 batch_size=batch_size or 1,
                 audio_ms=round(audio_ms),

@@ -827,7 +827,7 @@ def _group_inputs(
         )
     )
     assignment = _effective_assignment_source(
-        settings, first.routing_role, library=snapshot
+        settings, first.routing_role, library=snapshot, catalog=(registry, facts)
     )
     binding = snapshot.binding(character) if snapshot is not None else None
     if binding is None and snapshot is not None and first.variant_key is not None:
@@ -1342,7 +1342,10 @@ class VoicePlanStore:
                     settings,
                     registry,
                     assignment_source=_effective_assignment_source(
-                        settings, "Narrator", library=library_snapshot
+                        settings,
+                        "Narrator",
+                        library=library_snapshot,
+                        catalog=(registry, reference_facts),
                     ),
                     reference_facts=reference_facts,
                 )
@@ -1713,15 +1716,6 @@ class VoicePlanStore:
         assignment_source = inputs.assignment_source
         bound_source = assignment_source or dialogue_source
         binding = inputs.binding
-        if (
-            binding is not None
-            and not is_narrator(character)
-            and voice_binding_source_id(binding) == assignment_source
-        ):
-            assignment_source = (
-                _saved_original_source(binding, registry, reference_facts)
-                or assignment_source
-            )
         manually_selected_source = (
             assignment_source
             if binding is not None and binding.provenance.get("method") == "manual"
@@ -2539,6 +2533,7 @@ def _effective_assignment_source(
     character: str,
     *,
     library: VoiceLibrary | None = None,
+    catalog: tuple[CharacterVoiceRegistry, _VoiceReferenceFacts] | None = None,
 ) -> str | None:
     if library is not None:
         binding = compatible_voice_binding(
@@ -2571,6 +2566,8 @@ def _effective_assignment_source(
                 "cloning access. Add voice cloning to Pocket TTS in Settings > Models, "
                 "choose a built-in Pocket voice, or select another engine."
             )
+        if binding is not None and catalog is not None:
+            return _saved_original_source(binding, *catalog) or source_id
         return source_id
     return None
 
@@ -2581,7 +2578,7 @@ def _saved_original_source(
     reference_facts: _VoiceReferenceFacts,
 ) -> str | None:
     """Prefer the original source when it preserves the saved voice choice."""
-    if binding.route != "voice" or binding.provenance.get("method") != "manual":
+    if binding.route != "voice" or not binding.source_sha256s:
         return None
     evidence = binding.provenance.get("evidence")
     if not isinstance(evidence, dict):
@@ -2593,22 +2590,25 @@ def _saved_original_source(
         voice = _candidate_from_source(source_id, registry)
     except PregenerationVoiceError:
         return None
-    try:
+    if voice is None:
+        return None
+    saved = evidence.get("reference_transcript") or None
+    if voice.reference_transcript != saved:
+        # A supplied transcript, including an explicit clear, overrides the catalog.
         if (
-            voice is not None
-            and (
-                "reference_transcript" not in evidence
-                or evidence.get("reference_transcript_from_source") is True
-                or voice.reference_transcript
-                == (evidence["reference_transcript"] or None)
-            )
-            and voice_binding_matches_references(
-                binding,
-                tuple(
-                    reference_facts.reference(voice, path)[0]
-                    for path in voice.references
-                ),
-            )
+            "reference_transcript" in evidence
+            and evidence.get("reference_transcript_from_source") is not True
+        ):
+            return None
+    elif binding.provenance.get("method") == "automatic" or is_narrator(binding.role):
+        # Keep the library identity stable when the conditioning is unchanged.
+        return None
+    try:
+        if voice_binding_matches_references(
+            binding,
+            tuple(
+                reference_facts.reference(voice, path)[0] for path in voice.references
+            ),
         ):
             return source_id
     except OSError, VoiceManifestError:

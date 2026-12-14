@@ -19,7 +19,11 @@ from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
 from vntts.fish_gguf_installation import FishGgufPaths
 from vntts.fish_gguf_server import RATE, _launch_owned_process
 from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF, MODEL_GGUF_IDENTITY
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
+from vntts.services.tts_engine import (
+    TTSConfigurationError,
+    TTSInputError,
+    TTSSynthesisError,
+)
 from vntts.speech_worker import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,
@@ -44,6 +48,11 @@ class Handler(BaseHTTPRequestHandler):
         body=json.loads(self.rfile.read(int(self.headers['content-length'])))
         with open('requests.jsonl', 'a', encoding='utf-8') as out:
             print(json.dumps(body), file=out)
+        if body.get('input','').endswith('Reject'):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"error":{"type":"invalid_request_error","message":"private response"}}')
+            return
         if body.get('input','').endswith('Wait'):
             Path('pending').touch()
             time.sleep(20)
@@ -217,6 +226,73 @@ class FishGgufBackendTests(unittest.TestCase):
             )
         backend.shutdown()
         self.assertIsNotNone(process.poll())
+
+    def test_recording_without_words_keeps_audio_in_preview_story_and_batch(self):
+        source = self.root / "sample.flac"
+        self.registry = CharacterVoiceRegistry(
+            [
+                CharacterVoice("Ada", "reference", reference=source),
+                CharacterVoice(
+                    "Eve", "reference", reference=source, reference_transcript=""
+                ),
+                CharacterVoice(
+                    "Sam",
+                    "reference",
+                    reference=source,
+                    reference_transcript="Actual words.",
+                ),
+            ]
+        )
+        backend = self.backend()
+        preview = SynthesisRequest("Ada", "Preview", preview=True)
+        story = SynthesisRequest("Eve", "Story", queue_id_sha256="b" * 64)
+        for request in (preview, story):
+            result = backend.render(request).collect()
+            self.assertEqual(result.completion, SynthesisCompletion.COMPLETE)
+            details = self.metrics.call_args.kwargs
+            self.assertFalse(details["reference_transcript_present"])
+            self.assertEqual(details["queue_id_sha256"], request.queue_id_sha256)
+        backend.render_batch([story, SynthesisRequest("Sam", "Another line")])
+        first, second, batch = self.requests()
+        blank, known = batch["requests"]
+        self.assertEqual(known["reference_text"], "Actual words.")
+        for body in (first, second, blank):
+            self.assertEqual(body["reference_text"], "<|speaker:0|>")
+            self.assertEqual(body["voice_ref"], known["voice_ref"])
+        self.assertIsNone(self.registry.resolve("Ada").reference_transcript)
+        self.assertEqual(self.registry.resolve("Eve").reference_transcript, "")
+
+    def test_rejected_input_reaches_stories_without_restarting_or_leaking_text(self):
+        backend = self.backend()
+        backend.render(SynthesisRequest("Ada", "Warm up")).collect()
+        process = backend.process
+        bad = SynthesisRequest("Ada", "Reject", queue_id_sha256="a" * 64)
+        with self.assertRaises(TTSInputError) as caught:
+            backend.render(bad).collect()
+        details = self.metrics.call_args.kwargs
+        self.assertEqual(details["http_status"], 400)
+        self.assertEqual(details["failure_reason"], "invalid_request")
+        self.assertEqual(details["queue_id_sha256"], bad.queue_id_sha256)
+        self.assertTrue(details["reference_transcript_present"])
+        self.assertNotIn("private response", str(caught.exception))
+        self.assertNotIn("private response", repr(details))
+        self.assertNotIn("Reject", repr(details))
+        self.assertNotIn("queue_id_sha256", self.requests()[1])
+        result = backend.render(SynthesisRequest("Ada", "Next line")).collect()
+        self.assertEqual(result.completion, SynthesisCompletion.COMPLETE)
+        self.assertIs(backend.process, process)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_reference_over_the_inline_limit_is_rejected_before_startup(self):
+        source = self.root / "long.wav"
+        sf.write(source, np.zeros(60 * 8000, dtype=np.float32), 8000)
+        self.registry = CharacterVoiceRegistry(
+            [CharacterVoice("Ada", "reference", reference=source)]
+        )
+        backend = self.backend()
+        with self.assertRaisesRegex(TTSInputError, "5 MiB"):
+            backend.render(SynthesisRequest("Ada", "Hello")).collect()
+        self.assertIsNone(backend.process)
 
     def test_cancel_during_blocking_offline_inference_stops_process_and_can_retry(self):
         backend = self.backend()

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import stat
 import unittest
@@ -24,6 +25,7 @@ from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.generation_failures import failure_record
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.speech_quality import SpeechQuality, SpeechSilenceValidationError
+from vntts.fish_model import MODEL_GGUF_IDENTITY
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import measure_generation_phase, measure_generation_run
 from vntts.pregeneration_contract import PlannedLiveFallback
@@ -47,6 +49,7 @@ from vntts.pregeneration_recovery import (
     plan_automatic_recovery,
 )
 from vntts.pregeneration_voices import VoicePlan
+from vntts.services.tts_engine import TTSInputError, TTSSynthesisError
 from vntts.support import PerformanceLog
 from vntts.synthesis import SynthesisCompletion
 
@@ -722,6 +725,60 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 before = len(renderer.requests)
                 worker.generate_and_recover(source, plan)
                 self.assertEqual(len(renderer.requests), before)
+
+    def test_fish_retries_only_transient_errors_and_logs_safe_line_identity(self):
+        with TemporaryDirectory() as directory:
+            items = [queue_item(name) for name in ("bad", "good")]
+            message = "Private reference exceeds input limit"
+            renderer = SyntheticRenderer(
+                [TTSInputError(message), TTSSynthesisError(message)],
+                diagnostics_backend="fish-s2-pro",
+            )
+            renderer.model_name = MODEL_GGUF_IDENTITY
+            worker, source, plan = self._fish_session(directory, items, renderer)
+            plan = replace(plan, synthesis_model=renderer.model_name)
+            log = PerformanceLog()
+            with (
+                patch("vntts.support.performance_log", log),
+                patch(
+                    "vntts.pregeneration_generation._load_whisper",
+                    return_value=lambda _: items[1]["text"],
+                ),
+            ):
+                result = worker.generate_and_recover(source, plan)
+                worker.generate_and_recover(source, plan)
+            self.assertEqual(
+                [(r.text, r.seed) for r in renderer.requests],
+                [(items[0]["text"], 0), (items[1]["text"], 0), (items[1]["text"], 1)],
+            )
+            self.assertEqual(result.attempted_actions, 0)
+            self.assertEqual(result.live_fallbacks, 1)
+            self.assertEqual(result.generation.generated, 1)
+            state = generation_state.load_generation_state(
+                result.generation.state, source.queue
+            )
+            rejected = state["items"][items[0]["queue_id"]]
+            self.assertEqual(rejected["attempts"], 1)
+            self.assertEqual(rejected["failure"]["error_type"], "TTSInputError")
+            self.assertEqual(rejected["status"], "live_fallback")
+            failures = [
+                event
+                for event in log.report()["events"]
+                if event["operation"] == "fish-gguf-line-failure"
+            ]
+            self.assertEqual(
+                [e["error_type"] for e in failures],
+                ["TTSInputError", "TTSSynthesisError"],
+            )
+            for event, item in zip(failures, items, strict=True):
+                self.assertEqual(event["line_id"], item["line_id"])
+                self.assertEqual(event["speaker"], item["speaker"])
+                self.assertEqual(
+                    event["queue_id_sha256"],
+                    hashlib.sha256(item["queue_id"].encode()).hexdigest(),
+                )
+                self.assertNotIn(item["text"], str(event))
+                self.assertNotIn(message, str(event))
 
     def test_fish_seek_retries_unrelated_speech_before_approving_a_single_line(self):
         with TemporaryDirectory() as directory:

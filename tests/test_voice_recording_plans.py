@@ -99,6 +99,46 @@ class VoiceRecordingPlansTest(unittest.TestCase):
             [candidate.source_id for candidate in merged.groups[0].candidates],
             ["character:unknown", "character:second"],
         )
+        self.assertEqual(
+            [
+                candidate.reference_transcript
+                for candidate in merged.groups[0].candidates
+            ],
+            ["First words.", "Other words."],
+        )
+
+    def test_merge_recovers_exact_recording_words_without_overriding_saved_choices(
+        self,
+    ):
+        source = self.candidate(
+            "character:imported",
+            source_bank="same.bnk",
+            source_line_ids=("line:1",),
+            source_excerpts=("A displayed subtitle.",),
+        )
+        game = replace(
+            source,
+            source_id="character:game",
+            reference_sha256s=(),
+            reference_transcript="Actual words.",
+        )
+        deferred = self.plan(game, deferred_reference=Mock())
+        primary = self.plan(source)
+        merged = merge_voice_plans(primary, deferred)
+        group = merged.groups[0]
+        self.assertEqual(len(group.candidates), 1)
+        self.assertEqual(group.source_id, source.source_id)
+        self.assertEqual(group.candidates[0].source_excerpts, source.source_excerpts)
+        _, selected = merged.deferred_reference(
+            merged, group, source.source_id, for_cloning=True
+        )
+        self.assertEqual(selected.candidates[0].reference_transcript, "Actual words.")
+        for unchanged in (
+            replace(source, reference_transcript=""),
+            replace(source, candidate_origin="saved"),
+        ):
+            original = self.plan(unchanged)
+            self.assertIs(merge_voice_plans(original, deferred), original)
 
     def test_game_identity_matches_imported_audio_only_with_nonempty_bank_and_lines(
         self,

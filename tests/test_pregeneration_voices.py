@@ -25,6 +25,7 @@ from tests.voice_manifest_fixtures import (
     write_player_candidate_manifest,
 )
 from vntts.content_revision import reusable_file_signature
+from vntts.fish_model import MODEL_GGUF
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.pregeneration_queue import (
     PregenerationInputStore,
@@ -2300,6 +2301,86 @@ class VoicePlanStoreTest(unittest.TestCase):
             binding = library.binding("Rhiannon")
             self.assertEqual(selected.source_id, voice_binding_source_id(binding))
             self.assertEqual(selected.reference_sha256s, binding.source_sha256s)
+
+    def test_fish_replans_saved_player_and_narrator_with_current_reference_text(self):
+        for qualified, original in ((False, None), (True, "Previous transcript.")):
+            with self.subTest(qualified=qualified), TemporaryDirectory() as directory:
+                root = Path(directory)
+                job, jobs = self.create_fixture(root)
+                manifest = write_player_candidate_manifest(
+                    root / "voices", job.story_index_sha256, quality_scores=(99,)
+                )
+                document = json.loads(manifest.read_bytes())
+                voice = document["voices"][0]
+                if original:
+                    voice["vntts.reference_transcript"] = original
+                    manifest.write_text(json.dumps(document))
+                library = VoiceLibrary(root / "library")
+                remember_voice_binding(
+                    library,
+                    CharacterVoiceRegistry.from_file(manifest),
+                    "Narrator",
+                    "character:playercandidaterhiannon1",
+                )
+                planner = VoicePlanStore(jobs, voice_library=library)
+                settings = AppSettings(
+                    speech_backend="fish-s2-pro", tts_model=MODEL_GGUF
+                )
+                inputs = PregenerationInputStore(jobs)
+
+                def qualify(plan):
+                    group = next(g for g in plan.groups if g.character == "Rhiannon")
+                    return {group.group_id: group.candidates[0].source_id}
+
+                def prepare(expected):
+                    plan = planner.create(
+                        job,
+                        settings,
+                        manifest_path=manifest,
+                        reference_qualifier=qualify if qualified else None,
+                    )
+                    group = next(g for g in plan.groups if g.character == "Rhiannon")
+                    selected = plan.prepared_registry().resolve_source(group.source_id)
+                    self.assertEqual(selected.reference_transcript, expected)
+                    self.assertTrue(group.candidates[0].source_excerpts)
+                    self.assertEqual(group.candidates[0].reference_transcript, expected)
+                    prepared = inputs.materialize(job, plan)
+                    voices = CharacterVoiceRegistry.from_file(prepared.voice_manifest)
+                    for role in ("Rhiannon", "Narrator"):
+                        self.assertEqual(
+                            voices.resolve(role).reference_transcript, expected
+                        )
+                    return prepared.identity
+
+                prepare(original)
+                previous = prepare(original)
+                voice["vntts.reference_transcript"] = "Exact words."
+                manifest.write_text(json.dumps(document))
+                updated = prepare("Exact words.")
+                self.assertNotEqual(updated, previous)
+                del voice["vntts.reference_transcript"]
+                manifest.write_text(json.dumps(document))
+                self.assertNotEqual(prepare(None), updated)
+
+    def test_replanning_does_not_take_a_transcript_from_replaced_audio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_manifest(root / "voices")
+            library = VoiceLibrary(root / "library")
+            planner = VoicePlanStore(jobs, voice_library=library)
+            settings = AppSettings(speech_backend="fish-s2-pro")
+            planner.create(job, settings, manifest_path=manifest)
+            saved = library.binding("Rhiannon")
+            manifest = write_manifest(root / "voices", rhiannon=b"other take")
+            document = json.loads(manifest.read_bytes())
+            document["voices"][0]["vntts.reference_transcript"] = "Other words."
+            manifest.write_text(json.dumps(document))
+            plan = planner.create(job, settings, manifest_path=manifest)
+            group = next(g for g in plan.groups if g.character == "Rhiannon")
+            self.assertEqual(group.reference_sha256s, saved.source_sha256s)
+            selected = plan.prepared_registry().resolve_source(group.source_id)
+            self.assertIsNone(selected.reference_transcript)
 
     def test_manual_transcript_survives_replanning_with_original_game_voice(self):
         with TemporaryDirectory() as directory:
