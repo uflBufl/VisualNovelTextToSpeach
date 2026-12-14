@@ -1476,27 +1476,30 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(reference_text(panel), "1")
 
     def test_cancel_and_reopen_releases_shared_session_ready_pins(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            plan, _group, _manifest = ambiguous_fixture(root)
-            owner = VoiceAuditionCoordinator(
-                Mock(root=root), background_available=lambda: False
-            )
-            self.addCleanup(owner.close)
-            panel = VoiceAuditionPanel(
-                Mock(), preview_service=owner.session(), player=Mock()
-            )
-            self.addCleanup(panel.deleteLater)
-            self.addCleanup(panel.shutdown)
-            for _ in range(3):
-                panel.start(plan, group_id=plan.groups[0].group_id)
-                session = panel.preview_service
-                session._ready["unused"] = (generated_preview(root), ())
-                self.assertEqual(len(owner._sessions), 1)
-                panel.cancel()
-                self.assertEqual(len(owner._sessions), 0)
-                self.assertEqual(session._ready, {})
-                self.assertTrue(session._closed)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        plan, group, _manifest = ambiguous_fixture(root)
+        source = group.candidates[0].source_id
+        backend = FakeBackend("moss-tts")
+        service = VoiceAuditionPreviewService(
+            root / "previews", backend_factory=lambda *_args, **_kwargs: backend
+        )
+        owner = VoiceAuditionCoordinator(service, background_available=lambda: False)
+        self.addCleanup(owner.close)
+        panel = VoiceAuditionPanel(
+            Mock(), preview_service=owner.session(), player=Mock()
+        )
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.shutdown)
+        for _ in range(3):
+            panel.start(plan, group_id=group.group_id)
+            session = panel.preview_service
+            session.generate(plan, group, source)
+            self.assertIsNotNone(session.peek(plan, group, source, revalidate=False))
+            self.assertEqual(len(owner._sessions), 1)
+            panel.cancel()
+            self.assertEqual(len(owner._sessions), 0)
+            self.assertEqual(session._ready, {})
+            self.assertTrue(session._closed)
 
     def test_selected_group_uses_its_game_sample_without_other_groups(self):
         with TemporaryDirectory() as directory:
