@@ -4537,6 +4537,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertNotEqual(job.story_index, str(content.story_index))
             self.assertEqual(dialog._prepared_voice_manifest, manifest)
             with (
+                patch(
+                    "vntts.pregeneration_setup.load_verified_story_records"
+                ) as reload_dialogue,
+                patch(
+                    "vntts.pregeneration_setup._validated_source_audio_coverage"
+                ) as recheck_audio,
                 patch.object(
                     jobs, "create_or_resume", wraps=jobs.create_or_resume
                 ) as create,
@@ -4574,6 +4580,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 importer.prepare_source_audio_semantics.assert_called_once()
                 create.assert_not_called()
                 select.assert_not_called()
+                reload_dialogue.assert_not_called()
+                recheck_audio.assert_not_called()
 
     def test_saving_unchanged_voice_settings_keeps_current_confirmation(self):
         with TemporaryDirectory() as directory:

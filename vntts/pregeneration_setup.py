@@ -9,7 +9,7 @@ import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from string import hexdigits
 from time import perf_counter, process_time
@@ -40,6 +40,7 @@ from vntts.chapter_voice_preload import (
     _source_audio_evidence_payload,
     _validated_source_audio_coverage,
 )
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_sha256, sha256_file
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import decode_json
@@ -1102,6 +1103,62 @@ def generation_resources_from_snapshot(
     )
 
 
+@dataclass(frozen=True)
+class _DialogueRevision:
+    path: Path
+    sha256: str
+    line_ids: tuple[str, ...]
+    origin: tuple[Path, str] | None
+    files: tuple[SourceSignature | str | None, ...]
+
+    @classmethod
+    def capture(cls, job: PregenerationJob, path: Path) -> _DialogueRevision | None:
+        origin = None
+        if job.source_story_index and job.source_story_index_sha256:
+            origin = (
+                resolve_data_reference(job.source_story_index),
+                job.source_story_index_sha256,
+            )
+        # A selected snapshot depends on both its own annotations and the
+        # original catalog, including the absence of an evidence file.
+        files: list[SourceSignature | str | None] = []
+        try:
+            for index in (path, origin[0]) if origin else (path,):
+                files.append(reusable_file_signature(index) or sha256_file(index))
+                evidence = index.with_name("source-audio-semantic-evidence.json")
+                try:
+                    files.append(
+                        reusable_file_signature(evidence) or sha256_file(evidence)
+                    )
+                except FileNotFoundError:
+                    files.append(None)
+        except OSError, ValueError:
+            return None
+        return cls(
+            path, job.story_index_sha256, job.selected_line_ids, origin, tuple(files)
+        )
+
+
+@dataclass(frozen=True)
+class _PreparationDialogue:
+    story: StoryIndexDocument
+    selected: tuple[StoryIndexRecord, ...]
+    evidence: bytes | None
+
+    @cached_property
+    def to_voice(self) -> tuple[StoryIndexRecord, ...]:
+        coverage = _validated_source_audio_coverage(
+            self.story.path, self.story, evidence_payload=self.evidence
+        )
+        completion = self.story.metadata.get("source_audio_completion")
+        return tuple(
+            record
+            for record in self.selected
+            if record.speakable
+            and not _has_authoritative_source_audio(record, completion, coverage)
+        )
+
+
 class PregenerationJobStore:
     def __init__(
         self,
@@ -1114,6 +1171,48 @@ class PregenerationJobStore:
         ).expanduser()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.catalog = PreparationCatalog(self.root, owned_root=True)
+        self._dialogue: tuple[_DialogueRevision, _PreparationDialogue] | None = None
+
+    def _selected_dialogue(
+        self, job: PregenerationJob
+    ) -> tuple[_PreparationDialogue, bool]:
+        """Share only the current selection between voice planning and queue creation."""
+        from vntts.selected_story_snapshot import selected_story_origin
+
+        path = resolve_data_reference(job.story_index)
+        revision = _DialogueRevision.capture(job, path)
+        previous = self._dialogue
+        if previous is not None and previous[0] == revision:
+            return previous[1], True
+        self._dialogue = None
+        story = load_verified_story_records(
+            path, job.story_index_sha256, job.selected_line_ids
+        )
+        by_id = {record.line_id: record for record in story.records}
+        try:
+            selected = tuple(by_id[line_id] for line_id in job.selected_line_ids)
+        except KeyError as error:
+            raise StoryContentChanged(
+                "Selected dialogue changed after offline preparation was planned"
+            ) from error
+        binding = story.metadata.get("source_audio_semantics")
+        evidence = (
+            _source_audio_evidence_payload(path) if isinstance(binding, dict) else None
+        )
+        bound = evidence is None or hashlib.sha256(evidence).hexdigest() == binding.get(
+            "evidence_sha256"
+        )
+        if not bound and "selection_origin" in story.metadata:
+            raise StoryContentChanged("Selected story evidence changed while read")
+        dialogue = _PreparationDialogue(story, selected, evidence)
+        if (
+            revision is not None
+            and bound
+            and revision.origin == selected_story_origin(story)
+            and revision == _DialogueRevision.capture(job, path)
+        ):
+            self._dialogue = revision, dialogue
+        return dialogue, False
 
     def _catalog_call[**P, T](
         self, operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs

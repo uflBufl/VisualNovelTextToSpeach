@@ -1405,6 +1405,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 PregenerationInputStore(clean_jobs).materialize(job, plan),
             ):
                 generate_prepared(prepared, PocketRenderer())
+            publisher = OfflinePackPublisher()
+            publisher.inspect_changes(job, first)
             for role, source in (
                 ("Rhiannon", "centurion"),
                 ("Narrator", "rhiannon"),
@@ -1452,10 +1454,19 @@ class PregenerationInputStoreTest(unittest.TestCase):
                     self.assertTrue(Path(left.metadata.pop(key)).is_file())
                     self.assertTrue(Path(right.metadata.pop(key)).is_file())
                 self.assertEqual(left.metadata, right.metadata)
-                publisher = OfflinePackPublisher()
+                with (
+                    patch(
+                        "vntts.pregeneration_pack.load_story_index_snapshot",
+                        side_effect=AssertionError("reparsed projection"),
+                    ),
+                    patch(
+                        "vntts.pregeneration_pack._validated_source_audio_coverage",
+                        side_effect=AssertionError("rechecked projection"),
+                    ),
+                ):
+                    forecast = publisher.inspect_changes(job, warm)
                 self.assertEqual(
-                    publisher.inspect_changes(job, warm),
-                    publisher.inspect_changes(job, cold),
+                    forecast, OfflinePackPublisher().inspect_changes(job, cold)
                 )
 
                 def takes(item):
@@ -2902,13 +2913,23 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
             self.assertTrue((prepared.directory / "live-sequence.json").is_file())
             bundle.unlink()
-            with patch(
-                "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
-                side_effect=AssertionError("verified plan must be reused"),
+            with (
+                patch(
+                    "vntts.pregeneration_queue.prepare_sequence_for_prepared_story",
+                    side_effect=AssertionError("verified plan must be reused"),
+                ),
+                patch(
+                    "vntts.pregeneration_queue._fish_context_snapshot",
+                    side_effect=AssertionError("unchanged scene was reparsed"),
+                ),
             ):
                 self.assertEqual(store.materialize(job, plan), prepared)
             sequence = prepared.directory / "live-sequence.json"
             sequence.write_bytes(sequence.read_bytes() + b" ")
+            with self.assertRaisesRegex(
+                PregenerationQueueError, "Fish sequence changed"
+            ):
+                store.materialize(job, plan)
             with self.assertRaisesRegex(
                 PregenerationQueueError, "Fish sequence changed"
             ):

@@ -2,8 +2,8 @@
 
 ## Stories voice edits
 
-- [ ] Reuse selected dialogue and source audio coverage across voice planning, queue preparation and the forecast when the selection, story and semantic evidence are unchanged. Keep projected lines distinct. Check replaced evidence, changed chapters and undo against a fresh preparation. Measure the first voice-list paint separately from when editing is enabled.
-- [ ] Avoid reopening unchanged historical queues in `_RecordingSelection.scan` when a different role becomes eligible for reuse. Bound retained data to the current selection. Compare the first edit, later edits, review changes and undo with independent preparation, including catalog priority and WAV checksums.
+- [ ] Avoid reopening unchanged historical queues in `_RecordingSelection.scan` when a different role becomes eligible for reuse. Check whether `_load_reuse_semantics` can share the current projection when both story and evidence digests match. Bound retained data to the current selection. Compare the first edit, later edits, review changes and undo with independent preparation, including catalog priority and WAV checksums.
+- [ ] Avoid reparsing the projected story in `_prepare_runtime_sequence` after the voice list returns. Keep automatic playback checks distinct from Fish context, including manual boundaries, changed source bundles and retry after missing files.
 
 ## Desktop UX follow-up
 

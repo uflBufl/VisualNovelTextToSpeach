@@ -17,7 +17,6 @@ from typing import NamedTuple, NotRequired, Protocol, TypeAlias, TypedDict
 from uuid import uuid4
 
 from vntts_artifacts.story_index import (
-    StoryIndexDocument,
     StoryIndexError,
     StoryIndexRecord,
 )
@@ -44,10 +43,6 @@ from vntts.authoring.source_reference_bindings import (
     SourceReferenceBindingError,
     queue_voice_overrides_from_manifest,
 )
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _validated_source_audio_coverage,
-)
 from vntts.character_portraits import character_portraits
 from vntts.cleanup import attempt_cleanup
 from vntts.content_revision import SourceSignature, reusable_file_signature
@@ -68,7 +63,7 @@ from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_setup import (
     PregenerationJob,
     PregenerationJobStore,
-    load_verified_story_records,
+    _PreparationDialogue,
 )
 from vntts.preparation_catalog import PreparationCatalog, PreparationCatalogError
 from vntts.reference_quality import cloning_duration_rejection_reason
@@ -952,16 +947,10 @@ class VoicePlanStore:
         library = self.voice_library
         if library is None or not _public_pocket_mode(settings):
             return
-        document = _load_bound_story(job)
-        selected = set(job.selected_line_ids)
-        source_lines = _validated_source_audio_coverage(job.story_index, document)
-        completion = document.metadata.get("source_audio_completion")
+        dialogue, _ = _load_bound_story(self.job_store, job)
         roles = {
             synthesis_character_for_line(record.speaker, record.voice_character)
-            for record in document.records
-            if record.line_id in selected
-            and record.speakable
-            and not _has_authoritative_source_audio(record, completion, source_lines)
+            for record in dialogue.to_voice
         }
         for role in sorted(roles):
             _effective_assignment_source(
@@ -986,27 +975,15 @@ class VoicePlanStore:
     ) -> VoicePlan:
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
-        document = _load_bound_story(job)
-        source_completion = document.metadata.get("source_audio_completion")
-        authoritative_source_lines = _validated_source_audio_coverage(
-            job.story_index, document
-        )
-        selected_line_ids = set(job.selected_line_ids)
-        records: dict[str, StoryIndexRecord] = {
-            record.line_id: record
-            for record in document.records
-            if record.line_id in selected_line_ids
-        }
-        if set(records) != selected_line_ids:
-            raise PregenerationVoiceError(
-                "Selected dialogue changed after offline preparation was planned"
-            )
+        dialogue, reused = _load_bound_story(self.job_store, job)
+        to_voice = dialogue.to_voice
         _record_plan_phase(
             "story",
             phase_started,
             cpu_started,
-            files_examined=1,
-            bytes_examined=_file_size(job.story_index),
+            cache_state="memory" if reused else "miss",
+            files_examined=0 if reused else 1,
+            bytes_examined=0 if reused else _file_size(job.story_index),
         )
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
@@ -1030,10 +1007,8 @@ class VoicePlanStore:
             )
         registry, library_snapshot = self._prepared_voice_library(
             source_registry,
-            records.values(),
+            to_voice,
             settings,
-            source_completion,
-            authoritative_source_lines,
             ignore_decisions,
             rollback,
             cancellation,
@@ -1122,19 +1097,13 @@ class VoicePlanStore:
         controls_sha256 = _digest(controls)
         _record_plan_phase("settings-context", phase_started, cpu_started)
         phase_started, cpu_started = perf_counter(), process_time()
-        grouped = self._group_selected_lines(
-            job,
-            records,
-            source_completion,
-            authoritative_source_lines,
-            queue_bindings,
-        )
+        grouped = self._group_selected_lines(job, to_voice, queue_bindings)
         _record_plan_phase(
             "grouping",
             phase_started,
             cpu_started,
             group_count=len(grouped),
-            count=len(records),
+            count=len(dialogue.selected),
         )
 
         previous_bindings: dict[str, VoiceBinding] = {}
@@ -1174,7 +1143,7 @@ class VoicePlanStore:
             synthesis_controls_sha256=controls_sha256,
             groups=tuple(groups),
             person_link_suggestions=suggest_person_links(
-                records.values(), person_aliases
+                dialogue.selected, person_aliases
             ),
         )
         _record_plan_phase(
@@ -1430,9 +1399,7 @@ class VoicePlanStore:
     def _group_selected_lines(
         self,
         job: PregenerationJob,
-        records: dict[str, StoryIndexRecord],
-        source_completion: str | None,
-        authoritative_source_lines: Mapping[str, str],
+        records: Sequence[StoryIndexRecord],
         queue_bindings: Mapping[str, str],
     ) -> dict[str, list[GroupValue]]:
         library = (
@@ -1450,12 +1417,7 @@ class VoicePlanStore:
         portrait_snapshots: dict[str, PortraitSnapshot] = {}
         grouped: dict[str, list[GroupValue]] = {}
         role_cache: dict[str, str] = {}
-        for line_id in job.selected_line_ids:
-            record = records[line_id]
-            if not record.speakable or _has_authoritative_source_audio(
-                record, source_completion, authoritative_source_lines
-            ):
-                continue
+        for record in records:
             role = synthesis_character_for_line(record.speaker, record.voice_character)
             if role not in role_cache:
                 role_cache[role] = (
@@ -1514,8 +1476,6 @@ class VoicePlanStore:
         registry: CharacterVoiceRegistry,
         records: Iterable[StoryIndexRecord],
         settings: AppSettings,
-        source_completion: str | None,
-        authoritative_source_lines: Mapping[str, str],
         ignore_decisions: bool,
         rollback: VoiceBindingRollback | None,
         cancellation: Cancellation | None,
@@ -1533,10 +1493,6 @@ class VoicePlanStore:
                     )
                 )
                 for record in records
-                if record.speakable
-                and not _has_authoritative_source_audio(
-                    record, source_completion, authoritative_source_lines
-                )
             }
             for binding in snapshot.bindings():
                 _raise_if_cancelled(cancellation)
@@ -2036,19 +1992,15 @@ def _group_voice_discoveries(
             )
 
 
-def _load_bound_story(job: PregenerationJob) -> StoryIndexDocument:
-    path = resolve_data_reference(job.story_index)
+def _load_bound_story(
+    store: PregenerationJobStore, job: PregenerationJob
+) -> tuple[_PreparationDialogue, bool]:
     try:
-        document = load_verified_story_records(
-            path, job.story_index_sha256, job.selected_line_ids
-        )
-    except PregenerationVoiceError:
-        raise
+        return store._selected_dialogue(job)
     except (OSError, StoryIndexError, ValueError) as error:
         raise PregenerationVoiceError(
             f"Unable to read selected dialogue: {error}"
         ) from error
-    return document
 
 
 def _selected_manifest(

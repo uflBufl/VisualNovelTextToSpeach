@@ -104,7 +104,7 @@ from vntts.pregeneration_setup import (
     PregenerationJob,
     PregenerationJobStore,
     PregenerationSetupError,
-    load_verified_story_records,
+    _PreparationDialogue,
 )
 from vntts.pregeneration_voices import PregenerationVoiceError, VoiceGroup, VoicePlan
 from vntts.preparation_catalog import PreparationCatalog
@@ -232,6 +232,7 @@ class _FishGenerationContext:
     instructions: dict[str, str]
     plan_payload: bytes | None = None
     source_sha256: str | None = None
+    story_sha256: str | None = None
 
     @property
     def plan_sha256(self) -> str | None:
@@ -487,9 +488,9 @@ class PregenerationInputStore:
     ) -> PregenerationInput:
         """Publish immutable inputs. The voice picker can forecast audio before committing it."""
         _validate_plan_for_job(job, plan)
-        story, registry = self._load_materialize_sources(job, plan, cancellation)
+        dialogue, registry = self._load_materialize_sources(job, plan, cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
-        selected = _selected_records(story, job.selected_line_ids)
+        story, selected = dialogue.story, dialogue.selected
         prior = self._previous
         effective = _effective_voice_routes(plan, registry)
         references = _InputReferences.for_routes(
@@ -575,7 +576,9 @@ class PregenerationInputStore:
                 ) from error
             if not destination.is_dir():
                 break
-            result, queue = self._reused_input(destination, identity, effective)
+            phase_started, cpu_started = perf_counter(), process_time()
+            result, queue = _load_existing(destination, identity, effective, context)
+            _record_input_phase("reuse", phase_started, cpu_started, cache_state="disk")
             saved_voices = CharacterVoiceRegistry.from_file(result.voice_manifest)
             if transcripts == {
                 voice.character: voice.reference_transcript
@@ -759,7 +762,9 @@ class PregenerationInputStore:
                     )
                 else:
                     # Another publisher won the race. Its actual files are authoritative.
-                    result, queue = _load_existing(destination, identity, effective)
+                    result, queue = _load_existing(
+                        destination, identity, effective, context
+                    )
                 finish(result, queue)
                 _record_input_phase(
                     "publish",
@@ -794,29 +799,26 @@ class PregenerationInputStore:
         job: PregenerationJob,
         plan: VoicePlan,
         cancellation: _Cancellation | None,
-    ) -> tuple[StoryIndexDocument, CharacterVoiceRegistry]:
+    ) -> tuple[_PreparationDialogue, CharacterVoiceRegistry]:
         _raise_if_cancelled(cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
-        story = _load_story(job)
+        try:
+            dialogue, reused = self.job_store._selected_dialogue(job)
+        except (OSError, StoryIndexError, ValueError) as error:
+            raise PregenerationQueueError(
+                f"Unable to read selected dialogue: {error}"
+            ) from error
         registry = _load_source_registry(plan)
         _record_input_phase(
             "load",
             phase_started,
             cpu_started,
-            files_examined=1 + (1 if plan.voice_manifest else 0),
-            bytes_examined=_file_size(job.story_index)
+            cache_state="memory" if reused else "miss",
+            files_examined=int(not reused) + int(bool(plan.voice_manifest)),
+            bytes_examined=(0 if reused else _file_size(job.story_index))
             + _file_size(plan.voice_manifest),
         )
-        return story, registry
-
-    @staticmethod
-    def _reused_input(
-        destination: Path, identity: str, effective: EffectiveVoiceRoutes
-    ) -> tuple[PregenerationInput, VoiceGenerationQueue]:
-        phase_started, cpu_started = perf_counter(), process_time()
-        result = _load_existing(destination, identity, effective)
-        _record_input_phase("reuse", phase_started, cpu_started, cache_state="disk")
-        return result
+        return dialogue, registry
 
 
 def _voice_confirmation(prepared: PregenerationInput) -> dict[str, object]:
@@ -995,6 +997,7 @@ def _fish_context_snapshot(
         instructions,
         plan_payload,
         sequence.source_extract_sha256,
+        sequence.story_index_sha256,
     )
 
 
@@ -1878,20 +1881,6 @@ def _voice_content_identity(registry: CharacterVoiceRegistry, character: str) ->
     )
 
 
-def _load_story(job: PregenerationJob) -> StoryIndexDocument:
-    path = resolve_data_reference(job.story_index)
-    try:
-        return load_verified_story_records(
-            path, job.story_index_sha256, job.selected_line_ids
-        )
-    except PregenerationQueueError:
-        raise
-    except (OSError, StoryIndexError, ValueError) as error:
-        raise PregenerationQueueError(
-            f"Unable to read selected dialogue: {error}"
-        ) from error
-
-
 def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
     if not plan.voice_manifest:
         if plan.synthesis_backend in {"pocket-tts", "zonos3-mini"}:
@@ -1919,21 +1908,6 @@ def _load_source_registry(plan: VoicePlan) -> CharacterVoiceRegistry:
         raise PregenerationQueueError(
             f"Unable to read character voices: {error}"
         ) from error
-
-
-def _selected_records(
-    story: StoryIndexDocument, selected_line_ids: Sequence[str]
-) -> tuple[StoryIndexRecord, ...]:
-    by_id = {record.line_id: record for record in story.records}
-    try:
-        records = tuple(by_id[line_id] for line_id in selected_line_ids)
-    except KeyError as error:
-        raise PregenerationQueueError(
-            "Selected dialogue changed after preparation was planned"
-        ) from error
-    if len(set(selected_line_ids)) != len(selected_line_ids):
-        raise PregenerationQueueError("Selected dialogue contains duplicate identities")
-    return records
 
 
 def _generation_input_identity(
@@ -2365,7 +2339,10 @@ def load_generation_input_metadata(directory: Path) -> dict[str, object]:
 
 
 def _load_existing(
-    directory: Path, identity: str, effective: EffectiveVoiceRoutes | None
+    directory: Path,
+    identity: str,
+    effective: EffectiveVoiceRoutes | None,
+    prepared_context: _FishGenerationContext | None = None,
 ) -> tuple[PregenerationInput, VoiceGenerationQueue]:
     try:
         document = load_generation_input_metadata(directory)
@@ -2398,12 +2375,23 @@ def _load_existing(
         if plan_sha256 is not None:
             if not isinstance(plan_sha256, str) or not is_lowercase_sha256(plan_sha256):
                 raise ValueError("Fish scene sequence identity is invalid")
-            context = _fish_context_snapshot(
-                directory / "live-sequence.json",
-                paths["story_index"],
-                plan_sha256,
-                apply_context_policy=not historical_context,
-            )
+            sequence_path = directory / "live-sequence.json"
+            if (
+                not historical_context
+                and prepared_context is not None
+                and prepared_context.story_sha256 == document["story_index_sha256"]
+                and prepared_context.plan_sha256 == plan_sha256
+            ):
+                if read_regular_bytes(sequence_path) != prepared_context.plan_payload:
+                    raise PregenerationQueueError("Prepared Fish sequence changed")
+                context = prepared_context
+            else:
+                context = _fish_context_snapshot(
+                    sequence_path,
+                    paths["story_index"],
+                    plan_sha256,
+                    apply_context_policy=not historical_context,
+                )
         if (
             context_sha256 is not None
             and not historical_context

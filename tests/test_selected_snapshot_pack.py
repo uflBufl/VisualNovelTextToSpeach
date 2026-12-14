@@ -23,9 +23,9 @@ from vntts.pregeneration_pack import (
     OfflinePackPublisher,
     inspect_story_audio,
 )
-from vntts.pregeneration_queue import PregenerationInputStore
+from vntts.pregeneration_queue import PregenerationInputStore, PregenerationQueueError
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import VoicePlanStore
+from vntts.pregeneration_voices import PregenerationVoiceError, VoicePlanStore
 from vntts.selected_story_snapshot import (
     _source_receipts,
     create_selected_story_snapshot,
@@ -169,6 +169,83 @@ class SelectedSnapshotPackTest(unittest.TestCase):
         prepared = PregenerationInputStore(jobs).materialize(job, plan)
         generated = InProcessPocketGenerator().generate(prepared, plan)
         return job, prepared, generated
+
+    def test_planner_and_queue_share_only_current_verified_selection(self):
+        job, _, _ = self.prepare("current", ("1",))
+        jobs = PregenerationJobStore(self.root / "current" / "jobs")
+        planner = VoicePlanStore(jobs)
+        store = PregenerationInputStore(jobs)
+        settings = AppSettings()
+        plan = planner.create(job, settings)
+        with (
+            patch(
+                "vntts.pregeneration_setup.load_verified_story_records",
+                side_effect=AssertionError("reloaded dialogue"),
+            ),
+            patch(
+                "vntts.pregeneration_setup._validated_source_audio_coverage",
+                side_effect=AssertionError("rechecked originals"),
+            ),
+        ):
+            self.assertEqual(planner.create(job, settings).groups, plan.groups)
+            store.materialize(job, plan)
+
+        selected = Path(job.story_index)
+        evidence = "source-audio-semantic-evidence.json"
+        for path in (
+            selected,
+            selected.with_name(evidence),
+            self.source,
+            self.source.with_name(evidence),
+        ):
+            with self.subTest(path=path):
+                original = path.read_bytes() if path.exists() else None
+                path.write_bytes(b" " + original[1:] if original else b"")
+                with self.assertRaises(PregenerationQueueError):
+                    store.materialize(job, plan)
+                with self.assertRaises(PregenerationVoiceError):
+                    planner.create(job, settings)
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+                self.assertEqual(planner.create(job, settings).groups, plan.groups)
+
+    @patch("vntts.pregeneration_setup.reusable_file_signature", return_value=None)
+    def test_selection_rechecks_bytes_without_reliable_file_times(self, _signature):
+        job, _, _ = self.prepare("current", ("1",))
+        jobs = PregenerationJobStore(self.root / "current" / "jobs")
+        planner = VoicePlanStore(jobs)
+        settings = AppSettings()
+        plan = planner.create(job, settings)
+        with patch(
+            "vntts.pregeneration_setup.load_verified_story_records"
+        ) as reload_story:
+            self.assertEqual(planner.create(job, settings).groups, plan.groups)
+            reload_story.assert_not_called()
+        evidence = Path(job.story_index).with_name(
+            "source-audio-semantic-evidence.json"
+        )
+        evidence.write_bytes(b" " + evidence.read_bytes()[1:])
+        with self.assertRaises(PregenerationVoiceError):
+            planner.create(job, settings)
+
+    def test_forecast_uses_current_projected_story_and_evidence_bytes(self):
+        job, prepared, _ = self.prepare("current", ("1",))
+        publisher = OfflinePackPublisher()
+        expected = publisher.inspect_changes(job, prepared)
+        self.assertEqual(expected.original, 1)
+        evidence = prepared.source_audio_semantic_evidence
+        original = evidence.read_bytes()
+        evidence.write_bytes(b" " + original[1:])
+        changed = publisher.inspect_changes(job, prepared)
+        self.assertEqual(changed.original, 0)
+        self.assertEqual(changed, OfflinePackPublisher().inspect_changes(job, prepared))
+        evidence.write_bytes(original)
+        self.assertEqual(publisher.inspect_changes(job, prepared), expected)
+        prepared.story_index.write_bytes(b"{}")
+        with self.assertRaisesRegex(OfflinePackError, "Prepared story index changed"):
+            publisher.inspect_changes(job, prepared)
 
     def test_independent_subsets_keep_both_semantic_routes_and_are_portable(self):
         first = self.prepare("first", ("1",))

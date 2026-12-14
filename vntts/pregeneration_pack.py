@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -63,6 +64,7 @@ from vntts.authoring.publication import (
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_covers_full_line,
+    _source_audio_evidence_payload,
     _validated_source_audio_coverage,
 )
 from vntts.document_identity import (
@@ -119,6 +121,7 @@ from vntts.source_audio_semantics import (
     merge_source_audio_semantics,
     source_audio_asr_needs_migration,
 )
+from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.support import record_background_operation
 from vntts.voices import is_narrator, load_voice_manifest
 
@@ -700,9 +703,69 @@ def _load_publication_sources(
     return story, state_document, state_sha256
 
 
+@dataclass
+class _ForecastStory:
+    sha256: str
+    document: StoryIndexDocument
+    _original: tuple[str | None, frozenset[str]] | None = None
+
+    def original_lines(self) -> frozenset[str]:
+        story = self.document
+        evidence = (
+            _source_audio_evidence_payload(story.path)
+            if "source_audio_semantics" in story.metadata
+            else None
+        )
+        digest = hashlib.sha256(evidence).hexdigest() if evidence is not None else None
+        previous = self._original
+        if previous is not None and previous[0] == digest:
+            return previous[1]
+        coverage = _validated_source_audio_coverage(
+            story.path, story, evidence_payload=evidence
+        )
+        completion = story.metadata.get("source_audio_completion")
+        original = frozenset(
+            record.line_id
+            for record in story.records
+            if record.speakable
+            and _has_authoritative_source_audio(record, completion, coverage)
+        )
+        self._original = digest, original
+        return original
+
+
 class OfflinePackPublisher:
     def __init__(self, *, base_pack: str | Path | None = None) -> None:
         self.base_pack = Path(base_pack).expanduser().resolve() if base_pack else None
+        self._projection: _ForecastStory | None = None
+
+    def _forecast_story(self, prepared: PregenerationInput) -> _ForecastStory:
+        # Voice edits write identical projected rows to different directories.
+        # Only the current bytes identify the projection and its annotations.
+        path = prepared.story_index.resolve()
+        previous = self._projection
+        digest = prepared.story_index_sha256
+        if previous is not None and previous.sha256 == digest:
+            if sha256_file(path) != digest:
+                raise OfflinePackError("Prepared story index changed")
+            if previous.document.path != path:
+                previous = replace(
+                    previous, document=replace(previous.document, path=path)
+                )
+                self._projection = previous
+            return previous
+        self._projection = None
+        payload = read_regular_bytes(path)
+        if hashlib.sha256(payload).hexdigest() != digest:
+            raise OfflinePackError("Prepared story index changed")
+        story = load_story_index_snapshot(path, payload)
+        if sha256_file(path) != digest:
+            raise OfflinePackError("Prepared story index changed")
+        result = _ForecastStory(digest, story)
+        # A snapshot with an origin must re-admit the external catalog on every load.
+        if "selection_origin" not in story.metadata:
+            self._projection = result
+        return result
 
     def inspect_changes(
         self,
@@ -716,9 +779,8 @@ class OfflinePackPublisher:
         _raise_if_cancelled(cancel_event)
         phase_started, cpu_started = perf_counter(), process_time()
         try:
-            story = load_verified_story_index_document(
-                generation_input.story_index, generation_input.story_index_sha256
-            )
+            projection = self._forecast_story(generation_input)
+            story = projection.document
         except (OSError, StoryIndexError, ValueError) as error:
             raise OfflinePackError("Prepared story index changed") from error
         base, _source = _load_incremental_base(self.base_pack, job, story)
@@ -758,10 +820,10 @@ class OfflinePackPublisher:
             for queue_id, result in state_items.items()
             if result.get("status") in {"omitted", "not_reproducible"}
         }
-        selected = {record.line_id for record in story.records}
         replacements = preserved = 0
         phase_started, cpu_started = perf_counter(), process_time()
         if base is not None and base.generated_audio_manifest is not None:
+            selected = {record.line_id for record in story.records}
             document = load_generated_audio_document(base.generated_audio_manifest)
             for record in document.records:
                 _raise_if_cancelled(cancel_event)
@@ -780,18 +842,7 @@ class OfflinePackPublisher:
             )
         phase_started, cpu_started = perf_counter(), process_time()
         queued = {item.line_id for item in queue.items}
-        authoritative_source_lines = _validated_source_audio_coverage(
-            generation_input.story_index, story
-        )
-        source_completion = story.metadata.get("source_audio_completion")
-        original = sum(
-            record.speakable
-            and _has_authoritative_source_audio(
-                record, source_completion, authoritative_source_lines
-            )
-            and record.line_id not in queued
-            for record in story.records
-        )
+        original = len(projection.original_lines() - queued)
         _record_acceptance_phase("source-coverage", phase_started, cpu_started)
         _raise_if_cancelled(cancel_event)
         phase_started, cpu_started = perf_counter(), process_time()
