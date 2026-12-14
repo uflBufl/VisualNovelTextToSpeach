@@ -20,12 +20,21 @@ class PlayerSessionOwner:
         self.controller = controller
         self._operation_lock = Lock()
         self._state_lock = Lock()
+        self._configuration_lock = Lock()
         self._generation = 0
         self._closed = False
         self._active = False
+        self._configuration: Event | None = None
         self._cancellation = Event()
 
-    def begin(self, cancellation: Event | None = None) -> int:
+    @property
+    def generation(self) -> int:
+        with self._state_lock:
+            return self._generation
+
+    def begin(
+        self, cancellation: Event | None = None, *, preserve_runtime: bool = False
+    ) -> int:
         with self._state_lock:
             if self._closed:
                 raise RuntimeError("Player session is closed")
@@ -34,7 +43,10 @@ class PlayerSessionOwner:
             self._cancellation = cancellation or Event()
             active = self._active
             generation = self._generation
-        self._request_shutdown(active)
+        # A ready reader may still be warming its fallback voice. In-place
+        # updates must not shut it down just because the worker was queued.
+        if active or not preserve_runtime:
+            self._request_shutdown(active)
         return generation
 
     def is_current(self, generation: int | None) -> bool:
@@ -50,6 +62,33 @@ class PlayerSessionOwner:
             self._cancellation.set()
             active = self._active
         self._request_shutdown(active)
+
+    def cancel_configuration(self, cancellation: Event, *, restart: bool) -> bool:
+        with self._configuration_lock:
+            with self._state_lock:
+                if self._cancellation is not cancellation or cancellation.is_set():
+                    return False
+                if self._configuration is not cancellation:
+                    # The worker is queued. Leave the current runtime untouched.
+                    cancellation.set()
+                    return True
+                if restart:
+                    cancellation.set()
+            if restart:
+                self._request_shutdown(True)
+                return True
+        # A live apply owns its commit point and can resume the existing reader.
+        return self.controller.cancel_settings_apply(cancellation, allow_pending=True)
+
+    def _finish_configuration(self, generation: int) -> None:
+        # A replacement's shutdown request must finish before rollback starts.
+        with self._configuration_lock, self._state_lock:
+            if (
+                self._configuration is self._cancellation
+                and generation == self._generation
+            ):
+                self._cancellation = Event()
+            self._configuration = None
 
     def close(self) -> int:
         with self._state_lock:
@@ -193,13 +232,29 @@ class PlayerSessionOwner:
         *,
         restart: bool = False,
     ) -> tuple[bool, bool]:
-        return self.run(
-            generation,
-            lambda _cancellation: self._configure_runtime(
-                generation, settings, cancellation, restart=restart
-            ),
-            (False, False),
-        )
+        def operation(_owned: Event) -> tuple[bool, bool]:
+            with self._state_lock:
+                if cancellation.is_set():
+                    return False, False
+                self._configuration = cancellation
+            try:
+                return self._configure_runtime(
+                    generation, settings, cancellation, restart=restart
+                )
+            finally:
+                self._finish_configuration(generation)
+
+        current, applied = self.run(generation, operation, (False, False))
+        if not current and cancellation.is_set():
+            # A queued cancellation skips the operation and its cleanup.
+            with self._state_lock:
+                if (
+                    self._cancellation is cancellation
+                    and generation == self._generation
+                ):
+                    self._cancellation = Event()
+            return self.is_current(generation), False
+        return current, applied
 
     def _configure_runtime(
         self,
@@ -210,9 +265,21 @@ class PlayerSessionOwner:
         restart: bool,
     ) -> tuple[bool, bool]:
         if restart:
+            self._request_shutdown(False)
             return self._replace_runtime(generation, settings, cancellation)
         applied = self.controller.apply_settings(settings, cancellation=cancellation)
         return self.is_current(generation), applied is not False
+
+    def _stop_for_replacement(self, generation: int) -> None:
+        self.controller.shutdown()
+        # OCR and content preparation can defer the final backend release.
+        # Only the serialized worker waits. An obsolete worker must not restart.
+        if self.is_current(generation) and not self.controller.shutdown_complete.wait(
+            timeout=5.0
+        ):
+            raise TimeoutError(
+                "The previous speech runtime did not finish shutting down"
+            )
 
     def _replace_runtime(
         self,
@@ -224,7 +291,7 @@ class PlayerSessionOwner:
     ) -> tuple[bool, bool]:
         previous_settings = self.controller.settings
         was_ready = bool(self.controller.is_ready)
-        self.controller.shutdown()
+        self._stop_for_replacement(generation)
         if cancellation.is_set() or not self.is_current(generation):
             self._restore_previous_runtime(generation, previous_settings, was_ready)
             return False, False
@@ -273,6 +340,7 @@ class PlayerSessionOwner:
                 generation, previous_settings, was_ready, error=error
             )
             raise
+        self._finish_configuration(generation)
         if cancellation.is_set() or not self.is_current(generation):
             self.controller.shutdown()
             self._restore_previous_runtime(generation, previous_settings, was_ready)
@@ -289,10 +357,11 @@ class PlayerSessionOwner:
         *,
         error: Exception | None = None,
     ) -> None:
+        self._finish_configuration(generation)
         if not self.is_current(generation):
             return
         try:
-            self.controller.shutdown()
+            self._stop_for_replacement(generation)
             if not self.is_current(generation):
                 return
             if self.controller.apply_settings(previous_settings) is False:
@@ -321,7 +390,7 @@ class PlayerSessionOwner:
 
     def restart(self, generation: int, settings: AppSettings) -> bool:
         def operation(cancellation: Event) -> bool:
-            self.controller.shutdown()
+            self._stop_for_replacement(generation)
             if cancellation.is_set() or not self.is_current(generation):
                 return False
             if (

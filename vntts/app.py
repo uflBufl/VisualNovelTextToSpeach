@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
-from enum import Enum, auto
 from functools import partial
 from json import JSONDecodeError
 from multiprocessing import freeze_support
@@ -89,6 +88,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
+from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase, ReadingStart
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio_output import PcmAdmission, pcm_admission_context
@@ -1920,13 +1920,6 @@ class _OnboardingModelSetupRequired(RuntimeError):
         self.repair_reason = repair_reason
 
 
-class _QuitPhase(Enum):
-    IDLE = auto()
-    CLOSING_VOICES = auto()
-    CLOSING_STORIES = auto()
-    QUEUED = auto()
-
-
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     _progress_preparation_active: bool
@@ -2156,7 +2149,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.profile_restart_runner.finished.connect(self._profile_restart_finished)
         self.initial_start_runner = LatestTaskRunner(self)
         self.initial_start_runner.finished.connect(self._initial_start_finished)
-        self._initial_start_generation: int | None = None
         self.onboarding_test_runner = LatestTaskRunner(self)
         self.onboarding_test_runner.finished.connect(self._onboarding_test_finished)
         self._onboarding_test_generation: int | None = None
@@ -2197,20 +2189,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         profile_store: GameProfileStore | None,
         correction_store: OCRCorrectionStore | None,
     ) -> None:
-        self._lifecycle_generation = 0
-        self._controller_ready = False
+        self.lifecycle = ApplicationLifecycle(self.session_owner)
         self._capture_setup_pending = (
             self._settings_revision is not None
             and self.settings.capture_mode == "screen"
             and not self.settings.onboarding_completed
         )
         self._pocket_model_reload_pending = False
-        self._controller_busy = False
-        self._start_live_after_initial_start = False
-        self._initial_start_settings: AppSettings | None = None
-        self._initial_start_sequence_reason: SequenceUnavailableReason | None = None
-        self._shutting_down = False
-        self._quit_phase = _QuitPhase.IDLE
         self._reported_live = False
         self._reported_speech_paused = False
         self._reported_diagnostic_failure: str | None = None
@@ -2218,6 +2203,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.hotkey_listener: MacOSHotkeys | keyboard.GlobalHotKeys | None = None
         self._shortcut_labels = ("", "")
         self._hotkeys_waiting_for_editor = False
+        self._hotkeys_deferred = False
         self.calibration_overlay: DialogRegionOverlay | None = None
         self.onboarding_wizard: OnboardingWizard | None = None
         self.diagnostics_dialog: DiagnosticsDialog | None = None
@@ -2605,9 +2591,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return
         if (
-            self._shutting_down
+            not self.lifecycle.can_begin_stop
             or self.live_stop_runner.active
-            or (self._controller_busy and self._initial_start_generation is None)
             or self._calibration_capture_pending
             or self.calibration_overlay is not None
         ):
@@ -2627,17 +2612,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and selected.identity == window.identity
         ):
             return
-        self._start_live_after_initial_start = False
-        self._initial_start_settings = None
-        self._initial_start_sequence_reason = None
         self.resume_live_after_unknown_mapping = False
-        self._configuration_after_apply = None
         self._resume_live_after_narrator = False
         self._cancel_live_scope()
-        if self._initial_start_generation is not None:
-            self._initial_start_generation = None
-            self._controller_ready = False
-            self._controller_busy = False
         self.voice_auditions.suspend()
         self._stop_live_then(
             partial(self._apply_capture_source, window),
@@ -2732,7 +2709,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         retained = self.moss_runtime.backend
         return speech_runtime_label(
             None
-            if self._shutting_down
+            if self.lifecycle.shutting_down
             else retained or getattr(self.controller, "speech_backend", None)
         )
 
@@ -2758,11 +2735,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         enabled = not (
             self.moss_runtime_runner.active
-            or self._controller_busy
+            or self.lifecycle.busy
             or reading.active
             or reading.transition is not None
             or preparing
-            or self._shutting_down
+            or self.lifecycle.shutting_down
         )
         self.moss_runtime_action.setEnabled(enabled)
         self.moss_runtime_action.setToolTip(
@@ -2776,13 +2753,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _voice_audition_background_available(self) -> bool:
         dialog = self.pregeneration_dialog
         reading = self._runtime_control_state()
-        return not (
-            self._shutting_down
-            or self._controller_busy
-            or reading.active
-            or reading.transition is not None
-            or dialog is not None
-            and dialog.workflow.audio_active
+        return (
+            self.lifecycle.accepting_actions
+            and not reading.active
+            and reading.transition is None
+            and (dialog is None or not dialog.workflow.audio_active)
         )
 
     def toggle_moss_runtime(self) -> None:
@@ -2826,7 +2801,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if error is not None:
             self.show_error(f"Unable to load OpenMOSS: {error}")
-        elif not self._shutting_down:
+        elif not self.lifecycle.shutting_down:
             self.set_status("OpenMOSS is loaded and ready.")
         self._refresh_speech_runtime()
 
@@ -2845,19 +2820,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if not allowed
             else (
                 "Reading controls are updating. Try again when ready."
-                if self._controller_busy
+                if self.lifecycle.busy
                 else ""
             )
         )
         availability_reason = (
             self.dashboard.auto_advance_save_error or availability_reason
         )
-        self.auto_advance_action.setEnabled(allowed and not self._controller_busy)
+        self.auto_advance_action.setEnabled(allowed and not self.lifecycle.busy)
         self.auto_advance_action.setToolTip(availability_reason or reason)
         self.auto_advance_reason_action.setText(availability_reason)
         self.auto_advance_reason_action.setVisible(bool(availability_reason))
         self.dashboard.set_auto_advance_configuration(
-            settings, busy=self._controller_busy
+            settings, busy=self.lifecycle.busy
         )
 
     def _set_auto_advance_save_error(self, message: str) -> None:
@@ -3112,7 +3087,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         # A queued observation can arrive after Stop and even after a restart.
         if (
-            self._shutting_down
+            self.lifecycle.shutting_down
             or session is None
             or session is not self._preparation_reading_session
         ):
@@ -3194,10 +3169,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         reading_settings: AppSettings | None = None,
         reveal_game: bool = False,
     ) -> None:
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self._set_reading_status(
                 "VNTTS is shutting down."
-                if self._shutting_down
+                if self.lifecycle.closing
                 else "Reading controls are updating. Try Read again when ready."
             )
             return
@@ -3286,16 +3261,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return
         generation = self._begin_controller_lifecycle()
-        self._start_live_after_initial_start = bool(start_live)
-        self._initial_start_settings = runtime_settings
-        self._initial_start_sequence_reason = sequence_reason
+        self.lifecycle.reading_start = ReadingStart(
+            generation, start_live, runtime_settings, sequence_reason
+        )
         self._set_reading_status(
             "Preparing reading; it will start automatically when ready."
             if start_live
             else "Loading the speech model and voices; controls will unlock "
             "automatically when ready"
         )
-        self._initial_start_generation = generation
         self._apply_runtime_control_state(self._runtime_control_state())
         self.initial_start_runner.start(
             self._initialize_controller,
@@ -3353,11 +3327,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             # Cold startup applies these settings in the reading worker, where
             # recognition can warm up alongside the content preparation.
             return False
-        generation = self._begin_controller_lifecycle()
-        applied = self.session_owner.attach(generation, runtime_settings)
-        self._finish_controller_lifecycle()
-        if applied is False:
-            self.show_error("Unable to connect in-progress prepared audio")
+        generation = self._begin_controller_lifecycle(preserve_runtime=True)
+        failure = "Unable to connect in-progress prepared audio"
+        try:
+            applied = self.session_owner.attach(generation, runtime_settings)
+        except Exception as error:
+            applied = False
+            failure = f"{failure}: {error}"
+        finally:
+            current = self._finish_controller_lifecycle(generation)
+        if not current:
+            return True
+        if not applied:
+            self.show_error(failure)
             self._set_reading_status(
                 "Unable to connect prepared audio. Start reading to try again."
             )
@@ -3366,7 +3348,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             runtime_settings, sequence_reason=sequence_reason
         )
         if self.controller.is_ready:
-            self._controller_ready = True
+            self.lifecycle.ready = True
             self._bind_preparation_callbacks()
             self._apply_controller_action_state()
             if self._progress_preparation_active:
@@ -3377,7 +3359,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 )
             elif not start_live:
                 self._set_reading_status("Reading is ready. Select Start reading.")
-            if start_live and not self.controller.is_live_running:
+            if (
+                start_live
+                and self.lifecycle.may_continue(generation)
+                and not self.controller.is_live_running
+            ):
                 self.toggle_live(window_checked=True)
             return True
         return False
@@ -3399,19 +3385,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _initial_start_finished(
         self, ready: bool | None, error: Exception | None
     ) -> None:
-        generation = self._initial_start_generation
-        self._initial_start_generation = None
-        if not self._lifecycle_is_current(generation):
+        start = self.lifecycle.take_reading_start()
+        if start is None:
             return
-        start_live = self._start_live_after_initial_start
-        self._start_live_after_initial_start = False
-        settings = self._initial_start_settings
-        self._initial_start_settings = None
-        sequence_reason = self._initial_start_sequence_reason
-        self._initial_start_sequence_reason = None
+        settings = start.settings
         if ready and error is None and settings is not None:
-            self._retain_preparation_reading(settings, sequence_reason=sequence_reason)
-        self._finish_controller_lifecycle()
+            self._retain_preparation_reading(
+                settings, sequence_reason=start.sequence_reason
+            )
+        if not self._finish_controller_lifecycle(start.generation):
+            return
         if error is not None:
             if _window_recovery_hint(error) is not None:
                 self._reading_window_retry_settings = settings
@@ -3427,19 +3410,24 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.last_controller_error or "Unable to initialize reading."
             )
         self.signals.ready_changed.emit(ready)
-        if ready:
-            if settings is not None and not start_live:
-                self._set_reading_status("Reading is ready. Select Start reading.")
-            if self.hotkey_listener is None:
-                self.schedule_hotkeys()
-            if start_live and not self.controller.is_live_running:
-                self.toggle_live(window_checked=True)
+        if not ready or not self.lifecycle.may_continue(start.generation):
+            return
+        if settings is not None and not start.start_live:
+            self._set_reading_status("Reading is ready. Select Start reading.")
+        if self.hotkey_listener is None:
+            self.schedule_hotkeys()
+        if start.start_live and not self.controller.is_live_running:
+            self.toggle_live(window_checked=True)
 
     def schedule_hotkeys(self) -> None:
+        if self.lifecycle.closing:
+            self._hotkeys_deferred = True
+            return
         QTimer.singleShot(250, self, self._start_hotkeys_safely)
 
     def _start_hotkeys_safely(self) -> None:
-        if self._shutting_down:
+        if self.lifecycle.closing:
+            self._hotkeys_deferred = True
             return
         try:
             self.start_hotkeys()
@@ -3499,7 +3487,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _hotkey_editor_focus_changed(
         self, old: QWidget | None, focused: QWidget | None
     ) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         editing = self._in_hotkey_editor(focused)
         if editing == self._in_hotkey_editor(old):
@@ -3516,7 +3504,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def read_once(self) -> None:
         requested_at = monotonic()
         if (
-            QApplication.activeModalWidget() is not None
+            self.lifecycle.closing
+            or QApplication.activeModalWidget() is not None
             or not self._runtime_control_state().can_read
         ):
             return
@@ -3562,7 +3551,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         from_ocr: bool = False,
         reveal_game: bool = False,
     ) -> bool:
-        if self._shutting_down:
+        if self.lifecycle.closing:
             return False
         state = self._runtime_control_state()
         if state.transition == "stopping":
@@ -3570,7 +3559,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if state.active or state.transition == "starting":
             self._request_stop_reading()
             return False
-        if self._controller_busy or self.narrator_dialog is not None:
+        if self.lifecycle.busy or self.narrator_dialog is not None:
             return False
         if QApplication.activeModalWidget() is not None:
             self.set_status("Close the dialog before reading")
@@ -3584,7 +3573,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.session_timings.begin_reading(monotonic())
         pending = self._reading_window_retry_settings
         if state.can_initialize and not (
-            self._controller_ready and pending == self.controller.settings
+            self.lifecycle.ready and pending == self.controller.settings
         ):
             self.prepare_reading(
                 start_live=True, reading_settings=pending, reveal_game=reveal_game
@@ -3703,10 +3692,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.sequence_resync_action.setVisible(manual)
         self.sequence_expected_action.setVisible(manual)
         controls_available = (
-            self._controller_ready
-            and not self._controller_busy
-            and not self._shutting_down
-            and self.narrator_dialog is None
+            self.lifecycle.controller_available and self.narrator_dialog is None
         )
         self.sequence_expected_action.setEnabled(
             candidate_count > 0 and controls_available
@@ -3776,7 +3762,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.set_status(message)
             return False
         self.voice_auditions.suspend()
-        self._live_scope_generation = self._lifecycle_generation
+        self._live_scope_generation = self.session_owner.generation
         self._live_scope_cancellation = Event()
         self._live_scope_target = self.controller.capture_target
         self._live_scope_settings = self.controller.settings
@@ -3832,7 +3818,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return None
 
     def _retry_live_scope_when_focused(self) -> None:
-        if not self._lifecycle_is_current(self._live_scope_generation):
+        if not self.lifecycle.may_continue(self._live_scope_generation):
             self._cancel_live_scope()
             self._apply_controller_action_state()
             return
@@ -3871,7 +3857,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self, identified: bool | None, error: Exception | None
     ) -> None:
         generation = self._live_scope_generation
-        if not self._lifecycle_is_current(generation):
+        if not self.lifecycle.may_continue(generation):
             self._cancel_live_scope()
             self._apply_controller_action_state()
             return
@@ -3979,7 +3965,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.live_changed.emit(False)
 
     def _offer_story_match_recovery(self, message: str) -> bool:
-        generation = self._lifecycle_generation
+        generation = self.session_owner.generation
         self.show_dashboard()
         self.dashboard.show_reading()
         can_read_visible_dialogue = self.controller.can_start_live_from_ocr()
@@ -4004,7 +3990,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         finally:
             self.signals.live_changed.disconnect(reading_changed)
             prompt.deleteLater()
-        if cancelled or not self._lifecycle_is_current(generation):
+        if cancelled or not self.lifecycle.may_continue(generation):
             return False
         if clicked is continue_button:
             if not can_read_visible_dialogue:
@@ -4023,40 +4009,32 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.live_changed.emit(False)
         return False
 
-    def emergency_stop(self) -> None:
+    def _cancel_reading_requests(self) -> None:
         self._cancel_focus_handoff()
         self._cancel_live_stop_continuation()
-        self._start_live_after_initial_start = False
+        self.lifecycle.cancel_continuations()
         self._onboarding_start_live = False
         self.resume_live_after_unknown_mapping = False
-        self._configuration_after_apply = None
         if self.unknown_speaker_prompt is not None:
             self.unknown_speaker_prompt.close()
         if self.narrator_dialog is not None:
             self._resume_live_after_narrator = False
             self.narrator_dialog.reject()
         self._cancel_live_scope()
+
+    def emergency_stop(self) -> None:
+        self._cancel_reading_requests()
         self.controller.emergency_stop()
         self.signals.live_changed.emit(False)
         self.signals.speech_paused_changed.emit(False)
 
     def _request_stop_reading(self) -> None:
-        self._cancel_focus_handoff()
-        self._cancel_live_stop_continuation()
-        self._start_live_after_initial_start = False
-        self._onboarding_start_live = False
-        self.resume_live_after_unknown_mapping = False
-        self._configuration_after_apply = None
-        if self.unknown_speaker_prompt is not None:
-            self.unknown_speaker_prompt.close()
-        if self.narrator_dialog is not None:
-            self._resume_live_after_narrator = False
-            self.narrator_dialog.reject()
-        self._cancel_live_scope()
+        self._cancel_reading_requests()
         reader = self.controller.live_reader
         if reader is not None:
             reader.request_emergency_stop()
-        self._live_stop_generation = self._lifecycle_generation
+        generation = self.session_owner.generation
+        self._live_stop_generation = generation
         self._live_stop_continuation = None
         self._live_stop_wait_for_speech = True
         self._modal_stop_pending = True
@@ -4064,7 +4042,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.speech_paused_changed.emit(False)
         self.live_stop_runner.start(
             self.session_owner.run,
-            self._lifecycle_generation,
+            generation,
             lambda _cancellation: self._stop_reader_and_wait(reader),
             False,
         )
@@ -4099,7 +4077,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if (
             self._calibration_capture_pending
             or self.calibration_overlay is not None
-            or self._controller_busy
+            or self.lifecycle.busy
         ):
             dialog._show_validation_message(
                 "Finish the current operation before selecting an area."
@@ -4121,7 +4099,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.calibration_overlay is not None:
             self.set_status("Finish editing the reading areas first.")
             return
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self.set_status("Controller reconfiguration is already in progress")
             return
         if self.live_stop_runner.active:
@@ -4146,7 +4124,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._cancel_diagnostics_refresh()
         self._calibration_visibility = (
             CaptureWindowVisibility(
-                self, may_restore=lambda _window: not self._shutting_down
+                self, may_restore=lambda _window: not self.lifecycle.shutting_down
             )
             if capture_mode == "screen"
             else None
@@ -4169,7 +4147,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if (
             cancelled.is_set()
-            or self._shutting_down
+            or self.lifecycle.shutting_down
             or not self._calibration_capture_pending
             or self._calibration_visibility is not visibility
         ):
@@ -4195,7 +4173,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             lambda: (
                 capture(cancel=cancelled)
                 if (
-                    not self._shutting_down
+                    not self.lifecycle.shutting_down
                     and self._calibration_capture_pending
                     and not cancelled.is_set()
                     and (visibility is None or not visibility.finished.is_set())
@@ -4217,7 +4195,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         error: Exception | None,
     ) -> None:
         self._calibration_capture_pending = False
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         if error is not None or result is None:
             self._calibration_error(error)
@@ -4295,7 +4273,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if is_current:
             self.calibration_overlay = None
         overlay.deleteLater()
-        if is_current and not self._shutting_down:
+        if is_current and not self.lifecycle.shutting_down:
             saved_to_runtime = (
                 overlay.saved_areas is not None and self._settings_area_dialog is None
             )
@@ -4367,7 +4345,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         settings_dialog = self._settings_area_dialog
         if settings_dialog is not None:
             self._settings_area_dialog = None
-            if not self._shutting_down:
+            if not self.lifecycle.shutting_down:
                 button = settings_dialog.area_summary.edit_button
                 button.setFocus(Qt.FocusReason.OtherFocusReason)
                 QTimer.singleShot(
@@ -4432,7 +4410,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _capture_diagnostic_snapshot(self, generation: int) -> None:
-        if self._shutting_down or not self._diagnostics_refresh_is_current(generation):
+        if self.lifecycle.shutting_down or not self._diagnostics_refresh_is_current(
+            generation
+        ):
             return
         self.diagnostics_refresh_runner.start(
             self.controller.inspect_current_dialog,
@@ -4507,7 +4487,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         reading_settings: AppSettings | None = None,
         start_live: bool = False,
     ) -> None:
-        if self._controller_busy or self._shutting_down or self.live_stop_runner.active:
+        if not self.lifecycle.accepting_actions or self.live_stop_runner.active:
             self.set_status(
                 "Reading controls are updating. Try setup again when ready."
             )
@@ -4618,7 +4598,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return None
 
     def run_onboarding_test(self, settings: AppSettings) -> None:
-        if self._controller_busy or self._shutting_down or self.live_stop_runner.active:
+        if not self.lifecycle.accepting_actions or self.live_stop_runner.active:
             self.signals.onboarding_test_finished.emit(
                 False, "Reading controls are updating. Try the test again when ready."
             )
@@ -4947,7 +4927,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if (
             generation == self._onboarding_test_generation
-            and self._lifecycle_is_current(generation)
+            and self.lifecycle.is_current(generation)
             and not self.onboarding_cancel_event.is_set()
             and self.onboarding_wizard is not None
         ):
@@ -4989,7 +4969,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if (
             request.finished.is_set()
             or request.cancelled.is_set()
-            or not self._lifecycle_is_current(request.generation)
+            or not self.lifecycle.is_current(request.generation)
         ):
             request.ready.set()
             return
@@ -5000,7 +4980,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         request.visibility = CaptureWindowVisibility(
             self,
             may_restore=lambda window: (
-                not self._shutting_down
+                not self.lifecycle.shutting_down
                 and (window is not request.wizard or window is self.onboarding_wizard)
             ),
         )
@@ -5032,12 +5012,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         generation = self._onboarding_test_generation
         self._onboarding_test_generation = None
-        if not self._lifecycle_is_current(generation):
+        if not self.lifecycle.is_current(generation):
             return
-        self._controller_ready = bool(self.controller.is_ready)
-        if self._controller_ready:
+        self.lifecycle.ready = bool(self.controller.is_ready)
+        if self.lifecycle.ready:
             self.last_controller_error = None
-        self._finish_controller_lifecycle()
+        if not self._finish_controller_lifecycle(generation):
+            return
         if self.onboarding_cancel_event.is_set():
             self.set_status(None, details="Reading test cancelled.")
             self.signals.onboarding_test_finished.emit(
@@ -5079,7 +5060,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.onboarding_test_finished.emit(*result)
 
     def cancel_onboarding_test(self) -> None:
-        if self._lifecycle_is_current(self._onboarding_test_generation):
+        if self.lifecycle.is_current(self._onboarding_test_generation):
             self.session_owner.cancel()
 
     def _create_settings_dialog(self) -> SettingsDialog:
@@ -5137,7 +5118,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _pocket_cloning_installed(self, choice: str) -> None:
         loaded = getattr(self.controller, "settings", None)
         if (
-            self._shutting_down
+            self.lifecycle.shutting_down
             or not isinstance(loaded, AppSettings)
             or loaded.live_model_choice != choice
         ):
@@ -5151,8 +5132,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> bool:
         if (
             not self._pocket_model_reload_pending
-            or self._shutting_down
-            or self._controller_busy
+            or not self.lifecycle.accepting_actions
             or self.live_stop_runner.active
             or self.narrator_dialog is not None
         ):
@@ -5228,7 +5208,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def open_pregeneration(
         self, *, show: bool = True
     ) -> OfflineAudioPreparationDialog | None:
-        if self._shutting_down or self._quit_requested:
+        if self.lifecycle.closing:
             return None
         if (
             show
@@ -5248,7 +5228,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.show_dashboard()
                 self.dashboard.show_stories()
             return self.pregeneration_dialog
-        if show and self._controller_busy:
+        if show and self.lifecycle.busy:
             self.set_status("Controller reconfiguration is already in progress")
             return None
         audition_session = self.voice_auditions.session()
@@ -5291,7 +5271,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.activityChanged.connect(
             self._preparation_activity_changed, Qt.ConnectionType.QueuedConnection
         )
-        dialog.setEnabled(not self._controller_busy)
+        dialog.setEnabled(not self.lifecycle.busy)
         self.dashboard.embed_preparation(dialog, show=show)
         return dialog
 
@@ -5300,9 +5280,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if (
             dialog is not self.pregeneration_dialog
-            or self._shutting_down
-            or self._quit_requested
-            or self._controller_busy
+            or not self.lifecycle.accepting_actions
         ):
             dialog.failures_panel.stop()
             return
@@ -5351,9 +5329,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if (
             preparation is not self.pregeneration_dialog
-            or self._shutting_down
-            or self._quit_requested
-            or self._controller_busy
+            or not self.lifecycle.accepting_actions
             or self.narrator_dialog is not None
             or preparation.has_pending_work()
             or not self._runtime_settings().force_live_narrator
@@ -5379,7 +5355,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _preparation_activity_changed(self, active: bool) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         sender = self.sender()
         if sender is not None and sender is not self.pregeneration_dialog:
@@ -5401,11 +5377,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _preparation_close_cancelled(self) -> None:
         if (
-            self._quit_phase is _QuitPhase.CLOSING_STORIES
-            and self.sender() is self.pregeneration_dialog
+            self.sender() is self.pregeneration_dialog
+            and self.lifecycle.stories_close_cancelled()
         ):
-            self._quit_phase = _QuitPhase.IDLE
+            self._apply_controller_action_state()
             self.set_status("Quit cancelled. Stories is still open.")
+            if self._hotkeys_deferred or (
+                self.lifecycle.ready and self.hotkey_listener is None
+            ):
+                self._hotkeys_deferred = False
+                self.schedule_hotkeys()
 
     def _pregeneration_finished(self, _result: int) -> None:
         dialog = self.pregeneration_dialog
@@ -5424,9 +5405,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()
         self._apply_controller_action_state()
-        if self._quit_phase is _QuitPhase.CLOSING_STORIES:
-            self._continue_quit()
-        elif not self._shutting_down and self.dashboard.isVisible():
+        if self.lifecycle.closing:
+            self._advance_quit(QuitPhase.CLOSING_STORIES)
+        elif self.dashboard.isVisible():
             QTimer.singleShot(0, self, self._ensure_story_library)
 
     def _reload_game_narrator(
@@ -5438,7 +5419,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.settings,
             progress_status=None,
             success_status=None,
-            restart=self._controller_ready,
+            restart=self.lifecycle.ready,
             after_apply=after_apply,
         )
 
@@ -5452,7 +5433,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._readiness_settings(),
                 OnboardingDiagnostics(),
                 self.dashboard,
-                suspended=self._controller_busy,
+                suspended=self.lifecycle.busy,
                 selected_window=self._configured_game_window,
             )
             self.readiness_dialog.settings_requested.connect(self.open_settings)
@@ -5477,7 +5458,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.readiness_dialog.select_check("Audio output")
 
     def _refresh_audio_setup(self) -> None:
-        if self._audio_runtime_error is not None and not self._shutting_down:
+        if self._audio_runtime_error is not None and not self.lifecycle.shutting_down:
             self._audio_runtime_available()
 
     def _open_reading_from_readiness(self) -> None:
@@ -5489,7 +5470,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.show_dashboard()
 
     def open_profiles(self) -> None:
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self.set_status("Controller reconfiguration is already in progress")
             return
         if not self._recover_active_profile():
@@ -5536,17 +5517,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         generation = self._profile_restart_generation
         self._profile_restart_generation = None
-        if not self._lifecycle_is_current(generation):
+        if not self._finish_controller_lifecycle(generation):
             return
-        self._finish_controller_lifecycle()
         if error is not None:
             self.last_controller_error = f"Unable to load the selected profile. {error}"
         elif not ready and self.last_controller_error is None:
             self.last_controller_error = "Unable to load the selected profile"
         self.set_ready(bool(ready) and error is None)
-        if not self._controller_ready:
-            return
-        self.signals.hotkeys_requested.emit()
+        if self.lifecycle.ready and self.lifecycle.is_current(generation):
+            self.signals.hotkeys_requested.emit()
 
     def _needs_modal_stop(self, state: RuntimeControlState | None = None) -> bool:
         state = state or self._runtime_control_state()
@@ -5566,7 +5545,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         wait_for_speech: bool = True,
         on_failure: Callable[[], None] | None = None,
     ) -> bool:
-        if self._shutting_down:
+        if not self.lifecycle.can_begin_stop:
             if on_failure is not None:
                 on_failure()
             return False
@@ -5578,8 +5557,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._cancel_focus_handoff()
         self._cancel_live_stop_continuation()
         reader = self.controller.live_reader
-        self._lifecycle_generation = self.session_owner.begin()
-        self._live_stop_generation = self._lifecycle_generation
+        self._live_stop_generation = self.lifecycle.begin_stop()
         self._live_stop_continuation = continuation
         self._live_stop_on_failure = on_failure
         self._live_stop_wait_for_speech = wait_for_speech
@@ -5622,9 +5600,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._live_stop_continuation = None
         on_failure = self._live_stop_on_failure
         self._live_stop_on_failure = None
-        if not self._shutting_down:
+        if not self.lifecycle.shutting_down:
             self._apply_controller_action_state()
-        if not self._lifecycle_is_current(generation):
+        if not self.lifecycle.is_current(generation):
             self._live_stop_failed(continuation, None, on_failure)
             return
         if self.diagnostics_dialog is not None:
@@ -5665,7 +5643,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         on_failure = self._live_stop_on_failure
         self._live_stop_on_failure = None
         self._live_stop_continuation = None
-        if self._lifecycle_is_current(generation):
+        if self.lifecycle.may_continue(generation):
             continuation()
             if self._pocket_model_reload_pending:
                 QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
@@ -5734,7 +5712,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         recovery: bool = False,
         for_preparation: bool = False,
     ) -> None:
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self._resume_onboarding_after_voices()
             return
         if for_preparation and self.pregeneration_dialog is None:
@@ -5846,7 +5824,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         recovery: bool = False,
         for_preparation: bool = False,
     ) -> None:
-        if self._shutting_down or self._quit_requested:
+        if self.lifecycle.closing:
             return
         if recovery:
             self.resume_live_after_unknown_mapping = resume_live
@@ -5928,9 +5906,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if (
             dialog is not self.narrator_dialog
             or dialog._closing is True
-            or self._shutting_down
-            or self._quit_requested
-            or self._controller_busy
+            or not self.lifecycle.accepting_actions
         ):
             dialog.voice_panel.stop_playback()
             return
@@ -6068,13 +6044,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         completion_deferred = False
         self._resume_live_after_narrator = False
         self._apply_controller_action_state()
-        if self._quit_requested or self._shutting_down:
+        if self.lifecycle.closing:
             if self.pregeneration_dialog is not None:
                 self.pregeneration_dialog.set_voice_editor_open(False)
             self.dashboard.remove_narrator(dialog)
             dialog.deleteLater()
-            if self._quit_phase is _QuitPhase.CLOSING_VOICES:
-                self._continue_quit()
+            self._advance_quit(QuitPhase.CLOSING_VOICES)
             return
 
         def finish_mapping() -> None:
@@ -6101,7 +6076,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._apply_narrator_to_preparation(candidate, preparation)
                 completion_deferred = bool(mapping_speaker or resume_live)
                 self.unknown_speaker_mapping_in_progress = None
-                if self._controller_ready:
+                if self.lifecycle.ready:
                     self._pocket_model_reload_pending = False
                 self._reload_game_narrator(
                     after_apply=finish_mapping if completion_deferred else None,
@@ -6149,8 +6124,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         if (
             resume_live
-            and not self._shutting_down
-            and not self._controller_busy
+            and self.lifecycle.accepting_actions
             and not self.controller.is_live_running
         ):
             self.toggle_live()
@@ -6221,7 +6195,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _show_unknown_speaker_prompt(self, speaker: str) -> None:
-        if self._shutting_down or not self.resume_live_after_unknown_mapping:
+        if self.lifecycle.closing or not self.resume_live_after_unknown_mapping:
             return
         if self.unknown_speaker_prompt is not None:
             self.unknown_speaker_prompt.close()
@@ -6285,7 +6259,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.unknown_speaker_cancel_button = None
 
     def _cancel_unknown_speaker(self, speaker: str | None) -> None:
-        if self._shutting_down or not speaker:
+        if self.lifecycle.shutting_down or not speaker:
             return
         self.pending_unknown_speaker = speaker
         self.resume_live_after_unknown_mapping = False
@@ -6319,7 +6293,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.resume_live_after_unknown_mapping = False
 
     def _open_pending_speaker_mapping(self, speaker: str | None = None) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         speaker = speaker or self.pending_unknown_speaker
         self.resume_live_after_unknown_mapping = bool(
@@ -6471,7 +6445,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         deleted_id = self._diagnostic_deletion_id
         self._diagnostic_deletion_id = None
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         if deleted_id is not None and error is None:
             current = self.reading_diagnostic_session
@@ -6578,9 +6552,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _open_history_dialog(
         self, resume_live: bool, *, paused: bool = False, from_ocr: bool = False
     ) -> None:
-        if self._shutting_down:
+        if self.lifecycle.closing:
             return
-        generation = self._lifecycle_generation
+        generation = self.session_owner.generation
         try:
             dialog = DialogueHistoryDialog(
                 self.controller.history,
@@ -6592,7 +6566,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         finally:
             if (
                 resume_live
-                and self._lifecycle_is_current(generation)
+                and self.lifecycle.may_continue(generation)
                 and not self.controller.is_live_running
             ):
                 if paused:
@@ -6688,13 +6662,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _support_export_progress(self, message: str) -> None:
-        if not self._shutting_down and self.support_dialog is not None:
+        if not self.lifecycle.shutting_down and self.support_dialog is not None:
             self.support_dialog.set_export_progress(message)
 
     def _support_export_finished(
         self, output: str | None, error: Exception | None
     ) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
         if error is None and output is not None:
             self.support_export_finished(True, output)
@@ -6746,10 +6720,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 AUTO_ADVANCE_CONFIRMED_STATUS,
                 AUTO_ADVANCE_HIDDEN_STATUS,
             )
-            or self._lifecycle_is_current(self._profile_restart_generation)
+            or self.lifecycle.is_current(self._profile_restart_generation)
             or (
-                self._configuration_generation is not None
-                and self._configuration_success_status is None
+                self.lifecycle.configuration is not None
+                and self.lifecycle.configuration.success_status is None
             )
         ):
             self.support_log.add("status", message)
@@ -6779,7 +6753,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             isinstance(observation, ScreenObservation)
             and observation.reader is self.controller.live_reader
             and observation.is_active()
-            and not self._shutting_down
+            and not self.lifecycle.shutting_down
         ):
             self.dashboard.set_recognition(
                 observation.text, uncertain=observation.uncertain
@@ -6799,7 +6773,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _refresh_recent_dialogue(self) -> None:
         history = getattr(self.controller, "history", None)
-        if isinstance(history, DialogueHistory) and not self._shutting_down:
+        if isinstance(history, DialogueHistory) and not self.lifecycle.shutting_down:
             self._sync_recent_dialogue_source()
             self.dashboard.set_recent_dialogue(
                 history.previous_lines(3, after=self._recent_dialogue_after)
@@ -6889,15 +6863,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         unavailable_reason: str | None = None,
     ) -> RuntimeControlState:
         initialization_needed = (
-            not self._controller_ready
-            or self._reading_window_retry_settings is not None
+            not self.lifecycle.ready or self._reading_window_retry_settings is not None
         )
         if enabled is None:
-            enabled = (
-                self._controller_ready
-                and not self._controller_busy
-                and not self._shutting_down
-            )
+            enabled = self.lifecycle.controller_available
         if self._capture_setup_pending and not self.settings.onboarding_completed:
             enabled = False
         loaded = getattr(self.controller, "settings", None)
@@ -6955,8 +6924,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 initialization_needed
                 and not enabled
                 and self.settings.onboarding_completed
-                and not self._controller_busy
-                and not self._shutting_down
+                and self.lifecycle.accepting_actions
                 and (
                     not self.last_controller_error
                     or self._reading_window_retry_settings is not None
@@ -6974,19 +6942,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             audio_source=str(snapshot.get("audio_source") or ""),
             playback_voice=str(snapshot.get("playback_voice") or ""),
             reading_notice=str(snapshot.get("reading_notice") or ""),
-            loading_voice=bool(
-                self._controller_busy
-                and (
-                    self._initial_start_generation is not None
-                    or self._configuration_restart
-                )
-            ),
+            loading_voice=self.lifecycle.loading_voice,
             finding_current_line=self._live_scope_generation is not None,
             window_hint=(
                 self._reading_window_hint
-                if not unavailable_reason
-                and not self._controller_busy
-                and not self._shutting_down
+                if not unavailable_reason and self.lifecycle.accepting_actions
                 else None
             ),
             waiting_for_game=(
@@ -7014,9 +6974,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 unavailable_reason
                 or "Speech model and voices are loading. Controls will unlock "
                 "automatically."
-                if self._controller_busy
+                if self.lifecycle.busy
                 else unavailable_reason or "VNTTS is shutting down."
-                if self._shutting_down
+                if self.lifecycle.shutting_down
                 else unavailable_reason
                 or self._reading_window_hint
                 or (
@@ -7031,8 +6991,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._presented_runtime_state = state
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.setEnabled(
-                self.pregeneration_dialog.has_pending_work()
-                or not self._controller_busy
+                self.pregeneration_dialog.has_pending_work() or not self.lifecycle.busy
             )
         controls = (
             (self.read_action, state.can_read),
@@ -7111,23 +7070,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _update_reading_setup_enabled(self) -> None:
         self.dashboard.prepare_reading_button.setEnabled(
-            not (
-                self.live_stop_runner.active
-                or self._controller_busy
-                or self._shutting_down
-                or self.narrator_dialog is not None
-            )
+            self.lifecycle.accepting_actions
+            and not self.live_stop_runner.active
+            and self.narrator_dialog is None
         )
 
     def _apply_controller_action_state(self) -> None:
         self._sync_recent_dialogue_source()
-        enabled = (
-            self._controller_ready
-            and not self._controller_busy
-            and not self._shutting_down
-        )
+        enabled = self.lifecycle.controller_available
         self._apply_runtime_control_state(self._runtime_control_state(enabled=enabled))
-        self.dashboard.set_loading(self._controller_busy)
+        self.dashboard.set_loading(self.lifecycle.busy)
         self._refresh_speech_runtime()
         preparing = (
             self.pregeneration_dialog is not None
@@ -7154,24 +7106,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.dashboard.set_speech_identity(
                     self.settings, narrator_voice_label(self.settings, library)
                 )
-        configuration_enabled = not (
-            self._controller_busy or self._shutting_down or preparing or choosing_voice
-        )
+        can_configure = self.lifecycle.accepting_actions and not choosing_voice
+        configuration_enabled = can_configure and not preparing
         for action in self._controller_configuration_actions():
             action.setEnabled(configuration_enabled)
-        voice_configuration_enabled = not (
-            self._controller_busy
-            or self._shutting_down
-            or choosing_voice
-            or self._preparation_blocks_voice_changes()
+        voice_configuration_enabled = (
+            can_configure and not self._preparation_blocks_voice_changes()
         )
         self.voice_preview_action.setEnabled(voice_configuration_enabled)
         self.speaker_mapping_action.setEnabled(voice_configuration_enabled)
-        capture_configuration_enabled = not (
-            self._controller_busy
-            or self._shutting_down
-            or choosing_voice
-            or self.live_stop_runner.active
+        capture_configuration_enabled = (
+            can_configure and not self.live_stop_runner.active
         )
         self.calibrate_action.setEnabled(capture_configuration_enabled)
         self._sync_capture_controls(capture_configuration_enabled)
@@ -7194,8 +7139,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _set_modal_launchers_enabled(self, enabled: bool) -> None:
         available = (
             bool(enabled)
-            and not self._controller_busy
-            and not self._shutting_down
+            and self.lifecycle.accepting_actions
             and self.narrator_dialog is None
         )
         self.voice_preview_action.setEnabled(available)
@@ -7207,10 +7151,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.capture_settings_action.setEnabled(available)
         self.dashboard.settings_button.setEnabled(available)
 
-    def _begin_controller_lifecycle(self, cancellation: Event | None = None) -> int:
+    def _begin_controller_lifecycle(
+        self, cancellation: Event | None = None, *, preserve_runtime: bool = False
+    ) -> int:
         self._cancel_live_stop_continuation()
         self.resume_live_after_unknown_mapping = False
-        self._configuration_after_apply = None
         self._resume_live_after_narrator = False
         if self.unknown_speaker_prompt is not None:
             self.unknown_speaker_prompt.close()
@@ -7220,48 +7165,43 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.readiness_dialog is not None:
             self.readiness_dialog.suspend_checks()
         self.compact_controller.reset_session()
-        self._lifecycle_generation = self.session_owner.begin(cancellation)
+        generation = self.lifecycle.begin(
+            cancellation, preserve_runtime=preserve_runtime
+        )
         self.last_controller_error = None
         self._speech_runtime_failure = ""
         self._reading_window_retry_settings = None
         self._reading_window_hint = None
-        self._controller_busy = True
         self._apply_controller_action_state()
         self._update_auto_advance_action()
-        return self._lifecycle_generation
+        return generation
 
-    def _finish_controller_lifecycle(self) -> None:
-        self._controller_busy = False
+    def _finish_controller_lifecycle(self, generation: int | None) -> bool:
+        if generation is None or not self.lifecycle.finish(generation):
+            return False
         if self._pocket_model_reload_pending:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
         self._bind_preparation_callbacks()
         self._apply_controller_action_state()
         self._update_auto_advance_action()
         if self.readiness_dialog is not None:
-            generation = self._lifecycle_generation
             # Completion callbacks publish effective settings before checks resume.
             QTimer.singleShot(
                 0, self, lambda: self._resume_readiness_checks(generation)
             )
 
+        return self.lifecycle.is_current(generation)
+
     def _resume_readiness_checks(self, generation: int) -> None:
         if (
             self.readiness_dialog is not None
-            and not self._controller_busy
-            and self._lifecycle_is_current(generation)
+            and not self.lifecycle.busy
+            and self.lifecycle.is_current(generation)
         ):
             self.readiness_dialog.resume_checks(self._readiness_settings())
 
-    def _lifecycle_is_current(self, generation: int | None) -> bool:
-        return (
-            isinstance(generation, int)
-            and generation == self._lifecycle_generation
-            and self.session_owner.is_current(generation)
-            and not self._shutting_down
-        )
-
     def set_ready(self, ready: bool) -> None:
-        self._controller_ready = bool(ready)
+        self.lifecycle.ready = bool(ready)
         if ready:
             self.last_controller_error = None
         self._apply_controller_action_state()
@@ -7399,11 +7339,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             logging.warning("Timeline report save did not finish: %s", status)
 
     def shutdown(self) -> None:
-        if self._shutting_down:
+        if not self.lifecycle.begin_shutdown():
             return
         self.speech_runtime_timer.stop()
         self._clear_preparation_reading_position()
-        self._shutting_down = True
         history = getattr(self.controller, "history", None)
         if isinstance(history, DialogueHistory):
             history.changed_handler = None
@@ -7418,7 +7357,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._finish_narrator_playback_stop(False)
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.close()
-        self._lifecycle_generation = self.session_owner.close()
+        self.session_owner.close()
         if self.reading_diagnostic_session is not None and not isinstance(
             self.reading_diagnostic_session, SavedDiagnosticSession
         ):
@@ -7456,7 +7395,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ).start()
 
     def _cancel_shutdown_tasks(self) -> None:
-        self._controller_busy = True
         self._cancel_focus_handoff()
         self.model_setup.shutdown()
         self._cancel_live_stop_continuation()
@@ -7473,41 +7411,35 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.moss_runtime_runner.cancel()
         self.onboarding_cancel_event.set()
 
-    @property
-    def _quit_requested(self) -> bool:
-        return self._quit_phase is not _QuitPhase.IDLE
-
     def request_quit(self) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             return
-        if not self._quit_requested:
-            self._continue_quit()
-        if self._quit_phase is not _QuitPhase.QUEUED:
+        self._advance_quit(QuitPhase.IDLE)
+        if self.lifecycle.quit_phase is not QuitPhase.QUEUED:
             # A native close can hide the dashboard after a modal prompt returns.
             QTimer.singleShot(0, self.dashboard, self.dashboard.show)
 
-    def _continue_quit(self) -> None:
-        if self._shutting_down:
-            return
-        # A hidden embedded dialog may never finish via close(). Set its phase
-        # before reject(), which may finish synchronously or wait for a worker.
-        if self.narrator_dialog is not None:
-            self._quit_phase = _QuitPhase.CLOSING_VOICES
+    def _advance_quit(self, after: QuitPhase) -> None:
+        voices = self.narrator_dialog
+        stories = self.pregeneration_dialog
+        action = self.lifecycle.advance_quit(
+            after=after,
+            voices_open=voices is not None,
+            stories_open=stories is not None,
+        )
+        if action is QuitPhase.CLOSING_VOICES and voices is not None:
             self.dashboard.show_voices()
             self.set_status("Cancelling voice preview before quitting...")
-            self.narrator_dialog.reject()
-            return
-        if self.pregeneration_dialog is not None:
-            self._quit_phase = _QuitPhase.CLOSING_STORIES
+            voices.reject()
+        elif action is QuitPhase.CLOSING_STORIES and stories is not None:
             self.dashboard.show_stories()
             self.set_status(
                 "Closing story preparation safely; completed audio stays saved."
             )
-            self.pregeneration_dialog.reject()
-            return
-        # Let both dialog completion and native close events unwind first.
-        self._quit_phase = _QuitPhase.QUEUED
-        QTimer.singleShot(0, self.application, self.application.quit)
+            stories.reject()
+        elif action is QuitPhase.QUEUED:
+            # Let both dialog completion and native close events unwind first.
+            QTimer.singleShot(0, self.application, self.application.quit)
 
 
 def _worker_exit_code(value: object) -> int:

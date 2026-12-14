@@ -565,7 +565,7 @@ class DiagnosticHistoryDispatchTest(unittest.TestCase):
             support_history_runner=Mock(active=False),
             _diagnostic_deletion_id=None,
             _diagnostic_history_pending=False,
-            _shutting_down=False,
+            lifecycle=SimpleNamespace(shutting_down=False),
             _start_support_export=Mock(),
             refresh_diagnostic_history=Mock(),
         )

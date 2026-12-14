@@ -969,8 +969,12 @@ class AppController:
             settings, cancellation=cancellation
         )
 
-    def cancel_settings_apply(self, cancellation: _Cancellation) -> bool:
-        return self.runtime_lifecycle.cancel_settings_apply(cancellation)
+    def cancel_settings_apply(
+        self, cancellation: _Cancellation, *, allow_pending: bool = False
+    ) -> bool:
+        return self.runtime_lifecycle.cancel_settings_apply(
+            cancellation, allow_pending=allow_pending
+        )
 
     def shutdown(self) -> None:
         return self.runtime_lifecycle.shutdown()

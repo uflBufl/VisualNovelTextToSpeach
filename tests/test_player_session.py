@@ -1,7 +1,7 @@
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from vntts.player_session import PlayerSessionOwner
 from vntts.settings import AppSettings
@@ -350,6 +350,173 @@ class PlayerSessionOwnerTest(unittest.TestCase):
                 controller.apply_settings.assert_called_once_with(
                     settings, cancellation=cancellation
                 )
+
+    def test_cancel_queued_configuration_leaves_the_reader_available(self) -> None:
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                controller = Mock(tts=Mock(startup_pending=True))
+                owner = PlayerSessionOwner(controller)
+                cancellation = Event()
+                generation = owner.begin(cancellation, preserve_runtime=True)
+
+                self.assertTrue(
+                    owner.cancel_configuration(cancellation, restart=restart)
+                )
+                self.assertEqual(
+                    owner.configure(
+                        generation, AppSettings(), cancellation, restart=restart
+                    ),
+                    (True, False),
+                )
+
+                controller.apply_settings.assert_not_called()
+                controller.request_shutdown.assert_not_called()
+                controller.shutdown.assert_not_called()
+                self.assertTrue(cancellation.is_set())
+                self.assertEqual(owner.generation, generation)
+                self.assertTrue(owner.run(generation, lambda c: not c.is_set(), False))
+
+    def test_cancel_live_apply_keeps_the_existing_reader_usable(self) -> None:
+        cancellation = Event()
+        controller = Mock(tts=Mock(startup_pending=True))
+        owner = PlayerSessionOwner(controller)
+        generation = owner.begin(cancellation, preserve_runtime=True)
+        applying = Event()
+
+        def apply_settings(_settings, *, cancellation):
+            applying.set()
+            self.assertTrue(cancellation.wait(2))
+            return False
+
+        controller.apply_settings.side_effect = apply_settings
+        controller.cancel_settings_apply.side_effect = lambda c, **kwargs: (
+            c.set() or True
+        )
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            result = workers.submit(
+                owner.configure, generation, AppSettings(), cancellation
+            )
+            self.assertTrue(applying.wait(1))
+            self.assertTrue(owner.cancel_configuration(cancellation, restart=False))
+            self.assertEqual(result.result(timeout=2), (True, False))
+
+        controller.cancel_settings_apply.assert_called_once_with(
+            cancellation, allow_pending=True
+        )
+        controller.request_shutdown.assert_not_called()
+        controller.shutdown.assert_not_called()
+        self.assertTrue(cancellation.is_set())
+        self.assertTrue(owner.run(generation, lambda c: not c.is_set(), False))
+        self.assertFalse(owner.cancel_configuration(cancellation, restart=False))
+
+    def test_cancel_on_either_side_of_controller_registration(self) -> None:
+        from vntts.controller import AppController
+
+        for before in (True, False):
+            with self.subTest(before=before):
+                saved = AppSettings()
+                updated = saved.updated(game_window_title="Changed")
+                controller = AppController(saved)
+                owner = PlayerSessionOwner(controller)
+                cancellation = Event()
+                generation = owner.begin(cancellation, preserve_runtime=True)
+                apply = controller.apply_settings
+
+                def cancel_between_owner_and_controller(settings, *, cancellation):
+                    if before:
+                        self.assertTrue(
+                            owner.cancel_configuration(cancellation, restart=False)
+                        )
+                    result = apply(settings, cancellation=cancellation)
+                    if not before:
+                        self.assertFalse(
+                            owner.cancel_configuration(cancellation, restart=False)
+                        )
+                    return result
+
+                with patch.object(
+                    controller,
+                    "apply_settings",
+                    side_effect=cancel_between_owner_and_controller,
+                ):
+                    result = owner.configure(generation, updated, cancellation)
+                self.assertEqual(result, (True, not before))
+                self.assertEqual(controller.settings, saved if before else updated)
+                self.assertEqual(cancellation.is_set(), before)
+                self.assertTrue(owner.run(generation, lambda c: not c.is_set(), False))
+                owner.close()
+
+    def test_cancel_during_deferred_shutdown_waits_before_rollback(self) -> None:
+        previous = AppSettings()
+        pending = previous.updated(speech_backend="pocket-tts")
+        shutdown_started, drained, cancellation = Event(), Event(), Event()
+        controller = Mock(settings=previous, is_ready=True, shutdown_complete=drained)
+        controller.shutdown.side_effect = shutdown_started.set
+        owner = PlayerSessionOwner(controller)
+        generation = owner.begin(cancellation, preserve_runtime=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(
+                owner.configure, generation, pending, cancellation, restart=True
+            )
+            try:
+                self.assertTrue(shutdown_started.wait(2))
+                self.assertTrue(owner.cancel_configuration(cancellation, restart=True))
+                controller.apply_settings.assert_not_called()
+            finally:
+                drained.set()
+            self.assertEqual(result.result(timeout=2), (True, False))
+        controller.apply_settings.assert_called_once_with(previous)
+        controller.start.assert_called_once_with()
+        self.assertTrue(owner.run(generation, lambda c: not c.is_set(), False))
+
+    def test_shutdown_timeout_never_replaces_a_draining_runtime(self) -> None:
+        controller = Mock(settings=AppSettings(), is_ready=True)
+        controller.shutdown_complete.wait.return_value = False
+        owner = PlayerSessionOwner(controller)
+        cancellation = Event()
+        generation = owner.begin(cancellation, preserve_runtime=True)
+        with self.assertRaisesRegex(TimeoutError, "did not finish shutting down"):
+            owner.configure(generation, AppSettings(), cancellation, restart=True)
+        controller.apply_settings.assert_not_called()
+        controller.prepare_startup.assert_not_called()
+        controller.start.assert_not_called()
+
+    def test_cancel_during_replacement_start_restores_a_usable_reader(self) -> None:
+        cancellation = Event()
+        previous = AppSettings(speech_backend="moss-tts")
+        requested = previous.updated(speech_backend="pocket-tts")
+        controller = Mock(settings=previous, is_ready=True)
+        owner = PlayerSessionOwner(controller)
+        generation = owner.begin(cancellation)
+        shutdown_requested = Event()
+        starting = Event()
+
+        def start():
+            if controller.settings == requested:
+                starting.set()
+                self.assertTrue(shutdown_requested.wait(2))
+            return not shutdown_requested.is_set()
+
+        controller.request_shutdown.side_effect = shutdown_requested.set
+        controller.prepare_startup.side_effect = shutdown_requested.clear
+        controller.start.side_effect = start
+        controller.apply_settings.side_effect = lambda settings, **_kwargs: (
+            setattr(controller, "settings", settings) or True
+        )
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            result = workers.submit(
+                owner.configure, generation, requested, cancellation, restart=True
+            )
+            self.assertTrue(starting.wait(1))
+            self.assertTrue(owner.cancel_configuration(cancellation, restart=True))
+            self.assertEqual(result.result(timeout=2), (True, False))
+
+        self.assertEqual(controller.settings, previous)
+        self.assertEqual(controller.start.call_count, 2)
+        self.assertFalse(shutdown_requested.is_set())
+        self.assertTrue(cancellation.is_set())
+        self.assertTrue(owner.run(generation, lambda c: not c.is_set(), False))
+        self.assertFalse(owner.cancel_configuration(cancellation, restart=True))
 
     def test_configure_restart_restores_previous_runtime_after_cancel(self) -> None:
         cancellation = Event()

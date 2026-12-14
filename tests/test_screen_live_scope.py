@@ -27,7 +27,7 @@ class ScreenLiveScopeTest(unittest.TestCase):
             _live_scope_settings=controller.settings,
             _live_scope_observation_serial=controller.observation_serial,
             _live_scope_window=None,
-            _lifecycle_is_current=Mock(return_value=True),
+            lifecycle=Mock(may_continue=Mock(return_value=True)),
             _cancel_live_scope=Mock(),
             _apply_controller_action_state=Mock(),
             _wait_for_live_scope_focus=Mock(),

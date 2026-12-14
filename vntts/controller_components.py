@@ -225,6 +225,7 @@ class _RuntimeSettingsApplyGuard:
     def __init__(self) -> None:
         self.lock = Lock()
         self.cancellation: _Cancellation | None = None
+        self.finished: _Cancellation | None = None
         self.committed = False
 
     def begin(self, cancellation: _Cancellation | None) -> None:
@@ -241,6 +242,7 @@ class _RuntimeSettingsApplyGuard:
             return
         with self.lock:
             if self.cancellation is cancellation:
+                self.finished = cancellation
                 self.cancellation = None
                 self.committed = False
 
@@ -257,8 +259,19 @@ class _RuntimeSettingsApplyGuard:
         self,
         cancellation: _Cancellation,
         release_waiters: Callable[[], object],
+        *,
+        allow_pending: bool,
     ) -> bool:
         with self.lock:
+            # The owner can publish this operation just before begin(), or
+            # still hold its token just after finish(). Only the former cancels.
+            if (
+                allow_pending
+                and self.cancellation is None
+                and self.finished is not cancellation
+            ):
+                cancellation.set()
+                return True
             if self.cancellation is not cancellation or self.committed:
                 return False
             cancellation.set()
@@ -766,6 +779,8 @@ class RuntimeLifecycleComponent:
     ) -> bool | None:
         self.settings_apply_guard.begin(cancellation)
         try:
+            if cancellation is not None and cancellation.is_set():
+                return False
             return self._apply_settings(
                 settings,
                 commit=lambda: self.settings_apply_guard.commit(cancellation),
@@ -911,10 +926,14 @@ class RuntimeLifecycleComponent:
         )
         return True
 
-    def cancel_settings_apply(self, cancellation: _Cancellation) -> bool:
+    def cancel_settings_apply(
+        self, cancellation: _Cancellation, *, allow_pending: bool = False
+    ) -> bool:
         reader = self.controller.live_reader
         release_waiters = reader.release_waiters if reader is not None else lambda: None
-        return self.settings_apply_guard.cancel(cancellation, release_waiters)
+        return self.settings_apply_guard.cancel(
+            cancellation, release_waiters, allow_pending=allow_pending
+        )
 
     def shutdown(self) -> None:
         controller = self.controller

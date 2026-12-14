@@ -37,6 +37,7 @@ from vntts.versioned_json import (
 from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
+    from vntts.application_lifecycle import ApplicationLifecycle
     from vntts.configuration_apply import _Controller, _Dashboard, _Signals
     from vntts.support import RuntimeSupportLog
 
@@ -277,7 +278,7 @@ class DurableSettingsMixin:
         settings: AppSettings
         controller: _Controller
         dashboard: _Dashboard
-        _controller_busy: bool
+        lifecycle: ApplicationLifecycle
         profile_store: GameProfileStore
         signals: _Signals
         onboarding_wizard: _OnboardingWizard | None
@@ -287,7 +288,6 @@ class DurableSettingsMixin:
         _onboarding_start_live: bool
         _reading_window_retry_settings: AppSettings | None
         _reading_window_hint: str | None
-        _shutting_down: bool
         _settings_path: Path
         _settings_revision: bytes | None
         _settings_commit_lock: Lock
@@ -655,7 +655,7 @@ class DurableSettingsMixin:
                 )
 
     def toggle_auto_advance(self, enabled: bool) -> None:
-        if self._controller_busy:
+        if self.lifecycle.busy:
             self._update_auto_advance_action()
             return
         allowed, effective, _reason = auto_advance_control_state(
@@ -764,7 +764,7 @@ class DurableSettingsMixin:
         self._onboarding_preview_settings = None
         if (
             preview_settings is not None
-            and not self._shutting_down
+            and not self.lifecycle.shutting_down
             and self.controller.settings is preview_settings
             and preview_settings != self.settings
         ):

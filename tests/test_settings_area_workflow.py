@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
+from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
@@ -32,8 +33,7 @@ class WorkflowOwner(QObject):
         self.application = QApplication.instance()
         self._calibration_capture_pending = False
         self.calibration_overlay = None
-        self._controller_busy = False
-        self._shutting_down = False
+        self.lifecycle = ApplicationLifecycle(Mock())
         self._calibration_visibility = None
         self._settings_area_dialog = None
         self.diagnostics_dialog = None
@@ -160,7 +160,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
 
         def abort(error):
             errors.append(error)
-            owner._shutting_down = True
+            owner.lifecycle.shutting_down = True
             if owner.calibration_overlay is not None:
                 owner.calibration_overlay.close()
             dialog.reject()

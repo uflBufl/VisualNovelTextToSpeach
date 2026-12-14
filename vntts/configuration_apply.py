@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QTabWidget
 
 from vntts.action_icons import set_action_icon
+from vntts.application_lifecycle import ApplicationLifecycle, ConfigurationApply
 from vntts.async_ui import LatestTaskRunner
 from vntts.player_session import PlayerSessionOwner
 from vntts.settings import (
@@ -40,6 +41,7 @@ class _ConfigurationDialog(Protocol):
 
 class _Controller(Protocol):
     settings: AppSettings
+    shutdown_requested: Event
 
     @property
     def is_ready(self) -> bool: ...
@@ -58,8 +60,6 @@ class _Controller(Protocol):
     def request_shutdown(self) -> None: ...
 
     def start(self) -> bool | None: ...
-
-    def cancel_settings_apply(self, cancellation: Event) -> bool: ...
 
     def select_game_window(
         self, window: WindowInfo, *, bind_current: bool = False
@@ -87,12 +87,6 @@ class ConfigurationApplyMixin:
     _active_settings_dialog: "SettingsDialog | None" = None
     cancel_configuration_action: QAction
     configuration_runner: LatestTaskRunner
-    _configuration_generation: int | None
-    _configuration_cancellation: Event | None
-    _configuration_success_status: str | None
-    _configuration_refresh_hotkeys: bool
-    _configuration_restart: bool
-    _configuration_after_apply: Callable[[], object] | None
 
     if TYPE_CHECKING:
         application: QApplication
@@ -106,13 +100,11 @@ class ConfigurationApplyMixin:
         settings_action: QAction
         sequence_resync_action: QAction
         sequence_expected_action: QAction
-        _controller_busy: bool
+        lifecycle: ApplicationLifecycle
         _settings_area_dialog: SettingsDialog | None
         _last_saved_settings: AppSettings | None
-        _controller_ready: bool
         last_controller_error: str | None
         _capture_setup_pending: bool
-        _shutting_down: bool
         live_stop_runner: LatestTaskRunner
 
         def _needs_modal_stop(self) -> bool: ...
@@ -122,12 +114,10 @@ class ConfigurationApplyMixin:
         ) -> bool: ...
 
         def _begin_controller_lifecycle(
-            self, cancellation: Event | None = None
+            self, cancellation: Event | None = None, *, preserve_runtime: bool = False
         ) -> int: ...
 
-        def _finish_controller_lifecycle(self) -> None: ...
-
-        def _lifecycle_is_current(self, generation: int | None) -> bool: ...
+        def _finish_controller_lifecycle(self, generation: int | None) -> bool: ...
 
         def set_status(self, message: str | None) -> None: ...
 
@@ -181,6 +171,7 @@ class ConfigurationApplyMixin:
         self.cancel_configuration_action = QAction("Cancel settings apply", self)
         set_action_icon(self.cancel_configuration_action, "x")
         self.cancel_configuration_action.setVisible(False)
+        self.lifecycle.cancel_continuations()
         self.cancel_configuration_action.setEnabled(False)
         self.cancel_configuration_action.setStatusTip(
             "Cancel only the current runtime apply; saved settings are retained"
@@ -197,16 +188,12 @@ class ConfigurationApplyMixin:
         self.configuration_runner.activeChanged.connect(
             self._configuration_runner_active_changed
         )
-        self._configuration_generation = None
-        self._configuration_cancellation = None
-        self._configuration_success_status = None
-        self._configuration_refresh_hotkeys = False
-        self._configuration_restart = False
-        self._configuration_after_apply = None
 
     def _configuration_runner_active_changed(self, active: bool) -> None:
         self.cancel_configuration_action.setVisible(active)
-        self.cancel_configuration_action.setEnabled(active and not self._shutting_down)
+        self.cancel_configuration_action.setEnabled(
+            active and not self.lifecycle.shutting_down
+        )
 
     def _start_configuration_apply(
         self,
@@ -221,69 +208,66 @@ class ConfigurationApplyMixin:
         settings = self._runtime_settings(settings)
         # A cancelled replacement can leave the saved and loaded identities apart.
         restart = restart or (
-            self._controller_ready
+            self.lifecycle.ready
             and bool(
                 restart_required_setting_changes(self.controller.settings, settings)
             )
         )
         self._refresh_preparation_settings()
         cancellation = Event()
-        generation = self._begin_controller_lifecycle(cancellation)
-        self._configuration_generation = generation
-        self._configuration_cancellation = cancellation
-        self._configuration_success_status = success_status
-        self._configuration_refresh_hotkeys = bool(refresh_hotkeys)
-        self._configuration_restart = restart
-        self._configuration_after_apply = after_apply
+        generation = self._begin_controller_lifecycle(
+            cancellation, preserve_runtime=True
+        )
+        self.lifecycle.configuration = ConfigurationApply(
+            generation,
+            cancellation,
+            restart,
+            refresh_hotkeys,
+            success_status,
+            after_apply,
+        )
         if progress_status is not None:
             self.set_status(progress_status)
         self.configuration_runner.start(
             self.session_owner.configure,
             generation,
             settings,
-            self._configuration_cancellation,
+            cancellation,
             restart=restart,
         )
 
     def cancel_configuration_apply(self) -> None:
-        self._configuration_after_apply = None
-        cancellation = self._configuration_cancellation
-        if cancellation is None or not self.configuration_runner.active:
+        pending = self.lifecycle.configuration
+        if pending is None or not self.configuration_runner.active:
             self.set_status("No runtime configuration apply is in progress")
             return
-        if self._configuration_restart:
-            self.session_owner.cancel()
-            self.cancel_configuration_action.setEnabled(False)
+        self.lifecycle.cancel_continuations()
+        self.cancel_configuration_action.setEnabled(False)
+        if not self.session_owner.cancel_configuration(
+            pending.cancellation, restart=pending.restart
+        ):
+            self.set_status("Runtime configuration apply is already completing")
+        elif pending.restart:
             self.set_status(
                 "Cancelling narrator reload; saved selection remains for restart..."
             )
-            return
-        if self.controller.cancel_settings_apply(cancellation):
-            self.session_owner.cancel()
-            self.cancel_configuration_action.setEnabled(False)
+        else:
             self.set_status(
                 "Cancelling runtime apply; saved settings remain for restart..."
             )
-            return
-        self.cancel_configuration_action.setEnabled(False)
-        self.set_status("Runtime configuration apply is already completing")
 
     def _configuration_apply_finished(
         self, result: tuple[bool, bool] | None, error: Exception | None
     ) -> None:
-        generation = self._configuration_generation
-        after_apply = self._configuration_after_apply
-        cancellation = self._configuration_cancellation
+        pending = self.lifecycle.configuration
         reported_error = self.last_controller_error
-        self._configuration_after_apply = None
-        self._configuration_generation = None
-        self._configuration_cancellation = None
-        if not self._lifecycle_is_current(generation):
+        if pending is None or not self._finish_controller_lifecycle(pending.generation):
             return
-        self._finish_controller_lifecycle()
-        if self._configuration_restart:
-            self.set_ready(self.controller.is_ready)
-            self._configuration_restart = False
+        if pending.restart:
+            self.set_ready(
+                self.controller.is_ready
+                and self.controller.shutdown_requested.is_set() is not True
+            )
         if error is not None:
             self.show_error(
                 "Settings were saved, but runtime reconfiguration failed: "
@@ -295,7 +279,7 @@ class ConfigurationApplyMixin:
         if not current:
             return
         if not applied:
-            if cancellation is not None and cancellation.is_set():
+            if pending.cancellation.is_set():
                 self.set_status(
                     "Runtime apply cancelled; saved settings will take effect after restart"
                 )
@@ -305,14 +289,16 @@ class ConfigurationApplyMixin:
                     "Restart the application to apply them."
                 )
             return
-        if self._configuration_refresh_hotkeys:
+        if not self.lifecycle.is_current(pending.generation):
+            return
+        if pending.refresh_hotkeys:
             self.signals.hotkeys_requested.emit()
-        self._configuration_refresh_hotkeys = False
-        if self._configuration_success_status is not None:
-            self.set_status(self._configuration_success_status)
-        self._configuration_success_status = None
-        if after_apply is not None:
-            after_apply()
+        if pending.success_status is not None:
+            self.set_status(pending.success_status)
+        if pending.after_apply is not None and self.lifecycle.may_continue(
+            pending.generation
+        ):
+            pending.after_apply()
 
     def _save_capture_selection(
         self,
@@ -377,7 +363,7 @@ class ConfigurationApplyMixin:
         if self._settings_area_dialog is not None:
             self.set_status("Finish or cancel area selection to return to Settings.")
             return
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self.set_status("Controller reconfiguration is already in progress")
             return
         if self.live_stop_runner.active:
@@ -397,7 +383,7 @@ class ConfigurationApplyMixin:
     def _edit_settings(
         self, dialog: SettingsDialog, *, areas: "CaptureAreaEdits | None" = None
     ) -> None:
-        if self._shutting_down:
+        if self.lifecycle.shutting_down:
             dialog.reject()
             return
         self._active_settings_dialog = dialog
@@ -441,7 +427,7 @@ class ConfigurationApplyMixin:
         ):
             self.controller.select_game_window(selected_window)
         restart_changes = restart_required_setting_changes(
-            self.controller.settings if self._controller_ready else original_settings,
+            self.controller.settings if self.lifecycle.ready else original_settings,
             updated_settings,
         )
         self.settings = updated_settings
@@ -460,11 +446,11 @@ class ConfigurationApplyMixin:
             progress_status=None,
             success_status=None,
             refresh_hotkeys=True,
-            restart=bool(restart_changes and self._controller_ready),
+            restart=bool(restart_changes and self.lifecycle.ready),
         )
 
     def open_assets(self) -> None:
-        if self._controller_busy or self._shutting_down:
+        if not self.lifecycle.accepting_actions:
             self.set_status("Controller reconfiguration is already in progress")
             return
         dialog = self._create_asset_manager_dialog()
@@ -487,8 +473,8 @@ class ConfigurationApplyMixin:
             progress_status="Applying voice library settings...",
             success_status=(
                 f"Assets updated; speech reloaded. Saved to {path}{profile_suffix}"
-                if self._controller_ready
+                if self.lifecycle.ready
                 else f"Assets updated. Saved to {path}{profile_suffix}"
             ),
-            restart=bool(self._controller_ready),
+            restart=bool(self.lifecycle.ready),
         )

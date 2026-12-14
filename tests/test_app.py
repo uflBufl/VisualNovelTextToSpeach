@@ -64,6 +64,7 @@ from vntts.app import (  # noqa: E402
     create_application_icon,
     main,
 )
+from vntts.application_lifecycle import ReadingStart  # noqa: E402
 from vntts.async_ui import LatestTaskRunner  # noqa: E402
 from vntts.audio_output import PcmAdmissionRejected, pcm_admission_context  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
@@ -632,13 +633,13 @@ class TrayApplicationTest(unittest.TestCase):
         old_cancellation = dialog._cancellation
         begin = tray.session_owner.begin
 
-        def observe_begin(cancellation):
+        def observe_begin(cancellation, *, preserve_runtime):
             self.assertTrue(old_cancellation.is_set())
-            return begin(cancellation)
+            return begin(cancellation, preserve_runtime=preserve_runtime)
 
         with patch.object(tray.session_owner, "begin", side_effect=observe_begin):
             first = tray._begin_controller_lifecycle()
-        tray._finish_controller_lifecycle()
+        tray._finish_controller_lifecycle(tray.session_owner.generation)
         current = tray._begin_controller_lifecycle()
         self.assertNotEqual(first, current)
         pool.run_next()
@@ -646,7 +647,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.table.rowCount(), 0)
         self.assertEqual(pool.tasks, [])
         self.assertIn("finish updating", dialog.summary.text())
-        tray._finish_controller_lifecycle()
+        tray._finish_controller_lifecycle(tray.session_owner.generation)
         self.application.processEvents()
         self.assertEqual(len(pool.tasks), 1)
         pool.run_next()
@@ -722,7 +723,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.readiness_dialog = dialog
         dialog.show()
         tray._begin_controller_lifecycle()
-        tray._finish_controller_lifecycle()
+        tray._finish_controller_lifecycle(tray.session_owner.generation)
         tray.shutdown()
         self.application.processEvents()
         self.assertEqual(pool.tasks, [])
@@ -1517,7 +1518,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application._controller_ready = True
+        tray_application.lifecycle.ready = True
         cases = (
             ("idle", False, {}, (True, True, False)),
             ("live", True, {}, (False, True, True)),
@@ -1554,7 +1555,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         for name, live, snapshot, expected in cases:
             with self.subTest(state=name):
-                tray_application._controller_ready = name != "unavailable-paused"
+                tray_application.lifecycle.ready = name != "unavailable-paused"
                 controller.is_live_running = live
                 controller.live_reader.runtime_control_snapshot.return_value = snapshot
                 tray_application._apply_controller_action_state()
@@ -1642,7 +1643,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray._controller_ready = True
+        tray.lifecycle.ready = True
         tray._apply_controller_action_state()
         triggers = (
             tray.dashboard.pause_button.click,
@@ -1667,7 +1668,7 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     self.assertEqual(tray.pause_action.text(), label)
         snapshot["paused"] = True
-        tray._controller_ready = False
+        tray.lifecycle.ready = False
         tray._apply_controller_action_state()
         tray.pause_action.trigger()
         self.assertFalse(snapshot["paused"])
@@ -1689,7 +1690,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray._controller_ready = True
+        tray.lifecycle.ready = True
         tray._apply_controller_action_state()
         with patch("vntts.app.QApplication.activeModalWidget", return_value=object()):
             tray.pause_action.trigger()
@@ -1732,7 +1733,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=Mock(is_live_running=False)),
         )
-        tray_application._controller_ready = True
+        tray_application.lifecycle.ready = True
         tray_application.narrator_dialog = Mock()
         tray_application._apply_controller_action_state()
         self.assertFalse(tray_application.voice_preview_action.isEnabled())
@@ -1816,7 +1817,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=Mock(is_live_running=False)),
         )
-        tray._initial_start_generation = tray._begin_controller_lifecycle()
+        tray.lifecycle.reading_start = ReadingStart(tray._begin_controller_lifecycle())
 
         tray._initial_start_finished(None, RuntimeError("model file is missing"))
 
@@ -2447,12 +2448,12 @@ class TrayApplicationTest(unittest.TestCase):
                 AppSettings(speech_backend="moss-tts"),
                 controller_factory=Mock(return_value=controller),
             )
-            tray._controller_ready = False
+            tray.lifecycle.ready = False
             tray._apply_controller_action_state()
             self.assertIn("Centurion", tray.dashboard.speech_narrator.text())
             self.assertNotIn("Player candidate", tray.dashboard.speech_narrator.text())
             self.assertNotIn("Not chosen", tray.dashboard.speech_narrator.text())
-            tray._controller_ready = True
+            tray.lifecycle.ready = True
             identity = "b" * 64
             diagnostic = f"Player candidate Centurion {identity[:12]}; voice ID: player-candidate:{identity}"
             controller._resolve_voice_label.return_value = diagnostic
@@ -2489,7 +2490,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray = TrayApplication(
             self.application, settings, controller_factory=Mock(return_value=controller)
         )
-        tray._controller_ready = loaded
+        tray.lifecycle.ready = loaded
         preparation = Mock()
         preparation.has_pending_work.return_value = True
         preparation.runtime_playback_settings.return_value = None
@@ -2688,7 +2689,7 @@ class TrayApplicationTest(unittest.TestCase):
                         tray._reading_pack_identity(tray._runtime_settings()),
                         tray._reading_pack_identity(progress),
                     )
-                    self.assertFalse(tray._controller_busy)
+                    self.assertFalse(tray.lifecycle.busy)
                     self.assertIsNone(tray.last_controller_error)
                     tray.pregeneration_dialog = None
                     tray.shutdown()
@@ -2765,7 +2766,7 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.live_reader.stop.assert_not_called()
                     controller._load_live_sequence_plan.assert_not_called()
                     self.assertTrue(tray._runtime_control_state().ready)
-                    self.assertFalse(tray._controller_busy)
+                    self.assertFalse(tray.lifecycle.busy)
                     self.assertIs(controller.speech_backend, backend)
                     self.assertIs(backend.progress_wait_request, wait_callback)
                     backend.progress_wait_request("line", "digest")
@@ -2810,7 +2811,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.prepare_reading(require_preparation=True)
                 self.assertTrue(pool.tasks)
                 self.assertEqual(
-                    tray._initial_start_sequence_reason,
+                    tray.lifecycle.reading_start.sequence_reason,
                     SequenceUnavailableReason.NOT_READY,
                 )
                 preparation.runtime_playback_settings.return_value = complete
@@ -2828,7 +2829,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller.set_sequence_unavailable_reason.assert_called_with(
                 SequenceUnavailableReason.NOT_READY
             )
-            self.assertIsNone(tray._initial_start_sequence_reason)
+            self.assertIsNone(tray.lifecycle.reading_start)
             self.assertEqual(pool.tasks, [])
 
             other_audio = Path(directory) / "other-audio.json"
@@ -2879,7 +2880,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
             controller.toggle_live.assert_called_once_with()
             self.assertTrue(tray._runtime_control_state().ready)
-            self.assertFalse(tray._controller_busy)
+            self.assertFalse(tray.lifecycle.busy)
             self.assertIsNone(tray.last_controller_error)
             backend = controller.speech_backend
             backend.progress_wait_request("line", "digest")
@@ -2912,7 +2913,7 @@ class TrayApplicationTest(unittest.TestCase):
             load.assert_not_called()
             controller.apply_settings.assert_called_once_with(saved, cancellation=ANY)
             controller.apply_settings.reset_mock()
-            tray._finish_controller_lifecycle()
+            tray._finish_controller_lifecycle(tray.session_owner.generation)
             controller.apply_settings.return_value = True
             with patch.object(tray, "toggle_live") as start:
                 tray._read_prepared_story(True)
@@ -3170,7 +3171,7 @@ class TrayApplicationTest(unittest.TestCase):
         try:
             tray._begin_controller_lifecycle()
             self.assertTrue(preparation.cancel_button.isEnabled())
-            tray._finish_controller_lifecycle()
+            tray._finish_controller_lifecycle(tray.session_owner.generation)
             controller.is_live_running = True
             tray.set_live(True)
             self.assertTrue(preparation.cancel_button.isEnabled())
@@ -3298,11 +3299,11 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray.calibrate_action.isEnabled())
         self.assertFalse(tray.dashboard.settings_button.isEnabled())
         tray.narrator_dialog = None
-        tray._controller_busy = True
+        tray.lifecycle.busy = True
         tray._apply_controller_action_state()
         self.assertFalse(tray.settings_action.isEnabled())
         self.assertFalse(tray.dashboard.settings_button.isEnabled())
-        tray._controller_busy = False
+        tray.lifecycle.busy = False
         tray.pregeneration_dialog = None
         tray.shutdown()
 
@@ -3602,7 +3603,7 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         ):
             tray._narrator_finished(QDialog.DialogCode.Accepted)
-            self.wait_until(lambda: not tray._controller_busy)
+            self.wait_until(lambda: not tray.lifecycle.busy)
         self.assertEqual(tray.settings, candidate)
         controller.apply_settings.assert_called_once_with(candidate, cancellation=ANY)
         self.assertIn(
@@ -3619,7 +3620,7 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray, "_sync_active_profile", return_value=True),
         ):
             tray._narrator_finished(QDialog.DialogCode.Accepted)
-            self.wait_until(lambda: not tray._controller_busy)
+            self.wait_until(lambda: not tray.lifecycle.busy)
         self.assertTrue(tray.dashboard.voice_save_error.isHidden())
         self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
         tray.shutdown()
@@ -3715,7 +3716,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(live_sequence_mode="audio-manual"),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application._controller_ready = True
+        tray_application.lifecycle.ready = True
         tray_application.set_sequence_status(
             LiveSequenceStatus(
                 "audio-manual",
@@ -4715,7 +4716,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller.identify_live_scope, cancellation=ANY
         )
         self.assertIn("Identifying", tray.dashboard.status.text())
-        self.assertEqual(tray._live_scope_generation, tray._lifecycle_generation)
+        self.assertEqual(tray._live_scope_generation, tray.session_owner.generation)
         tray.shutdown()
 
     def test_story_recovery_ignores_a_choice_after_lifecycle_change_or_stop(self):
@@ -4873,7 +4874,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.live_scope_runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
-        tray_application._lifecycle_generation += 1
+        tray_application.session_owner.begin()
         tray_application._live_scope_finished(True, None)
 
         controller.toggle_live.assert_not_called()
@@ -4947,7 +4948,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray._controller_ready = True
+        tray.lifecycle.ready = True
         tray.live_scope_runner = Mock(active=False)
         owner = tray.voice_auditions
         service = Mock(root=root / "previews")
@@ -5032,13 +5033,13 @@ class TrayApplicationTest(unittest.TestCase):
                 }
                 tray._live_scope_generation = 0 if state == "starting" else None
                 tray.live_stop_runner.active = state == "stopping"
-                tray._controller_busy = state == "busy"
-                tray._shutting_down = state == "shutting-down"
+                tray.lifecycle.busy = state == "busy"
+                tray.lifecycle.shutting_down = state == "shutting-down"
                 self.assertEqual(
                     tray._voice_audition_background_available(), state == "idle"
                 )
-        tray._shutting_down = False
-        tray._controller_busy = False
+        tray.lifecycle.shutting_down = False
+        tray.lifecycle.busy = False
         tray.shutdown()
 
     def test_blocked_reading_does_not_suspend_background_auditions(self):
@@ -5051,7 +5052,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray._controller_ready = True
+        tray.lifecycle.ready = True
         for blocked in ("busy", "modal", "narrator", "shutting-down"):
             with (
                 self.subTest(blocked=blocked),
@@ -5061,13 +5062,13 @@ class TrayApplicationTest(unittest.TestCase):
                     return_value=object() if blocked == "modal" else None,
                 ),
             ):
-                tray._controller_busy = blocked == "busy"
-                tray._shutting_down = blocked == "shutting-down"
+                tray.lifecycle.busy = blocked == "busy"
+                tray.lifecycle.shutting_down = blocked == "shutting-down"
                 tray.narrator_dialog = Mock() if blocked == "narrator" else None
                 tray.read_once()
                 self.assertFalse(tray.toggle_live())
                 suspend.assert_not_called()
-        tray._shutting_down = False
+        tray.lifecycle.shutting_down = False
         tray.narrator_dialog = None
         controller.read_once.assert_not_called()
         controller.toggle_live.assert_not_called()
@@ -5385,7 +5386,7 @@ class TrayApplicationTest(unittest.TestCase):
                     play.assert_not_called()
                     controller.toggle_live.assert_not_called()
                     apply_pool.run_next()
-                    self.wait_until(lambda: not tray._controller_busy)
+                    self.wait_until(lambda: not tray.lifecycle.busy)
                     self.application.processEvents()
                 self.assertEqual(controller.toggle_live.call_count, not stop_after_save)
                 tray.shutdown()
@@ -5415,7 +5416,7 @@ class TrayApplicationTest(unittest.TestCase):
                 panel.before_playback = gate
                 dialog.voice_panel = panel
                 if refusal == "controller-busy":
-                    tray._controller_busy = True
+                    tray.lifecycle.busy = True
                 elif refusal == "stop-busy":
                     tray.live_stop_runner.start(lambda: True)
                 elif refusal == "stop-failed":
@@ -5466,7 +5467,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray, controller, _dialog, pool = self.open_voice_editor_for_playback()
                 panel, player = self.create_failure_playback_panel(tray)
                 if refusal == "controller-busy":
-                    tray._controller_busy = True
+                    tray.lifecycle.busy = True
                 elif refusal == "stop-busy":
                     tray.live_stop_runner.start(lambda: True)
                 else:
@@ -5667,7 +5668,7 @@ class TrayApplicationTest(unittest.TestCase):
                 pool.run_next()
                 self.application.processEvents()
                 self.application.processEvents()
-                self.assertFalse(tray._controller_busy)
+                self.assertFalse(tray.lifecycle.busy)
                 if queued:
                     self.assertIsNotNone(tray.unknown_speaker_prompt)
                     self.assertEqual(tray.pending_unknown_speaker, "Hotelier")
@@ -7663,12 +7664,12 @@ class TrayApplicationTest(unittest.TestCase):
                     tray.open_settings()
                     self.application.processEvents()
                     if accepted:
-                        self.assertTrue(tray._controller_busy)
+                        self.assertTrue(tray.lifecycle.busy)
                         pool.run_next()
                     self.wait_until(lambda: bool(pool.tasks))
-                    self.assertTrue(tray._controller_busy)
+                    self.assertTrue(tray.lifecycle.busy)
                     pool.run_next()
-                    self.wait_until(lambda: not tray._controller_busy)
+                    self.wait_until(lambda: not tray.lifecycle.busy)
                     self.application.processEvents()
                 self.assertIs(controller.tts, state.cloning_backend)
                 self.assertEqual(controller.settings, settings)
@@ -7709,7 +7710,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.assert_called_once_with()
         controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
         reload_pool.run_next()
-        self.wait_until(lambda: not tray._controller_busy)
+        self.wait_until(lambda: not tray.lifecycle.busy)
         controller.shutdown.assert_called_once_with()
         controller.start.assert_called_once_with()
         controller.toggle_live.assert_not_called()
@@ -8759,7 +8760,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = SettingsDialog(controller.settings)
         dialog_threads = destruction_threads(dialog)
         updated = controller.settings.updated(speech_backend="moss-tts")
-        tray_application._controller_ready = True
+        tray_application.lifecycle.ready = True
 
         with (
             patch.object(
@@ -10012,8 +10013,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         generation = tray._begin_controller_lifecycle()
-        tray._initial_start_generation = generation
-        tray._start_live_after_initial_start = True
+        tray.lifecycle.reading_start = ReadingStart(generation, start_live=True)
         cancellation = tray._live_scope_cancellation = Event()
         tray._live_scope_generation = generation
         pool = ManualThreadPool()
@@ -10026,12 +10026,12 @@ class TrayApplicationTest(unittest.TestCase):
             tray.choose_capture_source(chosen)
             self.assertTrue(cancellation.is_set())
             self.assertFalse(tray.session_owner.is_current(generation))
-            self.assertFalse(tray._start_live_after_initial_start)
+            self.assertIsNone(tray.lifecycle.reading_start)
             tray._initial_start_finished(True, None)
             pool.run_next()
             self.wait_until(lambda: apply.called)
         controller.toggle_live.assert_not_called()
-        self.assertFalse(tray._controller_ready)
+        self.assertFalse(tray.lifecycle.ready)
 
     def test_window_choice_on_cold_controller_only_rebinds_capture_without_loading_speech(
         self,
@@ -10065,8 +10065,8 @@ class TrayApplicationTest(unittest.TestCase):
         start.assert_not_called()
         self.assertIsNone(tray.controller.speech_backend)
         self.assertIsNone(tray.controller.live_reader)
-        self.assertFalse(tray._controller_ready)
-        self.assertFalse(tray._controller_busy)
+        self.assertFalse(tray.lifecycle.ready)
+        self.assertFalse(tray.lifecycle.busy)
         self.assertIsInstance(tray.controller.capture_target, WindowCaptureTarget)
         self.assertEqual(tray.controller.capture_target.window_title, chosen.title)
         self.assertEqual(tray.controller.capture_target.selected_window, chosen)
@@ -10115,8 +10115,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.initial_start_runner.thread_pool = pool
         tray.live_stop_runner.thread_pool = pool
         generation = tray._begin_controller_lifecycle()
-        tray._initial_start_generation = generation
-        tray._start_live_after_initial_start = True
+        tray.lifecycle.reading_start = ReadingStart(generation, start_live=True)
         tray.initial_start_runner.start(
             tray._initialize_controller, generation, original
         )
@@ -10132,10 +10131,10 @@ class TrayApplicationTest(unittest.TestCase):
             pool.run_next()
             self.wait_until(lambda: "Unable to save" in tray.status_action.text())
         start.assert_not_called()
-        self.assertFalse(tray._controller_ready)
-        self.assertFalse(tray._controller_busy)
+        self.assertFalse(tray.lifecycle.ready)
+        self.assertFalse(tray.lifecycle.busy)
         self.assertFalse(tray.controller.is_ready)
-        self.assertFalse(tray._start_live_after_initial_start)
+        self.assertIsNone(tray.lifecycle.reading_start)
         self.assertEqual(tray.settings, original)
         self.assertEqual(
             tray.dashboard.game_window.currentText(), original.game_window_title
@@ -10495,7 +10494,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(capture_mode="window", auto_advance_enabled=False),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application._controller_busy = True
+        tray_application.lifecycle.busy = True
         tray_application._update_auto_advance_action()
 
         self.assertFalse(tray_application.dashboard.auto_advance_check.isEnabled())
@@ -10512,7 +10511,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application.dashboard.auto_advance_reason.text(),
         )
 
-        tray_application._controller_busy = False
+        tray_application.lifecycle.busy = False
         tray_application._update_auto_advance_action()
         self.assertTrue(tray_application.dashboard.auto_advance_check.isEnabled())
         tray_application.shutdown()
@@ -11208,7 +11207,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         try:
-            tray._controller_busy = True
+            tray.lifecycle.busy = True
             self.assertFalse(tray.toggle_live())
             controller.toggle_live.assert_not_called()
             controller.unresolved_live_speakers.assert_not_called()
@@ -11349,7 +11348,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         with patch("vntts.app.QTimer.singleShot") as single_shot:
             generation = tray_application._begin_controller_lifecycle()
-            tray_application._initial_start_generation = generation
+            tray_application.lifecycle.reading_start = ReadingStart(generation)
             ready = tray_application._initialize_controller(generation)
             tray_application._initial_start_finished(ready, None)
 
@@ -11405,7 +11404,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(state.can_initialize, configured)
                     self.assertEqual(state.can_toggle_live, configured)
                     self.assertFalse(state.can_read)
-                    self.assertFalse(tray._controller_busy)
+                    self.assertFalse(tray.lifecycle.busy)
                     self.assertIsNone(state.unavailable_reason)
                     self.assertEqual(
                         tray.compact_controller.mode.text(),
@@ -11442,7 +11441,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertNotIn(
                     "finish setup", tray.compact_controller.action_reason.toPlainText()
                 )
-                tray._finish_controller_lifecycle()
+                tray._finish_controller_lifecycle(tray.session_owner.generation)
                 self.assertIsNone(tray._runtime_control_state().unavailable_reason)
 
                 tray.last_controller_error = "Speech model failed to load"
@@ -11498,7 +11497,7 @@ class TrayApplicationTest(unittest.TestCase):
                     else:
                         tray.signals.live_requested.emit()
                         self.application.processEvents()
-                    self.assertTrue(tray._controller_busy)
+                    self.assertTrue(tray.lifecycle.busy)
                     self.assertEqual(len(pool.tasks), 1)
                     controller.toggle_live.assert_not_called()
                     for _ in range(2):
@@ -11511,7 +11510,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.start.assert_called_once_with()
                 controller.toggle_live.assert_called_once_with()
                 self.assertTrue(controller.is_live_running)
-                self.assertFalse(tray._start_live_after_initial_start)
+                self.assertIsNone(tray.lifecycle.reading_start)
                 tray.shutdown()
 
     def test_unconfigured_screen_source_opens_reading_setup_for_both_areas(self):
@@ -11621,7 +11620,7 @@ class TrayApplicationTest(unittest.TestCase):
                 "New game", retry=False
             )
             initialize.assert_called_once()
-        tray._finish_controller_lifecycle()
+        tray._finish_controller_lifecycle(tray.session_owner.generation)
         controller.check_reading_window.reset_mock()
         controller.check_reading_window.side_effect = WindowNotFoundError("Gone")
         with patch.object(tray.initial_start_runner, "start") as initialize:
@@ -11733,7 +11732,7 @@ class TrayApplicationTest(unittest.TestCase):
         with patch.object(tray, "run_onboarding") as setup:
             tray.dashboard.live_button.click()
             setup.assert_not_called()
-        self.assertEqual(tray._initial_start_settings, selected)
+        self.assertEqual(tray.lifecycle.reading_start.settings, selected)
         self.assertEqual(len(pool.tasks), 1)
         controller.capture_target_factory.assert_not_called()
         tray.shutdown()
@@ -11905,7 +11904,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertFalse(tray.toggle_live())
                 controller.start.assert_called_once_with()
                 controller.toggle_live.assert_not_called()
-                self.assertFalse(tray._start_live_after_initial_start)
+                self.assertIsNone(tray.lifecycle.reading_start)
                 with (
                     patch(
                         "vntts.app.OnboardingDiagnostics.run",
@@ -11921,7 +11920,7 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     tray.readiness_dialog.reading_button.click()
                     self.assertIsNone(tray.last_controller_error)
-                    self.assertFalse(tray._controller_ready)
+                    self.assertFalse(tray.lifecycle.ready)
                     self.assertTrue(tray.dashboard.live_button.isEnabled())
                     controller.start.assert_called_once_with()
                     controller.toggle_live.assert_not_called()
@@ -11956,27 +11955,60 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
+    def test_quit_during_start_settles_without_reading_or_registering_hotkeys(self):
+        tray, controller, pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        with (
+            patch.object(self.application, "quit") as quit_application,
+            patch.object(tray, "schedule_hotkeys") as schedule,
+            patch.object(tray, "start_hotkeys") as register,
+        ):
+            self.assertFalse(tray.toggle_live())
+            tray.request_quit()
+            pool.run_next()
+            self.application.processEvents()
+            tray._start_hotkeys_safely()
+            self.assertFalse(tray.lifecycle.busy)
+            self.assertTrue(tray.lifecycle.ready)
+            controller.toggle_live.assert_not_called()
+            schedule.assert_not_called()
+            register.assert_not_called()
+            quit_application.assert_called_once()
+
+    def test_ready_signal_that_replaces_session_prevents_stale_autostart(self):
+        tray, controller, pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        self.assertFalse(tray.toggle_live())
+        tray.signals.ready_changed.connect(lambda _: tray._begin_controller_lifecycle())
+        with patch.object(tray, "schedule_hotkeys") as schedule:
+            pool.run_next()
+            self.application.processEvents()
+        self.assertTrue(tray.lifecycle.busy)
+        schedule.assert_not_called()
+        controller.toggle_live.assert_not_called()
+
     def test_initial_start_completion_preserves_nested_start_intent(self):
         tray, _controller, _pool = self._cold_reading_tray()
-        tray._initial_start_generation = tray._begin_controller_lifecycle()
-        tray._start_live_after_initial_start = True
+        tray.lifecycle.reading_start = ReadingStart(
+            tray._begin_controller_lifecycle(), start_live=True
+        )
 
         def initialize_again(*, window_checked):
-            tray._initial_start_generation = tray._begin_controller_lifecycle()
-            tray._start_live_after_initial_start = True
+            tray.lifecycle.reading_start = ReadingStart(
+                tray._begin_controller_lifecycle(), start_live=True
+            )
 
         with (
             patch.object(tray, "schedule_hotkeys"),
             patch.object(tray, "toggle_live", side_effect=initialize_again) as start,
         ):
             tray._initial_start_finished(True, None)
-            self.assertTrue(tray._start_live_after_initial_start)
-            self.assertIsNotNone(tray._initial_start_generation)
+            self.assertTrue(tray.lifecycle.reading_start.start_live)
             start.side_effect = None
             tray._initial_start_finished(True, None)
             self.assertEqual(start.call_count, 2)
-        self.assertFalse(tray._start_live_after_initial_start)
-        self.assertFalse(tray._controller_busy)
+        self.assertIsNone(tray.lifecycle.reading_start)
+        self.assertFalse(tray.lifecycle.busy)
         tray.shutdown()
 
     def test_ready_read_starts_without_initializing_again(self):
@@ -12123,7 +12155,9 @@ class TrayApplicationTest(unittest.TestCase):
             "unlock automatically", tray_application.dashboard.action_reason.text()
         )
 
-        tray_application._finish_controller_lifecycle()
+        tray_application._finish_controller_lifecycle(
+            tray_application.session_owner.generation
+        )
 
         self.assertTrue(tray_application.dashboard.loading_panel.isHidden())
         self.assertTrue(tray_application.dashboard.settings_button.isEnabled())
@@ -12196,7 +12230,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(runtime["live"])
         self.assertEqual(ready_events, [])
         self.assertEqual(hotkey_events, [])
-        self.assertTrue(tray_application._shutting_down)
+        self.assertTrue(tray_application.lifecycle.shutting_down)
         controller.request_shutdown.assert_called_once_with()
 
     def test_reading_guidance_tracks_focus_and_speech_across_status_updates(self):
@@ -14004,7 +14038,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.live_stop_runner.thread_pool = pool
 
         tray._stop_live_then(opened, "Stopping before opening...")
-        tray._lifecycle_generation = tray.session_owner.begin()
+        tray.session_owner.begin()
         pool.run_next()
         self.application.processEvents()
 
@@ -14012,6 +14046,20 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.assert_not_called()
         controller.live_reader.wait.assert_not_called()
         opened.assert_not_called()
+
+    def test_quit_discards_queued_live_stop_continuation(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        opened, cancelled = Mock(), Mock()
+        tray._live_stop_generation = tray.session_owner.generation
+        tray._live_stop_continuation = opened
+        tray._live_stop_on_failure = cancelled
+        with patch.object(self.application, "quit"):
+            tray._live_stop_finished(True, None)
+            tray.request_quit()
+            self.application.processEvents()
+        opened.assert_not_called()
+        cancelled.assert_called_once_with()
 
     def test_queued_live_stop_continuation_checks_shutdown_again(self):
         controller = Mock(is_live_running=True)
@@ -14023,7 +14071,6 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(tray.shutdown)
         opened = Mock()
         generation = tray.session_owner.begin()
-        tray._lifecycle_generation = generation
         tray._live_stop_generation = generation
         tray._live_stop_continuation = opened
 
@@ -14130,7 +14177,7 @@ class TrayApplicationTest(unittest.TestCase):
                         original,
                         controller_factory=Mock(return_value=controller),
                     )
-                    tray._controller_ready = restart
+                    tray.lifecycle.ready = restart
 
                     def reload_with_notice():
                         tray.signals.status_changed.emit("Speech runtime ready")
@@ -14228,7 +14275,7 @@ class TrayApplicationTest(unittest.TestCase):
                     original,
                     controller_factory=Mock(return_value=controller),
                 )
-                tray._controller_ready = restart
+                tray.lifecycle.ready = restart
                 pool = ManualThreadPool()
                 tray.configuration_runner.thread_pool = pool
                 dialog = Mock()
@@ -14318,7 +14365,7 @@ class TrayApplicationTest(unittest.TestCase):
             cancellation.wait(2)
             return False
 
-        def cancel(cancellation):
+        def cancel(cancellation, *, allow_pending):
             cancellation.set()
             return True
 
@@ -14347,10 +14394,16 @@ class TrayApplicationTest(unittest.TestCase):
             self.wait_until(lambda: not tray_application.configuration_runner.active)
 
         cancellation = controller.apply_settings.call_args.kwargs["cancellation"]
-        controller.cancel_settings_apply.assert_called_once_with(cancellation)
+        controller.cancel_settings_apply.assert_called_once_with(
+            cancellation, allow_pending=True
+        )
         self.assertIs(tray_application.settings, candidate)
         self.assertIn("saved settings", tray_application.status_action.text().lower())
         self.assertFalse(tray_application.cancel_configuration_action.isVisible())
+        controller.request_shutdown.assert_not_called()
+        tray_application._request_stop_reading()
+        self.wait_until(lambda: not tray_application.live_stop_runner.active)
+        controller.emergency_stop.assert_called_once_with()
         tray_application.shutdown()
 
     def test_profile_restart_disables_runtime_and_quit_prevents_restart(self):
@@ -15384,12 +15437,12 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertIsNone(tray.onboarding_wizard)
                 self.assertIsNone(tray._onboarding_preview_settings)
                 self.assertTrue(tray.configuration_runner.active)
-                self.assertTrue(tray._controller_busy)
+                self.assertTrue(tray.lifecycle.busy)
                 pool.run_next()
                 self.application.processEvents()
                 self.assertIs(controller.settings, saved)
                 self.assertIs(tray.settings, saved)
-                self.assertFalse(tray._controller_busy)
+                self.assertFalse(tray.lifecycle.busy)
                 self.assertIn("Saved Reading setup restored", tray.status_action.text())
                 self.assertEqual(controller.start.call_count, starts_before_close)
                 self.assertEqual(controller.shutdown.call_count, shutdowns_before_close)
@@ -15415,17 +15468,17 @@ class TrayApplicationTest(unittest.TestCase):
                 runtime_before_close = controller.settings
                 starts_before_close = controller.start.call_count
                 shutdowns_before_close = controller.shutdown.call_count
-                tray._shutting_down = outcome == "shutdown"
+                tray.lifecycle.shutting_down = outcome == "shutdown"
                 wizard.reject()
                 self.assertIsNone(tray.onboarding_wizard)
                 self.assertIsNone(tray._onboarding_preview_settings)
                 self.assertFalse(tray.configuration_runner.active)
-                self.assertFalse(tray._controller_busy)
+                self.assertFalse(tray.lifecycle.busy)
                 self.assertIs(controller.settings, runtime_before_close)
                 self.assertIs(tray.settings, saved)
                 self.assertEqual(controller.start.call_count, starts_before_close)
                 self.assertEqual(controller.shutdown.call_count, shutdowns_before_close)
-                tray._shutting_down = False
+                tray.lifecycle.shutting_down = False
                 tray.shutdown()
 
     def test_setup_capture_preserves_primary_error_when_restore_also_times_out(self):
@@ -15734,7 +15787,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller.start.assert_not_called()
             request.assert_not_called()
             self.assertFalse(results[-1][0])
-            self.assertFalse(tray._controller_busy)
+            self.assertFalse(tray.lifecycle.busy)
             ready.return_value = True
             phases.clear()
             tray.run_onboarding_test(settings)
@@ -15946,7 +15999,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.model_assets.download.assert_not_called()
                 self.assertTrue(results[0][0])
                 self.assertIn("Prepared recording", results[0][1])
-                self.assertFalse(tray._controller_ready)
+                self.assertFalse(tray.lifecycle.ready)
                 tray.shutdown()
 
     def test_setup_keeps_explicit_pack_in_draft_runtime_settings(self):
@@ -16173,7 +16226,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.wait_until(cleanup_entered.is_set)
 
             self.assertEqual(results, [])
-            self.assertTrue(tray._controller_busy)
+            self.assertTrue(tray.lifecycle.busy)
             self.assertTrue(tray.onboarding_test_runner.active)
 
             release_cleanup.set()
@@ -16185,7 +16238,7 @@ class TrayApplicationTest(unittest.TestCase):
                 results,
                 [(False, "Unexpected dialog processing failure: preview failed")],
             )
-            self.assertFalse(tray._controller_busy)
+            self.assertFalse(tray.lifecycle.busy)
         finally:
             release_cleanup.set()
             tray.shutdown()
@@ -16339,7 +16392,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray.run_onboarding_test(candidate)
 
             self.assertTrue(results[-1][0])
-            self.assertFalse(tray._controller_busy)
+            self.assertFalse(tray.lifecycle.busy)
             self.assertFalse(tray.onboarding_test_runner.active)
         finally:
             release.set()
@@ -16378,7 +16431,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.application.processEvents()
 
             self.assertEqual(results, [])
-            self.assertTrue(tray._controller_busy)
+            self.assertTrue(tray.lifecycle.busy)
         finally:
             release.set()
 

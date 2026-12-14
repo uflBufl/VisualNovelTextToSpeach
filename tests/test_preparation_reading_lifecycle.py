@@ -25,6 +25,7 @@ from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 
 
 class PreparationPanel(QDialog):
+    closeCancelled = Signal()
     readingLineObserved = Signal(str, str)
 
     def __init__(self, settings):
@@ -187,7 +188,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
             audio_source_policy="prefer-generated",
         )
         tray.settings = controller.settings = saved
-        tray._controller_ready = controller.is_ready = False
+        tray.lifecycle.ready = controller.is_ready = False
         controller.unresolved_live_speakers.return_value = ()
         controller.toggle_live.return_value = True
         controller.start.side_effect = lambda: (
@@ -418,7 +419,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
             with self.subTest(blocker=blocker):
                 tray, controller, panel, _saved = self._tray()
                 if blocker == "loading":
-                    tray._controller_busy = True
+                    tray.lifecycle.busy = True
                 elif blocker == "source":
                     panel.current_settings = None
                 with patch(
@@ -431,12 +432,12 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 self.assertIn(reason, panel.reading_status.text())
                 controller.toggle_live.assert_not_called()
                 self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
-                tray._controller_busy = False
+                tray.lifecycle.busy = False
                 tray.shutdown()
 
     def test_failed_reading_initialization_is_reported_beside_stories_read(self):
         tray, controller, panel, _saved = self._tray()
-        tray._controller_ready = controller.is_ready = False
+        tray.lifecycle.ready = controller.is_ready = False
         controller.start.return_value = False
         pool = ManualThreadPool()
         tray.initial_start_runner.thread_pool = pool
@@ -678,6 +679,75 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 tray.settings = saved.updated(**update)
                 self.assertEqual(tray._runtime_settings(), selected.updated(**update))
                 self.assertTrue(tray._runtime_control_state().ready)
+
+    def test_stories_veto_restores_controls_after_start_finishes_during_quit(self):
+        tray, controller, panel, _saved = self._tray()
+        controller.is_ready = False
+        controller.start.return_value = True
+        pool = ManualThreadPool()
+        tray.initial_start_runner.thread_pool = pool
+        panel.closeCancelled.connect(tray._preparation_close_cancelled)
+        with (
+            patch.object(panel, "reject") as close,
+            patch.object(tray, "toggle_live") as start,
+            patch.object(tray, "schedule_hotkeys") as schedule,
+        ):
+            tray._read_prepared_story(True)
+            tray.request_quit()
+            close.assert_called_once()
+            pool.run_next()
+            self.application.processEvents()
+            self.assertTrue(tray.lifecycle.ready)
+            self.assertFalse(tray.lifecycle.busy)
+            self.assertFalse(tray.lifecycle.controller_available)
+            schedule.assert_not_called()
+            panel.closeCancelled.emit()
+            self.assertTrue(tray.lifecycle.controller_available)
+            self.assertTrue(tray.dashboard.live_button.isEnabled())
+            schedule.assert_called_once_with()
+            start.assert_not_called()
+
+    def test_warm_attachment_keeps_pending_fallback_voice_alive(self):
+        tray, controller, panel, _saved = self._tray()
+        controller.tts.startup_pending = True
+        self.assertTrue(
+            tray._attach_preparation_reading(panel.settings, start_live=False)
+        )
+        controller.request_shutdown.assert_not_called()
+        controller.tts.cancel_startup.assert_not_called()
+        self.assertTrue(tray.lifecycle.controller_available)
+        tray.shutdown()
+        controller.tts.cancel_startup.assert_called_once_with()
+        controller.request_shutdown.assert_called_once_with()
+
+    def test_attachment_error_releases_reading_and_allows_retry(self):
+        tray, controller, panel, saved = self._tray()
+        tray.readiness_dialog = Mock()
+        with (
+            patch.object(
+                controller,
+                "apply_settings",
+                side_effect=TimeoutError("reader still busy"),
+            ),
+            patch.object(tray, "show_error") as error,
+            patch.object(tray, "toggle_live") as start,
+        ):
+            self.assertTrue(
+                tray._attach_preparation_reading(panel.settings, start_live=True)
+            )
+            self.application.processEvents()
+        start.assert_not_called()
+        self.assertIn("reader still busy", error.call_args.args[0])
+        self.assertIn("try again", panel.reading_status.text())
+        self.assertFalse(tray.lifecycle.busy)
+        self.assertEqual(controller.settings, saved)
+        tray.readiness_dialog.resume_checks.assert_called_once()
+        tray.readiness_dialog = None
+        with patch.object(tray, "toggle_live") as start:
+            self.assertTrue(
+                tray._attach_preparation_reading(panel.settings, start_live=True)
+            )
+        start.assert_called_once_with(window_checked=True)
 
     def test_failed_handoff_keeps_previous_selected_source(self):
         tray, controller, panel, saved = self._tray()
