@@ -2590,9 +2590,8 @@ def _render_stories(
     def dashboard_stories() -> ControlDashboard:
         dashboard = ControlDashboard(settings)
         dashboard.resize(1040, 760)
-        dashboard.set_status("Ready. Choose a prepared story or start live reading.")
         dashboard.set_ready(True)
-        dashboard.show_stories()
+        dashboard.embed_preparation(offline_preparation("selection"))
         return dashboard
 
     def dashboard_reading() -> ControlDashboard:
@@ -3393,7 +3392,7 @@ def _render_stories(
         dialog._generation_input = _catalog_generation_input(dialog._job)
         dialog.workflow.stage = PreparationStage.GENERATING
         dialog.step.setText("Generate audio")
-        dialog.cancel_button.setText("Cancel generation")
+        dialog._set_cancel_action("Cancel generation")
         dialog._start_generation_progress()
         if state == "partial-ready":
             progress = OfflineGenerationProgress(
@@ -3428,7 +3427,6 @@ def _render_stories(
             )
             dialog.continue_button.setText("Resume generation")
             dialog.continue_button.setEnabled(True)
-            dialog.cancel_button.setText("Close")
             dialog.continue_button.setFocus()
             return dialog
 

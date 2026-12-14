@@ -313,7 +313,6 @@ class ControlDashboard(QMainWindow):
     auto_advance_requested = Signal(bool)
     sequence_resync_requested = Signal()
     sequence_expected_requested = Signal()
-    pregeneration_requested = Signal()
     readiness_requested = Signal()
     audio_setup_requested = Signal()
     voices_requested = Signal()
@@ -344,9 +343,8 @@ class ControlDashboard(QMainWindow):
         self._build_sequence_widgets()
         card = self._build_dialogue_card()
         reading_page = self._build_reading_page(card)
-        stories_page = self._build_stories_page()
         voices_page = self._build_voices_page()
-        self._build_shell(reading_page, stories_page, voices_page)
+        self._build_shell(reading_page, voices_page)
         self._finish_setup(settings)
 
     def _initialize_state(self, settings: AppSettings) -> None:
@@ -561,14 +559,7 @@ class ControlDashboard(QMainWindow):
         self.prepare_reading_button.setProperty("mainAction", True)
         set_action_icon(self.prepare_reading_button, "settings")
         self.prepare_reading_button.clicked.connect(self._request_reading_setup)
-        self.prepare_audio_button = QPushButton("Prepare offline audio...")
-        self.prepare_audio_button.setProperty("mainAction", True)
-        set_action_icon(self.prepare_audio_button, "audio-lines")
-        self.prepare_audio_button.setAccessibleDescription(
-            "Choose stories and prepare their voices locally with guided defaults"
-        )
-        self.prepare_audio_button.clicked.connect(self.pregeneration_requested.emit)
-        self.loading_blocked_buttons = [self.prepare_audio_button]
+        self.loading_blocked_buttons: list[QPushButton] = []
 
     def _build_sequence_widgets(self) -> None:
         self.story_title = QLabel("No story position yet")
@@ -1016,32 +1007,6 @@ class ControlDashboard(QMainWindow):
             self.recent_toggle.setChecked(wide and self._wide_history_visible)
             self._update_recent_visibility()
 
-    def _build_stories_page(self) -> QWidget:
-        stories_page = QWidget()
-        stories_layout = QVBoxLayout(stories_page)
-        stories_title = QLabel("Prepare stories before opening the game")
-        stories_title.setStyleSheet("font-weight: 600;")
-        stories_layout.addWidget(stories_title)
-        self.stories_guidance = QLabel(
-            "Choose installed game content and the stories you want to hear. "
-            "No game window, OCR, or speech setup is needed yet."
-        )
-        self.stories_guidance.setWordWrap(True)
-        stories_layout.addWidget(self.stories_guidance)
-        self.prepare_audio_button.setText("Choose stories and prepare audio...")
-        self.prepare_audio_button.setDefault(True)
-        stories_layout.addWidget(
-            self.prepare_audio_button, 0, Qt.AlignmentFlag.AlignLeft
-        )
-        self.stories_next = QLabel(
-            "To read without preparation, open the Reading tab and start reading. "
-            "Prepared audio remains available for matching lines."
-        )
-        self.stories_next.setWordWrap(True)
-        stories_layout.addWidget(self.stories_next)
-        stories_layout.addStretch()
-        return stories_page
-
     def _build_voices_page(self) -> QWidget:
         voices_page = QWidget()
         voices_layout = QVBoxLayout(voices_page)
@@ -1118,7 +1083,6 @@ class ControlDashboard(QMainWindow):
     def _build_shell(
         self,
         reading_page: QWidget,
-        stories_page: QWidget,
         voices_page: QWidget,
     ) -> None:
         self.sections = QTabWidget()
@@ -1127,7 +1091,6 @@ class ControlDashboard(QMainWindow):
         self.sections.installEventFilter(self)
         self.sections.setAccessibleName("Main application sections")
         self.stories_stack = QStackedWidget()
-        self.stories_stack.addWidget(stories_page)
         self.sections.addTab(self.stories_stack, "Stories")
         self.voices_stack = QStackedWidget()
         self.voices_stack.addWidget(voices_page)
@@ -1297,7 +1260,6 @@ class ControlDashboard(QMainWindow):
 
     def remove_preparation(self, panel: QWidget) -> None:
         self.stories_stack.removeWidget(panel)
-        self.stories_stack.setCurrentIndex(0)
 
     def set_configuration(self, settings: AppSettings) -> None:
         self._onboarding_completed = settings.onboarding_completed

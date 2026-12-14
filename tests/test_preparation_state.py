@@ -1,7 +1,12 @@
 import unittest
 from unittest.mock import Mock
 
-from vntts.preparation_state import PreparationStage, PreparationState, StopAction
+from vntts.preparation_state import (
+    PreparationStage,
+    PreparationState,
+    StopAction,
+    StopDestination,
+)
 
 
 class PreparationStateTest(unittest.TestCase):
@@ -87,19 +92,19 @@ class PreparationStateTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 state = PreparationState(stage)
                 self.assertIs(state.request_stop(sequence_active=True), action)
-                self.assertFalse(state.ready_to_close)
+                self.assertFalse(state.ready_to_finish_stop)
                 state.finish()
-                self.assertTrue(state.ready_to_close)
+                self.assertTrue(state.ready_to_finish_stop)
                 self.assertFalse(state.request_refresh())
-                self.assertTrue(state.consume_close())
-                self.assertFalse(state.ready_to_close)
-                self.assertFalse(state.consume_close())
+                self.assertIs(state.consume_stop(), StopDestination.CLOSE)
+                self.assertFalse(state.ready_to_finish_stop)
+                self.assertIsNone(state.consume_stop())
 
     def test_saved_load_can_be_invalidated_without_waiting(self):
         state = PreparationState(PreparationStage.LOADING_RESULTS)
         self.assertIs(state.request_stop(sequence_active=False), StopAction.CANCEL_LOAD)
         self.assertFalse(state.busy)
-        self.assertFalse(state.close_requested)
+        self.assertIs(state.consume_stop(), StopDestination.CLOSE)
 
     def test_button_stops_retakes_in_place_but_window_close_waits(self):
         state = PreparationState(PreparationStage.RETAKING)
@@ -107,18 +112,51 @@ class PreparationStateTest(unittest.TestCase):
             state.request_stop(sequence_active=False, from_button=True),
             StopAction.CANCEL_RETAKES,
         )
-        self.assertFalse(state.close_requested)
+        self.assertIsNone(state.stop_destination)
         self.assertTrue(state.busy)
         self.assertIs(state.request_stop(sequence_active=False), StopAction.CANCEL_WORK)
         state.finish()
-        self.assertTrue(state.ready_to_close)
+        self.assertTrue(state.ready_to_finish_stop)
 
     def test_optional_sequence_only_delays_a_close_that_requests_it(self):
         state = PreparationState()
         self.assertFalse(state.busy)
-        self.assertIs(state.request_stop(sequence_active=False), StopAction.CLOSE)
+        self.assertIs(state.request_stop(sequence_active=False), StopAction.FINISH)
+        self.assertIs(state.consume_stop(), StopDestination.CLOSE)
         self.assertIs(
             state.request_stop(sequence_active=True), StopAction.CANCEL_SEQUENCE
         )
-        self.assertTrue(state.close_requested)
+        self.assertIs(state.stop_destination, StopDestination.CLOSE)
         self.assertFalse(state.busy)
+
+    def test_return_to_library_waits_for_foreground_work_but_not_optional_sequence(
+        self,
+    ):
+        for stage, action in (
+            (PreparationStage.GENERATING, StopAction.CANCEL_WORK),
+            (PreparationStage.IMPORTING, StopAction.CANCEL_IMPORT),
+            (PreparationStage.LOADING_RESULTS, StopAction.CANCEL_LOAD),
+            (PreparationStage.IDLE, StopAction.FINISH),
+        ):
+            with self.subTest(stage=stage):
+                state = PreparationState(stage)
+                self.assertIs(
+                    state.request_stop(
+                        sequence_active=True, from_button=True, embedded=True
+                    ),
+                    action,
+                )
+                if action in (StopAction.CANCEL_WORK, StopAction.CANCEL_IMPORT):
+                    self.assertFalse(state.ready_to_finish_stop)
+                    state.finish()
+                self.assertTrue(state.ready_to_finish_stop)
+                self.assertIs(state.consume_stop(), StopDestination.STORIES)
+                self.assertIsNone(state.consume_stop())
+
+    def test_shutdown_overrides_a_pending_return_to_the_library(self):
+        state = PreparationState(PreparationStage.GENERATING)
+        state.request_stop(sequence_active=False, from_button=True, embedded=True)
+        self.assertIs(state.stop_destination, StopDestination.STORIES)
+        state.request_stop(sequence_active=False, embedded=True)
+        state.finish()
+        self.assertIs(state.consume_stop(), StopDestination.CLOSE)

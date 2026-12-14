@@ -57,6 +57,7 @@ from vntts.authoring.cli_generation import (  # noqa: E402
     run_generation,
 )
 from vntts.current_voice import CurrentVoiceSnapshot  # noqa: E402
+from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.game_content_importer import GameContentImportError  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
 from vntts.pregeneration_queue import PregenerationInputStore  # noqa: E402
@@ -544,7 +545,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     ) as question,
                 ):
                     dialog._generation_finished(None, RuntimeError("cancelled"))
-                    self.assertFalse(dialog.workflow.close_requested)
+                    self.assertIsNone(dialog.workflow.stop_destination)
                     self._run_tasks(pool, 1)
                     if save_selection:
                         finished.assert_called_once_with(QDialog.DialogCode.Rejected)
@@ -764,10 +765,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertIs(tray.open_pregeneration(), dialog)
                 self.assertEqual(dialog.selected_story_ids(), selection)
 
-                dialog.cancel_button.click()
-                self.application.processEvents()
-                self.assertIsNone(tray.pregeneration_dialog)
-                self.assertEqual(store.selection_for_content(content), selection)
+                self.assertTrue(dialog.cancel_button.isHidden())
+                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+                self.assertIs(tray.pregeneration_dialog, dialog)
                 quit_application.assert_not_called()
                 with public_pocket_model_readiness():
                     tray.open_voice_previews()
@@ -779,6 +779,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 request_quit()
                 request_quit()
                 self.application.processEvents()
+                self.assertIsNone(tray.pregeneration_dialog)
+                self.assertEqual(store.selection_for_content(content), selection)
                 quit_application.assert_called_once()
 
     def test_delayed_stories_veto_releases_quit_after_voice_matching_stops(self):
@@ -820,10 +822,39 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertIs(tray.open_pregeneration(), dialog)
                 self.assertTrue(dialog.cancel_button.isEnabled())
                 self.assertTrue(dialog.selection_panel.isVisible())
-                dialog.cancel_button.click()
+                tray.request_quit()
                 self.application.processEvents()
                 self.assertIsNone(tray.pregeneration_dialog)
+                quit_application.assert_called_once()
+
+    def test_embedded_escape_waits_for_voice_matching_and_quit_takes_priority(self):
+        for quit_during_cancel in (False, True):
+            with (
+                self.subTest(quit=quit_during_cancel),
+                TemporaryDirectory() as directory,
+                self._open_stories_for_quit(Path(directory)) as session,
+            ):
+                tray, dialog, _, _, pool, quit_application = session
+                selected = dialog.selected_story_ids()
+                dialog.continue_button.click()
+                self.assertTrue(dialog.workflow.matching_voices)
+                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+                self.assertTrue(dialog.voice_cancel_event.is_set())
+                self.assertFalse(dialog.cancel_button.isEnabled())
+                if quit_during_cancel:
+                    tray.request_quit()
                 quit_application.assert_not_called()
+                self.assertIs(tray.pregeneration_dialog, dialog)
+                self._run_tasks(pool, 1)
+                if quit_during_cancel:
+                    self.assertIsNone(tray.pregeneration_dialog)
+                    quit_application.assert_called_once()
+                else:
+                    self.assertIs(tray.pregeneration_dialog, dialog)
+                    self.assertTrue(dialog.selection_panel.isVisible())
+                    self.assertEqual(dialog.selected_story_ids(), selected)
+                    self.assertTrue(dialog.cancel_button.isHidden())
+                    quit_application.assert_not_called()
 
     def test_quit_waits_for_voice_cleanup_then_finishes_idle_stories(self):
         with TemporaryDirectory() as directory:
@@ -2032,7 +2063,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertFalse(dialog.isWindow())
                 controller.apply_settings.reset_mock()
                 dialog.cancel_button.click()
-                self.assertIsNone(tray.pregeneration_dialog)
+                self.assertIs(tray.pregeneration_dialog, dialog)
+                self.assertIs(tray.dashboard.stories_stack.currentWidget(), dialog)
+                self.assertTrue(dialog.selection_panel.isVisibleTo(dialog))
+                self.assertIsNone(dialog.pack_result())
                 controller.apply_settings.assert_not_called()
             self.assertIsNone(tray._runtime_settings().game_pack)
             controller.start.assert_not_called()
@@ -2649,6 +2683,97 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 )
             first.deleteLater()
             second.deleteLater()
+
+    def test_embedded_cancel_returns_to_same_selection_and_resumes_unfinished_audio(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = AppSettings(speech_backend="pocket-tts", tts_profile="default")
+            content = inspect_story_index(write_story_index(root / "content"))
+            jobs = PregenerationJobStore(root / "jobs")
+            pool = ManualThreadPool()
+            generator = InterruptingPocketGenerator(interrupt=True)
+            dashboard = ControlDashboard(settings, window_provider=lambda: ())
+            self.addCleanup(dashboard.deleteLater)
+            dialog = OfflineAudioPreparationDialog(
+                settings,
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=jobs,
+                voice_decisions=VoiceDecisionStore(root / "voices.json"),
+                generator=generator,
+                thread_pool=pool,
+                parent=dashboard,
+            )
+            dashboard.embed_preparation(dialog)
+            dashboard.show()
+            self.application.processEvents()
+            finished = Mock()
+            dialog.finished.connect(finished)
+            self.assertTrue(dialog.cancel_button.isHidden())
+            dialog.story_selection_header.checkbox.click()
+            selected = dialog.selected_story_ids()
+            dialog.story_search.setText("Storm")
+            dialog.continue_button.click()
+            for _ in range(8):
+                if dialog.workflow.awaiting_confirmation:
+                    dialog.continue_button.click()
+                if dialog.workflow.stage is PreparationStage.GENERATING:
+                    break
+                self._run_tasks(pool, 1)
+            self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
+            self.assertIn("return to stories", dialog.cancel_button.toolTip())
+            old_cancel = dialog.voice_cancel_event
+            render = generator.generate
+
+            def cancel_on_second_line(*args, **kwargs):
+                try:
+                    return render(*args, **kwargs)
+                finally:
+                    if len(generator.rendered_texts) == 2:
+                        dialog.cancel_button.click()
+                        self.assertTrue(old_cancel.is_set())
+                        self.assertFalse(dialog.cancel_button.isEnabled())
+                        self.assertTrue(dialog.selection_panel.isHidden())
+
+            with patch.object(generator, "generate", side_effect=cancel_on_second_line):
+                while dialog.workflow.stage is PreparationStage.GENERATING:
+                    self._run_tasks(pool, 1)
+            finished.assert_not_called()
+            self.assertIs(dashboard.stories_stack.currentWidget(), dialog)
+            self.assertTrue(dialog.selection_panel.isVisible())
+            self.assertTrue(dialog.cancel_button.isHidden())
+            self.assertEqual(dialog.story_search.text(), "Storm")
+            self.assertEqual(dialog.selected_story_ids(), selected)
+            self.assertEqual(dialog.continue_button.text(), "Resume generation")
+            self.assertIn(
+                "Some audio saved",
+                [
+                    dialog.stories.item(row).text(1)
+                    for row in range(dialog.stories.count())
+                ],
+            )
+            generator.interrupt = False
+            previous = generator.rendered_texts.copy()
+            dialog.continue_button.click()
+            self.assertTrue(old_cancel.is_set())
+            for _ in range(8):
+                if dialog.pack_result() is not None:
+                    break
+                self.assertFalse(dialog.workflow.awaiting_confirmation)
+                self._run_tasks(pool, 1)
+            self.assertEqual(generator.rendered_texts, [*previous, previous[-1]])
+            self.assertEqual(dialog.pack_result().approved, 2)
+            self.assertEqual(dialog.cancel_button.text(), "Back to stories")
+            dialog.cancel_button.click()
+            self.assertTrue(dialog.selection_panel.isVisible())
+            self.assertTrue(dialog.cancel_button.isHidden())
+            self.assertIsNone(dialog.pack_result())
+            self.assertEqual(dialog.continue_button.text(), "View results")
+            finished.assert_not_called()
+            dialog.reject()
+            finished.assert_called_once()
+            dashboard.hide()
 
     def test_reopened_dialog_resumes_only_the_cancelled_line(self):
         with TemporaryDirectory() as temporary_directory:

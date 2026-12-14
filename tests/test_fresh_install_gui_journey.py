@@ -396,18 +396,26 @@ def _first_process(root):
             )
 
         if (
-            dialog.cancel_button.text() != "Close"
+            dialog.cancel_button.text() != "Back to stories"
+            or not dialog.cancel_button.isVisibleTo(dialog)
             or not dialog.cancel_button.isEnabled()
         ):
-            raise AssertionError("Generation results did not offer Close")
+            raise AssertionError("Generation results did not offer Back to stories")
         if tray.pregeneration_dialog is not dialog:
             raise AssertionError("Generation closed Stories automatically")
         if tray._runtime_settings() != saved:
             raise AssertionError("Generation changed the active Reading settings")
         dialog.cancel_button.click()
         application.processEvents()
-        if tray.pregeneration_dialog is not None:
-            raise AssertionError("Close did not detach the results panel")
+        if tray.pregeneration_dialog is not dialog:
+            raise AssertionError("Back to stories replaced the Stories panel")
+        if (
+            not dialog.selection_panel.isVisibleTo(dialog)
+            or dialog.pack_result() is not None
+        ):
+            raise AssertionError("Back to stories did not restore the story library")
+        if dialog.selected_story_ids() != ("selected-story",):
+            raise AssertionError("Back to stories lost the selected story")
         if tray.settings.game_pack is not None:
             raise AssertionError("Generation leaked a pack selection into preferences")
         if controller.start.called:

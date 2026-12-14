@@ -2530,7 +2530,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.sequence_expected_requested.connect(
             self.choose_expected_sequence_event
         )
-        self.dashboard.pregeneration_requested.connect(self.open_pregeneration)
         self.dashboard.readiness_requested.connect(self.open_readiness)
         self.dashboard.audio_setup_requested.connect(self._open_audio_setup)
         self.dashboard.voices_requested.connect(self.open_voice_previews)
@@ -2878,6 +2877,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.dashboard.set_configuration(self.settings)
         self.dashboard.show_reading()
         if self._startup_game_pack_errors:
+            QTimer.singleShot(0, self, self._ensure_story_library)
             self.show_dashboard()
             self.last_controller_error = (
                 "Unable to open the saved game pack. Open Settings to select a "
@@ -2900,13 +2900,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _load_initial_library(self) -> None:
         self.session_timings.mark("desktop-event-loop-ready")
-        section = self.dashboard.sections.currentIndex()
-        with QSignalBlocker(self.dashboard.sections):
-            try:
-                self.open_pregeneration()
-            finally:
-                self.dashboard.sections.setCurrentIndex(section)
+        self._ensure_story_library()
         self._audio_runtime_available()
+
+    def _ensure_story_library(self) -> None:
+        if self.pregeneration_dialog is None:
+            self.open_pregeneration(show=False)
 
     def _audio_runtime_available(self) -> bool:
         try:
@@ -5238,17 +5237,18 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             self.dashboard.show_voices()
             return None
-        if self._needs_modal_stop():
+        if show and self._needs_modal_stop():
             self._stop_live_then(
                 self.open_pregeneration, "Stopping reading before story preparation..."
             )
             return None
         if self.pregeneration_dialog is not None:
             self._refresh_preparation_settings()
-            self.show_dashboard()
-            self.dashboard.show_stories()
+            if show:
+                self.show_dashboard()
+                self.dashboard.show_stories()
             return self.pregeneration_dialog
-        if self._controller_busy or self._shutting_down:
+        if show and self._controller_busy:
             self.set_status("Controller reconfiguration is already in progress")
             return None
         audition_session = self.voice_auditions.session()
@@ -5291,6 +5291,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.activityChanged.connect(
             self._preparation_activity_changed, Qt.ConnectionType.QueuedConnection
         )
+        dialog.setEnabled(not self._controller_busy)
         self.dashboard.embed_preparation(dialog, show=show)
         return dialog
 
@@ -5425,6 +5426,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._apply_controller_action_state()
         if self._quit_phase is _QuitPhase.CLOSING_STORIES:
             self._continue_quit()
+        elif not self._shutting_down and self.dashboard.isVisible():
+            QTimer.singleShot(0, self, self._ensure_story_library)
 
     def _reload_game_narrator(
         self,

@@ -362,12 +362,14 @@ class StoryVoicePreviewTest(unittest.TestCase):
                     QEventLoop.ProcessEventsFlag.AllEvents, 1000
                 )
                 self.assertLess(dashboard.height(), 720)
+                self.assertTrue(self.dialog.cancel_button.isHidden())
+                self.assertTrue(self.dialog.back_to_story_selection.isEnabled())
                 for control in (
                     field,
                     self.dialog.copy_confirmation_error,
                     self.dialog.voice_routes,
                     self.dialog.continue_button,
-                    self.dialog.cancel_button,
+                    self.dialog.back_to_story_selection,
                 ):
                     self.assertTrue(control.isVisible())
                     bounds = control.rect().translated(

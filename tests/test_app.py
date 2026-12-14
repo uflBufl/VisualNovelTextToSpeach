@@ -343,7 +343,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             tray._load_initial_library()
         self.assertIn("cargo build", show_error.call_args.args[0])
-        library.assert_called_once_with()
+        library.assert_called_once_with(show=False)
         start.assert_not_called()
 
     def test_full_dialogue_reaches_reading_while_tray_label_stays_bounded(self):
@@ -12112,7 +12112,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application._begin_controller_lifecycle()
 
         self.assertFalse(tray_application.dashboard.loading_panel.isHidden())
-        self.assertFalse(tray_application.dashboard.prepare_audio_button.isEnabled())
+        self.assertFalse(tray_application.dashboard.settings_button.isEnabled())
         self.assertFalse(tray_application.pregeneration_action.isEnabled())
         for button in (
             tray_application.dashboard.live_button,
@@ -12126,7 +12126,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application._finish_controller_lifecycle()
 
         self.assertTrue(tray_application.dashboard.loading_panel.isHidden())
-        self.assertTrue(tray_application.dashboard.prepare_audio_button.isEnabled())
+        self.assertTrue(tray_application.dashboard.settings_button.isEnabled())
         self.assertTrue(tray_application.pregeneration_action.isEnabled())
         tray_application.shutdown()
 
@@ -14491,12 +14491,11 @@ class TrayApplicationTest(unittest.TestCase):
             patch("vntts.app.QTimer.singleShot"),
             patch.object(tray, "_save_settings_candidate") as save,
             patch.object(tray, "_audio_runtime_available"),
-            patch.object(
-                tray, "open_pregeneration", side_effect=tray.dashboard.show_stories
-            ),
+            patch.object(tray, "open_pregeneration") as open_library,
         ):
             tray.start()
             tray._load_initial_library()
+            open_library.assert_called_once_with(show=False)
             self.assertTrue(tray.dashboard.first_reading_button.isVisible())
             self.assertFalse(tray.dashboard.game_window.isVisible())
             self.assertEqual(

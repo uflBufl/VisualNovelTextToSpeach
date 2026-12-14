@@ -1017,11 +1017,13 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.assertGreaterEqual(routes.viewport().height(), 4 * ordinary_height)
                 self.assert_voice_columns_aligned()
                 self.assertTrue(self.dialog.content_scroll.isHidden())
+                self.assertTrue(self.dialog.cancel_button.isHidden())
+                self.assertTrue(self.dialog.back_to_story_selection.isEnabled())
                 for widget in (
                     routes,
                     self.dialog.inspect_character_voice,
                     self.dialog.continue_button,
-                    self.dialog.cancel_button,
+                    self.dialog.back_to_story_selection,
                     *self.dialog.generation_estimate.findChildren(QLabel),
                 ):
                     self.assertTrue(widget.isVisible())

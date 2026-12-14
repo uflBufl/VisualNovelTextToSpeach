@@ -5518,7 +5518,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertFalse(dialog.cancel_button.isEnabled())
             self.assertNotIn("RTX test", dialog._full_generation_details())
             dialog.workflow.finish()
-            dialog.workflow.consume_close()
+            dialog.workflow.consume_stop()
             dialog.close()
 
     def test_recovery_does_not_show_generation_completion_as_its_progress(self):

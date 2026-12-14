@@ -23,7 +23,7 @@
       "related": ["compact-controller", "tray-menu", "voice-editor", "offline-preparation", "story-match-recovery", "settings"],
       "contracts": ["app-shell", "single-mission", "runtime-controls"],
       "stories": [
-        {"id": "dashboard.stories-ready", "title": "Stories ready", "state": "Ready to prepare or open reading"},
+        {"id": "dashboard.stories-ready", "title": "Story library", "state": "The Stories tab opens directly on the list with its selection and audio statuses"},
         {"id": "dashboard.reading-ready", "title": "Ready to start reading", "state": "Start/Stop and Pause/Resume stay beside the capture source picker"},
         {"id": "dashboard.reading-empty", "title": "Reading before first dialogue", "state": "One setup action; speaker and audio metadata wait for observed content"},
         {"id": "dashboard.reading-setup-error", "title": "Reading setup blocked", "state": "Specific permission error remains beside reading controls"},

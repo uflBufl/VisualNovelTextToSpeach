@@ -1731,19 +1731,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.live_button.accessibleName(), "Stop reading")
         dashboard.deleteLater()
 
-    def test_stories_explains_that_preparation_precedes_opening_the_game(self):
-        dashboard = ControlDashboard(AppSettings())
-        self.assertTrue(
-            any(
-                label.text() == "Prepare stories before opening the game"
-                for label in dashboard.findChildren(QLabel)
-            )
-        )
-        self.assertIn(
-            "No game window, OCR, or speech setup", dashboard.stories_guidance.text()
-        )
-        dashboard.deleteLater()
-
     def test_dirty_banner_tracks_changes_separately_from_background_activity(self):
         dashboard = ControlDashboard(AppSettings())
         dashboard.set_voice_editor_busy(False)
@@ -2075,36 +2062,28 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.loading_panel.isHidden())
         self.assertEqual(dashboard.reading_state.text(), "Not ready")
         self.assertTrue(dashboard.action_reason.isVisibleTo(dashboard))
-        self.assertTrue(dashboard.prepare_audio_button.isEnabled())
         self.assertTrue(dashboard.options_button.isEnabled())
         self.assertTrue(dashboard.narrator_voice_button.isEnabled())
         dashboard.close()
         dashboard.deleteLater()
 
-    def test_offline_audio_is_a_visible_player_action(self):
+    def test_stories_tab_only_contains_the_embedded_library(self):
         dashboard = ControlDashboard(AppSettings())
-        requests = []
-        dashboard.pregeneration_requested.connect(
-            lambda: requests.append("pregeneration")
-        )
+        library = QLabel("Story library")
+        dashboard.embed_preparation(library)
         dashboard.show()
         self.application.processEvents()
-
-        self.assertTrue(dashboard.prepare_audio_button.isVisibleTo(dashboard))
         self.assertEqual(dashboard.sections.tabText(0), "Stories")
+        self.assertEqual(dashboard.stories_stack.count(), 1)
+        self.assertTrue(library.isVisibleTo(dashboard))
         self.assertFalse(dashboard.live_button.isVisibleTo(dashboard))
-        dashboard.sections.setCurrentIndex(1)
+        dashboard.show_voices()
         self.assertTrue(dashboard.narrator_voice_button.isVisibleTo(dashboard))
-        self.assertFalse(dashboard.prepare_audio_button.isVisibleTo(dashboard))
-        dashboard.sections.setCurrentIndex(0)
-        self.assertIn(
-            "guided defaults",
-            dashboard.prepare_audio_button.accessibleDescription(),
-        )
-
-        dashboard.prepare_audio_button.click()
-
-        self.assertEqual(requests, ["pregeneration"])
+        self.assertFalse(library.isVisibleTo(dashboard))
+        dashboard.show_stories()
+        self.assertTrue(library.isVisibleTo(dashboard))
+        dashboard.remove_preparation(library)
+        self.assertEqual(dashboard.stories_stack.count(), 0)
         dashboard.close()
         dashboard.deleteLater()
 

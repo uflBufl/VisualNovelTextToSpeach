@@ -20,8 +20,13 @@ class PreparationStage(Enum):
     RETAKING = "new takes"
 
 
-class StopAction(Enum):
+class StopDestination(Enum):
     CLOSE = auto()
+    STORIES = auto()
+
+
+class StopAction(Enum):
+    FINISH = auto()
     CANCEL_LOAD = auto()
     CANCEL_IMPORT = auto()
     CANCEL_WORK = auto()
@@ -40,7 +45,7 @@ class PreparationState:
     stage: PreparationStage = PreparationStage.IDLE
     # The review screen can already be visible while audio inputs are checked.
     awaiting_confirmation: bool = False
-    close_requested: bool = False
+    stop_destination: StopDestination | None = None
     rematch: bool = False
     _refreshed: bool = False
     _confirmation: _Confirmation = _Confirmation.REQUIRED
@@ -79,7 +84,7 @@ class PreparationState:
         )
 
     def request_refresh(self) -> bool:
-        if self.close_requested or self._refreshed:
+        if self.stop_destination or self._refreshed:
             return False
         self._refreshed = True
         # A click confirming the old voice plan cannot authorize changed input.
@@ -126,27 +131,41 @@ class PreparationState:
         return self.stage
 
     def request_stop(
-        self, *, sequence_active: bool, from_button: bool = False
+        self,
+        *,
+        sequence_active: bool,
+        from_button: bool = False,
+        embedded: bool = False,
     ) -> StopAction:
-        """A button can stop retakes in place. Window close waits for the worker."""
+        """Only cancellation from the embedded UI returns to the library.
+
+        A subsequent shutdown takes priority while the worker is stopping.
+        """
+        if from_button and self.stage is PreparationStage.RETAKING:
+            return StopAction.CANCEL_RETAKES
+        if self.stop_destination is not StopDestination.CLOSE:
+            self.stop_destination = (
+                StopDestination.STORIES
+                if from_button and embedded
+                else StopDestination.CLOSE
+            )
         if self.stage is PreparationStage.LOADING_RESULTS:
             self.finish()
             return StopAction.CANCEL_LOAD
-        if from_button and self.stage is PreparationStage.RETAKING:
-            return StopAction.CANCEL_RETAKES
-        if not self.busy and not sequence_active:
-            return StopAction.CLOSE
-        self.close_requested = True
+        if not self.busy:
+            if sequence_active and self.stop_destination is StopDestination.CLOSE:
+                return StopAction.CANCEL_SEQUENCE
+            return StopAction.FINISH
         if self.stage is PreparationStage.IMPORTING:
             return StopAction.CANCEL_IMPORT
-        return StopAction.CANCEL_WORK if self.busy else StopAction.CANCEL_SEQUENCE
+        return StopAction.CANCEL_WORK
 
     @property
-    def ready_to_close(self) -> bool:
-        return self.close_requested and not self.busy
+    def ready_to_finish_stop(self) -> bool:
+        return self.stop_destination is not None and not self.busy
 
-    def consume_close(self) -> bool:
+    def consume_stop(self) -> StopDestination | None:
         """Consume once before opening a modal prompt or accepting a late callback."""
-        requested = self.close_requested
-        self.close_requested = False
-        return requested
+        destination = self.stop_destination
+        self.stop_destination = None
+        return destination
