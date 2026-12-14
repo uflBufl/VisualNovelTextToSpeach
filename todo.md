@@ -6,23 +6,12 @@
 - [ ] Avoid reparsing the projected story in `_prepare_runtime_sequence` after the voice list returns. Keep automatic playback checks distinct from Fish context, including manual boundaries, changed source bundles and retry after missing files.
 - [ ] Reuse verified dialogue rows when `_load_existing` reopens a saved voice choice whose queue differs only in the header. Check the actual bytes and validate the new metadata and Fish instructions. Keep full loading for changed rows and independent review. Compare repeated edits and undo with fresh preparation, including tampered queues.
 
-## Desktop UX follow-up
-
-- [ ] **Windows — native walkthrough.** Check window opening and focus, display scaling and light/dark layouts in the packaged app. Exercise the same story and voice flows and the history playback check below.
-- [ ] On Windows, compare a clip with a distinct final sound in an external player, Voices, Stories and Reading. Check natural completion and manual stop on the same output device.
-
-## Live Reading check
+## Live Reading OCR
 
 - [ ] Distinguish an initial `I` from a literal `|` during English OCR. Verify both versions of “I remember this station from the summer we met.” in white 30 px Helvetica and Arial on a dark background at 2x scale. Require both characters to reach speech intact in automatic and explicit dialogue areas. A text-only replacement would corrupt genuine pipes.
-
-## Reader-first desktop experience
-
-### First audible line
-
-- [ ] During the next user-driven macOS first-run walkthrough, verify startup and the first audible line against `session-timings.log`, separating any speaker announcement from the first line. Check speech setup and story import timing in the corresponding logs. If live speech stutters again, correlate the affected line with synthesis and playback timing.
 - [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
 
-### Game and live speech setup
+## Game and live speech setup
 
 - [ ] On Windows x64 with NVIDIA, test Fish S2 Pro in a relocated portable build and with managed setup. With CUDA Toolkit 13.1 installed, verify the MLX gather probe and a cloned preview using the bundled CUDA 12.9 headers. Check streaming and cancellation, and Stories with scene instructions. Measure VRAM before enabling parallel Fish synthesis on Windows.
 - [ ] On an 8 GiB Windows GPU, compare Fish 4-bit and 8-bit with the same voice and fresh story lines, with and without the game running. Check voice similarity and intelligibility. Verify that Stories, Voices and generation retain the same worker PID across an interrupted preview at the same precision and release it after cancellation or completion. Compare cold startup, `fish-request-prepare`, CUDA pool usage and reserve, `fish_model_bits`, `fish-story-worker`, free VRAM, MLX cache size, first chunk latency and real-time factor in `performance.json`. Check `generation-stalls.json` for device pressure during any stall.
@@ -189,13 +178,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       select only a qualified stack from detected hardware. Exercise absent runtime,
       interrupted download, retry and restart on clean macOS and Windows. Users
       must not choose Python or CUDA wheels manually.
-
-## Dialogue history on Windows
-
-- [ ] Start a history line with its current assigned
-      voice, select or filter to another line, then stop and confirm the audio
-      and named status agree. Restore an unavailable engine and retry from the
-      same window.
 
 ## P2 - Optional model experiments
 
