@@ -177,6 +177,7 @@ class SpeechModelDetails:
     memory: SpeechModelMemory | None = None
     attribution: str | None = None
     license_url: str | None = None
+    setup_notice: str | None = None
 
 
 @dataclass(frozen=True)
@@ -333,8 +334,8 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
                 f"~{DOWNLOAD_BYTES / 1e9:.1f} GB download",
                 "None",
                 "Included",
-                voice_notes=(
-                    "Clones a voice from a recording with an optional transcript. "
+                voice_notes="Clones a voice from a recording with an optional transcript.",
+                setup_notice=(
                     "Scene context is unavailable in this version of audio.cpp. "
                     f"Setup converts weights locally and needs {REQUIRED_BYTES / 1e9:g} GB of free space."
                 ),

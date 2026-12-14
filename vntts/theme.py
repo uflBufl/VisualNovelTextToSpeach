@@ -91,7 +91,24 @@ def _palette(c: _Colors) -> QPalette:
     return palette
 
 
+# Keep variants of the same model visually related in both North palettes.
+_MODEL_MARKS = {
+    "pocket-tts": ("#e1efff", "#225ca3", "#324e74", "#b6d7ff"),
+    "zonos3-mini": ("#ede5ff", "#6241a3", "#473b69", "#d2befc"),
+    "chatterbox-nano": ("#d8f6f1", "#146858", "#254f4f", "#96e2cf"),
+    "qwen-tts": ("#ffebdb", "#9e4414", "#634238", "#ffccb0"),
+    "coqui-xtts": ("#fbeaff", "#824494", "#4c3b55", "#efc2f6"),
+    "moss-tts": ("#dff2e3", "#24603a", "#354f3f", "#b1e9b9"),
+    "fish-s2-pro": ("#dcf2ff", "#155b87", "#254b63", "#9ddcfc"),
+}
+
+
 def _stylesheet(c: _Colors) -> str:
+    offset = 2 if c is _DARK else 0
+    marks = "\n".join(
+        f'QLabel[modelMark="{family}"] {{ background: {colors[offset]}; color: {colors[offset + 1]}; }}'
+        for family, colors in _MODEL_MARKS.items()
+    )
     return f"""
     QLabel[heading="true"] {{ color: {c.text}; }}
     QLabel[step="true"] {{ color: {c.accent}; font-weight: 500; }}
@@ -271,6 +288,17 @@ def _stylesheet(c: _Colors) -> str:
     QFrame[readinessAction="true"], QFrame[narratorCard="true"] {{
         background: {c.panel}; border: 1px solid {c.divider}; border-radius: 10px;
     }}
+    QFrame[modelCard="true"] {{
+        background: {c.panel}; border: 1px solid {c.divider}; border-radius: 12px;
+    }}
+    QLabel[modelMark] {{ border-radius: 9px; }}
+    {marks}
+    QLabel[modelVariant="true"] {{
+        background: {c.selection}; color: {c.on_selection}; border-radius: 5px;
+        padding: 2px 6px; font-weight: 600;
+    }}
+    QPushButton[modelInfo="true"] {{ padding: 2px; border-radius: 5px; }}
+    QPushButton[modelInfo="true"]:checked {{ background: {c.selection}; }}
     QTableView[readiness="true"] QHeaderView::section {{ padding-left: 9px; }}
     QTableView[readiness="true"]::item {{ padding: 5px 7px; border: none; }}
     QTableView[readiness="true"], QTableView[voiceReferences="true"], QListWidget[voiceRoles="true"],

@@ -8,12 +8,12 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
-from PySide6.QtGui import QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QComboBox,
     QDialog,
+    QFrame,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -91,20 +91,24 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
-            self.assertIn("not signed in", panel.hub_status.text())
-            self.assertIn("Optional", panel.hub_hint.text())
-            self.assertIn("request limits", panel.hub_hint.text())
+            self.assertEqual(panel.hub_status.text(), "Hugging Face")
+            self.assertEqual(panel.hub_button.text(), "Sign in…")
+            hint = panel.hub_button.toolTip()
+            self.assertIn("Optional", hint)
+            self.assertIn("request limits", hint)
+            self.assertEqual(panel.hub_button.accessibleDescription(), hint)
             self.hub_token.assert_not_called()
             self.hub_account.return_value = "signed-in"
             setup.hub_account_changed.emit()
             self.assertEqual(panel.hub_button.text(), "Sign out")
-            self.assertTrue(panel.hub_hint.isHidden())
+            self.assertNotEqual(panel.hub_button.accessibleDescription(), hint)
             sign_out.side_effect = lambda: setattr(
                 self.hub_account, "return_value", "anonymous"
             )
             panel.hub_button.click()
             sign_out.assert_called_once_with()
-            self.assertIn("not signed in", panel.hub_status.text())
+            self.assertEqual(panel.hub_status.text(), "Hugging Face")
+            self.assertEqual(panel.hub_button.text(), "Sign in…")
             for state in ("external", "disabled"):
                 self.hub_account.return_value = state
                 setup.hub_account_changed.emit()
@@ -1012,10 +1016,20 @@ class ModelDownloadUITest(unittest.TestCase):
             patch.object(setup, "download_backend") as download,
         ):
             panel = ModelCatalogPanel(setup, owner, settings=settings)
-            panel.rows[(COQUI_BACKEND, "story-xtts")][1].click()
-            download.assert_called_once_with(COQUI_BACKEND, "story-xtts")
-            panel.rows[COQUI_BACKEND][1].click()
-            self.assertEqual(download.call_args.args, (COQUI_BACKEND, "live-xtts"))
+            for key, model in (
+                (COQUI_BACKEND, "live-xtts"),
+                ((COQUI_BACKEND, "story-xtts"), "story-xtts"),
+            ):
+                with self.subTest(model=model):
+                    download.reset_mock()
+                    card = panel.cards[key]
+                    self.assertIn(
+                        model, {label.text() for label in card.findChildren(QLabel)}
+                    )
+                    button = panel.cards[key].download
+                    self.assertTrue(card.files.isAncestorOf(button))
+                    button.click()
+                    download.assert_called_once_with(COQUI_BACKEND, model)
 
     def test_reading_picker_preserves_custom_live_model_without_story_overrides(self):
         from vntts.speech_catalog import DEFAULT_MOSS
@@ -1054,7 +1068,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(set(catalog._roles), {ModelCatalogPanel.LIVE})
             self.assertEqual(catalog._row_models[COQUI_BACKEND][2], "custom-live-xtts")
             self.assertEqual(catalog._row_models[MOSS_BACKEND][2], DEFAULT_MOSS)
-            self.assertTrue(all(isinstance(key, str) for key in catalog.rows))
+            self.assertTrue(all(isinstance(key, str) for key in catalog.cards))
             choice = catalog._choices[
                 ModelCatalogPanel.LIVE, COQUI_BACKEND, "custom-live-xtts"
             ]
@@ -1096,7 +1110,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.app.processEvents()
             catalog = dialog.catalog
             self.assertTrue(catalog._role_controls[COQUI_BACKEND].isHidden())
-            button = catalog.rows[COQUI_BACKEND][1]
+            button = catalog.cards[COQUI_BACKEND].download
             self.assertFalse(button.isEnabled())
             catalog.xtts_terms.click()
             button.click()
@@ -1212,7 +1226,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = False
             owner = QDialog()
             panel = ModelCatalogPanel(setup, owner)
-            self.assertIn("zonos3-mini", panel.rows)
+            self.assertIn("zonos3-mini", panel.cards)
             self.assertFalse(
                 any(
                     "recording is required" in label.toolTip()
@@ -1220,7 +1234,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 )
             )
             with patch.object(setup, "open_dialog"):
-                panel.rows["zonos3-mini"][1].click()
+                panel.cards["zonos3-mini"].download.click()
             self.assertEqual(setup.backend, "zonos3-mini")
             with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
@@ -1251,13 +1265,18 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = False
             owner = QDialog()
             panel = ModelCatalogPanel(setup, owner)
-            labels = panel._cells["fish-s2-pro"][0].findChildren(QLabel)
-            self.assertIn("NVIDIA CUDA (MLX)", [label.text() for label in labels])
-            memory_labels = panel._cells["fish-s2-pro"][2].findChildren(QLabel)
-            self.assertIn("No estimate", [label.text() for label in memory_labels])
+            card = panel.cards["fish-s2-pro"]
+            labels = card.findChildren(QLabel)
+            self.assertEqual(
+                [label.text() for label in card.memory.findChildren(QLabel)],
+                ["—", "Loaded memory"],
+            )
+            card.info.click()
+            self.assertFalse(card.details.isHidden())
+            self.assertIn("NVIDIA CUDA (MLX)", card.details.text())
             self.assertIn(
                 "Clones a voice from a recording with an optional transcript.",
-                [label.text() for label in labels],
+                card.details.text(),
             )
             attribution = next(
                 label for label in labels if label.text() == "Built with Fish Audio"
@@ -1277,13 +1296,13 @@ class ModelDownloadUITest(unittest.TestCase):
                 & Qt.TextInteractionFlag.LinksAccessibleByKeyboard
             )
             with patch.object(setup, "open_dialog"):
-                panel.rows["fish-s2-pro"][1].click()
+                panel.cards["fish-s2-pro"].download.click()
             self.assertEqual(setup.backend, "fish-s2-pro")
             with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
             self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", None))
 
-    def test_fish_quantization_rows_have_independent_readiness_and_actions(self):
+    def test_fish_quantization_cards_have_independent_readiness_and_actions(self):
         from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
 
@@ -1316,8 +1335,12 @@ class ModelDownloadUITest(unittest.TestCase):
                 {FISH_4BIT_CHOICE: SPEECH_MODEL_LABELS[FISH_4BIT_CHOICE]},
             )
             panel = ModelCatalogPanel(setup, owner, settings=settings)
-            self.assertEqual(set(panel.rows), set(entries))
+            self.assertEqual(set(panel.cards), set(entries))
             self.assertEqual(panel._installed, {FISH_4BIT_CHOICE})
+            for key, variant in (("fish-s2-pro", "8-bit"), (FISH_4BIT_CHOICE, "4-bit")):
+                card = panel.cards[key]
+                self.assertEqual(card.title.text(), "Fish S2 Pro")
+                self.assertEqual(card.variant.text(), variant)
             panel.set_selection(panel.STORY, FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
             self.assertTrue(
                 panel._choices[panel.STORY, FISH_4BIT_CHOICE, None].isChecked()
@@ -1330,7 +1353,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = False
             panel.refresh()
             with patch.object(setup, "open_dialog"):
-                panel.rows[FISH_4BIT_CHOICE][1].click()
+                panel.cards[FISH_4BIT_CHOICE].download.click()
             self.assertEqual(setup.backend, FISH_4BIT_CHOICE)
             with patch("vntts.fish_model.fish_assets_size") as size:
                 setup._inspect(FISH_4BIT_CHOICE)
@@ -1367,8 +1390,17 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
+            card = panel.cards[FISH_GGUF_CHOICE]
+            self.assertEqual(card.variant.text(), "GGUF Q4_K, fast")
+            self.assertTrue(card.details.isHidden())
+            self.assertTrue(
+                any(
+                    "free space" in label.text() and label.isVisibleTo(panel)
+                    for label in card.findChildren(QLabel)
+                )
+            )
             with patch.object(setup, "open_dialog"):
-                panel.rows[FISH_GGUF_CHOICE][1].click()
+                panel.cards[FISH_GGUF_CHOICE].download.click()
             self.assertEqual(setup.backend, FISH_GGUF_CHOICE)
             self.assertIs(setup._inspect(setup.backend), size.return_value)
             setup._download(Event())
@@ -1432,7 +1464,7 @@ class ModelDownloadUITest(unittest.TestCase):
                         offline_tts_model=story,
                     )
                     panel = ModelCatalogPanel(setup, owner, settings=settings)
-                    self.assertEqual(set(panel.rows), set(entries))
+                    self.assertEqual(set(panel.cards), set(entries))
 
     def test_external_fish_loading_opens_progress_for_the_active_quantization(self):
         from vntts.release_backends import FISH_4BIT_CHOICE
@@ -1455,7 +1487,7 @@ class ModelDownloadUITest(unittest.TestCase):
         requested.assert_called_once_with()
         self.assertIsNone(setup._catalog_dialog)
 
-    def test_comparison_reflows_without_losing_download_options(self):
+    def test_catalogue_cards_reflow_without_losing_options_or_details(self):
         setup = self.make_setup()
         owner = QDialog()
         self.addCleanup(owner.close)
@@ -1489,79 +1521,94 @@ class ModelDownloadUITest(unittest.TestCase):
             owner.resize(860, 1250)
             owner.show()
             include.setChecked(True)
+            pocket = panel.cards[POCKET_BACKEND]
+            qwen = panel.cards[QWEN_BACKEND]
+            self.assertTrue(qwen.details.isHidden())
+            qwen.info.setFocus()
+            QTest.keyClick(qwen.info, Qt.Key.Key_Space)
+            self.assertTrue(qwen.info.isChecked())
             for width, compact in ((820, False), (335, True), (820, False)):
                 with self.subTest(width=width):
                     scroll.resize(width + 2, 1200)
                     self.app.processEvents()
                     self.assertLessEqual(panel.width(), width)
+                    self.assertEqual(panel._compact, compact)
                     self.assertTrue(include.isChecked())
-                    for cells in panel._cells.values():
-                        for value in cells[0].findChildren(QLabel):
-                            if value.accessibleDescription().endswith(
-                                (", Languages", ", Hardware", ", Built-in voices")
-                            ):
-                                self.assertGreater(value.width(), 0)
-                                self.assertLess(
-                                    value.geometry().right(),
-                                    value.parentWidget().width(),
-                                )
-                                self.assertGreaterEqual(
-                                    value.height(), value.heightForWidth(value.width())
-                                )
-                                self.assertFalse(
-                                    value.parentWidget().autoFillBackground()
-                                )
-                                self.assertEqual(value.y(), 0)
-                        for value in cells[3].findChildren(QLabel):
-                            self.assertGreater(value.width(), 0)
-                    heights = {
-                        button.height() for button in panel.sort_buttons.values()
-                    }
-                    self.assertEqual(len(heights), 1)
+                    self.assertTrue(panel.sort_choice.isVisible())
+                    self.assertGreater(qwen.y() - pocket.geometry().bottom() - 1, 1)
+                    self.assertEqual(pocket.speed.x(), qwen.speed.x())
+                    self.assertEqual(pocket.memory.x(), qwen.memory.x())
+                    self.assertEqual(pocket.files.x(), qwen.files.x())
+                    for card in (pocket, qwen):
+                        self.assertIsInstance(card, QFrame)
+                        self.assertGreaterEqual(panel._list.indexOf(card), 0)
+                        self.assertGreater(card.mark.width(), 0)
+                        for column in (
+                            card.identity,
+                            card.speed,
+                            card.memory,
+                            card.files,
+                        ):
+                            self.assertIs(column.parentWidget(), card)
+                            self.assertFalse(column.geometry().isEmpty())
+                            self.assertTrue(card.rect().contains(column.geometry()))
+                        self.assertLess(card.speed.geometry().right(), card.memory.x())
+                        if compact:
+                            self.assertLess(
+                                card.identity.geometry().bottom(), card.speed.y()
+                            )
+                        else:
+                            self.assertLess(
+                                card.identity.geometry().right(), card.speed.x()
+                            )
+                            self.assertLess(
+                                card.memory.geometry().right(), card.files.x()
+                            )
+                    self.assertTrue(qwen.details.isVisible())
                     self.assertTrue(
-                        all(button.isFlat() for button in panel.sort_buttons.values())
+                        qwen.files.isAncestorOf(panel.cards[QWEN_BACKEND].download)
                     )
-                    with patch.object(
-                        panel.grid, "removeWidget", wraps=panel.grid.removeWidget
-                    ) as move:
-                        panel._arrange_columns(panel.width() + 1)
-                        move.assert_not_called()
-                    self.assertEqual(panel._headers[1].isVisible(), not compact)
-                    self.assertEqual(panel._local_headers[0].isVisible(), compact)
-                    self.assertEqual(panel.sort_bar.isVisible(), compact)
-                    identity, time, memory, files = panel._cells[POCKET_BACKEND]
-                    self.assertLess(files.geometry().right(), panel.width())
-                    self.assertEqual(time.y() > identity.y(), compact)
-                    self.assertLess(time.geometry().right(), memory.x())
-                    if compact:
-                        self.assertGreater(files.y(), time.geometry().bottom())
-                    else:
-                        self.assertLess(identity.geometry().right(), time.x())
-                        self.assertEqual(time.x(), panel._cells[QWEN_BACKEND][1].x())
-                    labels = {
-                        label.text(): label for label in panel.findChildren(QLabel)
-                    }
-                    self.assertIn("26 built-in voices", labels)
-                    self.assertIn("Recording required", labels)
-                    self.assertNotIn("Built-in voices", labels)
-                    self.assertNotIn("Hardware", labels)
-                    self.assertIn("8.5 s", labels)
-                    self.assertIn("Benchmark input", labels["8.5 s"].toolTip())
-                    self.assertIn("after loading", labels["~0.7 GiB RAM"].toolTip())
-                    self.assertIn("Generation time measured on Test computer", labels)
-                    self.assertNotIn("Speech", labels)
-                    self.assertNotIn("Voice cloning", labels)
-                    notes = "A transcript can help preserve the recording's intonation and rhythm."
-                    qwen_info = panel._cells[QWEN_BACKEND][0].layout()
-                    self.assertEqual(qwen_info.itemAt(1).widget().text(), notes)
-                    self.assertEqual(
-                        qwen_info.itemAt(1).widget().foregroundRole(),
-                        QPalette.ColorRole.WindowText,
-                    )
-                    self.assertEqual(
-                        panel._dividers[QWEN_BACKEND].backgroundRole(),
-                        QPalette.ColorRole.Mid,
-                    )
+
+            metadata = next(
+                label
+                for label in pocket.identity.findChildren(QLabel)
+                if label.text() == "English · CPU · 26 built-in voices"
+            )
+            self.assertGreater(metadata.width(), 0)
+            self.assertGreaterEqual(
+                metadata.height(), metadata.heightForWidth(metadata.width())
+            )
+            self.assertTrue(
+                any(
+                    "Recording required" in label.text()
+                    for label in qwen.identity.findChildren(QLabel)
+                )
+            )
+            speed, speed_unit = pocket.speed.findChildren(QLabel)
+            self.assertEqual(
+                (speed.text(), speed_unit.text()), ("8.5 s", "per min of audio")
+            )
+            self.assertLess(speed.y(), speed_unit.y())
+            self.assertIn("Benchmark input", speed.toolTip())
+            memory, memory_pool = pocket.memory.findChildren(QLabel)
+            self.assertEqual((memory.text(), memory_pool.text()), ("~0.7 GiB", "RAM"))
+            self.assertLess(memory.y(), memory_pool.y())
+            self.assertIn("after loading", memory.toolTip())
+            self.assertEqual(
+                [label.text() for label in qwen.speed.findChildren(QLabel)],
+                ["—", "per min of audio"],
+            )
+            self.assertIn(
+                "Generation time measured on Test computer",
+                {label.text() for label in panel.findChildren(QLabel)},
+            )
+            self.assertIn(
+                "A transcript can help preserve the recording's intonation and rhythm.",
+                qwen.details.text(),
+            )
+            self.assertTrue(pocket.details.isHidden())
+            qwen.info.click()
+            self.assertTrue(qwen.details.isHidden())
 
     def test_catalogue_sorts_numeric_metrics_inside_ready_groups_with_unknown_last(
         self,
@@ -1633,11 +1680,8 @@ class ModelDownloadUITest(unittest.TestCase):
                     "zonos3-mini",
                 ],
             )
-            panel.sort_buttons["time"].click()
+            panel.sort_choice.setCurrentIndex(1)
             self.assertEqual(panel.sort_choice.currentData(), ("time", True))
-            self.assertEqual(
-                panel.sort_buttons["time"].property("vnttsActionIcon"), "chevron-down"
-            )
             self.assertEqual(
                 panel._ordered_keys,
                 [
@@ -1649,7 +1693,7 @@ class ModelDownloadUITest(unittest.TestCase):
                     "zonos3-mini",
                 ],
             )
-            panel.sort_buttons["memory"].click()
+            panel.sort_choice.setCurrentIndex(2)
             self.assertEqual(panel.sort_choice.currentData(), ("memory", False))
             self.assertEqual(
                 panel._ordered_keys,
@@ -1663,6 +1707,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 ],
             )
             panel.sort_choice.setCurrentIndex(3)
+            self.assertEqual(panel.sort_choice.currentData(), ("memory", True))
             self.assertEqual(
                 panel._ordered_keys,
                 [
@@ -1673,9 +1718,6 @@ class ModelDownloadUITest(unittest.TestCase):
                     "chatterbox-nano",
                     "zonos3-mini",
                 ],
-            )
-            self.assertIn(
-                "highest first", panel.sort_buttons["memory"].accessibleDescription()
             )
             installed.add("chatterbox-nano")
             setup.models_changed.emit()
@@ -1690,38 +1732,26 @@ class ModelDownloadUITest(unittest.TestCase):
                     "zonos3-mini",
                 ],
             )
-            positions = [
-                panel.grid.getItemPosition(panel.grid.indexOf(panel._cells[key][0]))[0]
-                for key in panel._ordered_keys
-            ]
-            self.assertEqual(positions, sorted(positions))
+            installed_heading = panel._group_headings["Installed"]
             available_heading = panel._group_headings["Available to download"]
-            self.assertTrue(available_heading.autoFillBackground())
-            self.assertEqual(
-                available_heading.backgroundRole(), QPalette.ColorRole.Base
-            )
-            self.assertEqual(
-                available_heading.foregroundRole(), QPalette.ColorRole.Text
-            )
-            gap_row = panel.grid.getItemPosition(panel.grid.indexOf(panel._group_gap))[
-                0
+            cards = [panel.cards[key] for key in panel._ordered_keys]
+            sequence = [
+                installed_heading,
+                *cards[: len(installed)],
+                available_heading,
+                *cards[len(installed) :],
             ]
-            available_row = panel.grid.getItemPosition(
-                panel.grid.indexOf(available_heading)
-            )[0]
-            self.assertLess(positions[len(installed) - 1], gap_row)
-            self.assertLess(gap_row, available_row)
-            self.assertLess(available_row, positions[len(installed)])
+            positions = [panel._list.indexOf(widget) for widget in sequence]
+            self.assertNotIn(-1, positions)
+            self.assertEqual(positions, sorted(positions))
             installed.clear()
             setup.models_changed.emit()
-            self.assertTrue(panel._group_headings["Installed"].isHidden())
-            self.assertFalse(panel._group_headings["Available to download"].isHidden())
-            self.assertTrue(panel._group_gap.isHidden())
+            self.assertTrue(installed_heading.isHidden())
+            self.assertFalse(available_heading.isHidden())
             installed.update(entries)
             setup.models_changed.emit()
-            self.assertFalse(panel._group_headings["Installed"].isHidden())
-            self.assertTrue(panel._group_headings["Available to download"].isHidden())
-            self.assertTrue(panel._group_gap.isHidden())
+            self.assertFalse(installed_heading.isHidden())
+            self.assertTrue(available_heading.isHidden())
 
     def test_catalogue_filter_only_narrows_downloads_and_keeps_choices(self):
         setup = self.make_setup()
@@ -1729,6 +1759,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         installed = {QWEN_BACKEND}
         with (
+            patch("vntts.speech_catalog.speech_model_throughput", return_value=None),
             patch(
                 "vntts.speech_catalog.speech_catalog_entries",
                 return_value={
@@ -1751,15 +1782,19 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
+            self.assertTrue(all(card.speed.isHidden() for card in panel.cards.values()))
+            self.assertEqual(panel.sort_choice.currentData(), ("name", False))
+            self.assertEqual(panel.sort_choice.findText("Fastest first"), -1)
             include, _ = panel._pocket_options[POCKET_BACKEND]
             include.setChecked(True)
             panel.without_recording.click()
-            panel.sort_choice.setCurrentIndex(3)
+            panel.sort_choice.setCurrentText("Highest memory first")
+            self.assertEqual(panel.sort_choice.currentData(), ("memory", True))
             self.assertEqual(panel._ordered_keys[0], QWEN_BACKEND)
             self.assertCountEqual(
                 panel._ordered_keys[1:], [POCKET_BACKEND, "zonos3-mini"]
             )
-            self.assertTrue(all(cell.isHidden() for cell in panel._cells[MOSS_BACKEND]))
+            self.assertTrue(panel.cards[MOSS_BACKEND].isHidden())
             self.assertTrue(include.isChecked())
             installed.add(MOSS_BACKEND)
             setup.models_changed.emit()
@@ -1793,8 +1828,8 @@ class ModelDownloadUITest(unittest.TestCase):
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
             panel.set_selection("Live reading", POCKET_18M_MODEL, "")
-            action = panel.rows[POCKET_18M_MODEL][2]
-            self.assertIn(action, panel._management[POCKET_18M_MODEL].menu().actions())
+            action = panel.cards[POCKET_18M_MODEL].remove
+            self.assertIn(action, panel.cards[POCKET_18M_MODEL].manage.menu().actions())
             action.trigger()
             remove.assert_not_called()
             self.assertIn("Live reading", confirm.call_args.args[2])
@@ -1812,19 +1847,38 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech_catalog.speech_catalog_entries",
                 return_value={QWEN_BACKEND: ("Qwen", None)},
             ),
-            patch.object(setup, "is_ready_for_use", return_value=False),
+            patch.object(setup, "is_ready_for_use", return_value=False) as ready,
             patch("vntts.model_download_ui.managed_model_removable", return_value=True),
         ):
             panel = ModelCatalogPanel(setup, owner)
             self.assertTrue(panel._group_headings["Installed"].isHidden())
             self.assertFalse(panel._group_headings["Available to download"].isHidden())
-            _, download, remove = panel.rows[QWEN_BACKEND]
+            card = panel.cards[QWEN_BACKEND]
+            download, remove = card.download, card.remove
+            self.assertGreater(
+                panel._list.indexOf(card),
+                panel._list.indexOf(panel._group_headings["Available to download"]),
+            )
+            self.assertTrue(card.files.isAncestorOf(download))
+            self.assertTrue(card.files.isAncestorOf(panel.cards[QWEN_BACKEND].manage))
             self.assertFalse(download.isHidden())
             self.assertTrue(remove.isVisible())
             setup._operation = "download"
             setup.changed.emit()
             self.assertFalse(download.isEnabled())
             self.assertFalse(remove.isEnabled())
+            setup._operation = None
+            ready.return_value = True
+            setup.models_changed.emit()
+            self.assertIs(panel.cards[QWEN_BACKEND], card)
+            self.assertGreater(
+                panel._list.indexOf(card),
+                panel._list.indexOf(panel._group_headings["Installed"]),
+            )
+            self.assertFalse(panel._group_headings["Installed"].isHidden())
+            self.assertTrue(panel._group_headings["Available to download"].isHidden())
+            self.assertTrue(download.isHidden())
+            self.assertTrue(remove.isEnabled())
 
     def test_catalogue_warns_when_model_leaves_little_system_memory(self):
         setup = self.make_setup()
@@ -1846,10 +1900,17 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
-            self.assertIn(
-                "~7 GiB unified memory\nMay leave little memory for other apps",
-                {label.text() for label in panel.findChildren(QLabel)},
+            card = panel.cards[MOSS_BACKEND]
+            self.assertEqual(
+                [label.text() for label in card.memory.findChildren(QLabel)][:2],
+                ["~7 GiB", "unified memory"],
             )
+            warning = next(
+                label
+                for label in card.findChildren(QLabel)
+                if label.text() == "May leave little memory for other apps"
+            )
+            self.assertTrue(warning.isVisibleTo(panel))
 
     def test_catalogue_download_uses_row_model_without_a_second_selection(self):
         setup = self.make_setup()
@@ -1867,7 +1928,7 @@ class ModelDownloadUITest(unittest.TestCase):
             patch.object(setup, "download_backend") as download,
         ):
             panel = ModelCatalogPanel(setup, owner)
-            panel.rows[QWEN_BACKEND][1].click()
+            panel.cards[QWEN_BACKEND].download.click()
             download.assert_called_once_with(QWEN_BACKEND, "pinned-model")
             self.assertIsNone(setup._dialog)
 
@@ -1886,7 +1947,8 @@ class ModelDownloadUITest(unittest.TestCase):
             ) as removable,
         ):
             panel = ModelCatalogPanel(setup, owner)
-            status, download, remove = panel.rows[COQUI_BACKEND]
+            card = panel.cards[COQUI_BACKEND]
+            status, download, remove = card.status, card.download, card.remove
             self.assertFalse(download.isEnabled())
             panel.xtts_terms.click()
             self.assertTrue(download.isEnabled())
@@ -1923,8 +1985,9 @@ class ModelDownloadUITest(unittest.TestCase):
             )
             panel = ModelCatalogPanel(setup, owner, settings=settings)
             include, cloning_button = panel._pocket_options[POCKET_BACKEND]
-            self.assertEqual(list(panel.rows), [POCKET_BACKEND])
-            status, action, remove = panel.rows[POCKET_BACKEND]
+            self.assertEqual(list(panel.cards), [POCKET_BACKEND])
+            card = panel.cards[POCKET_BACKEND]
+            status, action, remove = card.status, card.download, card.remove
             self.assertFalse(include.isHidden())
             action.click()
             download.assert_called_once_with(POCKET_BACKEND, None)
@@ -1980,7 +2043,12 @@ class ModelDownloadUITest(unittest.TestCase):
             panel = ModelCatalogPanel(setup, owner)
             self.assertNotIn(POCKET_18M_MODEL, setup.ready_models())
             self.assertIn(POCKET_BACKEND, setup.ready_models())
-            panel.rows[POCKET_18M_MODEL][1].click()
+            pocket = panel.cards[POCKET_BACKEND]
+            pocket_18m = panel.cards[POCKET_18M_MODEL]
+            self.assertEqual(pocket.title.text(), pocket_18m.title.text())
+            self.assertTrue(pocket.variant.isHidden())
+            self.assertEqual(pocket_18m.variant.text(), "18M")
+            panel.cards[POCKET_18M_MODEL].download.click()
             self.assertIn("18M", setup._dialog.windowTitle())
             self.finish_task(setup)
             self.finish_task(setup)

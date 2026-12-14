@@ -1,7 +1,7 @@
 """Shared model preparation and progress in the native Qt interface."""
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
@@ -16,7 +16,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction, QFont, QPalette, QResizeEvent
+from PySide6.QtGui import QAction, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
     QButtonGroup,
@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -41,7 +40,6 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_assets import (
     AssetProgress,
@@ -62,6 +60,7 @@ from vntts.model_activity import (
     model_activities,
 )
 from vntts.model_assets import ModelAssetManager
+from vntts.model_card import ModelCard, catalog_title
 from vntts.model_catalog_assets import managed_model_removable, remove_managed_model
 from vntts.model_download_worker import download_model_snapshot
 from vntts.moss_cpp_backend import moss_cpp_paths, moss_cpp_requested
@@ -91,7 +90,6 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.runtime_preparation import check_runtime_cancelled
-from vntts.section_button import FlatButton
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.settings import AppSettings
 
@@ -375,7 +373,13 @@ class ModelSetup(QObject):
             dialog.setWindowTitle("Models")
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             layout = QVBoxLayout(dialog)
-            layout.addWidget(ModelCatalogPanel(self, dialog))
+            scroll = QScrollArea()
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(ModelCatalogPanel(self, dialog))
+            layout.addWidget(scroll, 1)
+            available = dialog.screen().availableGeometry()
+            dialog.resize(min(800, available.width()), min(640, available.height()))
             close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
             close.rejected.connect(dialog.close)
             layout.addWidget(close)
@@ -1638,8 +1642,6 @@ class ModelCatalogPanel(QWidget):
 
         self.setup = setup
         self._live_only = live_only
-        self.rows: dict[CatalogKey, tuple[QLabel, QPushButton, QAction]] = {}
-        self._management: dict[CatalogKey, QPushButton] = {}
         catalog_settings = (
             settings.updated(offline_tts_model=None)
             if settings is not None and live_only
@@ -1675,94 +1677,37 @@ class ModelCatalogPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(10)
+        self._bar = QHBoxLayout()
+        self._bar.setSpacing(8)
+        layout.addLayout(self._bar)
         account = QHBoxLayout()
+        account.setSpacing(10)
         self.hub_status = QLabel()
-        self.hub_status.setWordWrap(True)
         self.hub_status.setTextFormat(Qt.TextFormat.PlainText)
         self.hub_status.setAccessibleName("Hugging Face account")
         self.hub_button = QPushButton("Sign in…")
+        self.hub_button.setAutoDefault(False)
         self.hub_button.clicked.connect(self._hub_account_action)
-        account.addWidget(self.hub_status, 1)
+        account.addWidget(self.hub_status)
         account.addWidget(self.hub_button)
-        layout.addLayout(account)
-        self.hub_hint = self._caption(
-            "Optional sign-in raises request limits for model downloads."
-        )
-        self.hub_hint.setWordWrap(True)
-        layout.addWidget(self.hub_hint)
+        account.addStretch()
+        self._bar.addLayout(account, 1)
         setup.hub_account_changed.connect(self._hub_account_changed)
-        try:
-            system_ram_gib = psutil.virtual_memory().total / 1024**3
-        except OSError, psutil.Error:
-            system_ram_gib = 0
-        measurements = {
-            row_key: speech_model_throughput(backend, model)
-            for row_key, (backend, _label, model) in self._row_models.items()
-        }
-        hardware = sorted(
-            {result.hardware for result in measurements.values() if result is not None}
-        )
-        if len(hardware) == 1:
-            provenance = self._caption(f"Generation time measured on {hardware[0]}")
-            provenance.setToolTip(
-                "Time to synthesize one minute of audio with the model and voices already loaded."
-            )
-            layout.addWidget(provenance)
 
-        self.sort_bar = QWidget()
-        sort_layout = QVBoxLayout(self.sort_bar)
-        sort_layout.setContentsMargins(0, 0, 0, 0)
-        sort_layout.setSpacing(2)
+        sort = QHBoxLayout()
+        sort.setSpacing(10)
         self.sort_choice = QComboBox()
         self.sort_choice.setAccessibleName("Sort speech models")
-        self.sort_choice.addItem("Generation time, fastest first", ("time", False))
-        self.sort_choice.addItem("Generation time, slowest first", ("time", True))
-        self.sort_choice.addItem("Loaded memory, lowest first", ("memory", False))
-        self.sort_choice.addItem("Loaded memory, highest first", ("memory", True))
-        sort_label = self._caption("Sort by")
+        sort_label = QLabel("Sort by")
         sort_label.setBuddy(self.sort_choice)
-        sort_layout.addWidget(sort_label)
-        sort_layout.addWidget(self.sort_choice)
-        layout.addWidget(self.sort_bar)
-        self._sort_key = "time"
-        self._sort_descending = False
-        self.sort_choice.currentIndexChanged.connect(self._sort_selected)
+        sort.addWidget(sort_label)
+        sort.addWidget(self.sort_choice)
+        self._bar.addLayout(sort)
 
-        self.grid = QGridLayout()
-        self.grid.setHorizontalSpacing(10)
-        self.grid.setVerticalSpacing(0)
-        layout.addLayout(self.grid)
-        self._headers: list[QWidget] = []
-        self.sort_buttons: dict[str, FlatButton] = {}
-        heading: QWidget
-        for column, name in enumerate(
-            ("Model", "Time for 1 min", "Loaded memory", "Model files")
-        ):
-            if column in (1, 2):
-                key = "time" if column == 1 else "memory"
-                heading = FlatButton(name)
-                # Keep the direction indicator after the column label.
-                heading.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-                set_action_icon(heading, "chevrons-up-down")
-                heading.clicked.connect(
-                    lambda _checked=False, key=key: self._sort_column(key)
-                )
-                self.sort_buttons[key] = heading
-            else:
-                heading = self._caption(name)
-                heading.setWordWrap(False)
-            font = self.font()
-            font.setWeight(QFont.Weight.DemiBold)
-            heading.setFont(font)
-            self.grid.addWidget(
-                heading,
-                0,
-                column,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute,
-            )
-            self._headers.append(heading)
-        self._group_headings = {}
+        self._list = QVBoxLayout()
+        self._list.setSpacing(9)
+        layout.addLayout(self._list)
         self.without_recording = QCheckBox("No recording needed")
         self.without_recording.setAccessibleName(
             "Only show downloads that work without a voice recording"
@@ -1770,31 +1715,19 @@ class ModelCatalogPanel(QWidget):
         self.without_recording.setToolTip(
             "Show models with built-in voices or automatic voice generation."
         )
-        self.without_recording.toggled.connect(
-            lambda: self._arrange_columns(self.width())
-        )
-        self._without_recording: set[CatalogKey] = set()
+        self._group_headings = {}
         for name in ("Installed", "Available to download"):
             heading = QWidget(self)
             band = QHBoxLayout(heading)
-            band.setContentsMargins(8, 5, 8, 5)
-            heading.setBackgroundRole(QPalette.ColorRole.Base)
-            heading.setForegroundRole(QPalette.ColorRole.Text)
-            heading.setAutoFillBackground(True)
-            title = QLabel(name)
-            title.setForegroundRole(QPalette.ColorRole.Text)
-            font = heading.font()
-            font.setWeight(QFont.Weight.DemiBold)
-            title.setFont(font)
-            band.addWidget(title, 1)
+            band.setContentsMargins(0, 5, 0, 2)
+            band.addWidget(catalog_title(name))
+            band.addStretch()
             if name == "Available to download":
                 band.addWidget(self.without_recording)
             self._group_headings[name] = heading
-        self._group_gap = QWidget(self)
-        self._group_gap.setFixedHeight(12)
-        self._cells = {}
-        self._dividers = {}
-        self._sort_values = {}
+            self._list.addWidget(heading)
+
+        self.cards: dict[CatalogKey, ModelCard] = {}
         self._installed: set[CatalogKey] = set()
         self._ordered_keys: list[CatalogKey] = []
         self._roles: dict[str, QButtonGroup] = {}
@@ -1805,199 +1738,99 @@ class ModelCatalogPanel(QWidget):
             self._roles = {name: QButtonGroup(self) for name in roles}
         self._pocket_options: dict[str, tuple[QCheckBox, QAction]] = {}
         self._compact: bool | None = None
-        self._layout_state: (
-            tuple[bool, str, bool, frozenset[CatalogKey], bool] | None
-        ) = None
-        self._local_headers: list[QLabel] = []
+        self._widths: tuple[int, int, int] | None = None
         self.xtts_terms = QCheckBox("Accept non-commercial CPML terms", self)
         self.xtts_terms.setChecked(bool(settings and settings.xtts_terms_accepted))
         self.xtts_terms.setHidden(COQUI_BACKEND not in entries)
         self.xtts_terms.toggled.connect(self.refresh)
+        try:
+            system_ram_gib = psutil.virtual_memory().total / 1024**3
+        except OSError, psutil.Error:
+            system_ram_gib = 0
+        hardware = set()
         for row_key, (backend, label, model_name) in self._row_models.items():
-            divider = QWidget(self)
-            divider.setFixedHeight(1)
-            divider.setAutoFillBackground(True)
-            divider.setBackgroundRole(QPalette.ColorRole.Mid)
-            self._dividers[row_key] = divider
             details = speech_model_details(backend, model_name)
-            identity = QWidget()
-            info = QVBoxLayout(identity)
-            info.setContentsMargins(0, 7, 0, 7)
-            info.setSpacing(3)
-            title = QLabel(label, wordWrap=True)
-            title.setTextFormat(Qt.TextFormat.PlainText)
-            font = title.font()
-            font.setWeight(QFont.Weight.DemiBold)
-            title.setFont(font)
-            info.addWidget(title)
-            if details.voice_notes:
-                description = QLabel(details.voice_notes, wordWrap=True)
-                description.setTextFormat(Qt.TextFormat.PlainText)
-                info.addWidget(description)
-            if details.attribution and details.license_url:
-                credit = QHBoxLayout()
-                credit.setSpacing(10)
-                attribution = self._caption(details.attribution)
-                attribution.setWordWrap(False)
-                credit.addWidget(attribution)
-                license_link = self._caption(
-                    f'<a href="{details.license_url}">License</a>'
-                )
-                license_link.setTextFormat(Qt.TextFormat.RichText)
-                license_link.setWordWrap(False)
-                license_link.setOpenExternalLinks(True)
-                license_link.setTextInteractionFlags(
-                    license_link.textInteractionFlags()
-                    | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
-                )
-                credit.addWidget(license_link)
-                credit.addStretch()
-                info.addLayout(credit)
-            metadata = QWidget()
-            metadata_layout = QHBoxLayout(metadata)
-            metadata_layout.setContentsMargins(0, 0, 0, 0)
-            metadata_layout.setSpacing(10)
-            voices = details.built_in_voices
-            if voices.endswith(" voices"):
-                voices = voices.removesuffix(" voices") + " built-in voices"
-                self._without_recording.add(row_key)
-            elif voices == "1 narrator":
-                voices = "1 built-in narrator"
-                self._without_recording.add(row_key)
-            elif backend == "zonos3-mini":
-                voices = "Auto-generated voice"
-                self._without_recording.add(row_key)
-            elif voices == "None":
-                voices = "Recording required"
-            else:
-                voices = "Built-in voices unknown"
-            fields = (
-                ("Languages", details.languages),
-                ("Hardware", details.hardware),
-                ("Built-in voices", voices),
-            )
-            for field, text in fields:
-                value = self._caption(text)
-                value.setAccessibleDescription(f"{label}, {field}")
-                # Wrapping labels may have an ignored width after make_text_copyable.
-                width = value.fontMetrics().horizontalAdvance(text)
-                metadata_layout.addWidget(
-                    value, max(1, width), Qt.AlignmentFlag.AlignTop
-                )
-            info.addWidget(metadata)
-            if details.custom_model:
-                info.addWidget(self._caption(details.custom_model))
+            timing = speech_model_throughput(backend, model_name)
+            if timing:
+                hardware.add(timing.hardware)
+            card = ModelCard(backend, label, details, timing, system_ram_gib)
+            self.cards[row_key] = card
+            self._list.addWidget(card)
             if self._roles and (
                 isinstance(row_key, str) or configurable_model(backend, model_name)
             ):
                 self._role_controls[row_key] = self._assignment_controls(row_key)
-                info.addWidget(self._role_controls[row_key])
-            status = self._caption("")
-            info.addWidget(status)
-
-            result = measurements[row_key]
-            speed = f"{result.seconds_per_audio_minute:g} s" if result else "Unmeasured"
-            time_cell, time_value = self._metric(
-                label, "Time for 1 min of audio", speed
-            )
-            if result:
-                time_value.setToolTip(
-                    f"Measured on {result.hardware}. Benchmark input: {result.voice}"
-                )
-            memory_value = "No estimate"
-            memory_tooltip = "Loaded memory is unmeasured for this model and runtime."
-            memory = details.memory
-            if memory is not None:
-                memory_value = f"~{memory.loaded_gib:g} GiB {memory.pool}"
-                memory_tooltip = memory.source
-                if memory.startup_peak_gib is not None:
-                    memory_tooltip += (
-                        f" Loading peaked at ~{memory.startup_peak_gib:g} GiB."
-                    )
-                if (
-                    memory.pool != "VRAM"
-                    and system_ram_gib
-                    and system_ram_gib - memory.loaded_gib < 2
-                ):
-                    memory_value += "\nMay leave little memory for other apps"
-            memory_cell, memory_label = self._metric(
-                label, "Loaded memory", memory_value
-            )
-            memory_label.setToolTip(memory_tooltip)
-            self._sort_values[row_key] = {
-                "time": result.seconds_per_audio_minute if result else None,
-                "memory": memory.loaded_gib if memory else None,
-            }
-
+                card.add_option(self._role_controls[row_key])
             if row_key == COQUI_BACKEND:
-                info.addWidget(self.xtts_terms)
-            download = QPushButton("Download")
-            set_action_icon(download, "download")
-            download.setAccessibleName(f"Download {label}")
-            manage = QPushButton("Manage")
-            manage.setAutoDefault(False)
-            manage.setAccessibleName(f"Manage {label}")
-            menu = QMenu(manage)
-            menu.setToolTipsVisible(True)
-            manage.setMenu(menu)
-            self._management[row_key] = manage
-            if backend == POCKET_BACKEND:
-                choice = speech_model_choice(backend, model_name)
-                include = QCheckBox("Include cloning (Hugging Face sign-in)")
-                info.addWidget(include)
-                download.clicked.connect(
-                    lambda _checked=False, key=choice: self._download_pocket(key)
-                )
-                clone = menu.addAction("Add voice cloning…")
-                clone.setToolTip(
-                    "Use your own voice recording. Requires Hugging Face sign-in."
-                )
-                clone.triggered.connect(
-                    lambda _checked=False, model=model_name: setup.open_pocket_cloning(
-                        self, self.refresh, model
-                    )
-                )
-                self._pocket_options[choice] = include, clone
-            else:
-                download.clicked.connect(
-                    lambda _checked=False, key=backend, model=model_name: (
-                        setup.download_backend(key, model)
-                    )
-                )
-            remove = menu.addAction("Remove…")
-            set_action_icon(remove, "trash-2")
-            remove.triggered.connect(
-                lambda _checked=False, key=row_key: self._remove_model(key)
+                card.add_option(self.xtts_terms)
+            self._connect_actions(row_key, card)
+
+        # A platform without benchmarks has no meaningful speed order. Keep
+        # partially measured columns stable even when filtering the catalog.
+        if hardware:
+            self.sort_choice.addItem("Fastest first", ("time", False))
+            self.sort_choice.addItem("Slowest first", ("time", True))
+        else:
+            self.sort_choice.addItem("Model name", ("name", False))
+            for card in self.cards.values():
+                card.speed.hide()
+        if any(card.sort_values["memory"] is not None for card in self.cards.values()):
+            self.sort_choice.addItem("Lowest memory first", ("memory", False))
+            self.sort_choice.addItem("Highest memory first", ("memory", True))
+        else:
+            for card in self.cards.values():
+                card.memory.hide()
+        sort_label.setVisible(self.sort_choice.count() > 1)
+        self.sort_choice.setVisible(self.sort_choice.count() > 1)
+        if len(hardware) == 1:
+            provenance = QLabel(
+                f"Generation time measured on {hardware.pop()}", wordWrap=True
             )
-            files = QWidget()
-            actions = QVBoxLayout(files)
-            actions.setContentsMargins(0, 7, 0, 7)
-            actions.setSpacing(2)
-            actions.addWidget(download)
-            actions.addWidget(manage)
-            size = self._caption(
-                details.size if details.size != "Unknown" else "Size unknown"
+            provenance.setToolTip(
+                "Time to synthesize one minute of audio with the model and voices already loaded."
             )
-            size.setWordWrap(False)
-            size.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            size.setAccessibleName(f"{label}, model files: {size.text()}")
-            actions.addWidget(size)
-            self._cells[row_key] = identity, time_cell, memory_cell, files
-            self.rows[row_key] = status, download, remove
+            layout.addWidget(provenance)
         self.message = QLabel(wordWrap=True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
         layout.addStretch()
         self._busy: bool | None = None
+        self.sort_choice.currentIndexChanged.connect(self._order_cards)
+        self.without_recording.toggled.connect(self._order_cards)
         setup.changed.connect(self._activity_changed)
         setup.models_changed.connect(self.refresh)
         setup.pocket_cloning_installed.connect(self.refresh)
         self.refresh()
 
+    def _connect_actions(self, key: CatalogKey, card: ModelCard) -> None:
+        backend, _label, model = self._row_models[key]
+        menu = QMenu(card.manage)
+        menu.setToolTipsVisible(True)
+        card.manage.setMenu(menu)
+        if backend == POCKET_BACKEND:
+            choice = speech_model_choice(backend, model)
+            include = QCheckBox("Include cloning (Hugging Face sign-in)")
+            card.add_option(include)
+            card.download.clicked.connect(lambda: self._download_pocket(choice))
+            clone = menu.addAction("Add voice cloning…")
+            clone.setToolTip(
+                "Use your own voice recording. Requires Hugging Face sign-in."
+            )
+            clone.triggered.connect(
+                lambda: self.setup.open_pocket_cloning(self, self.refresh, model)
+            )
+            self._pocket_options[choice] = include, clone
+        else:
+            card.download.clicked.connect(
+                lambda: self.setup.download_backend(backend, model)
+            )
+        menu.addAction(card.remove)
+        card.remove.triggered.connect(lambda: self._remove_model(key))
+
     def _refresh_hub_account(self) -> None:
         state = hub_account_status()
         captions = {
-            "anonymous": "Hugging Face (not signed in)",
+            "anonymous": "Hugging Face",
             "signed-in": "Hugging Face (signed in)",
             "external": "Hugging Face (external credentials)",
             "disabled": "Hugging Face (sign-in disabled by configuration)",
@@ -2011,15 +1844,15 @@ class ModelCatalogPanel(QWidget):
             and self.setup._hub_sign_in_dialog is None
         )
         description = {
-            "anonymous": self.hub_hint.text(),
+            "anonymous": "Optional sign-in raises request limits for model downloads.",
             "signed-in": "Remove this application's saved Hugging Face login.",
             "external": "Hugging Face credentials are managed outside this application.",
             "disabled": "Hugging Face sign-in is disabled by environment or endpoint configuration.",
         }[state]
         self.hub_status.setToolTip(description)
         self.hub_status.setAccessibleDescription(description)
+        self.hub_button.setToolTip(description)
         self.hub_button.setAccessibleDescription(description)
-        self.hub_hint.setVisible(state == "anonymous")
 
     def _hub_account_changed(self) -> None:
         if self._is_busy() != self._busy:
@@ -2085,144 +1918,83 @@ class ModelCatalogPanel(QWidget):
                 previous.setChecked(False)
                 group.setExclusive(True)
 
-    @staticmethod
-    def _caption(text: str) -> QLabel:
-        label = QLabel(text, wordWrap=True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setForegroundRole(QPalette.ColorRole.WindowText)
-        font = label.font()
-        if font.pointSizeF() > 0:
-            font.setPointSizeF(max(9, font.pointSizeF() - 1))
-        label.setFont(font)
-        return label
+    def _order_cards(self) -> None:
+        metric, descending = self.sort_choice.currentData()
+        only_presets = self.without_recording.isChecked()
 
-    def _metric(self, model: str, field: str, value: str) -> tuple[QWidget, QLabel]:
-        cell = QWidget()
-        layout = QVBoxLayout(cell)
-        layout.setContentsMargins(0, 7, 0, 7)
-        layout.setSpacing(2)
-        heading = self._caption(field)
-        self._local_headers.append(heading)
-        layout.addWidget(heading)
-        label = QLabel(value, wordWrap=True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setAccessibleDescription(f"{model}, {field}")
-        layout.addWidget(label)
-        layout.addStretch()
-        return cell, label
+        def sort_value(key: CatalogKey) -> tuple[bool, float, str]:
+            value = self.cards[key].sort_values.get(metric)
+            rank = value or 0
+            return (
+                value is None,
+                -rank if descending else rank,
+                self._row_models[key][1].casefold(),
+            )
 
-    def _sort_selected(self) -> None:
-        self._sort_key, self._sort_descending = self.sort_choice.currentData()
-        self._arrange_columns(self.width())
-
-    def _sort_column(self, key: str) -> None:
-        descending = key == self._sort_key and not self._sort_descending
-        self.sort_choice.setCurrentIndex((0 if key == "time" else 2) + int(descending))
-
-    def _arrange_columns(self, width: int) -> None:
-        wide_width = 3 * self.grid.horizontalSpacing()
-        for column, header in enumerate(self._headers):
-            widths = [header.sizeHint().width()]
-            for cells in self._cells.values():
-                if column == 3:
-                    for widget in cells[3].findChildren(
-                        QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
-                    ):
-                        widths.append(widget.minimumSizeHint().width())
-                else:
-                    widths.append(cells[column].minimumSizeHint().width())
-            wide_width += max(widths)
-        layout = self.layout()
-        assert layout is not None
-        margins = layout.contentsMargins()
-        compact = width < wide_width + margins.left() + margins.right()
-        state = (
-            compact,
-            self._sort_key,
-            self._sort_descending,
-            frozenset(self._installed),
-            self.without_recording.isChecked(),
-        )
-        if state == self._layout_state:
-            return
-        self._layout_state = state
-        self._compact = compact
-        self.sort_bar.setVisible(compact)
-        for header in self._headers:
-            header.setVisible(not compact)
-        for header in self._local_headers:
-            header.setVisible(compact)
-        for metric_key, button in self.sort_buttons.items():
-            field = (
-                "Time for 1 min of audio" if metric_key == "time" else "Loaded memory"
-            )
-            active = self._sort_key == metric_key
-            direction = (
-                ("slowest first" if self._sort_descending else "fastest first")
-                if metric_key == "time"
-                else ("highest first" if self._sort_descending else "lowest first")
-            )
-            icon = "chevrons-up-down"
-            if active:
-                icon = "chevron-down" if self._sort_descending else "chevron-up"
-            set_action_icon(button, icon)
-            button.setAccessibleName(f"Sort by {field}")
-            button.setAccessibleDescription(
-                f"Currently sorted {direction}"
-                if active
-                else "Activate to sort ascending"
-            )
-            button.setToolTip(
-                f"{field}, {direction}. Activate to reverse order."
-                if active
-                else f"Sort by {field}, ascending."
-            )
-        for col, stretch in enumerate((1, 1, 1, 1) if compact else (5, 2, 2, 0)):
-            self.grid.setColumnStretch(col, stretch)
-        # Reuse the widgets so sorting and installation changes preserve focus/options.
-        for widget in (
-            *self._group_headings.values(),
-            self._group_gap,
-            *self._dividers.values(),
-            *(cell for cells in self._cells.values() for cell in cells),
-        ):
-            self.grid.removeWidget(widget)
         self._ordered_keys = []
-        self._group_gap.hide()
-        row = 1
+        position = 0
         for name, installed in (("Installed", True), ("Available to download", False)):
             keys = [
                 key
-                for key in self.rows
+                for key, card in self.cards.items()
                 if (key in self._installed) == installed
-                and (
-                    installed
-                    or not self.without_recording.isChecked()
-                    or key in self._without_recording
-                )
+                and (installed or not only_presets or card.without_recording)
             ]
+            keys.sort(key=sort_value)
+            self._ordered_keys.extend(keys)
             heading = self._group_headings[name]
             heading.setVisible(bool(keys))
-            if not keys:
-                continue
+            if keys:
+                for widget in (heading, *(self.cards[key] for key in keys)):
+                    if self._list.indexOf(widget) != position:
+                        self._list.removeWidget(widget)
+                        self._list.insertWidget(position, widget)
+                    position += 1
+        for key, card in self.cards.items():
+            card.setVisible(key in self._ordered_keys)
 
-            def sort_value(key: CatalogKey) -> tuple[bool, float, str]:
-                value = self._sort_values[key][self._sort_key]
-                return (
-                    value is None,
-                    (-value if self._sort_descending else value)
-                    if value is not None
-                    else 0,
-                    self._row_models[key][1].casefold(),
-                )
+    def _arrange_cards(self, width: int) -> None:
+        if not self.cards:
+            return
 
-            keys.sort(key=sort_value)
-            if self._ordered_keys:
-                self._group_gap.show()
-                self.grid.addWidget(self._group_gap, row, 0, 1, 4)
-                row += 1
-            self._ordered_keys.extend(keys)
-            self.grid.addWidget(heading, row, 0, 1, 4)
+        # Measure the actual captions. Copyable, wrapping QLabels have an
+        # ignored horizontal size policy and cannot size these columns.
+        def metric_width(columns: Iterable[QWidget]) -> int:
+            return max(
+                (
+                    label.fontMetrics().horizontalAdvance(label.text()) + 6
+                    for column in columns
+                    if not column.isHidden()
+                    for label in column.findChildren(QLabel)
+                ),
+                default=0,
+            )
+
+        cards = self.cards.values()
+        widths = (
+            metric_width(card.speed for card in cards),
+            metric_width(card.memory for card in cards),
+            max(
+                button.sizeHint().width()
+                for card in cards
+                for button in (card.download, card.manage)
+            )
+            + 6,
+        )
+        compact = (
+            width < sum(widths) + max(card.wide_identity_width() for card in cards) + 8
+        )
+        if self._compact == compact and self._widths == widths:
+            return
+        self._compact = compact
+        self._widths = widths
+        self._bar.setDirection(
+            QBoxLayout.Direction.TopToBottom
+            if compact
+            else QBoxLayout.Direction.LeftToRight
+        )
+        self.hub_status.setWordWrap(compact)
+        for heading in self._group_headings.values():
             band = heading.layout()
             assert isinstance(band, QBoxLayout)
             band.setDirection(
@@ -2230,54 +2002,12 @@ class ModelCatalogPanel(QWidget):
                 if compact
                 else QBoxLayout.Direction.LeftToRight
             )
-            row += 1
-            for index, key in enumerate(keys):
-                divider = self._dividers[key]
-                divider.setVisible(index > 0)
-                self.grid.addWidget(divider, row, 0, 1, 4)
-                identity, time, memory, files = self._cells[key]
-                identity_layout = identity.layout()
-                assert identity_layout is not None
-                identity_layout.setContentsMargins(0, 7, 0, 3 if compact else 7)
-                for cell in (time, memory):
-                    cell_layout = cell.layout()
-                    assert cell_layout is not None
-                    cell_layout.setContentsMargins(
-                        0, 2 if compact else 7, 0, 3 if compact else 7
-                    )
-                files_layout = files.layout()
-                assert isinstance(files_layout, QBoxLayout)
-                files_layout.setContentsMargins(0, 2 if compact else 7, 0, 7)
-                files_layout.setSpacing(10 if compact else 2)
-                files_layout.setDirection(
-                    QBoxLayout.Direction.LeftToRight
-                    if compact
-                    else QBoxLayout.Direction.TopToBottom
-                )
-                if compact:
-                    self.grid.addWidget(identity, row + 1, 0, 1, 4)
-                    self.grid.addWidget(time, row + 2, 0, 1, 2)
-                    self.grid.addWidget(memory, row + 2, 2, 1, 2)
-                    self.grid.addWidget(
-                        files, row + 3, 0, 1, 4, Qt.AlignmentFlag.AlignLeft
-                    )
-                else:
-                    for column, cell in enumerate((identity, time, memory, files)):
-                        self.grid.addWidget(
-                            cell, row + 1, column, Qt.AlignmentFlag.AlignTop
-                        )
-                row += 4
-        for key in self.rows:
-            visible = key in self._ordered_keys
-            for cell in self._cells[key]:
-                cell.setVisible(visible)
-            if not visible:
-                self._dividers[key].hide()
-        self.updateGeometry()
+        for card in self.cards.values():
+            card.arrange(compact, widths)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self._arrange_columns(event.size().width())
+        self._arrange_cards(event.size().width())
 
     def _download_pocket(self, key: str) -> None:
         include, _ = self._pocket_options[key]
@@ -2333,7 +2063,7 @@ class ModelCatalogPanel(QWidget):
         self._refresh_hub_account()
         previous = self._installed
         self._installed = set()
-        for row_key, (status, download, remove) in self.rows.items():
+        for row_key, card in self.cards.items():
             backend, _label, model_name = self._row_models[row_key]
             ready = self.setup.is_ready_for_use(backend, model_name=model_name)
             if ready:
@@ -2362,27 +2092,24 @@ class ModelCatalogPanel(QWidget):
                 can_add_cloning = ready and not cloning_ready
                 clone.setVisible(can_add_cloning)
                 clone.setEnabled(not busy)
-            status.setText("Voice cloning enabled" if cloning_enabled else "")
-            status.setVisible(cloning_enabled)
-            download.setVisible(not ready)
+            card.status.setText("Voice cloning enabled" if cloning_enabled else "")
+            card.status.setVisible(cloning_enabled)
+            card.download.setVisible(not ready)
             accepted = backend != COQUI_BACKEND or self.xtts_terms.isChecked()
-            download.setEnabled(not busy and accepted)
-            download.setToolTip(
+            card.download.setEnabled(not busy and accepted)
+            card.download.setToolTip(
                 "" if accepted else "Accept the CPML terms before downloading XTTS."
             )
-            manage = self._management[row_key]
-            manage.setVisible(removable or can_add_cloning)
-            manage.setEnabled(not busy)
-            remove.setVisible(removable)
-            remove.setEnabled(not busy)
-        available = self.rows.keys() - self._installed
-        can_filter = bool(
-            available & self._without_recording and available - self._without_recording
-        )
+            card.manage.setVisible(removable or can_add_cloning)
+            card.manage.setEnabled(not busy)
+            card.remove.setVisible(removable)
+            card.remove.setEnabled(not busy)
+        available = self.cards.keys() - self._installed
+        can_filter = len({self.cards[key].without_recording for key in available}) > 1
         self.without_recording.setVisible(can_filter)
         if not can_filter:
             self.without_recording.setChecked(False)
-        self._arrange_columns(self.width())
+        self._order_cards()
         self.message.setText(self.setup._issue)
         self.message.setVisible(bool(self.setup._issue))
         if self.isVisible() and self._roles:
