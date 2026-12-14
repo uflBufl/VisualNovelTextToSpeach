@@ -5,6 +5,7 @@ __pycache__/
 .idea/
 .ipynb_checkpoints/
 *.egg-info/
+/vntts/_windows_crash*.pyd
 build/
 dist/
 logs/

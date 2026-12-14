@@ -1,11 +1,13 @@
-"""Persistent fatal Python stacks, exported as locations rather than raw dumps."""
+"""Persistent Python stacks and Windows abort locations for support reports."""
 
 import faulthandler
 import logging
 import os
 import re
 import stat
+import sys
 from collections import deque
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
 
@@ -18,8 +20,28 @@ _MAX_FRAMES = 64
 _descriptor: int | None = None
 _path: Path | None = None
 _recording_error: str | None = None
+_native_abort_enabled = False
+_native_abort_error: str | None = None
+# The Windows handler appends one bounded line immediately before chaining to
+# faulthandler. A complete native record can survive even if Python cannot dump.
 _FAULT = re.compile(
-    r"^(?:Fatal Python error:|Windows fatal exception:)[^\r\n]{0,512}\r?$", re.M
+    r"^VNTTS-ABORT-1 (?P<time>[0-9a-f]{16})"
+    r"(?P<stack>(?: (?:[A-Za-z0-9_.?-]{1,64}\+[0-9a-f]{8}|\?)){0,64})"
+    r"(?P<more>!?)\r?\n(?P<python>Fatal Python error: Aborted\r?$)?"
+    r"|^(?:Fatal Python error:|Windows fatal exception:)[^\r\n]{0,512}\r?$",
+    re.M,
+)
+# An arbitrary installed DLL can have a personal filename. Keep only known
+# runtime modules in the ZIP, retaining frame order and image-relative offsets.
+_PUBLIC_MODULE = re.compile(
+    r"(?:ucrtbase|msvcrt|vcruntime140(?:_1)?|msvcp140(?:_[12])?|ntdll|kernel32|"
+    r"kernelbase|user32|win32u|combase|ole32|gdi32|python3(?:\d{1,2}t?)?|"
+    r"pyside6(?:\.abi3)?|shiboken6(?:\.abi3)?|qwindows|torch_cpu|torch_python|"
+    r"Qt6(?:Core|Gui|Widgets|Svg|Network|Multimedia|OpenGL|Qml|Quick))\.dll"
+    r"|(?:QtCore|QtGui|QtWidgets|QtSvg|QtNetwork|QtMultimedia|Shiboken|"
+    r"_windows_crash)(?:\.cp3\d{1,2}t?-win_amd64)?\.pyd"
+    r"|(?:pythonw?|vntts-app|VisualNovelTextToSpeech)\.exe",
+    re.I | re.ASCII,
 )
 _THREAD = re.compile(
     r"^((?:Current thread|Thread) 0x[0-9a-f]+(?: \[[^\r\n]*\])?|Stack)"
@@ -71,6 +93,48 @@ def configure_fatal_crash_log(path: Path) -> None:
         return
     _descriptor, _recording_error = descriptor, None
     # Closing or rotating this descriptor can redirect the handler to another file.
+    if sys.platform == "win32":
+        _enable_native_abort(descriptor)
+
+
+def _enable_native_abort(descriptor: int) -> None:
+    global _native_abort_enabled, _native_abort_error
+    try:
+        from vntts._windows_crash import install
+
+        install(descriptor)
+    except (ImportError, OSError, RuntimeError) as error:
+        # Older editable installs may not have rebuilt the extension yet.
+        _native_abort_error = type(error).__name__
+        logging.getLogger(__name__).warning(
+            "Windows abort stack recording is unavailable (%s)", _native_abort_error
+        )
+    else:
+        _native_abort_enabled = True
+        _native_abort_error = None
+
+
+def _native_abort(header: re.Match[str]) -> dict[str, object]:
+    try:
+        recorded_at = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(
+            microseconds=int(header["time"], 16) // 10
+        )
+    except OverflowError:
+        return {}
+    frames = []
+    for location in header["stack"].split():
+        name, _, offset = location.partition("+")
+        frames.append(
+            {
+                "module": name if _PUBLIC_MODULE.fullmatch(name) else "<external>",
+                "rva": f"0x{offset}" if offset else None,
+            }
+        )
+    return {
+        "recorded_at": recorded_at.isoformat(),
+        "native_stack": frames,
+        "native_stack_truncated": bool(header["more"]),
+    }
 
 
 def _frame(line: str) -> _Frame | None:
@@ -142,12 +206,14 @@ def _faults(text: str, *, input_truncated: bool) -> list[dict[str, object]]:
     for index, header in enumerate(headers):
         end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
         threads, truncated = _threads(text[header.end() : end])
-        reason = header[0].partition(":")[2].strip().lower()
+        native = header["time"] is not None
+        reason = "aborted" if native else header[0].partition(":")[2].strip().lower()
         faults.append(
             {
                 "reason": reason if reason in reasons else "fatal-python-error",
                 "threads": threads,
-                "truncated": truncated,
+                "truncated": truncated or (native and not header["python"]),
+                **(_native_abort(header) if native else {}),
             }
         )
     return faults
@@ -159,6 +225,8 @@ def fatal_crash_report() -> dict[str, object]:
         "available": False,
         "recording_enabled": _descriptor is not None,
         "recording_error": _recording_error,
+        "native_abort_recording_enabled": _native_abort_enabled,
+        "native_abort_recording_error": _native_abort_error,
         "current_process_correlation_available": False,
         "native_memory_dump_included": False,
         "faults": [],

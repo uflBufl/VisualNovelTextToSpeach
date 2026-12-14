@@ -4,10 +4,11 @@ import subprocess
 import sys
 import unittest
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from vntts import fatal_crashes
 
@@ -33,6 +34,9 @@ class FatalCrashesTest(unittest.TestCase):
         with TemporaryDirectory(prefix="private-crash-probe-") as directory:
             root = Path(directory)
             log = root / "fatal-crashes.log"
+            previous = b"Earlier log content must survive a native write.\n"
+            log.write_bytes(previous)
+            before = datetime.now(UTC)
             crash = self.run_child(
                 root,
                 "fatal_probe",
@@ -58,6 +62,8 @@ class FatalCrashesTest(unittest.TestCase):
             )
             self.assertNotEqual(crash.returncode, 0)
             raw = log.read_bytes()
+            self.assertTrue(raw.startswith(previous))
+            after = datetime.now(UTC)
             reports = []
             for index in range(2):
                 archive_path = root / f"support-{index}.zip"
@@ -85,6 +91,22 @@ class FatalCrashesTest(unittest.TestCase):
                 self.assertNotIn("fatal-crashes.log", names)
                 self.assertTrue(report["available"])
                 self.assertTrue(report["recording_enabled"])
+                self.assertEqual(len(report["faults"]), 1)
+                fault = report["faults"][0]
+                self.assertEqual(fault["reason"], "aborted")
+                if sys.platform == "win32":
+                    self.assertTrue(report["native_abort_recording_enabled"])
+                    self.assertIsNone(report["native_abort_recording_error"])
+                    recorded = datetime.fromisoformat(fault["recorded_at"])
+                    self.assertLessEqual(before - timedelta(seconds=1), recorded)
+                    self.assertLessEqual(recorded, after + timedelta(seconds=1))
+                    modules = {f["module"].lower() for f in fault["native_stack"]}
+                    self.assertIn("ucrtbase.dll", modules)
+                    self.assertTrue(any(m.startswith("python3") for m in modules))
+                    self.assertFalse(fault["truncated"])
+                else:
+                    self.assertFalse(report["native_abort_recording_enabled"])
+                    self.assertNotIn("native_stack", fault)
                 frames = [
                     frame
                     for fault in report["faults"]
@@ -105,6 +127,103 @@ class FatalCrashesTest(unittest.TestCase):
                 reports.append(report["faults"])
                 self.assertEqual(log.read_bytes(), raw)
             self.assertEqual(reports[0], reports[1])
+
+    def test_native_abort_pairs_only_with_adjacent_python_abort(self):
+        prefix = "VNTTS-ABORT-1 01dc000000000000"
+        head = "Fatal Python error: Aborted\n"
+        thread = 'Current thread 0xab (most recent call first):\n  File "vntts/app.py", line 2820 in refresh\n'
+        record = (
+            prefix + " ucrtbase.dll+000123ab Qt6Core.dll+000000ff"
+            " private-personal-name.pyd+00000001 ? ?+00000002!\r\n"
+        )
+        text = (
+            head
+            + thread
+            + record
+            + head.replace("\n", "\r\n")
+            + thread
+            + prefix
+            + " python314.dll+00000023\n"
+            + "Windows fatal exception: access violation\n"
+            + thread
+        )
+        old, paired, incomplete, other = fatal_crashes._faults(
+            text, input_truncated=False
+        )
+        self.assertNotIn("native_stack", old)
+        self.assertEqual(paired["reason"], "aborted")
+        self.assertEqual(paired["threads"], old["threads"])
+        self.assertEqual(
+            paired["recorded_at"],
+            (
+                datetime(1601, 1, 1, tzinfo=UTC)
+                + timedelta(microseconds=0x01DC000000000000 // 10)
+            ).isoformat(),
+        )
+        self.assertEqual(
+            paired["native_stack"],
+            [
+                {"module": "ucrtbase.dll", "rva": "0x000123ab"},
+                {"module": "Qt6Core.dll", "rva": "0x000000ff"},
+                {"module": "<external>", "rva": "0x00000001"},
+                {"module": "<external>", "rva": None},
+                {"module": "<external>", "rva": "0x00000002"},
+            ],
+        )
+        self.assertTrue(paired["native_stack_truncated"])
+        self.assertFalse(paired["truncated"])
+        self.assertTrue(incomplete["truncated"])
+        self.assertEqual(incomplete["threads"], [])
+        self.assertEqual(other["reason"], "access violation")
+        self.assertNotIn("native_stack", other)
+
+    def test_bad_native_records_do_not_expose_data_or_hide_python_fault(self):
+        prefix = "VNTTS-ABORT-1 01dc000000000000"
+        for line in (
+            prefix + r" C:\private\python314.dll+00000123",
+            prefix + " Qt6Core.dll+00007ffa12345678",
+            prefix + " Qt6Core.dll+00000123" * 65,
+            prefix + " Qt6Core.dll+000001",
+            "VNTTS-ABORT-1 ffffffffffffffff private.dll+00000001",
+        ):
+            with self.subTest(line=line):
+                result = fatal_crashes._faults(
+                    line + "\nFatal Python error: Aborted\n", input_truncated=False
+                )
+                self.assertEqual(
+                    result, [{"reason": "aborted", "threads": [], "truncated": False}]
+                )
+
+    def test_native_install_failure_keeps_python_recording_and_redacts_error(self):
+        native = Mock()
+        native.install.side_effect = OSError("private-path")
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(fatal_crashes, "_descriptor", None),
+            patch.object(fatal_crashes, "_path", None),
+            patch.object(fatal_crashes, "_native_abort_enabled", False),
+            patch.object(fatal_crashes, "_native_abort_error", None),
+            patch.object(fatal_crashes.faulthandler, "enable") as enable,
+            patch.object(sys, "platform", "win32"),
+            patch.dict(sys.modules, {"vntts._windows_crash": native}),
+            self.assertLogs("vntts.fatal_crashes", level="WARNING") as logs,
+        ):
+            fatal_crashes.configure_fatal_crash_log(Path(directory) / "fatal.log")
+            descriptor = fatal_crashes._descriptor
+            self.assertIsNotNone(descriptor)
+            try:
+                enable.assert_called_once_with(
+                    descriptor, all_threads=True, c_stack=False
+                )
+                native.install.assert_called_once_with(descriptor)
+                report = fatal_crashes.fatal_crash_report()
+                self.assertTrue(report["recording_enabled"])
+                self.assertFalse(report["native_abort_recording_enabled"])
+                self.assertEqual(report["native_abort_recording_error"], "OSError")
+                self.assertNotIn("private-path", json.dumps(report))
+                self.assertNotIn("private-path", "\n".join(logs.output))
+            finally:
+                os.close(descriptor)
 
     def test_export_accepts_locations_and_discards_private_dump_content(self):
         raw = "\r\n".join(

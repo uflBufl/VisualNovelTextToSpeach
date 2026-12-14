@@ -1,5 +1,6 @@
 import os
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -69,6 +70,7 @@ binaries.extend(
 )
 hidden_imports = collect_submodules("transformers.models.gpt2")
 hidden_imports += collect_submodules("transformers.models.whisper")
+hidden_imports.append("vntts._windows_crash")
 
 collect_packaged_dependencies(datas, binaries, hidden_imports)
 
@@ -109,6 +111,18 @@ analysis = Analysis(
         "torch.fx.experimental._config": "py",
     },
 )
+windows_crash_destinations = {
+    str(Path("vntts") / f"_windows_crash{suffix}") for suffix in EXTENSION_SUFFIXES
+}
+if not any(
+    kind == "EXTENSION" and destination in windows_crash_destinations
+    for destination, _, kind in analysis.binaries
+):
+    raise SystemExit(
+        "The vntts._windows_crash extension is missing. "
+        "Run uv sync --reinstall-package visual-novel-text-to-speech."
+    )
+
 python_archive = PYZ(analysis.pure)
 
 executable = EXE(

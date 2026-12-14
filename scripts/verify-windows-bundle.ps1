@@ -145,6 +145,7 @@ $RequiredChecks = @(
     "Import sounddevice",
     "Import torch",
     "Import torchaudio",
+    "Import vntts._windows_crash",
     "Tesseract OCR",
     "Bundled native capture worker",
     "Bundled Tesseract",

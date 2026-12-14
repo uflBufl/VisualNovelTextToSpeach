@@ -1,5 +1,9 @@
 # TODO
 
+## Windows native crash diagnostics
+
+- [ ] On Windows x64, run `uv run python -m unittest tests.test_fatal_crashes` after rebuilding with MSVC. Verify the portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.
+
 ## Stories generation performance
 
 - [ ] Reuse one verified queue for voice policy and rendering. `cli_generation._generation_inputs` and `bulk_generation._prepare_generation_inputs` both parse the entire queue for every selected group. Reuse `PregenerationInput.checked_queue()` in Stories and capture a single snapshot for standalone CLI calls. Preserve queue identity checks across backend startup and publication. Test replacement during startup, retries and Fish prefetch, then count parses on copied MOSS and Fish stories.

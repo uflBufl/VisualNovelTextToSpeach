@@ -76,6 +76,15 @@ vntts-conflict-review = "vntts.authoring.terminal_conflict_review_ui:main"
 
 [tool.uv]
 default-groups = []
+# Rebuild editable installs when the Windows extension changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { file = "setup.cfg" },
+    { dir = "src" },
+    { file = "MANIFEST.in" },
+    { file = "vntts/_windows_crash.c" },
+]
 # The application owns the artifact release used by its pinned extractor too.
 override-dependencies = ["vntts-artifacts[audio]==0.7.4"]
 
@@ -126,6 +135,9 @@ include = ["vntts*"]
 
 [tool.setuptools.package-data]
 vntts = ["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"]
+
+[tool.setuptools.exclude-package-data]
+vntts = ["_windows_crash.c"]
 
 [tool.ruff]
 target-version = "py314"

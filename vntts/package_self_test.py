@@ -39,7 +39,7 @@ from vntts.synthesis import (
 )
 from vntts.voices import CharacterVoiceRegistry
 
-required_modules = (
+required_modules: tuple[str, ...] = (
     "PySide6",
     "PIL",
     "TTS.api",
@@ -54,6 +54,8 @@ required_modules = (
     "speechbrain.inference.speaker",
     "parselmouth",
 )
+if sys.platform == "win32":
+    required_modules += ("vntts._windows_crash",)
 
 ReportDocument: TypeAlias = dict[str, object]
 ReportChecks: TypeAlias = list[ReportDocument]
