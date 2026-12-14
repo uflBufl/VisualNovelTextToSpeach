@@ -267,6 +267,15 @@ class PersistentAudioCacheTest(unittest.TestCase):
                 self.assertIsNone(cache.get(key))
             self.assertFalse((Path(directory) / "outside.wav").exists())
 
+    def test_cache_rejects_truncation_even_at_a_complete_frame_boundary(self):
+        for channels in (1, 2):
+            with self.subTest(channels=channels), TemporaryDirectory() as directory:
+                cache = PersistentAudioCache(directory, sample_rate=16_000)
+                path = cache.put("line", np.full((2, channels), 0.125))
+                path.write_bytes(path.read_bytes()[: -2 * channels])
+                with self.assertRaisesRegex(AudioCatalogError, "truncated"):
+                    cache.get("line")
+
     def test_corrupt_missing_and_symlinked_registered_waveforms_fail_closed(self):
         for failure in ("corrupt", "missing", "symlink"):
             with self.subTest(failure=failure), TemporaryDirectory() as directory:

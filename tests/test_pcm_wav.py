@@ -1,13 +1,16 @@
 import struct
 import unittest
 import wave
+from array import array
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
 from vntts_artifacts.audio import Pcm16MonoWavError, probe_pcm16_mono_wav
 
+from vntts.pcm_samples import decode_pcm16, pcm16_to_float32
 from vntts.pcm_wav import pcm16_mono_layout
 
 
@@ -19,6 +22,23 @@ def wav(frames, *, rate=24000, channels=1, width=2):
         stream.setframerate(rate)
         stream.writeframes(bytes(frames * width * channels))
     return buffer.getvalue()
+
+
+class PcmSamplesTest(unittest.TestCase):
+    def test_native_frames_and_wire_pcm_preserve_the_signed_range(self):
+        samples = array("h", range(-32768, 32768))
+        expected = np.asarray(samples, dtype=np.float32) / 32768.0
+        wire = bytearray(np.asarray(samples, dtype="<i2").tobytes())
+        for actual in (
+            pcm16_to_float32(samples),
+            decode_pcm16(samples.tobytes()),
+            decode_pcm16(wire, little_endian=True),
+        ):
+            self.assertEqual(actual.dtype, np.float32)
+            self.assertEqual(actual.tobytes(), expected.tobytes())
+        self.assertEqual(decode_pcm16(b"").size, 0)
+        with self.assertRaises(ValueError):
+            decode_pcm16(b"\x00")
 
 
 class PcmLayoutTest(unittest.TestCase):

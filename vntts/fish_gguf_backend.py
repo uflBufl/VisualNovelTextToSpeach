@@ -13,7 +13,6 @@ from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
-import numpy as np
 import soundfile as sf
 import soxr
 
@@ -21,6 +20,7 @@ from vntts.fish_backend import FISH_NARRATOR, FishVoiceRouterBase, _FishChunk
 from vntts.fish_gguf_installation import ensure_fish_gguf, fish_gguf_paths
 from vntts.fish_gguf_server import DEVICE, RATE, SPEAKER_TAG, FishServer
 from vntts.fish_model import MODEL_GGUF_IDENTITY, fish_gguf_requested
+from vntts.pcm_samples import decode_pcm16
 from vntts.runtime_platform import is_windows_x64
 from vntts.runtime_preparation import (
     Cancellation,
@@ -285,7 +285,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             self.startup_progress = None
         generated = {
             i: (
-                np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0,
+                decode_pcm16(pcm),
                 len(pcm) // (2 * _FRAME),
             )
             for i, pcm in enumerate(clips)
@@ -338,7 +338,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
                         continue
                     pcm = bytes(initial)
                     initial = None
-                audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+                audio = decode_pcm16(pcm, little_endian=streaming)
                 samples += len(audio)
                 yield _FishChunk(
                     audio,
@@ -346,9 +346,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
                 )
 
             if initial:
-                yield _FishChunk(
-                    np.frombuffer(initial, dtype="<i2").astype(np.float32) / 32768.0
-                )
+                yield _FishChunk(decode_pcm16(initial, little_endian=True))
 
     def warm_up(
         self, *, progress: ProgressCallback | None = None, text: str = "Voice ready."

@@ -55,6 +55,7 @@ from vntts.document_identity import file_sha256, is_lowercase_sha256, sha256_fil
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_samples import decode_pcm16
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference_bytes
 from vntts.voices import load_voice_manifest
 
@@ -908,7 +909,7 @@ def _read_pcm16_mono(
         raise ReferenceCompositeError(
             f"Composite media {media_id} WAV data is incomplete"
         )
-    return rate, np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    return rate, decode_pcm16(raw)
 
 
 def _trim_edges(

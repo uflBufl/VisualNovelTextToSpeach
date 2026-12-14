@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import math
 import re
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from vntts.authoring.audio_frames import frame_rms
 from vntts.authoring.failure_repair import safe_sentence_segments
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.numeric_values import optional_finite_number as optional_finite_number
+from vntts.pcm_samples import pcm16_to_float32
 
 SILENCE_DBFS = -45.0
 SILENCE_FRAME_MS = 80
@@ -168,11 +170,12 @@ def _analyze_speech_frames(
     analysis_version: int,
 ) -> tuple[NDArray[np.bool_], NDArray[np.intp], float]:
     _validate_analysis_version(analysis_version)
-    sample_values = _validated_sample_values(samples, sample_rate, duration_seconds)
-    if analysis_version == SPEECH_QUALITY_ANALYSIS_VERSION:
-        # Do not normalize in place: float32 input may belong to the caller.
-        # Version 1 remains available only to validate published legacy state.
-        sample_values = sample_values / 32768.0
+    sample_values = _validated_sample_values(
+        samples,
+        sample_rate,
+        duration_seconds,
+        normalize=analysis_version == SPEECH_QUALITY_ANALYSIS_VERSION,
+    )
     frame_samples = max(1, round(sample_rate * SILENCE_FRAME_MS / 1000))
     silent = frame_rms(sample_values, frame_samples) <= 10 ** (SILENCE_DBFS / 20.0)
     active_indices = np.flatnonzero(~silent)
@@ -191,7 +194,7 @@ def _validate_analysis_version(analysis_version: int) -> None:
 
 
 def _validated_sample_values(
-    samples: object, sample_rate: int, duration_seconds: float
+    samples: object, sample_rate: int, duration_seconds: float, *, normalize: bool
 ) -> NDArray[np.float32]:
     if type(sample_rate) is not int or sample_rate < 1:
         raise BulkGenerationError(
@@ -202,11 +205,26 @@ def _validated_sample_values(
         raise BulkGenerationError(
             "Generated speech duration must be finite and nonnegative"
         )
-    try:
-        values: NDArray[np.float32] = np.asarray(samples, dtype=np.float32)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise BulkGenerationError("Generated speech samples must be numeric") from error
-    if values.ndim != 1 or not values.size or not np.all(np.isfinite(values)):
+    if isinstance(samples, array) and samples.typecode == "h":
+        # The WAV reader returns finite, one-dimensional signed PCM. Legacy
+        # analysis uses unscaled values, but still needs float32 before squaring.
+        values = (
+            pcm16_to_float32(samples)
+            if normalize
+            else np.asarray(samples, dtype=np.float32)
+        )
+        valid = bool(values.size)
+    else:
+        try:
+            values = np.asarray(samples, dtype=np.float32)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise BulkGenerationError(
+                "Generated speech samples must be numeric"
+            ) from error
+        valid = values.ndim == 1 and values.size > 0 and bool(np.isfinite(values).all())
+        if valid and normalize:
+            values = values / 32768.0
+    if not valid:
         raise BulkGenerationError(
             "Generated speech samples must be nonempty, one-dimensional and finite"
         )

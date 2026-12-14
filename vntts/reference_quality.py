@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from vntts.cli import cli_error, cli_messages
 from vntts.numeric_values import optional_finite_scalar
 from vntts.path_safety import ensure_separate_output, read_regular_bytes
+from vntts.pcm_samples import decode_pcm16
 
 
 class ReferenceQualityReport(TypedDict):
@@ -138,7 +139,7 @@ def _read_pcm16_mono_samples(
         )
     if len(raw) != frame_count * channels * sample_width:
         raise ValueError(f"Reference WAV contains truncated PCM data: {path}")
-    return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0, sample_rate
+    return decode_pcm16(raw), sample_rate
 
 
 def _reference_metrics(

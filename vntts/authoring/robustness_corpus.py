@@ -367,8 +367,8 @@ def _read_pcm16(payload: bytes) -> tuple[NDArray[np.int16], int]:
             rate = source.getframerate()
             count = source.getnframes()
             samples: NDArray[np.int16] = np.frombuffer(
-                source.readframes(count), dtype="<i2"
-            ).copy()
+                source.readframes(count), dtype=np.int16
+            )
     except (EOFError, OSError, ValueError, wave.Error) as error:
         raise SpeechRobustnessCorpusError(
             f"Unable to decode robustness audio: {error}"
@@ -429,7 +429,7 @@ def analyze_speech_robustness_bytes(payload: bytes) -> JsonDocument:
 def _analyze_speech_robustness_samples(
     samples: NDArray[np.int16], sample_rate: int
 ) -> JsonDocument:
-    normalized = samples.astype(np.float64) / 32768.0
+    normalized = np.multiply(samples, 1 / 32768, dtype=np.float64)
     absolute = np.abs(normalized)
     differences = np.abs(np.diff(normalized))
     try:
@@ -596,7 +596,7 @@ def analyze_text_timing_bytes(payload: bytes, text: str) -> JsonDocument:
 def _analyze_text_timing_samples(
     samples: NDArray[np.int16], sample_rate: int, text: str
 ) -> JsonDocument:
-    normalized = samples.astype(np.float64) / 32768.0
+    normalized = np.multiply(samples, 1 / 32768, dtype=np.float64)
     frame_samples = max(1, round(sample_rate * 0.08))
     silent = frame_rms(normalized, frame_samples) <= 10 ** (-45.0 / 20.0)
     words, sentence_boundaries, clause_boundaries = _text_boundaries(text)

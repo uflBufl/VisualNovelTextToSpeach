@@ -37,6 +37,7 @@ from vntts.moss_cpp_installation import moss_cpp_requested as moss_cpp_requested
 from vntts.native_resources import NativeResourceSampler, NativeResourceSnapshot
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary
+from vntts.pcm_samples import decode_pcm16
 from vntts.playback import PreparedPlayback
 from vntts.services.tts_engine import (
     TTSConfigurationError,
@@ -785,8 +786,8 @@ def _decode_response_audio(data: bytes) -> np.ndarray:
         raw = output.readframes(samples)
         if len(raw) != samples * 4:
             raise TTSSynthesisError("MOSS C++ returned a truncated WAV")
-        pcm = np.frombuffer(raw, dtype="<i2").reshape(-1, 2).astype(np.float32) / 32768
-    if not pcm.size or not np.isfinite(pcm).all():
+        pcm = decode_pcm16(raw).reshape(-1, 2)
+    if not pcm.size:
         raise TTSSynthesisError("MOSS C++ returned empty or invalid audio")
     return pcm
 

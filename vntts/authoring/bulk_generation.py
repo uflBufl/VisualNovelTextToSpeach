@@ -309,6 +309,7 @@ from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import decode_json
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_samples import pcm16_to_float32
 from vntts.pregeneration_contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS as AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
 )
@@ -1964,7 +1965,7 @@ def _saved_audio_result(
 ) -> SynthesisResult:
     quality, samples = inspect_generated_wav_with_samples(source)
     return SynthesisResult(
-        pcm=np.asarray(samples, dtype=np.float32) / 32768.0,
+        pcm=pcm16_to_float32(samples),
         sample_rate=quality.sample_rate,
         completion=SynthesisCompletion.COMPLETE,
         limits=SynthesisLimits(None, None),

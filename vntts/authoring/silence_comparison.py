@@ -45,6 +45,7 @@ from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_samples import pcm16_to_float32
 
 SILENCE_COMPARISON_SCHEMA = "vntts.authoring-silence-comparison"
 SILENCE_COMPARISON_VERSION = 1
@@ -987,7 +988,7 @@ def _read_source_wav(
         source,
         payload,
         hashlib.sha256(payload).hexdigest(),
-        np.asarray(samples, dtype=np.float32) / 32768.0,
+        pcm16_to_float32(samples),
         info.sample_rate,
     )
 

@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from vntts.audio_store import AudioCatalogError, SharedAudioStore
+from vntts.pcm_samples import decode_pcm16
 
 PathInput: TypeAlias = str | os.PathLike[str]
 AudioArray: TypeAlias = NDArray[np.float32]
@@ -126,25 +127,22 @@ class PersistentAudioCache:
             payload = self.store.get_bytes(key)
             if payload is not None:
                 with wave.open(BytesIO(payload), "rb") as waveform:
+                    channels = waveform.getnchannels()
                     if (
                         waveform.getcomptype() != "NONE"
                         or waveform.getsampwidth() != 2
-                        or waveform.getnchannels() not in (1, 2)
+                        or channels not in (1, 2)
                         or waveform.getframerate() != self.sample_rate
                     ):
                         raise AudioCatalogError(
                             "Saved WAV format/sample rate differs from its synthesis request"
                         )
-                    samples = np.frombuffer(
-                        waveform.readframes(waveform.getnframes()), dtype="<i2"
-                    )
-                    audio = _prepared_audio(
-                        samples.reshape(-1, waveform.getnchannels()).astype(np.float32)
-                        / 32768
-                    )
-                if audio is None:
-                    raise AudioCatalogError("Saved WAV contains invalid samples")
-                return audio[:, 0] if audio.shape[1] == 1 else audio
+                    count = waveform.getnframes()
+                    frames = waveform.readframes(count)
+                if not count or len(frames) != count * channels * 2:
+                    raise AudioCatalogError("Saved WAV is empty or truncated")
+                samples = decode_pcm16(frames)
+                return samples if channels == 1 else samples.reshape(-1, channels)
             return None
         except AudioCatalogError:
             raise
@@ -179,7 +177,7 @@ class PersistentAudioCache:
                 waveform.setnchannels(1 if prepared.ndim == 1 else prepared.shape[1])
                 waveform.setsampwidth(2)
                 waveform.setframerate(self.sample_rate)
-                waveform.writeframes(pcm.astype("<i2").tobytes())
+                waveform.writeframes(pcm.astype(np.int16).tobytes())
             return self.store.put(key, temporary)
         except AudioCatalogError:
             raise

@@ -50,6 +50,7 @@ from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version
 from vntts.path_safety import read_regular_bytes
+from vntts.pcm_samples import decode_pcm16
 from vntts.playback import (
     MAX_REPLAY_AUDIO_BYTES,
     PreparedPlayback,
@@ -2899,9 +2900,7 @@ def _read_pcm16_mono_wav_bytes(
         raise Pcm16MonoWavError(str(error)) from error
     if len(frames) != sample_count * 2:
         raise Pcm16MonoWavError("WAV frame data is truncated")
-    pcm: NDArray[np.int16] = np.frombuffer(frames, dtype="<i2")
-    samples = np.asarray(pcm, dtype=np.float32) / 32768.0
-    return samples, sample_rate
+    return decode_pcm16(frames), sample_rate
 
 
 def _route_outcome(

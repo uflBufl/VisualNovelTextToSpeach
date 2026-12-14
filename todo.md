@@ -2,9 +2,8 @@
 
 ## Stories generation performance
 
-- [ ] Speed up cold WAV validation in the shared `vntts-artifacts` reader. Replace the Python peak scan with a zero-copy PCM16 min/max reduction where NumPy is available. Preserve the dependency-free path, empty input, negative full scale, byte order, truncation checks and exact peak values. Update the pinned revision and compare cold resume on copied Fish and MOSS stories.
 - [ ] Avoid building the full ready-line list in `_preflight_generation_authority` and `_load_result`. Share progress validation with the UI reader, request only the required fields, and compare cancellation counts, invalid state rejection and resume behavior.
-- [ ] When another line has an outstanding failure, profile the snapshot reads for successful peers in `_generate_and_recover`. Skip planning only with evidence from the same commit, retaining fresh decisions for failed lines, pending Fish retries and cancellation.
+- [ ] Use failure IDs from the same committed result to skip `_generate_and_recover` planning for successful peers. A cancelled line currently causes a full SQLite snapshot and hash for every successful peer. Keep fresh plans for failed lines, pending Fish retries, cancellation and callers without per-line evidence. Verify snapshot counts and identical actions on copied stories.
 
 ## Live Reading OCR
 
