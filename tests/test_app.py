@@ -3323,7 +3323,7 @@ class TrayApplicationTest(unittest.TestCase):
                     else controller.emergency_stop
                 )
                 stop.side_effect = stop_live
-                controller.live_reader.wait.side_effect = lambda **_kwargs: (
+                controller.wait_for_reading.side_effect = lambda **_kwargs: (
                     release.wait(2)
                 )
                 tray = TrayApplication(
@@ -3361,12 +3361,12 @@ class TrayApplicationTest(unittest.TestCase):
                 stop.assert_called_once_with()
                 if action == "calibrate":
                     controller.emergency_stop.assert_not_called()
-                    controller.live_reader.wait.assert_called_once_with(
+                    controller.wait_for_reading.assert_called_once_with(
                         timeout_seconds=5.0, include_speech=False
                     )
                 else:
-                    controller.live_reader.wait.assert_called_once_with(
-                        timeout_seconds=5.0
+                    controller.wait_for_reading.assert_called_once_with(
+                        timeout_seconds=5.0, include_speech=True
                     )
                 preparation._cancel_or_reject.assert_not_called()
                 preparation.reject.assert_not_called()
@@ -4181,6 +4181,30 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 controller.toggle_live.assert_not_called()
                 tray_application.shutdown()
+
+    def test_speaker_mapping_rechecks_reading_when_its_timer_fires(self):
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        controller.is_live_running = True
+        controller.emergency_stop.side_effect = lambda: setattr(
+            controller, "is_live_running", False
+        )
+        tray.pending_unknown_speaker = "Selone"
+        pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = pool
+        with patch.object(tray, "open_voice_previews") as voices:
+            tray.open_speaker_mapping()
+            pool.run_next()
+            self.assertFalse(controller.is_live_running)
+            controller.toggle_live()
+            self.application.processEvents()
+            voices.assert_not_called()
+            pool.run_next()
+            self.application.processEvents()
+            self.assertFalse(controller.is_live_running)
+            voices.assert_called_once_with(
+                character="Selone", resume_live=True, recovery=True
+            )
 
     def test_pending_speaker_mapping_opens_canonical_editor_on_character(self):
         controller = Mock(is_live_running=False)
@@ -5143,8 +5167,8 @@ class TrayApplicationTest(unittest.TestCase):
         controller.live_reader.request_emergency_stop.assert_called_once_with()
         controller.emergency_stop.assert_not_called()
         self.assertFalse(tray.live_stop_runner.active)
-        self.assertIsNone(tray._live_stop_generation)
-        self.assertIsNone(tray._live_stop_continuation)
+        self.assertIsNone(tray.reading_stop.running)
+        self.assertIsNone(tray.reading_stop.pending)
         failure = "Unable to stop reading: pool unavailable"
         self.assertEqual(tray.dashboard.status.text(), failure)
         self.assertTrue(tray.dashboard.live_button.isEnabled())
@@ -5217,7 +5241,7 @@ class TrayApplicationTest(unittest.TestCase):
             return True
 
         controller.emergency_stop.side_effect = stop_reader
-        controller.live_reader.wait.side_effect = lambda **_kwargs: release.wait(2)
+        controller.wait_for_reading.side_effect = lambda **_kwargs: release.wait(2)
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -5310,7 +5334,9 @@ class TrayApplicationTest(unittest.TestCase):
         self.wait_until(lambda: play.called)
         play.assert_called_once_with()
         controller.emergency_stop.assert_called_once_with()
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         self.assertFalse(controller.is_live_running)
         controller.toggle_live.assert_not_called()
         dialog.reject()
@@ -5391,9 +5417,65 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(controller.toggle_live.call_count, not stop_after_save)
                 tray.shutdown()
 
+    def test_stop_after_drain_keeps_queued_editor_save_without_resuming(self):
+        tray, controller, dialog, pool = self.open_voice_editor_for_playback()
+        self.addCleanup(tray.shutdown)
+        play = Mock()
+        with (
+            patch.object(tray, "_save_settings_candidate") as save,
+            patch.object(tray, "_sync_active_profile", return_value=True),
+            patch.object(tray, "_reload_game_narrator") as reload_narrator,
+        ):
+            dialog.voice_panel.before_playback(play)
+            dialog._closing = True
+            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            pool.run_next()
+            save.assert_not_called()
+            tray._request_stop_reading()
+            self.application.processEvents()
+            self.assertEqual(pool.tasks, [])
+            save.assert_called_once()
+            reload_narrator.assert_called_once_with(after_apply=None)
+        self.assertIsNone(tray.narrator_dialog)
+        play.assert_not_called()
+        controller.toggle_live.assert_not_called()
+
+    def test_new_session_discards_voice_save_deferred_by_stop(self):
+        tray, controller, dialog, pool = self.open_voice_editor_for_playback()
+        self.addCleanup(tray.shutdown)
+        play = Mock()
+        with (
+            patch.object(tray, "_save_settings_candidate") as save,
+            patch.object(tray, "_reload_game_narrator") as reload_narrator,
+        ):
+            dialog.voice_panel.before_playback(play)
+            dialog._closing = True
+            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            generation = tray._begin_controller_lifecycle()
+            pool.run_next()
+            self.application.processEvents()
+            self.assertTrue(tray.lifecycle.is_current(generation))
+            self.assertIsNone(tray.narrator_dialog)
+            save.assert_not_called()
+            reload_narrator.assert_not_called()
+        play.assert_not_called()
+        controller.toggle_live.assert_not_called()
+
+    def test_preview_cannot_start_if_live_changed_replaces_the_session(self):
+        tray, _controller, dialog, pool = self.open_voice_editor_for_playback()
+        self.addCleanup(tray.shutdown)
+        play = Mock()
+        dialog.voice_panel.before_playback(play)
+        tray.signals.live_changed.connect(lambda _: tray._begin_controller_lifecycle())
+        pool.run_next()
+        self.application.processEvents()
+        play.assert_not_called()
+        dialog.voice_panel.stop_playback.assert_called_once_with()
+        self.assertIsNone(tray.reading_stop.pending)
+
     def test_voice_playback_stop_failure_never_plays_or_resumes(self):
         tray, controller, dialog, pool = self.open_voice_editor_for_playback()
-        controller.live_reader.wait.side_effect = TimeoutError("speech busy")
+        controller.wait_for_reading.side_effect = TimeoutError("speech busy")
         play = Mock()
         dialog.voice_panel.before_playback(play)
         pool.run_next()
@@ -5419,22 +5501,17 @@ class TrayApplicationTest(unittest.TestCase):
                     tray.lifecycle.busy = True
                 elif refusal == "stop-busy":
                     tray.live_stop_runner.start(lambda: True)
+                elif refusal == "stop-rejected":
+                    tray.reading_stop.before_action(Mock())
                 elif refusal == "stop-failed":
-                    controller.live_reader.wait.side_effect = TimeoutError(
+                    controller.wait_for_reading.side_effect = TimeoutError(
                         "speech busy"
                     )
                 action = Mock()
-                with patch.object(
-                    tray,
-                    "_stop_live_then",
-                    Mock(return_value=False)
-                    if refusal == "stop-rejected"
-                    else tray._stop_live_then,
-                ):
-                    panel._request_playback(action, source="preview")
-                    while pool.tasks:
-                        pool.run_next()
-                        self.application.processEvents()
+                panel._request_playback(action, source="preview")
+                while pool.tasks:
+                    pool.run_next()
+                    self.application.processEvents()
                 self.assertEqual(panel.a_play.property("playbackState"), "idle")
                 action.assert_not_called()
                 panel.player.play_bytes.assert_not_called()
@@ -5471,7 +5548,7 @@ class TrayApplicationTest(unittest.TestCase):
                 elif refusal == "stop-busy":
                     tray.live_stop_runner.start(lambda: True)
                 else:
-                    controller.live_reader.wait.side_effect = TimeoutError(
+                    controller.wait_for_reading.side_effect = TimeoutError(
                         "speech busy"
                     )
                 panel.play.click()
@@ -5499,7 +5576,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(panel.play.property("playbackState"), "preparing")
                 getattr(tray, interruption)()
                 self.assertEqual(panel.play.property("playbackState"), "idle")
-                self.assertIsNone(tray._live_stop_on_failure)
+                self.assertIsNone(tray.reading_stop.pending)
                 while pool.tasks:
                     pool.run_next()
                     self.application.processEvents()
@@ -5545,7 +5622,7 @@ class TrayApplicationTest(unittest.TestCase):
                     tray._live_stop_finished(False, TimeoutError("speech busy"))
                 else:
                     tray.shutdown()
-                self.assertIsNone(tray._live_stop_on_failure)
+                self.assertIsNone(tray.reading_stop.pending)
                 player.play_bytes.assert_not_called()
                 while pool.tasks:
                     pool.run_next()
@@ -5619,7 +5696,9 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.assert_called_once_with()
         controller.toggle_live.assert_called_once_with()
         controller.unresolved_live_speakers.assert_called_once_with()
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         self.assertFalse(tray_application.resume_live_after_unknown_mapping)
         self.assertIsNone(tray_application.pending_unknown_speaker)
         tray_application.shutdown()
@@ -7708,7 +7787,9 @@ class TrayApplicationTest(unittest.TestCase):
         stop_pool.run_next()
         self.wait_until(lambda: bool(reload_pool.tasks))
         controller.emergency_stop.assert_called_once_with()
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         reload_pool.run_next()
         self.wait_until(lambda: not tray.lifecycle.busy)
         controller.shutdown.assert_called_once_with()
@@ -8954,7 +9035,9 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.assert_called_once_with()
         controller.toggle_live.assert_called_once_with()
         controller.unresolved_live_speakers.assert_called_once_with()
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         tray_application.shutdown()
 
     def test_history_waits_for_one_shot_read_before_opening(self):
@@ -9015,7 +9098,9 @@ class TrayApplicationTest(unittest.TestCase):
         controller.toggle_live.assert_called_once_with()
         controller.resume_paused_live.assert_not_called()
         controller.unresolved_live_speakers.assert_called_once_with()
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         tray_application.shutdown()
 
     def test_modal_dialog_blocks_background_read_starts_until_dismissed(self):
@@ -12881,7 +12966,7 @@ class TrayApplicationTest(unittest.TestCase):
             return False
 
         controller.stop_live.side_effect = stop_live
-        controller.live_reader.wait.side_effect = lambda **_kwargs: release.wait(2)
+        controller.wait_for_reading.side_effect = lambda **_kwargs: release.wait(2)
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -12927,19 +13012,41 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.calibrate_button.click()
             self.application.processEvents()
         capture.assert_not_called()
-        controller.live_reader.wait.assert_not_called()
+        controller.wait_for_reading.assert_not_called()
         self.assertFalse(tray.live_stop_runner.active)
-        self.assertIsNone(tray._live_stop_generation)
+        self.assertIsNone(tray.reading_stop.running)
         self.assertTrue(dialog.calibrate_button.isEnabled())
         self.assertEqual(dialog.calibrate_button.text(), "Edit reading areas…")
         self.assertIn("pool unavailable", dialog.warning.toPlainText())
         self.assertIn("pool unavailable", tray.dashboard.status.text())
 
+    def test_superseded_calibration_releases_the_diagnostics_button(self):
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        controller.is_live_running = True
+        controller.get_latest_diagnostic.return_value = None
+        tray.open_diagnostics()
+        pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = pool
+        button = tray.diagnostics_dialog.calibrate_button
+        with patch.object(tray, "_begin_calibration") as edit:
+            button.click()
+            self.assertFalse(button.isEnabled())
+            self.assertEqual(button.text(), "Stopping reading...")
+            generation = tray._begin_controller_lifecycle()
+            self.assertEqual(button.text(), "Edit reading areas…")
+            pool.run_next()
+            self.application.processEvents()
+            self.assertFalse(button.isEnabled())
+            self.assertTrue(tray._finish_controller_lifecycle(generation))
+            self.assertTrue(button.isEnabled())
+            edit.assert_not_called()
+
     def test_diagnostics_region_stop_timeout_allows_retry(self):
         controller = Mock(is_live_running=True)
         controller.get_latest_diagnostic.return_value = None
         controller.stop_live.side_effect = lambda: False
-        controller.live_reader.wait.side_effect = TimeoutError("reader stuck")
+        controller.wait_for_reading.side_effect = TimeoutError("reader stuck")
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -13406,7 +13513,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(reader.capture_future.done())
                 self.assertTrue(reader.ocr_future.done())
                 self.assertFalse(tray._needs_modal_stop())
-                self.assertIsNone(tray._live_stop_continuation)
+                self.assertIsNone(tray.reading_stop.pending)
                 controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
@@ -13465,8 +13572,8 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(queued.cancelled())
             self.assertTrue(reader.capture_future.done())
             self.assertTrue(reader.ocr_future.done())
-            self.assertTrue(tray._modal_stop_pending)
-            self.assertIsNone(tray._live_stop_continuation)
+            self.assertTrue(tray.reading_stop.needs_drain)
+            self.assertIsNone(tray.reading_stop.pending)
             opened.assert_not_called()
             speech.set_result(None)
             self.application.processEvents()
@@ -13482,7 +13589,10 @@ class TrayApplicationTest(unittest.TestCase):
         tray, controller, reader, speech, queued, _pool = (
             self.reading_stop_with_running_speech()
         )
-        self.assertTrue(tray._wait_for_live_reader(reader, wait_for_speech=False))
+        opened = Mock()
+        tray._stop_live_then(opened, "", wait_for_speech=False)
+        _pool.run_next()
+        self.wait_until(lambda: opened.called)
         controller.stop_live.assert_called_once_with()
         controller.emergency_stop.assert_not_called()
         controller.wait_requested.assert_called_once_with(
@@ -13506,7 +13616,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             with self.subTest(error=repr(error)):
                 controller = Mock(is_ready=True, is_live_running=True)
-                controller.live_reader.wait.side_effect = error
+                controller.wait_for_reading.side_effect = error
                 tray = TrayApplication(
                     self.application,
                     AppSettings(),
@@ -13519,7 +13629,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(
                     tray.dashboard.status.text(), f"Unable to stop reading: {detail}"
                 )
-                self.assertIsNone(tray._live_stop_continuation)
+                self.assertIsNone(tray.reading_stop.pending)
                 opened.assert_not_called()
                 tray.shutdown()
 
@@ -13533,7 +13643,7 @@ class TrayApplicationTest(unittest.TestCase):
             return False
 
         controller.emergency_stop.side_effect = toggle_live
-        controller.live_reader.wait.side_effect = lambda **_kwargs: release.wait(2)
+        controller.wait_for_reading.side_effect = lambda **_kwargs: release.wait(2)
         tray_application = TrayApplication(
             self.application,
             AppSettings(),
@@ -13569,7 +13679,7 @@ class TrayApplicationTest(unittest.TestCase):
             return False
 
         controller.emergency_stop.side_effect = toggle_live
-        controller.live_reader.wait.side_effect = TimeoutError("reader stuck")
+        controller.wait_for_reading.side_effect = TimeoutError("reader stuck")
         tray_application = TrayApplication(
             self.application,
             AppSettings(),
@@ -13584,14 +13694,16 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application.open_history()
             self.wait_until(lambda: not tray_application.live_stop_runner.active)
 
-        controller.live_reader.wait.assert_called_once_with(timeout_seconds=5.0)
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
         opened.assert_not_called()
         self.assertTrue(tray_application.history_action.isEnabled())
         self.assertIn(
             "Unable to stop reading: reader stuck",
             tray_application.status_action.text(),
         )
-        controller.live_reader.wait.side_effect = None
+        controller.wait_for_reading.side_effect = None
         resumed = Mock()
         tray_application._stop_live_then(resumed, "Retrying stop...")
         self.wait_until(lambda: resumed.called)
@@ -13607,7 +13719,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.emergency_stop.side_effect = lambda: setattr(
                     controller, "is_live_running", False
                 )
-                controller.live_reader.wait.side_effect = TimeoutError("speech busy")
+                controller.wait_for_reading.side_effect = TimeoutError("speech busy")
                 tray = TrayApplication(
                     self.application,
                     AppSettings(),
@@ -13623,7 +13735,7 @@ class TrayApplicationTest(unittest.TestCase):
                 with (
                     patch.object(tray, "_create_settings_dialog") as settings,
                     patch.object(tray, "_open_history_dialog") as history,
-                    patch("vntts.app.OfflineAudioPreparationDialog") as preparation,
+                    patch.object(tray, "open_pregeneration") as preparation,
                 ):
                     settings.return_value.exec.return_value = (
                         QDialog.DialogCode.Rejected
@@ -13634,7 +13746,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertTrue(tray._needs_modal_stop())
                     pool = ManualThreadPool()
                     tray.live_stop_runner.thread_pool = pool
-                    controller.live_reader.wait.side_effect = None
+                    controller.wait_for_reading.side_effect = None
                     opener()
                     self.assertTrue(tray.live_stop_runner.active)
                     for opened in (settings, history, preparation):
@@ -13643,9 +13755,6 @@ class TrayApplicationTest(unittest.TestCase):
                     QTimer.singleShot(0, lambda: heartbeat.append(True))
                     self.application.processEvents()
                     self.assertEqual(heartbeat, [True])
-                    # Do not launch the preparation UI; its retry gate is the same.
-                    if target == "preparation":
-                        tray._live_stop_continuation = Mock()
                     pool.run_next()
                     self.wait_until(lambda: not tray.live_stop_runner.active)
                     self.wait_until(lambda: not tray._needs_modal_stop())
@@ -13656,6 +13765,8 @@ class TrayApplicationTest(unittest.TestCase):
                         history.assert_called_once_with(
                             False, paused=False, from_ocr=False
                         )
+                    else:
+                        preparation.assert_called_once_with()
                     controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
@@ -14019,7 +14130,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.wait_until(lambda: bool(heartbeat))
             self.assertTrue(tray.live_stop_runner.active)
             opened.assert_not_called()
-            controller.live_reader.wait.assert_not_called()
+            controller.wait_for_reading.assert_not_called()
         finally:
             release.set()
         self.wait_until(lambda: opened.called)
@@ -14044,22 +14155,54 @@ class TrayApplicationTest(unittest.TestCase):
 
         controller.stop_live.assert_not_called()
         controller.emergency_stop.assert_not_called()
-        controller.live_reader.wait.assert_not_called()
+        controller.wait_for_reading.assert_not_called()
         opened.assert_not_called()
+
+    def test_stop_from_live_changed_cannot_rearm_a_deferred_window(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        tray.live_stop_runner.thread_pool = ImmediateTaskPool()
+        opened, cancelled = Mock(), Mock()
+
+        def stop_again(_running):
+            tray.signals.live_changed.disconnect(stop_again)
+            tray.emergency_stop()
+
+        tray.signals.live_changed.connect(stop_again)
+        tray._stop_live_then(opened, "", on_failure=cancelled)
+        self.application.processEvents()
+        opened.assert_not_called()
+        cancelled.assert_called_once_with(None)
+
+    def test_stop_during_history_wait_uses_the_same_drain_and_drops_the_window(self):
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = pool
+        controller.is_live_running = True
+        with patch.object(tray, "_open_history_dialog") as history:
+            tray.open_history()
+            tray._request_stop_reading()
+            pool.run_next()
+            self.application.processEvents()
+            self.assertEqual(pool.tasks, [])
+            history.assert_not_called()
+        controller.emergency_stop.assert_called_once_with()
+        controller.wait_for_reading.assert_called_once_with(
+            timeout_seconds=5.0, include_speech=True
+        )
 
     def test_quit_discards_queued_live_stop_continuation(self):
         tray, _controller, _pool = self._cold_reading_tray()
         self.addCleanup(tray.shutdown)
         opened, cancelled = Mock(), Mock()
-        tray._live_stop_generation = tray.session_owner.generation
-        tray._live_stop_continuation = opened
-        tray._live_stop_on_failure = cancelled
+        tray.live_stop_runner.thread_pool = ImmediateTaskPool()
         with patch.object(self.application, "quit"):
-            tray._live_stop_finished(True, None)
+            tray._stop_live_then(opened, "", on_failure=cancelled)
             tray.request_quit()
             self.application.processEvents()
         opened.assert_not_called()
-        cancelled.assert_called_once_with()
+        cancelled.assert_called_once_with(None)
 
     def test_queued_live_stop_continuation_checks_shutdown_again(self):
         controller = Mock(is_live_running=True)
@@ -14070,11 +14213,8 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.addCleanup(tray.shutdown)
         opened = Mock()
-        generation = tray.session_owner.begin()
-        tray._live_stop_generation = generation
-        tray._live_stop_continuation = opened
-
-        tray._live_stop_finished(True, None)
+        tray.live_stop_runner.thread_pool = ImmediateTaskPool()
+        tray._stop_live_then(opened, "")
         tray.shutdown()
         self.application.processEvents()
 
@@ -14511,7 +14651,7 @@ class TrayApplicationTest(unittest.TestCase):
             return False
 
         controller.emergency_stop.side_effect = toggle_live
-        controller.live_reader.wait.side_effect = lambda **_kwargs: release.wait(2)
+        controller.wait_for_reading.side_effect = lambda **_kwargs: release.wait(2)
         tray_application = TrayApplication(
             self.application,
             AppSettings(),

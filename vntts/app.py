@@ -155,7 +155,7 @@ from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
 from vntts.hotkeys import validate_hotkey_assignments
 from vntts.inline_notice import NoticeFrame
-from vntts.live import LiveDialogReader, ScreenObservation
+from vntts.live import ScreenObservation
 from vntts.macos import (
     configure_macos_launch_at_login,
     get_macos_permission_status,
@@ -213,6 +213,7 @@ from vntts.reading_diagnostics import (
     selected_recording_target,
 )
 from vntts.reading_status import FINDING_CHAPTER, WAITING_FOR_WINDOW
+from vntts.reading_stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
@@ -1920,6 +1921,13 @@ class _OnboardingModelSetupRequired(RuntimeError):
         self.repair_reason = repair_reason
 
 
+@dataclass
+class _NarratorPlayback:
+    dialog: GameNarratorDialog
+    play: Callable[[], None] | None
+    result: int | None = None
+
+
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     _progress_preparation_active: bool
@@ -2135,12 +2143,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.live_stop_runner = LatestTaskRunner(self)
         self.live_stop_runner.finished.connect(self._live_stop_finished)
         self.live_stop_runner.activeChanged.connect(self._update_reading_setup_enabled)
-        self._live_stop_continuation: Callable[[], object] | None = None
-        self._live_stop_on_failure: Callable[[], None] | None = None
-        self._live_stop_generation: int | None = None
         self._live_stop_error_status: str | None = None
-        self._modal_stop_pending = False
-        self._live_stop_wait_for_speech = True
         self.calibration_capture_runner = LatestTaskRunner(self)
         self.calibration_capture_runner.finished.connect(
             self._calibration_capture_finished
@@ -2190,6 +2193,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         correction_store: OCRCorrectionStore | None,
     ) -> None:
         self.lifecycle = ApplicationLifecycle(self.session_owner)
+        self.reading_stop = ReadingStopCoordinator(self.lifecycle)
         self._capture_setup_pending = (
             self._settings_revision is not None
             and self.settings.capture_mode == "screen"
@@ -2219,10 +2223,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._narrator_offline = False
         self._narrator_return_to_stories = False
         self._resume_live_after_narrator = False
-        self._narrator_playback_pending: (
-            tuple[GameNarratorDialog, Callable[[], None]] | None
-        ) = None
-        self._narrator_result_after_stop: int | None = None
+        self._narrator_playback_pending: _NarratorPlayback | None = None
         self.unknown_speaker_prompt: QMessageBox | None = None
         self.unknown_speaker_choose_button: QPushButton | None = None
         self.unknown_speaker_continue_button: QPushButton | None = None
@@ -4011,7 +4012,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _cancel_reading_requests(self) -> None:
         self._cancel_focus_handoff()
-        self._cancel_live_stop_continuation()
+        if self._narrator_playback_pending is not None:
+            # Keep an accepted editor result until the reader has stopped.
+            self._narrator_playback_pending.play = None
+        else:
+            self.reading_stop.cancel_action()
         self.lifecycle.cancel_continuations()
         self._onboarding_start_live = False
         self.resume_live_after_unknown_mapping = False
@@ -4030,48 +4035,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _request_stop_reading(self) -> None:
         self._cancel_reading_requests()
-        reader = self.controller.live_reader
-        if reader is not None:
-            reader.request_emergency_stop()
-        generation = self.session_owner.generation
-        self._live_stop_generation = generation
-        self._live_stop_continuation = None
-        self._live_stop_wait_for_speech = True
-        self._modal_stop_pending = True
+        request = self.reading_stop.interrupt()
         self.signals.live_changed.emit(False)
         self.signals.speech_paused_changed.emit(False)
-        self.live_stop_runner.start(
-            self.session_owner.run,
-            generation,
-            lambda _cancellation: self._stop_reader_and_wait(reader),
-            False,
-        )
+        if request is not None:
+            self._launch_reading_stop(request)
         self._apply_controller_action_state()
-
-    def _stop_reader_and_wait(self, reader: LiveDialogReader | None) -> bool:
-        started = perf_counter()
-        outcome = "failed"
-        try:
-            self.controller.emergency_stop()
-            outcome = "complete"
-        finally:
-            record_background_operation(
-                "live-stop-interrupt", (perf_counter() - started) * 1000, outcome
-            )
-        if reader is not None:
-            started = perf_counter()
-            outcome = "failed"
-            try:
-                if callable(getattr(type(self.controller), "wait_for_reading", None)):
-                    self.controller.wait_for_reading(timeout_seconds=5.0)
-                else:
-                    reader.wait(timeout_seconds=5.0)
-                outcome = "complete"
-            finally:
-                record_background_operation(
-                    "live-stop-quiescence", (perf_counter() - started) * 1000, outcome
-                )
-        return True
 
     def _pick_settings_area(self, dialog: SettingsDialog) -> None:
         if (
@@ -4108,15 +4077,20 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.controller.is_live_running is True:
             if self.diagnostics_dialog is not None:
                 self.diagnostics_dialog.set_calibration_pending(True)
-            started = self._stop_live_then(
+            self._stop_live_then(
                 self.calibrate,
                 "Stopping reading before editing the areas…",
                 wait_for_speech=False,
+                on_failure=self._calibration_stop_failed,
             )
-            if not started and self.diagnostics_dialog is not None:
-                self.diagnostics_dialog.set_calibration_pending(False)
             return
         self._begin_calibration(self.settings.capture_mode)
+
+    def _calibration_stop_failed(self, error: Exception | None) -> None:
+        if self.diagnostics_dialog is not None:
+            self.diagnostics_dialog.set_calibration_pending(False)
+            if error is not None:
+                self.diagnostics_dialog.set_warning(self._stop_failure_message(error))
 
     def _begin_calibration(self, capture_mode: str) -> None:
         self._calibration_binding = self._reading_area_binding()
@@ -5290,7 +5264,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._stop_live_then(
                 play,
                 "Stopping reading before diagnostic audio...",
-                on_failure=lambda: (
+                on_failure=lambda _error: (
                     dialog.failures_panel.stop()
                     if isValid(dialog.failures_panel)
                     else None
@@ -5529,12 +5503,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _needs_modal_stop(self, state: RuntimeControlState | None = None) -> bool:
         state = state or self._runtime_control_state()
-        return bool(
-            self._modal_stop_pending
-            or self.controller.is_live_running is True
-            or self.controller.is_one_shot_read_running is True
-            or state.speaking
-            or state.queued
+        return self.reading_stop.needs_stop(
+            speaking=state.speaking, queued=state.queued
         )
 
     def _stop_live_then(
@@ -5543,140 +5513,70 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         status: str,
         *,
         wait_for_speech: bool = True,
-        on_failure: Callable[[], None] | None = None,
+        on_failure: Callable[[Exception | None], None] | None = None,
     ) -> bool:
-        if not self.lifecycle.can_begin_stop:
-            if on_failure is not None:
-                on_failure()
-            return False
         if self.live_stop_runner.active:
             self.set_status("Live capture is already stopping; please wait")
             if on_failure is not None:
-                on_failure()
+                on_failure(None)
+            return False
+        request = self.reading_stop.before_action(
+            continuation, include_speech=wait_for_speech, on_failure=on_failure
+        )
+        if request is None:
             return False
         self._cancel_focus_handoff()
-        self._cancel_live_stop_continuation()
-        reader = self.controller.live_reader
-        self._live_stop_generation = self.lifecycle.begin_stop()
-        self._live_stop_continuation = continuation
-        self._live_stop_on_failure = on_failure
-        self._live_stop_wait_for_speech = wait_for_speech
-        self._modal_stop_pending = self._modal_stop_pending or wait_for_speech
         self._set_modal_launchers_enabled(False)
         if status:
             self.set_status(status)
-        self.live_stop_runner.start(
-            self.session_owner.run,
-            self._live_stop_generation,
-            lambda _cancellation: self._wait_for_live_reader(reader, wait_for_speech),
-            False,
-        )
+        self._launch_reading_stop(request)
         return True
 
-    def _wait_for_live_reader(
-        self, reader: LiveDialogReader | None, wait_for_speech: bool = True
-    ) -> bool:
-        if wait_for_speech:
-            self.controller.emergency_stop()
-        else:
-            self.controller.stop_live()
-        if callable(getattr(type(self.controller), "wait_for_reading", None)):
-            self.controller.wait_for_reading(
-                timeout_seconds=5.0, include_speech=wait_for_speech
-            )
-            return True
-        if reader is None:
-            return True
-        if wait_for_speech:
-            reader.wait(timeout_seconds=5.0)
-        else:
-            reader.wait(timeout_seconds=5.0, include_speech=False)
-        return True
+    def _launch_reading_stop(self, request: ReadingStop) -> None:
+        self.live_stop_runner.start(
+            stop_reading, self.session_owner, request.generation, request.include_speech
+        )
 
     def _live_stop_finished(self, result: object, error: Exception | None) -> None:
-        generation = self._live_stop_generation
-        self._live_stop_generation = None
-        continuation = self._live_stop_continuation
-        self._live_stop_continuation = None
-        on_failure = self._live_stop_on_failure
-        self._live_stop_on_failure = None
+        request = self.reading_stop.finish(result, error)
         if not self.lifecycle.shutting_down:
             self._apply_controller_action_state()
-        if not self.lifecycle.is_current(generation):
-            self._live_stop_failed(continuation, None, on_failure)
+        if request is None or not self.lifecycle.is_current(request.generation):
             return
-        if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_calibration_pending(False)
         self._set_modal_launchers_enabled(True)
         if error is not None:
-            self._live_stop_failed(continuation, error, on_failure)
+            self._live_stop_error_status = self._stop_failure_message(error)
+            self.set_status(self._live_stop_error_status)
             return
         if result is not True:
-            self._live_stop_failed(continuation, None, on_failure)
             return
-        if self._live_stop_wait_for_speech:
-            self._modal_stop_pending = False
+        if not request.include_speech and self.diagnostics_dialog is not None:
+            self.diagnostics_dialog.set_calibration_pending(False)
+        if request.include_speech:
             stop_error = self._live_stop_error_status
             self._live_stop_error_status = None
             if stop_error is not None and self.status_action.toolTip() == stop_error:
                 self.set_status("")
         self.signals.live_changed.emit(False)
-        if self._narrator_playback_pending is not None:
-            self._finish_narrator_playback_stop(True)
-            return
-        if continuation is not None:
-            self._live_stop_continuation = continuation
-            self._live_stop_on_failure = on_failure
-            QTimer.singleShot(
-                0,
-                self,
-                lambda: self._run_live_stop_continuation(generation, continuation),
-            )
-        elif self._pocket_model_reload_pending:
+        if self.reading_stop.pending is request:
+            QTimer.singleShot(0, self, partial(self._run_after_reading_stop, request))
+        elif self._pocket_model_reload_pending and self.lifecycle.may_continue(
+            request.generation
+        ):
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
-    def _run_live_stop_continuation(
-        self, generation: int | None, continuation: Callable[[], object]
-    ) -> None:
-        if self._live_stop_continuation is not continuation:
-            return
-        on_failure = self._live_stop_on_failure
-        self._live_stop_on_failure = None
-        self._live_stop_continuation = None
-        if self.lifecycle.may_continue(generation):
-            continuation()
-            if self._pocket_model_reload_pending:
-                QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
-        elif on_failure is not None:
-            on_failure()
+    def _run_after_reading_stop(self, request: ReadingStop) -> None:
+        if self.reading_stop.dispatch(request) and self._pocket_model_reload_pending:
+            QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
 
-    def _live_stop_failed(
-        self,
-        continuation: Callable[[], object] | None,
-        error: Exception | None,
-        on_failure: Callable[[], None] | None,
-    ) -> None:
-        if error is not None:
-            detail = str(error).strip() or (
-                "Timed out while waiting for reading to stop. Please try again."
-                if isinstance(error, TimeoutError)
-                else type(error).__name__
-            )
-            message = f"Unable to stop reading: {detail}"
-            self._live_stop_error_status = message
-            self.set_status(message)
-            if continuation == self.calibrate and self.diagnostics_dialog is not None:
-                self.diagnostics_dialog.set_warning(message)
-        if on_failure is not None:
-            on_failure()
-        self._finish_narrator_playback_stop(False)
-
-    def _cancel_live_stop_continuation(self) -> None:
-        on_failure = self._live_stop_on_failure
-        self._live_stop_on_failure = None
-        self._live_stop_continuation = None
-        if on_failure is not None:
-            on_failure()
+    @staticmethod
+    def _stop_failure_message(error: Exception) -> str:
+        detail = str(error).strip() or (
+            "Timed out while waiting for reading to stop. Please try again."
+            if isinstance(error, TimeoutError)
+            else type(error).__name__
+        )
+        return f"Unable to stop reading: {detail}"
 
     def open_corrections(self) -> None:
         profile_id = self.settings.active_profile_id
@@ -5911,7 +5811,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dialog.voice_panel.stop_playback()
             return
         if self._narrator_playback_pending is not None:
-            self._narrator_playback_pending = dialog, play
+            self._narrator_playback_pending.play = play
             return
         if self._live_scope_generation is not None:
             self._resume_live_after_narrator = True
@@ -5927,34 +5827,36 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dialog.voice_panel.stop_playback()
             return
         self._resume_live_after_narrator |= self.controller.is_live_running is True
-        self._narrator_playback_pending = dialog, play
+        self._narrator_playback_pending = _NarratorPlayback(dialog, play)
         dialog.voice_panel.set_playback_progress(
             "Pausing reading before voice playback..."
         )
-        if not self._stop_live_then(lambda: None, ""):
-            dialog.voice_panel.set_playback_progress("")
-            self._narrator_playback_pending = None
-            dialog.voice_panel.stop_playback()
+        self._stop_live_then(
+            partial(self._finish_narrator_playback_stop, True),
+            "",
+            on_failure=partial(self._finish_narrator_playback_stop, False),
+        )
 
-    def _finish_narrator_playback_stop(self, stopped: bool) -> None:
-        pending = self._narrator_playback_pending
+    def _finish_narrator_playback_stop(
+        self, stopped: bool, error: Exception | None = None
+    ) -> None:
+        pending, self._narrator_playback_pending = self._narrator_playback_pending, None
         if pending is None:
             return
-        self._narrator_playback_pending = None
-        result = self._narrator_result_after_stop
-        self._narrator_result_after_stop = None
-        dialog, play = pending
+        dialog = pending.dialog
         dialog.voice_panel.set_playback_progress("")
         if dialog is not self.narrator_dialog:
             dialog.voice_panel.stop_playback()
             return
         if not stopped:
             self._resume_live_after_narrator = False
-        if result is not None:
+        if pending.result is not None:
             dialog.voice_panel.stop_playback()
-            self._narrator_finished(result)
-        elif stopped and dialog._closing is not True:
-            play()
+            self._narrator_finished(
+                pending.result, discard=not stopped and error is None
+            )
+        elif stopped and pending.play is not None and dialog._closing is not True:
+            pending.play()
         else:
             dialog.voice_panel.stop_playback()
 
@@ -6025,7 +5927,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         preparation.apply_narrator_settings(candidate, voice_changed=True)
 
-    def _narrator_finished(self, result: int) -> None:
+    def _narrator_finished(self, result: int, *, discard: bool = False) -> None:
         dialog = self.narrator_dialog
         if dialog is None:
             return
@@ -6044,7 +5946,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         completion_deferred = False
         self._resume_live_after_narrator = False
         self._apply_controller_action_state()
-        if self.lifecycle.closing:
+        if self.lifecycle.closing or discard:
+            self._finish_unknown_speaker_mapping(
+                mapping_speaker, resolved=False, resume_live=False
+            )
             if self.pregeneration_dialog is not None:
                 self.pregeneration_dialog.set_voice_editor_open(False)
             self.dashboard.remove_narrator(dialog)
@@ -6107,14 +6012,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.deleteLater()
 
     def _defer_narrator_result(self, dialog: GameNarratorDialog, result: int) -> bool:
-        if (
-            self._narrator_playback_pending is not None
-            and self._narrator_playback_pending[0] is dialog
-        ):
-            if self._narrator_result_after_stop is None:
-                self._narrator_result_after_stop = result
-            return True
-        return False
+        pending = self._narrator_playback_pending
+        if pending is None or pending.dialog is not dialog:
+            return False
+        if pending.result is None:
+            pending.result = result
+        return True
 
     def _finish_narrator_mapping(
         self, speaker: str | None, *, resolved: bool, resume_live: bool
@@ -6227,7 +6130,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if button is self.unknown_speaker_choose_button:
             prompt.setProperty("vntts_unknown_resolved", True)
-            self.unknown_speaker_mapping_in_progress = speaker
             QTimer.singleShot(
                 0, self, lambda: self._open_pending_speaker_mapping(speaker)
             )
@@ -6292,24 +6194,31 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.toggle_live()
         self.resume_live_after_unknown_mapping = False
 
-    def _open_pending_speaker_mapping(self, speaker: str | None = None) -> None:
-        if self.lifecycle.shutting_down:
+    def _open_pending_speaker_mapping(
+        self, speaker: str | None = None, *, resume_live: bool = False
+    ) -> None:
+        if self.lifecycle.closing:
             return
         speaker = speaker or self.pending_unknown_speaker
-        self.resume_live_after_unknown_mapping = bool(
-            self.resume_live_after_unknown_mapping or self.controller.is_live_running
+        resume_live = (
+            resume_live
+            or self.resume_live_after_unknown_mapping
+            or self.controller.is_live_running is True
         )
         if self._needs_modal_stop():
             self._stop_live_then(
-                lambda: self._open_pending_speaker_mapping(speaker),
+                partial(
+                    self._open_pending_speaker_mapping, speaker, resume_live=resume_live
+                ),
                 "Stopping reading before speaker mapping...",
             )
             return
+        self.resume_live_after_unknown_mapping = resume_live
         self.pending_unknown_speaker = speaker
         self.unknown_speaker_mapping_in_progress = speaker
         self.open_voice_previews(
             character=speaker,
-            resume_live=self.resume_live_after_unknown_mapping,
+            resume_live=resume_live,
             recovery=True,
         )
 
@@ -7154,7 +7063,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _begin_controller_lifecycle(
         self, cancellation: Event | None = None, *, preserve_runtime: bool = False
     ) -> int:
-        self._cancel_live_stop_continuation()
+        self.reading_stop.cancel_action()
         self.resume_live_after_unknown_mapping = False
         self._resume_live_after_narrator = False
         if self.unknown_speaker_prompt is not None:
@@ -7354,7 +7263,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_auditions.suspend()
         if self.narrator_dialog is not None:
             self.narrator_dialog.close()
-        self._finish_narrator_playback_stop(False)
+        self.reading_stop.shutdown()
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.close()
         self.session_owner.close()
@@ -7397,8 +7306,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _cancel_shutdown_tasks(self) -> None:
         self._cancel_focus_handoff()
         self.model_setup.shutdown()
-        self._cancel_live_stop_continuation()
-        self._live_stop_generation = None
         self.live_stop_runner.cancel()
         self._cancel_calibration()
         self._cancel_live_scope()
@@ -7414,6 +7321,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def request_quit(self) -> None:
         if self.lifecycle.shutting_down:
             return
+        # A Stories veto may re-enter the event loop before reject() returns.
+        self.reading_stop.cancel_action()
         self._advance_quit(QuitPhase.IDLE)
         if self.lifecycle.quit_phase is not QuitPhase.QUEUED:
             # A native close can hide the dashboard after a modal prompt returns.

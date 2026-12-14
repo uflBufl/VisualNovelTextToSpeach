@@ -680,6 +680,45 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 self.assertEqual(tray._runtime_settings(), selected.updated(**update))
                 self.assertTrue(tray._runtime_control_state().ready)
 
+    def test_stories_veto_does_not_reopen_deferred_speaker_mapping(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                tray, controller, panel, _saved = self._tray()
+                controller.is_live_running = True
+                controller.emergency_stop.side_effect = lambda: setattr(
+                    controller, "is_live_running", False
+                )
+                tray.pending_unknown_speaker = "Narrator"
+                pool = ManualThreadPool()
+                tray.live_stop_runner.thread_pool = pool
+                panel.closeCancelled.connect(tray._preparation_close_cancelled)
+
+                def veto():
+                    panel.closeCancelled.emit()
+                    self.application.processEvents()
+
+                with (
+                    patch.object(panel, "reject", side_effect=veto),
+                    patch.object(tray, "open_voice_previews") as voices,
+                    patch.object(self.application, "quit") as quit_application,
+                ):
+                    tray.open_speaker_mapping()
+                    if queued:
+                        pool.run_next()
+                    tray.request_quit()
+                    if not queued:
+                        pool.run_next()
+                    self.application.processEvents()
+                    quit_application.assert_not_called()
+                    voices.assert_not_called()
+                    self.assertFalse(tray.lifecycle.closing)
+                    self.assertIsNone(tray.unknown_speaker_mapping_in_progress)
+                    self.assertFalse(tray.resume_live_after_unknown_mapping)
+                    tray.open_speaker_mapping()
+                    voices.assert_called_once_with(
+                        character="Narrator", resume_live=False, recovery=True
+                    )
+
     def test_stories_veto_restores_controls_after_start_finishes_during_quit(self):
         tray, controller, panel, _saved = self._tray()
         controller.is_ready = False
