@@ -285,10 +285,10 @@ def _complete_fresh_onboarding(application, settings):
 def _choose_fresh_pack_narrator(dialog, pool, application, player):
     dialog.continue_button.click()
     for _ in range(4):
-        if dialog._awaiting_voice_confirmation:
+        if dialog.workflow.awaiting_confirmation:
             break
         _run_next(pool, application)
-    if not dialog._awaiting_voice_confirmation:
+    if not dialog.workflow.awaiting_confirmation:
         raise AssertionError("Voice confirmation did not open")
     narrator_index = dialog.narrator_choice.findData("character:centurion")
     if narrator_index < 0:
@@ -382,7 +382,7 @@ def _first_process(root):
         _choose_fresh_pack_narrator(dialog, pool, application, player)
         dialog.continue_button.click()
         for _ in range(20):
-            if dialog._awaiting_voice_confirmation and not pool.tasks:
+            if dialog.workflow.awaiting_confirmation and not pool.tasks:
                 dialog.continue_button.click()
             if pool.tasks:
                 _run_next(pool, application)

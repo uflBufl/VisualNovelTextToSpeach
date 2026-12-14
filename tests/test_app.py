@@ -114,6 +114,7 @@ from vntts.pregeneration_pack import (  # noqa: E402
 from vntts.pregeneration_setup import ContentDiscovery, GameContent  # noqa: E402
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import resolve_pregeneration_settings  # noqa: E402
+from vntts.preparation_state import PreparationStage  # noqa: E402
 from vntts.prepared_sequence_status import SequenceUnavailableReason  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading_areas import ReadingAreas  # noqa: E402
@@ -3164,7 +3165,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.pregeneration_dialog = preparation
         tray.dashboard.embed_preparation(preparation)
-        preparation.generating = True
+        preparation.workflow.stage = PreparationStage.GENERATING
         preparation._set_import_controls(False)
         try:
             tray._begin_controller_lifecycle()
@@ -3180,7 +3181,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray.set_status("Reading is loading")
             self.assertFalse(preparation.cancel_button.isEnabled())
         finally:
-            preparation.generating = False
+            preparation.workflow.stage = PreparationStage.IDLE
             tray.pregeneration_dialog = None
             tray.dashboard.remove_preparation(preparation)
             delete_dialog(preparation)
@@ -3199,16 +3200,19 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.pregeneration_dialog = preparation
         try:
-            for stage in (
-                "planning_voices",
-                "preparing_inputs",
-                "generating",
-                "recovering",
-                "publishing_pack",
+            for stage, allowed in (
+                (PreparationStage.IMPORTING, False),
+                (PreparationStage.LOADING_RESULTS, False),
+                (PreparationStage.PLANNING_VOICES, False),
+                (PreparationStage.REFRESHING_STORY, False),
+                (PreparationStage.PREPARING_INPUTS, False),
+                (PreparationStage.GENERATING, True),
+                (PreparationStage.RECOVERING, True),
+                (PreparationStage.PUBLISHING_PACK, True),
+                (PreparationStage.RETAKING, False),
             ):
                 with self.subTest(stage=stage):
-                    setattr(preparation, stage, True)
-                    allowed = stage in {"generating", "recovering", "publishing_pack"}
+                    preparation.workflow.stage = stage
                     tray._apply_controller_action_state()
                     for control in (
                         tray.voice_preview_action,
@@ -3219,8 +3223,7 @@ class TrayApplicationTest(unittest.TestCase):
                     with patch.object(tray, "_open_narrator_picker") as open_picker:
                         tray.open_voice_previews()
                         self.assertEqual(open_picker.called, allowed)
-                    setattr(preparation, stage, False)
-            preparation.generating = True
+            preparation.workflow.stage = PreparationStage.GENERATING
             with patch.object(preparation, "apply_narrator_settings") as apply:
                 tray._apply_narrator_to_preparation(
                     tray.settings.updated(tts_speaker="marius"), preparation
@@ -3257,18 +3260,11 @@ class TrayApplicationTest(unittest.TestCase):
                 tray._narrator_finished(QDialog.DialogCode.Accepted)
                 self.assertEqual(tray.settings.tts_speaker, "marius")
                 self.assertEqual(preparation.settings, AppSettings())
-                self.assertTrue(preparation.generating)
+                self.assertIs(preparation.workflow.stage, PreparationStage.GENERATING)
                 self.assertFalse(preparation.voice_cancel_event.is_set())
                 self.wait_until(lambda: controller.is_live_running)
         finally:
-            for stage in (
-                "planning_voices",
-                "preparing_inputs",
-                "generating",
-                "recovering",
-                "publishing_pack",
-            ):
-                setattr(preparation, stage, False)
+            preparation.workflow.stage = PreparationStage.IDLE
             tray.pregeneration_dialog = None
             delete_dialog(preparation)
             tray.shutdown()

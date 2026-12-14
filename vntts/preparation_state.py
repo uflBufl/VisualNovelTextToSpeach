@@ -1,0 +1,152 @@
+"""Stories workflow decisions, independent of Qt, workers and storage."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum, auto
+
+
+class PreparationStage(Enum):
+    """The foreground operation. Optional sequence preparation runs alongside it."""
+
+    IDLE = "idle"
+    IMPORTING = "game import"
+    LOADING_RESULTS = "saved recordings"
+    PLANNING_VOICES = "voice matching"
+    REFRESHING_STORY = "story refresh"
+    PREPARING_INPUTS = "offline preparation"
+    GENERATING = "generation"
+    RECOVERING = "automatic recovery"
+    PUBLISHING_PACK = "final save"
+    RETAKING = "new takes"
+
+
+class StopAction(Enum):
+    CLOSE = auto()
+    CANCEL_LOAD = auto()
+    CANCEL_IMPORT = auto()
+    CANCEL_WORK = auto()
+    CANCEL_SEQUENCE = auto()
+    CANCEL_RETAKES = auto()
+
+
+class _Confirmation(Enum):
+    REQUIRED = auto()
+    REUSE_IF_UNCHANGED = auto()
+    CONFIRMED = auto()
+
+
+@dataclass(slots=True)
+class PreparationState:
+    stage: PreparationStage = PreparationStage.IDLE
+    # The review screen can already be visible while audio inputs are checked.
+    awaiting_confirmation: bool = False
+    close_requested: bool = False
+    rematch: bool = False
+    _refreshed: bool = False
+    _confirmation: _Confirmation = _Confirmation.REQUIRED
+
+    @property
+    def busy(self) -> bool:
+        return self.stage is not PreparationStage.IDLE
+
+    @property
+    def matching_voices(self) -> bool:
+        return self.stage in (
+            PreparationStage.PLANNING_VOICES,
+            PreparationStage.REFRESHING_STORY,
+        )
+
+    @property
+    def audio_active(self) -> bool:
+        return self.stage in (PreparationStage.GENERATING, PreparationStage.RECOVERING)
+
+    @property
+    def inputs_fixed(self) -> bool:
+        return self.audio_active or self.stage is PreparationStage.PUBLISHING_PACK
+
+    def begin_matching(
+        self, *, reuse_confirmation: bool = False, rematch: bool = False
+    ) -> None:
+        """A new user request owns a single refresh across matching and input checks."""
+        self.stage = PreparationStage.PLANNING_VOICES
+        self.awaiting_confirmation = False
+        self.rematch = rematch
+        self._refreshed = False
+        self._confirmation = (
+            _Confirmation.REUSE_IF_UNCHANGED
+            if reuse_confirmation
+            else _Confirmation.REQUIRED
+        )
+
+    def request_refresh(self) -> bool:
+        if self.close_requested or self._refreshed:
+            return False
+        self._refreshed = True
+        # A click confirming the old voice plan cannot authorize changed input.
+        if self._confirmation is _Confirmation.CONFIRMED:
+            self._confirmation = _Confirmation.REQUIRED
+        self.stage = PreparationStage.REFRESHING_STORY
+        return True
+
+    def show_confirmation(self) -> None:
+        self.awaiting_confirmation = True
+        self._confirmation = _Confirmation.REQUIRED
+
+    def confirm_voices(self) -> None:
+        self.awaiting_confirmation = False
+        self._confirmation = _Confirmation.CONFIRMED
+
+    def begin_inputs(self, has_saved_confirmation: Callable[[], bool]) -> bool:
+        """Return whether review should open while input preparation is running."""
+        self.stage = PreparationStage.PREPARING_INPUTS
+        if self._confirmation is _Confirmation.CONFIRMED:
+            return False
+        return not (
+            self._confirmation is _Confirmation.REUSE_IF_UNCHANGED
+            and has_saved_confirmation()
+        )
+
+    def can_generate(self, was_confirmed: Callable[[], bool]) -> bool:
+        """A saved choice must still match the newly prepared inputs."""
+        return self._confirmation is _Confirmation.CONFIRMED or (
+            self._confirmation is _Confirmation.REUSE_IF_UNCHANGED and was_confirmed()
+        )
+
+    def finish(self) -> None:
+        self.stage = PreparationStage.IDLE
+
+    def audio_finished(self, failed: int, *, recovered: bool) -> PreparationStage:
+        """Recover failures once, then either publish or wait for a user retry."""
+        if not failed:
+            self.stage = PreparationStage.PUBLISHING_PACK
+        elif recovered:
+            self.stage = PreparationStage.IDLE
+        else:
+            self.stage = PreparationStage.RECOVERING
+        return self.stage
+
+    def request_stop(
+        self, *, sequence_active: bool, from_button: bool = False
+    ) -> StopAction:
+        """A button can stop retakes in place. Window close waits for the worker."""
+        if self.stage is PreparationStage.LOADING_RESULTS:
+            self.finish()
+            return StopAction.CANCEL_LOAD
+        if from_button and self.stage is PreparationStage.RETAKING:
+            return StopAction.CANCEL_RETAKES
+        if not self.busy and not sequence_active:
+            return StopAction.CLOSE
+        self.close_requested = True
+        if self.stage is PreparationStage.IMPORTING:
+            return StopAction.CANCEL_IMPORT
+        return StopAction.CANCEL_WORK if self.busy else StopAction.CANCEL_SEQUENCE
+
+    @property
+    def ready_to_close(self) -> bool:
+        return self.close_requested and not self.busy
+
+    def consume_close(self) -> bool:
+        """Consume once before opening a modal prompt or accepting a late callback."""
+        requested = self.close_requested
+        self.close_requested = False
+        return requested

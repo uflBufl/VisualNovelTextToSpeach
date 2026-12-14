@@ -54,6 +54,7 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoiceCandidate,
     VoiceDecisionStore,
 )
+from vntts.preparation_state import PreparationStage  # noqa: E402
 from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
@@ -3233,7 +3234,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
 
             dialog.back_to_story_selection.click()
 
-            self.assertFalse(dialog._awaiting_voice_confirmation)
+            self.assertFalse(dialog.workflow.awaiting_confirmation)
             self.assertFalse(dialog.selection_panel.isHidden())
             self.assertTrue(dialog.voice_confirmation.isHidden())
             self.assertTrue(dialog.content_scroll.isHidden())
@@ -3400,7 +3401,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 dialog.link_identity.click()
 
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Rhiannon")
-            self.assertTrue(dialog.planning_voices)
+            self.assertTrue(dialog.workflow.matching_voices)
             self.assertEqual(len(pool.tasks), 1)
 
     def test_voice_plan_suggests_but_does_not_link_matching_names(self):
@@ -3554,7 +3555,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 pool.tasks.pop().run()
                 self.application.processEvents()
                 pool.tasks.clear()
-                dialog.preparing_inputs = False
+                dialog.workflow.finish()
                 dialog._show_voice_confirmation(plan)
                 dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
                 store.create.side_effect = OSError("voice reference changed")
@@ -3562,7 +3563,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 pool.tasks.pop().run()
                 self.application.processEvents()
                 self.assertFalse(dialog.selection_panel.isHidden())
-                self.assertFalse(dialog._awaiting_voice_confirmation)
+                self.assertFalse(dialog.workflow.awaiting_confirmation)
                 self.assertTrue(dialog.continue_button.isEnabled())
                 self.assertTrue(dialog.continue_button.isDefault())
                 self.assertTrue(dialog.cancel_button.autoDefault())
@@ -3583,23 +3584,44 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.continue_button.click()
             pool.tasks.pop().run()
             self.application.processEvents()
-            self.assertTrue(dialog.preparing_inputs)
+            self.assertIs(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             pool.tasks.clear()
-            dialog.preparing_inputs = False
+            dialog.workflow.finish()
             dialog._show_voice_confirmation(plan)
             dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
             dialog.inspect_character_voice.click()
-            self.assertTrue(dialog.planning_voices)
+            self.assertTrue(dialog.workflow.matching_voices)
             pool.tasks.pop().run()
             self.application.processEvents()
             self.assertEqual(voice_plan_store.create.call_count, 2)
-            self.assertTrue(dialog._awaiting_voice_confirmation)
+            self.assertTrue(dialog.workflow.awaiting_confirmation)
             self.assertFalse(dialog.voice_confirmation.isHidden())
             self.assertFalse(dialog.continue_button.isEnabled())
-            self.assertTrue(dialog.preparing_inputs)
+            self.assertIs(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             self.assertEqual(len(pool.tasks), 1)
             self.assertTrue(dialog.input_runner.active)
             self.assertIn("Checking", dialog.resume_status.text())
+
+    def test_repeated_story_change_stops_until_the_user_retries(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        dialog, pool, *_ = self._story_voice_dialog(root)
+        self.addCleanup(dialog.deleteLater)
+        dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+        error = PregenerationQueueError("Unable to read selected dialogue")
+        error.__cause__ = StoryContentChanged("Story content checksum changed")
+        dialog.input_store.materialize.side_effect = error
+
+        for attempt in (1, 2):
+            dialog.continue_button.click()
+            # Match, prepare, refresh the source, then match and prepare once more.
+            for _ in range(5):
+                pool.tasks.pop(0).run()
+                self.application.processEvents()
+            self.assertFalse(pool.tasks)
+            self.assertFalse(dialog.has_pending_work())
+            self.assertTrue(dialog.continue_button.isEnabled())
+            self.assertFalse(dialog.selection_panel.isHidden())
+            self.assertEqual(dialog.input_store.materialize.call_count, 2 * attempt)
 
     def test_deferred_input_check_recovers_a_changed_story(self):
         with TemporaryDirectory() as temporary_directory:
@@ -3619,8 +3641,8 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
 
             dialog._generation_input_finished(None, error)
 
-            self.assertTrue(dialog._recovering_stale_job)
-            self.assertTrue(dialog.planning_voices)
+            self.assertTrue(dialog.workflow.stage is PreparationStage.REFRESHING_STORY)
+            self.assertTrue(dialog.workflow.matching_voices)
             self.assertEqual(len(pool.tasks), 1)
 
 

@@ -2783,7 +2783,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             or reading.active
             or reading.transition is not None
             or dialog is not None
-            and (dialog.generating or dialog.recovering)
+            and dialog.workflow.audio_active
         )
 
     def toggle_moss_runtime(self) -> None:
@@ -7080,11 +7080,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return bool(
             preparation is not None
             and preparation.has_pending_work()
-            and not (
-                preparation.generating is True
-                or preparation.recovering is True
-                or preparation.publishing_pack is True
-            )
+            and preparation.workflow.inputs_fixed is not True
         )
 
     def _apply_preparation_reading_state(

@@ -2558,6 +2558,7 @@ def _render_stories(
     )
     from vntts.pregeneration_ui import OfflineAudioPreparationDialog
     from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
+    from vntts.preparation_state import PreparationStage
     from vntts.profiles import GameProfile, GameProfileStore
     from vntts.profiles_ui import GameProfilesDialog
     from vntts.readiness_ui import ReadinessDialog
@@ -3390,7 +3391,7 @@ def _render_stories(
             return dialog
 
         dialog._generation_input = _catalog_generation_input(dialog._job)
-        dialog.generating = True
+        dialog.workflow.stage = PreparationStage.GENERATING
         dialog.step.setText("Generate audio")
         dialog.cancel_button.setText("Cancel generation")
         dialog._start_generation_progress()
@@ -3413,7 +3414,7 @@ def _render_stories(
                 ready_line_ids=tuple(f"chapter-7:{index}" for index in range(14)),
             )
             dialog._progress_finished(progress, None)
-            dialog.generating = False
+            dialog.workflow.stage = PreparationStage.IDLE
             dialog._stop_generation_progress()
             dialog._preparation_paused(
                 "Generation paused",
@@ -3431,7 +3432,7 @@ def _render_stories(
             dialog.continue_button.setFocus()
             return dialog
 
-        dialog.generating = False
+        dialog.workflow.stage = PreparationStage.IDLE
         dialog._stop_generation_progress()
         dialog._render_generation_progress(OfflineGenerationProgress(generated=34))
         dialog._show_generation_results(

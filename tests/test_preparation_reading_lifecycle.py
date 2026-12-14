@@ -19,6 +19,7 @@ from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
 from vntts.game_pack import import_game_pack  # noqa: E402
 from vntts.ocr import DialogRegion  # noqa: E402
+from vntts.preparation_state import PreparationStage, PreparationState  # noqa: E402
 from vntts.reading_areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 
@@ -31,10 +32,7 @@ class PreparationPanel(QDialog):
         self.settings = settings
         self.current_settings = settings
         self.current_job = SimpleNamespace(identity=settings.generated_audio_manifest)
-        self.generating = True
-        self.recovering = False
-        self.publishing_pack = False
-        self.pending_work = True
+        self.workflow = PreparationState(stage=PreparationStage.GENERATING)
         self.requests = []
         self.observations = []
         self.reading_position = None
@@ -54,7 +52,7 @@ class PreparationPanel(QDialog):
         return self.current_settings
 
     def has_pending_work(self):
-        return self.pending_work
+        return self.workflow.busy
 
     def set_reading_status(self, message):
         self.reading_status.setText(message)
@@ -203,7 +201,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.assertIsNotNone(wizard)
         self.assertTrue(wizard.isVisible())
         self.assertIn("setup", panel.reading_status.text())
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         pool = ManualThreadPool()
         tray.onboarding_test_runner.thread_pool = pool
         tray.configuration_runner.thread_pool = pool
@@ -242,7 +240,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
             self.application.processEvents()
         start.assert_called_once_with()
         self.assertIsNone(tray.onboarding_wizard)
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         self.assertTrue(panel.has_pending_work())
         self.assertEqual(panel.settings.speech_rate_percent, 100)
         self.assertTrue(tray.settings.onboarding_completed)
@@ -263,7 +261,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
             controller.settings.generated_audio_manifest,
             panel.current_settings.generated_audio_manifest,
         )
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
 
     def test_cancelled_or_unsaved_setup_restores_runtime_and_leaves_generation_running(
         self,
@@ -287,18 +285,18 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 pool.run_next()
                 self.application.processEvents()
                 self.assertEqual(controller.settings, saved)
-                self.assertTrue(panel.generating)
+                self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
                 controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
     def test_reading_status_tracks_pending_preparation_for_the_attached_story(self):
         tray, _controller, panel, _saved = self._tray()
-        for pending, expected in (
-            (True, "preparation continues"),
-            (False, "Reading is ready"),
+        for stage, expected in (
+            (PreparationStage.GENERATING, "preparation continues"),
+            (PreparationStage.IDLE, "Reading is ready"),
         ):
-            with self.subTest(pending=pending):
-                panel.pending_work = pending
+            with self.subTest(stage=stage):
+                panel.workflow.stage = stage
                 self.assertTrue(
                     tray._attach_preparation_reading(
                         panel.current_settings, start_live=False
@@ -332,7 +330,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         controller.start.assert_not_called()
         controller.toggle_live.assert_not_called()
         self.assertEqual(pool.tasks, [])
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         self.assertEqual(
             tray._runtime_settings().generated_audio_manifest,
             panel.current_settings.generated_audio_manifest,
@@ -351,7 +349,9 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 panel.current_settings = panel.current_settings.updated(
                     live_sequence_plan=str(sequence), live_sequence_mode="audio-auto"
                 )
-                panel.generating = panel.pending_work = not completed
+                panel.workflow.stage = (
+                    PreparationStage.IDLE if completed else PreparationStage.GENERATING
+                )
                 tray.initial_start_runner.thread_pool = pool
                 with patch.object(tray, "schedule_hotkeys"):
                     wizard.accept()
@@ -395,7 +395,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         tray.set_ready(False)
         tray.dashboard.prepare_reading_button.click()
         self.assertIsNotNone(tray.onboarding_wizard)
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         tray.onboarding_wizard.reject()
 
     def test_stories_read_explains_when_another_setup_is_already_open(self):
@@ -430,7 +430,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                     tray._read_prepared_story(True)
                 self.assertIn(reason, panel.reading_status.text())
                 controller.toggle_live.assert_not_called()
-                self.assertTrue(panel.generating)
+                self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
                 tray._controller_busy = False
                 tray.shutdown()
 
@@ -444,7 +444,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         pool.run_next()
         self.application.processEvents()
         self.assertIn("Unable to initialize reading", panel.reading_status.text())
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         controller.toggle_live.assert_not_called()
 
     def test_close_during_speech_pause_or_audio_wait_keeps_reading_source(self):
@@ -487,7 +487,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
 
         self.assertIsNone(panel.reading_position)
         self.assertEqual(panel.observations, [("line", "hash")])
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         self.assertTrue(panel.has_pending_work())
         controller.emergency_stop.assert_not_called()
 
@@ -527,7 +527,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.application.processEvents()
 
         self.assertEqual(panel.reading_position, ("once", "hash"))
-        self.assertTrue(panel.generating)
+        self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
 
     def test_source_change_releases_position_and_keeps_preparation_running(self):
         for update in (
@@ -544,7 +544,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 tray._runtime_settings()
 
                 self.assertIsNone(panel.reading_position)
-                self.assertTrue(panel.generating)
+                self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
                 self.assertTrue(panel.has_pending_work())
 
     def test_progress_callbacks_are_safe_after_real_qt_deletion(self):
@@ -711,8 +711,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         tray, controller, panel, _saved = self._tray()
         self._read(tray, controller)
         selected = controller.settings
-        panel.generating = False
-        panel.pending_work = False
+        panel.workflow.stage = PreparationStage.IDLE
         tray._preparation_activity_changed(False)
         self.assertIn(
             "Preparation is stopped",

@@ -36,6 +36,7 @@ from vntts.pregeneration_setup import (  # noqa: E402
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import VoiceDecisionStore  # noqa: E402
+from vntts.preparation_state import PreparationStage  # noqa: E402
 from vntts.role_portrait import role_portrait  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
@@ -246,7 +247,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         ) as render:
             self.dialog._voice_plan_finished(self.plan, None)
 
-            self.assertTrue(self.dialog.preparing_inputs)
+            self.assertTrue(
+                self.dialog.workflow.stage is PreparationStage.PREPARING_INPUTS
+            )
             self.assertFalse(self.dialog.voice_confirmation.isHidden())
             self.assertFalse(self.dialog.continue_button.isEnabled())
             self.assertFalse(self.dialog.narrator_choice.isEnabled())
@@ -259,7 +262,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
             self.dialog.continue_button.click()
             self.dialog._confirm_voice_plan()
-            self.assertFalse(self.dialog.generating)
+            self.assertFalse(self.dialog.workflow.stage is PreparationStage.GENERATING)
             self.assertEqual(len(self.pool.tasks), 1)
             self.dialog.voice_routes.setCurrentRow(0)
             card = self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(0))
@@ -267,7 +270,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.pool.run_next()
             self.application.processEvents()
 
-            self.assertFalse(self.dialog.preparing_inputs)
+            self.assertFalse(
+                self.dialog.workflow.stage is PreparationStage.PREPARING_INPUTS
+            )
             self.assertIs(self.dialog.generation_input(), prepared)
             self.assertTrue(self.dialog.continue_button.isEnabled())
             self.assertTrue(self.dialog.narrator_choice.isEnabled())
@@ -321,7 +326,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
             reject.assert_called_once()
             self.assertIsNone(self.dialog.generation_input())
-            self.assertFalse(self.dialog.generating)
+            self.assertFalse(self.dialog.workflow.stage is PreparationStage.GENERATING)
 
     def test_unavailable_voice_choices_cannot_enable_generation_after_input_check(self):
         job, prepared, _result, _items = fixture(self.root / "prepared")
@@ -338,16 +343,18 @@ class VoicePlanOverviewTest(unittest.TestCase):
             side_effect=ValueError("Voice is unavailable"),
         ):
             self.dialog._voice_plan_finished(self.plan, None)
-            self.assertTrue(self.dialog.preparing_inputs)
+            self.assertTrue(
+                self.dialog.workflow.stage is PreparationStage.PREPARING_INPUTS
+            )
             self.assertFalse(self.dialog.continue_button.isEnabled())
 
             self.pool.run_next()
             self.application.processEvents()
 
-            self.assertFalse(self.dialog._awaiting_voice_confirmation)
+            self.assertFalse(self.dialog.workflow.awaiting_confirmation)
             self.assertTrue(self.dialog.voice_confirmation.isHidden())
             self.assertEqual(self.dialog.continue_button.text(), "Retry voice matching")
-            self.assertFalse(self.dialog.generating)
+            self.assertFalse(self.dialog.workflow.stage is PreparationStage.GENERATING)
 
     def test_imported_voice_names_remain_distinct_in_confirmation(self):
         for name in ("Zuzanna", "Everecho"):
@@ -479,7 +486,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.dialog.game_narrator_chooser.assert_called_once_with(
             self.dialog.settings, self.dialog, character=group.character
         )
-        self.assertTrue(self.dialog._awaiting_voice_confirmation)
+        self.assertTrue(self.dialog.workflow.awaiting_confirmation)
         self.assertTrue(self.dialog.continue_button.isEnabled())
 
     def test_editor_context_survives_deferred_initialization(self):
@@ -1234,7 +1241,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         with patch.object(self.dialog, "_start_generation_input") as start:
             self.dialog._voice_plan_finished(plan, None)
         start.assert_not_called()
-        self.assertTrue(self.dialog._awaiting_voice_confirmation)
+        self.assertTrue(self.dialog.workflow.awaiting_confirmation)
         self.assertFalse(self.dialog.continue_button.isEnabled())
         self.assertIn(
             "Choose a narrator", self.dialog.voice_confirmation_status.toPlainText()
