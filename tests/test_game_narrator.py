@@ -726,7 +726,6 @@ class GameNarratorTest(unittest.TestCase):
             dashboard.hide()
             dashboard.remove_narrator(dialog)
             dialog.setParent(None)
-            dashboard._quitting = True
             dashboard.close()
             dashboard.deleteLater()
             self.application.setStyleSheet(previous_style)
@@ -1452,7 +1451,6 @@ class GameNarratorTest(unittest.TestCase):
             dashboard.hide()
             dashboard.remove_narrator(dialog)
             dialog.setParent(None)
-            dashboard._quitting = True
             dashboard.close()
             dashboard.deleteLater()
 

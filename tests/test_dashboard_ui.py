@@ -233,7 +233,6 @@ class ControlDashboardTest(unittest.TestCase):
         )
         self.application.sendEvent(dashboard.game_window, wheel)
         self.assertEqual(requested, [second])
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -345,7 +344,6 @@ class ControlDashboardTest(unittest.TestCase):
             self.assertTrue(dashboard.live_button.text())
             self.assertTrue(dashboard.compact_button.isVisibleTo(dashboard))
             self.assertTrue(dashboard.dialogue_card.isVisibleTo(dashboard))
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -638,7 +636,6 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.resize(920, 600)
         self.application.processEvents()
         self.assertEqual(history.text(), "Full history…")
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -664,7 +661,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.action_reason.text(), "Capture permission missing")
         self.assertEqual(dashboard.prepare_reading_button.text(), "Check readiness")
         self.assertTrue(dashboard.prepare_reading_button.isVisibleTo(dashboard))
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -689,7 +685,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertIn("reading areas", dashboard.reading_hint.text())
         self.assertTrue(dashboard.reading_hint.isVisibleTo(dashboard))
         self.assertTrue(dashboard.prepare_reading_button.isDefault())
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -723,7 +718,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.game_window.geometry(), geometry)
         self.assertEqual(dashboard.game_window.currentText(), "Screen region")
         self.assertTrue(dashboard.game_window.isVisibleTo(dashboard))
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -827,7 +821,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertTrue(dashboard.sequence_resync_button.isVisibleTo(dashboard))
         dashboard.set_runtime_controls(RuntimeControlState(can_initialize=True))
         self.assertFalse(dashboard.sequence_resync_button.isVisibleTo(dashboard))
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -937,7 +930,6 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.auto_advance_requested.connect(requested.append)
         QTest.keyClick(dashboard.auto_advance_check, Qt.Key.Key_Space)
         self.assertEqual(requested, [False])
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -1322,7 +1314,6 @@ class ControlDashboardTest(unittest.TestCase):
                 QTest.keySequence(dashboard.dialogue, QKeySequence.StandardKey.Copy)
                 self.assertEqual(self.application.clipboard().text(), text)
                 self.assertIn(text, dashboard.reading_report())
-                dashboard._quitting = True
                 dashboard.close()
                 dashboard.deleteLater()
 
@@ -1358,7 +1349,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(dashboard.dialogue.toPlainText(), replacement)
         self.assertFalse(dashboard.dialogue.textCursor().hasSelection())
         self.assertEqual(dashboard.dialogue.verticalScrollBar().value(), 0)
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -1505,7 +1495,6 @@ class ControlDashboardTest(unittest.TestCase):
         dashboard.set_recognition("A changed observation")
         self.assertFalse(dashboard.recognition.textCursor().hasSelection())
         self.assertTrue(dashboard.recognition_area.isHidden())
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -1579,7 +1568,6 @@ class ControlDashboardTest(unittest.TestCase):
                 self.assertEqual(
                     dashboard.dialogue.toPlainText(), "The complete selected dialogue."
                 )
-                dashboard._quitting = True
                 dashboard.close()
                 dashboard.deleteLater()
 
@@ -2148,7 +2136,6 @@ class ControlDashboardTest(unittest.TestCase):
             dashboard.compact_button,
         ):
             self.assertTrue(widget.isVisibleTo(dashboard))
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -2489,7 +2476,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(background_events, [True])
         self.assertFalse(dashboard.isVisible())
         dashboard.keep_running_on_close = False
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 
@@ -2922,7 +2908,6 @@ class ControlDashboardTest(unittest.TestCase):
     def test_reading_and_compact_transport_actions_work_with_tab_and_space(self):
         dashboard = ControlDashboard(AppSettings())
         dashboard.show_reading()
-        dashboard._quitting = True
         compact = CompactController(platform="win32")
         for controls in (dashboard, compact):
             self.addCleanup(controls.deleteLater)
@@ -3171,7 +3156,6 @@ class ControlDashboardTest(unittest.TestCase):
                     compact.live_button.nextInFocusChain(), compact.pause_button
                 )
 
-                dashboard._quitting = True
                 dashboard.close()
                 dashboard.deleteLater()
                 compact.close()
@@ -3244,7 +3228,6 @@ class ControlDashboardTest(unittest.TestCase):
         self.application.processEvents()
         self.assertGreater(dashboard.content_scroll.verticalScrollBar().maximum(), 0)
         self.assertIn("OCR: eng", dashboard.reading_report())
-        dashboard._quitting = True
         dashboard.close()
         dashboard.deleteLater()
 

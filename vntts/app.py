@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
+from enum import Enum, auto
 from functools import partial
 from json import JSONDecodeError
 from multiprocessing import freeze_support
@@ -1984,6 +1985,13 @@ class _OnboardingModelSetupRequired(RuntimeError):
         self.repair_reason = repair_reason
 
 
+class _QuitPhase(Enum):
+    IDLE = auto()
+    CLOSING_VOICES = auto()
+    CLOSING_STORIES = auto()
+    QUEUED = auto()
+
+
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     _progress_preparation_active: bool
@@ -2267,7 +2275,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._initial_start_settings: AppSettings | None = None
         self._initial_start_sequence_reason: SequenceUnavailableReason | None = None
         self._shutting_down = False
-        self._quit_requested = False
+        self._quit_phase = _QuitPhase.IDLE
         self._reported_live = False
         self._reported_speech_paused = False
         self._reported_diagnostic_failure: str | None = None
@@ -5423,6 +5431,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             partial(self._restore_prepared_narration, dialog)
         )
         dialog.finished.connect(self._pregeneration_finished)
+        dialog.closeCancelled.connect(self._preparation_close_cancelled)
         dialog.readingRequested.connect(self._read_prepared_story)
 
         def warm_story_model() -> None:
@@ -5540,6 +5549,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.voice_auditions.cancel_warmup()
         self._apply_controller_action_state()
 
+    def _preparation_close_cancelled(self) -> None:
+        if (
+            self._quit_phase is _QuitPhase.CLOSING_STORIES
+            and self.sender() is self.pregeneration_dialog
+        ):
+            self._quit_phase = _QuitPhase.IDLE
+            self.set_status("Quit cancelled. Stories is still open.")
+
     def _pregeneration_finished(self, _result: int) -> None:
         dialog = self.pregeneration_dialog
         if dialog is None:
@@ -5557,10 +5574,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()
         self._apply_controller_action_state()
-        if self._quit_requested:
-            # Let dialog completion and native close events unwind before quitting.
-            QTimer.singleShot(0, self.application, self.application.quit)
-            return None
+        if self._quit_phase is _QuitPhase.CLOSING_STORIES:
+            self._continue_quit()
 
     def _reload_game_narrator(
         self,
@@ -6210,8 +6225,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.pregeneration_dialog.set_voice_editor_open(False)
             self.dashboard.remove_narrator(dialog)
             dialog.deleteLater()
-            if self._quit_requested:
-                self.request_quit()
+            if self._quit_phase is _QuitPhase.CLOSING_VOICES:
+                self._continue_quit()
             return
 
         def finish_mapping() -> None:
@@ -7578,9 +7593,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.unknown_speaker_continue_button = None
             self.unknown_speaker_cancel_button = None
         self.dashboard.keep_running_on_close = False
-        self.dashboard._quitting = True
         self._dispose_tray()
-        self.dashboard.close()
+        with QSignalBlocker(self.dashboard):
+            self.dashboard.close()
         self.compact_controller.close()
         if self.diagnostics_dialog is not None:
             self.diagnostics_dialog.close()
@@ -7615,27 +7630,40 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.moss_runtime_runner.cancel()
         self.onboarding_cancel_event.set()
 
+    @property
+    def _quit_requested(self) -> bool:
+        return self._quit_phase is not _QuitPhase.IDLE
+
     def request_quit(self) -> None:
-        self._quit_requested = True
-        # Embedded dialogs can be hidden by navigation or dashboard.close().
-        # close() may not emit finished then; reject() runs their cancellation
-        # lifecycle regardless of visibility and still waits for active work.
-        if self.narrator_dialog is not None:
-            # Reopen after the native close event finishes, so cancellation
-            # progress stays visible while the worker winds down.
+        if self._shutting_down:
+            return
+        if not self._quit_requested:
+            self._continue_quit()
+        if self._quit_phase is not _QuitPhase.QUEUED:
+            # A native close can hide the dashboard after a modal prompt returns.
             QTimer.singleShot(0, self.dashboard, self.dashboard.show)
+
+    def _continue_quit(self) -> None:
+        if self._shutting_down:
+            return
+        # A hidden embedded dialog may never finish via close(). Set its phase
+        # before reject(), which may finish synchronously or wait for a worker.
+        if self.narrator_dialog is not None:
+            self._quit_phase = _QuitPhase.CLOSING_VOICES
             self.dashboard.show_voices()
             self.set_status("Cancelling voice preview before quitting...")
             self.narrator_dialog.reject()
             return
         if self.pregeneration_dialog is not None:
-            QTimer.singleShot(0, self.dashboard, self.dashboard.show)
+            self._quit_phase = _QuitPhase.CLOSING_STORIES
             self.dashboard.show_stories()
             self.set_status(
                 "Closing story preparation safely; completed audio stays saved."
             )
             self.pregeneration_dialog.reject()
             return
+        # Let both dialog completion and native close events unwind first.
+        self._quit_phase = _QuitPhase.QUEUED
         QTimer.singleShot(0, self.application, self.application.quit)
 
 

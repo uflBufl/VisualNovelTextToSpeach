@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -696,6 +696,133 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     tray.shutdown()
                     tray.dashboard.deleteLater()
                     tray.compact_controller.deleteLater()
+
+    @contextmanager
+    def _open_stories_for_quit(self, root):
+        settings = AppSettings(keep_running_on_close=False)
+        content = inspect_story_index(write_story_index(root / "content"))
+        store = PregenerationJobStore(root / "jobs")
+        pool = ManualThreadPool()
+        dialog = OfflineAudioPreparationDialog(
+            settings,
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=store,
+            voice_decisions=VoiceDecisionStore(root / "voices.json"),
+            thread_pool=pool,
+        )
+        tray = TrayApplication(
+            self.application,
+            settings,
+            controller_factory=Mock(
+                return_value=Mock(is_ready=False, is_live_running=False)
+            ),
+        )
+        try:
+            with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
+                tray.open_pregeneration()
+            tray.show_dashboard()
+            dialog.story_selection_header.checkbox.click()
+            self.assertTrue(dialog.selected_story_ids())
+            with patch.object(self.application, "quit") as quit_application:
+                yield tray, dialog, store, content, pool, quit_application
+        finally:
+            tray.shutdown()
+            tray.dashboard.deleteLater()
+            tray.compact_controller.deleteLater()
+
+    def test_cancelled_story_save_prompt_aborts_quit_and_allows_retry(self):
+        for action in ("window", "tray"):
+            with (
+                self.subTest(action=action),
+                TemporaryDirectory() as directory,
+                self._open_stories_for_quit(Path(directory)) as session,
+            ):
+                tray, dialog, store, content, _, quit_application = session
+                selection = dialog.selected_story_ids()
+                request_quit = (
+                    tray.dashboard.close
+                    if action == "window"
+                    else tray.quit_action.trigger
+                )
+                tray.dashboard.show_reading()
+                with (
+                    patch.object(
+                        store, "save_selection", side_effect=OSError("Disk full")
+                    ),
+                    patch.object(
+                        QMessageBox,
+                        "question",
+                        return_value=QMessageBox.StandardButton.Cancel,
+                    ) as prompt,
+                ):
+                    request_quit()
+                    self.application.processEvents()
+                prompt.assert_called_once()
+                quit_application.assert_not_called()
+                self.assertTrue(dialog.isVisible())
+                self.assertIs(tray.open_pregeneration(), dialog)
+                self.assertEqual(dialog.selected_story_ids(), selection)
+
+                dialog.cancel_button.click()
+                self.application.processEvents()
+                self.assertIsNone(tray.pregeneration_dialog)
+                self.assertEqual(store.selection_for_content(content), selection)
+                quit_application.assert_not_called()
+                with public_pocket_model_readiness():
+                    tray.open_voice_previews()
+                    self.assertIsNotNone(tray.narrator_dialog)
+                    tray.narrator_dialog.reject()
+                    self.application.processEvents()
+                quit_application.assert_not_called()
+
+                request_quit()
+                request_quit()
+                self.application.processEvents()
+                quit_application.assert_called_once()
+
+    def test_delayed_stories_veto_releases_quit_after_voice_matching_stops(self):
+        for failure in ("save", "rollback"):
+            with (
+                self.subTest(failure=failure),
+                TemporaryDirectory() as directory,
+                self._open_stories_for_quit(Path(directory)) as session,
+            ):
+                tray, dialog, _, _, pool, quit_application = session
+                dialog.continue_button.click()
+                self.assertTrue(dialog.planning_voices)
+                tray.quit_action.trigger()
+                tray.dashboard.close()
+                self.application.processEvents()
+                self.assertTrue(dialog.voice_cancel_event.is_set())
+                self.assertTrue(dialog.isVisible())
+                quit_application.assert_not_called()
+                with (
+                    patch.object(
+                        dialog,
+                        "_restore_provisional_bindings",
+                        return_value=OSError("Cannot restore voices")
+                        if failure == "rollback"
+                        else None,
+                    ),
+                    patch.object(
+                        dialog, "_save_story_selection_drafts", return_value=False
+                    ),
+                    patch.object(
+                        QMessageBox,
+                        "question",
+                        return_value=QMessageBox.StandardButton.Cancel,
+                    ) as prompt,
+                ):
+                    self._run_tasks(pool, 1)
+                self.assertEqual(prompt.call_count, int(failure == "save"))
+                quit_application.assert_not_called()
+                self.assertIs(tray.open_pregeneration(), dialog)
+                self.assertTrue(dialog.cancel_button.isEnabled())
+                self.assertTrue(dialog.selection_panel.isVisible())
+                dialog.cancel_button.click()
+                self.application.processEvents()
+                self.assertIsNone(tray.pregeneration_dialog)
+                quit_application.assert_not_called()
 
     def test_quit_waits_for_voice_cleanup_then_finishes_idle_stories(self):
         with TemporaryDirectory() as directory:

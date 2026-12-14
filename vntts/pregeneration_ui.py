@@ -714,6 +714,7 @@ class OfflineAudioPreparationDialog(QDialog):
     readingRequested = Signal(bool)
     readingLineObserved = Signal(str, str)
     preparedNarratorRequested = Signal()
+    closeCancelled = Signal()
 
     def __init__(
         self,
@@ -6251,7 +6252,9 @@ class OfflineAudioPreparationDialog(QDialog):
         if error is not None or self._close_after_voice_cancel:
             restore_error = self._restore_provisional_bindings()
             if restore_error is not None:
-                self._close_after_voice_cancel = False
+                if self._close_after_voice_cancel:
+                    self._close_after_voice_cancel = False
+                    self.closeCancelled.emit()
                 error = PregenerationVoiceError(
                     "Voice matching stopped, but the previous voice choices could "
                     f"not be restored: {restore_error}"
@@ -6928,7 +6931,6 @@ class OfflineAudioPreparationDialog(QDialog):
         if self.has_pending_work():
             self._cancel_or_reject()
             return
-        self._close_after_voice_cancel = False
         if not self._confirm_selection_close():
             return
         self._stop_generation_progress()
@@ -6942,6 +6944,9 @@ class OfflineAudioPreparationDialog(QDialog):
         super().done(result)
 
     def _confirm_selection_close(self) -> bool:
+        # Consume the pending close before the prompt can run a nested event loop.
+        cancelled_work = self._close_after_voice_cancel
+        self._close_after_voice_cancel = False
         if not self._save_story_selection_drafts():
             choice = QMessageBox.question(
                 self,
@@ -6952,6 +6957,11 @@ class OfflineAudioPreparationDialog(QDialog):
                 QMessageBox.StandardButton.Cancel,
             )
             if choice != QMessageBox.StandardButton.Discard:
+                if cancelled_work:
+                    self.cancel_button.setEnabled(True)
+                    if self._pack_result is None and self.selection_panel.isHidden():
+                        self._return_to_story_selection()
+                self.closeCancelled.emit()
                 return False
             self._unsaved_story_selections.clear()
         return True

@@ -353,7 +353,6 @@ class ControlDashboard(QMainWindow):
         self._onboarding_completed = settings.onboarding_completed
         self._first_reading_visible = False
         self.keep_running_on_close = settings.keep_running_on_close
-        self._quitting = False
         self._live = False
         self._runtime = RuntimeControlState()
         self._manual_focus = False
@@ -2165,14 +2164,12 @@ class ControlDashboard(QMainWindow):
         self._report["Latest latency"] = ", ".join(parts) or "-"
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.keep_running_on_close and not self._quitting:
+        if self.keep_running_on_close:
             event.ignore()
             self.hide()
             self.hidden_to_background.emit()
             return
-        if not self._quitting:
-            self._quitting = True
-            self.quit_requested.emit()
+        self.quit_requested.emit()
         super().closeEvent(event)
 
 
