@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
+import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -508,6 +509,28 @@ def contained_generation_path(root: Path | str, relative: Path, label: str) -> P
     return candidate
 
 
+class RecordingPaths:
+    """Resolve each parent once within a single inspection of one output."""
+
+    def __init__(self, output: Path) -> None:
+        self.output = output
+        self._parents: dict[Path, Path] = {}
+
+    def resolve(self, relative: Path, label: str) -> Path:
+        # Windows paths can contain reparse points and drive-relative names.
+        if os.name == "nt" or relative.name == "..":
+            return contained_generation_path(self.output, relative, label)
+        parent = relative.parent
+        if parent not in self._parents:
+            self._parents[parent] = contained_generation_path(
+                self.output, parent, label
+            )
+        candidate = self._parents[parent] / relative.name
+        if candidate.is_symlink():
+            return contained_generation_path(self.output, relative, label)
+        return candidate
+
+
 def _integer(value: object, label: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise BulkGenerationError(f"{label} must be an integer")
@@ -523,6 +546,7 @@ def _nonnegative_int(value: object, label: str) -> int:
 
 __all__ = [
     "AudioQuality",
+    "RecordingPaths",
     "approved_manifest_entries",
     "audio_event_omission_entries",
     "contained_generation_path",

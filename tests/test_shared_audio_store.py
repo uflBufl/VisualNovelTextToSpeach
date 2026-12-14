@@ -25,8 +25,10 @@ from vntts.audio_store import (
     SharedAudioStore,
     SharedAudioStoreError,
     link_shared_audio,
+    stage_shared_audio,
 )
 from vntts.authoring.bulk_generation import run_bulk_generation
+from vntts.authoring.publication import staged_directory
 from vntts.path_safety import open_regular_binary
 from vntts.synthesis import SynthesisCompletion
 
@@ -205,6 +207,99 @@ class SharedAudioStoreTest(unittest.TestCase):
                 link_shared_audio(source, destination)
             self.assertEqual(destination.read_bytes(), b"other saved recording")
             self.assertEqual(list(root.glob(".*.link")), [])
+
+    def test_private_stage_links_saved_audio_and_syncs_once_before_publication(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            first = self.audio(root / "first.wav")
+            second = root / "second.wav"
+            write_pcm16_wav(second, [0.125, -0.25], 16000)
+            sources = (first, second, first)
+            digests = [
+                hashlib.sha256(path.read_bytes()).hexdigest() for path in sources
+            ]
+            with (
+                patch("vntts.audio_store._sync_directory") as sync,
+                patch("vntts.audio_store.open_regular_binary") as opened,
+                patch("vntts.audio_store.os.link", wraps=os.link) as linked,
+                patch.object(Path, "resolve", side_effect=AssertionError("resolve")),
+            ):
+                with stage_shared_audio(staging) as link:
+                    for source, digest in zip(sources, digests, strict=True):
+                        relative = link(source, digest)
+                        self.assertEqual(relative, f"audio/{digest}.wav")
+                        self.assertTrue(source.samefile(staging / relative))
+                    sync.assert_not_called()
+                sync.assert_called_once_with(staging / "audio")
+                self.assertEqual(linked.call_count, len(set(digests)))
+                opened.assert_not_called()
+
+    def test_private_stage_checks_independent_copies_sharing_a_digest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.audio(root / "first.wav")
+            duplicate = root / "copy.wav"
+            duplicate.write_bytes(source.read_bytes())
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            with stage_shared_audio(root) as link:
+                relative = link(source, digest)
+                self.assertEqual(link(duplicate, digest), relative)
+                duplicate.write_bytes(b"other saved recording")
+                with self.assertRaisesRegex(SharedAudioStoreError, "different content"):
+                    link(duplicate, digest)
+                self.assertTrue(source.samefile(root / relative))
+                self.assertEqual(duplicate.read_bytes(), b"other saved recording")
+
+    def test_private_stage_rejects_unsafe_digest_and_symlink_paths(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.audio(root / "first.wav")
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            with stage_shared_audio(root) as link:
+                with self.assertRaisesRegex(SharedAudioStoreError, "digest"):
+                    link(source, "../escaped")
+                self.assertFalse((root / "escaped.wav").exists())
+                alias = root / "alias.wav"
+                symlink_or_skip(alias, source)
+                with self.assertRaises(SharedAudioStoreError):
+                    link(alias, digest)
+                destination = root / "audio" / f"{digest}.wav"
+                symlink_or_skip(destination, source)
+                with self.assertRaises(SharedAudioStoreError):
+                    link(source, digest)
+                self.assertTrue(destination.is_symlink())
+
+    def test_failed_private_stage_discards_links_and_preserves_saved_recordings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.audio(root / "first.wav")
+            original = source.read_bytes()
+            digest = hashlib.sha256(original).hexdigest()
+            other = root / "other.wav"
+            other.write_bytes(b"different")
+            hard_link = os.link
+
+            def swapped_source(_source, destination, **kwargs):
+                hard_link(other, destination, **kwargs)
+
+            for operation, failure in (
+                ("os.link", OSError("cross-device")),
+                ("os.link", swapped_source),
+                ("_sync_directory", OSError("failed sync")),
+            ):
+                with (
+                    self.subTest(operation=operation, failure=failure),
+                    patch(f"vntts.audio_store.{operation}", side_effect=failure),
+                    self.assertRaises(OSError),
+                    staged_directory(root, prefix=".reuse-") as staging,
+                    stage_shared_audio(staging) as link,
+                ):
+                    link(source, digest)
+                self.assertFalse(staging.exists())
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(other.read_bytes(), b"different")
 
     def test_link_does_not_overwrite_destination_created_before_publication(self):
         with TemporaryDirectory() as directory:

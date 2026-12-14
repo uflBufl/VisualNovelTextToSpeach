@@ -6382,7 +6382,9 @@ class OfflineAudioPreparationDialog(QDialog):
             cpu_ms=(process_time() - cpu_started) * 1000,
         )
         started, cpu_started = monotonic(), process_time()
-        changes = self.publisher.inspect_changes(job, prepared, self.voice_cancel_event)
+        changes = self.publisher.inspect_changes(
+            job, prepared, self.voice_cancel_event, prepared_by=self.input_store
+        )
         record_background_operation(
             "pregeneration-acceptance-inspect-changes",
             (monotonic() - started) * 1000,

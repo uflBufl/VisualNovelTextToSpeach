@@ -8,12 +8,13 @@ import re
 import sqlite3
 import stat
 import wave
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
+from vntts.document_identity import is_lowercase_sha256
 from vntts.path_safety import (
     open_regular_binary,
     open_regular_candidate,
@@ -128,6 +129,44 @@ def link_shared_audio(
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def stage_shared_audio(staging: Path) -> Iterator[Callable[[Path, str], str]]:
+    """Link admitted recordings into a fresh private tree before publishing it."""
+    audio = staging / "audio"
+    audio.mkdir()
+    linked: dict[str, os.stat_result] = {}
+
+    def link(source: Path, digest: str) -> str:
+        if not is_lowercase_sha256(digest):
+            raise SharedAudioStoreError("Invalid saved audio digest")
+        destination = audio / f"{digest}.wav"
+        original = source.stat(follow_symlinks=False)
+        if not stat.S_ISREG(original.st_mode):
+            raise SharedAudioStoreError(f"Audio must be a regular file: {source}")
+        if digest in linked:
+            # Several lines may share a WAV, including independent legacy copies.
+            if not os.path.samestat(original, linked[digest]) and (
+                _digest(destination) != digest or _digest(source) != digest
+            ):
+                raise SharedAudioStoreError(
+                    f"Audio destination has different content: {destination}"
+                )
+            return f"audio/{destination.name}"
+        try:
+            os.link(source, destination, follow_symlinks=False)
+        except OSError as error:
+            raise SharedAudioStoreError(
+                f"Cannot hard-link saved audio from {source} to {destination}: {error}"
+            ) from error
+        if not os.path.samestat(original, destination.stat(follow_symlinks=False)):
+            raise SharedAudioStoreError(f"Saved audio changed while linking: {source}")
+        linked[digest] = original
+        return f"audio/{destination.name}"
+
+    yield link
+    _sync_directory(audio)
 
 
 _CATALOG_SCHEMA = {

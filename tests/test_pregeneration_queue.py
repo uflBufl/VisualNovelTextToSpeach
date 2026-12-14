@@ -21,6 +21,7 @@ from vntts_artifacts.story_index import StoryIndexError, load_story_index_docume
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.audio_store as audio_store_module
+import vntts.authoring.generation_state as generation_state
 import vntts.pregeneration_queue as queue_module
 from tests.bulk_generation_fixtures import (
     SyntheticRenderer,
@@ -30,6 +31,7 @@ from tests.bulk_generation_fixtures import (
 )
 from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.story_fixtures import semantic_evidence_document, semantic_evidence_entry
+from tests.symlink_support import symlink_or_skip
 from vntts.authoring.audio_events import audio_event_plan_for_record
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
@@ -1469,6 +1471,188 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertEqual(store.materialize(job, plan), first)
             for path, payload in baseline.items():
                 self.assertEqual(path.read_bytes(), payload)
+
+    def test_first_edit_reuses_admitted_items_and_forecast_after_reopening(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            original = PregenerationInputStore(jobs).materialize(job, plan)
+            generate_prepared(
+                original, PocketRenderer(), include_characters=("Rhiannon",)
+            )
+            store = PregenerationInputStore(jobs)
+            reopened = store.materialize(job, plan)
+            publisher = OfflinePackPublisher()
+            revised = replace(
+                plan,
+                groups=tuple(
+                    replace(group, control_sha256="b" * 64) for group in plan.groups
+                ),
+            )
+            with (
+                patch.object(
+                    generation_state,
+                    "_validate_state_item",
+                    wraps=generation_state._validate_state_item,
+                ) as checked,
+                patch(
+                    "vntts.pregeneration_pack.load_stable_generation_queue"
+                ) as loaded,
+                patch(
+                    "vntts.pregeneration_pack.load_generation_state_from_snapshot"
+                ) as state,
+            ):
+                first = publisher.inspect_changes(job, reopened, prepared_by=store)
+                edited = store.materialize(job, revised)
+                after = publisher.inspect_changes(job, edited, prepared_by=store)
+                checked.assert_not_called()
+                loaded.assert_not_called()
+                state.assert_not_called()
+            self.assertEqual((after.reused, after.new), (2, 2))
+            self.assertEqual(first, after)
+            self.assertEqual(after, publisher.inspect_changes(job, edited))
+            self.assertEqual(store.materialize(job, plan), reopened)
+            self.assertEqual(
+                first, publisher.inspect_changes(job, reopened, prepared_by=store)
+            )
+
+    def test_first_edit_keeps_new_reviews_and_catalog_precedence(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+
+            def edit(digit):
+                return replace(
+                    plan,
+                    groups=tuple(
+                        replace(group, control_sha256=digit * 64)
+                        for group in plan.groups
+                    ),
+                )
+
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(original, PocketRenderer())
+            copied = store.materialize(job, edit("b"))
+            earlier, later = sorted((original, copied), key=lambda p: p.directory)
+            store = PregenerationInputStore(jobs)
+            store.materialize(job, plan if later == original else edit("b"))
+            path = generation_state_path(earlier.output_directory)
+            key = next(iter(load_generation_state(path, earlier.queue)["items"]))
+            review_generation_item(path, key, "approved")
+            with patch.object(
+                generation_state,
+                "_validate_state_item",
+                wraps=generation_state._validate_state_item,
+            ) as checked:
+                edited = store.materialize(job, edit("c"))
+                self.assertEqual(
+                    [call.args[0] for call in checked.call_args_list], [key]
+                )
+            state = load_generation_state(
+                generation_state_path(edited.output_directory), edited.queue
+            )
+            self.assertEqual(state["items"][key]["review_status"], "approved")
+
+    def test_forecast_reloads_concurrent_generation_review_and_queue_changes(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(
+                original, PocketRenderer(), include_characters=("Rhiannon",)
+            )
+            prepared = store.materialize(job, plan)
+            publisher = OfflinePackPublisher()
+            path = generation_state_path(prepared.output_directory)
+            key = next(iter(load_generation_state(path, prepared.queue)["items"]))
+            review_generation_item(path, key, "approved")
+            with patch(
+                "vntts.pregeneration_pack.load_generation_state_from_snapshot",
+                wraps=load_generation_state_from_snapshot,
+            ) as loaded:
+                publisher.inspect_changes(job, prepared, prepared_by=store)
+                loaded.assert_called_once()
+            prepared = store.materialize(job, plan)
+            generate_prepared(
+                prepared, PocketRenderer(), include_characters=("Hotelier",)
+            )
+            forecast = publisher.inspect_changes(job, prepared, prepared_by=store)
+            self.assertEqual((forecast.reused, forecast.new), (3, 1))
+            self.assertEqual(forecast, publisher.inspect_changes(job, prepared))
+            prepared = store.materialize(job, plan)
+            prepared.queue.write_bytes(prepared.queue.read_bytes() + b" ")
+            with self.assertRaises((OfflinePackError, BulkGenerationError)):
+                publisher.inspect_changes(job, prepared, prepared_by=store)
+
+    def test_unchanged_state_does_not_authorize_replaced_recording_paths(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self.fixture(root)
+            store = PregenerationInputStore(jobs)
+            original = store.materialize(job, plan)
+            generate_prepared(original, PocketRenderer())
+            prepared = store.materialize(job, plan)
+            state = load_generation_state(
+                generation_state_path(prepared.output_directory), prepared.queue
+            )
+            wav = (
+                prepared.output_directory / next(iter(state["items"].values()))["path"]
+            )
+            publisher = OfflinePackPublisher()
+            for path in (wav, prepared.output_directory / "audio"):
+                with self.subTest(path=path):
+                    outside = root / path.name
+                    path.rename(outside)
+                    symlink_or_skip(path, outside, target_is_directory=outside.is_dir())
+                    try:
+                        with self.assertRaisesRegex(BulkGenerationError, "stay within"):
+                            publisher.inspect_changes(job, prepared, prepared_by=store)
+                    finally:
+                        path.unlink()
+                        outside.rename(path)
+
+    def test_equal_looking_json_values_do_not_authorize_changed_evidence(self):
+        with TemporaryDirectory() as directory:
+            job, jobs, plan, _ = self.fixture(Path(directory))
+            store = PregenerationInputStore(jobs)
+            prepared = store.materialize(job, plan)
+            generate_prepared(prepared, PocketRenderer())
+            store.materialize(job, plan)
+            path = generation_state_path(prepared.output_directory)
+            state = load_generation_state(path, prepared.queue)
+            take = next(iter(state["items"].values()))
+            self.assertIsInstance(take["seed_applied"], bool)
+            take["seed_applied"] = int(take["seed_applied"])
+            generation_state.write_generation_state(path, state)
+            with self.assertRaisesRegex(BulkGenerationError, "seed_applied"):
+                store.materialize(job, plan)
+
+    def test_cached_source_cannot_supply_audio_from_a_redirected_directory(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self.fixture(root)
+            store = PregenerationInputStore(jobs)
+            plans = sorted(
+                (
+                    replace(
+                        plan,
+                        groups=tuple(
+                            replace(group, control_sha256=digit * 64)
+                            for group in plan.groups
+                        ),
+                    )
+                    for digit in "bcd"
+                ),
+                key=lambda p: _generation_input_identity(job, p),
+            )
+            source = store.materialize(job, plans[0])
+            generate_prepared(source, PocketRenderer())
+            store.materialize(job, plans[1])
+            audio = source.output_directory / "audio"
+            outside = root / "outside"
+            audio.rename(outside)
+            symlink_or_skip(audio, outside, target_is_directory=True)
+            with self.assertRaisesRegex(PregenerationQueueError, "stay within"):
+                store.materialize(job, plans[2])
 
     def test_repeated_edits_preserve_line_decisions_until_saved_results_change(self):
         with TemporaryDirectory() as directory:

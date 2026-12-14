@@ -44,9 +44,9 @@ from vntts_artifacts.voice_manifest import (
 from vntts.audio_store import SharedAudioStore, link_shared_audio
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
+    RecordingPaths,
     approved_manifest_entries,
     audio_event_omission_entries,
-    contained_generation_path,
 )
 from vntts.authoring.generation_state import (
     generation_item_status,
@@ -92,6 +92,7 @@ from vntts.pregeneration_generation import (
 )
 from vntts.pregeneration_queue import (
     PregenerationInput,
+    PregenerationInputStore,
     load_generation_input_metadata,
 )
 from vntts.pregeneration_setup import (
@@ -300,9 +301,9 @@ class StoryAudioInspector:
         paths: tuple[Path, Path],
         before: dict[Path, tuple[int, ...]],
     ) -> tuple[str, str, str]:
+        locations = RecordingPaths(paths[1].parent)
         for relative in read_audio_paths(paths[1]):
-            contained_generation_path(
-                paths[1].parent,
+            locations.resolve(
                 safe_relative_path(relative, "Saved recording"),
                 "Saved recording",
             )
@@ -363,11 +364,11 @@ class StoryAudioInspector:
         )
         if indexed is not None and not indexed[1]:
             self._check_saved_input(directory, document, paths, before)
+            locations = RecordingPaths(state_path.parent)
             return {
                 line_id: [
                     (
-                        contained_generation_path(
-                            state_path.parent,
+                        locations.resolve(
                             audio.relative_to(state_path.parent),
                             "Saved recording",
                         ),
@@ -707,6 +708,8 @@ class OfflinePackPublisher:
         job: PregenerationJob,
         generation_input: PregenerationInput,
         cancel_event: Cancellation | None = None,
+        *,
+        prepared_by: PregenerationInputStore | None = None,
     ) -> OfflinePreparationChanges:
         """Read-only forecast using the same validated base and resume state as publication."""
         _raise_if_cancelled(cancel_event)
@@ -720,19 +723,27 @@ class OfflinePackPublisher:
         base, _source = _load_incremental_base(self.base_pack, job, story)
         _record_acceptance_phase("base-load", phase_started, cpu_started)
         phase_started, cpu_started = perf_counter(), process_time()
-        queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
-        if queue_sha256 != generation_input.queue_sha256:
-            raise OfflinePackError("Generation queue changed before confirmation")
         state_path = generation_state_path(_generation_output(generation_input))
-        state = (
-            load_generation_state_from_snapshot(
-                state_path, queue, queue_sha256, validate_files=False
-            )
-            if state_path.exists()
-            else {"items": {}}
+        snapshot = (
+            prepared_by.resume_snapshot(generation_input)
+            if prepared_by is not None
+            else None
         )
+        if snapshot is not None:
+            queue, state_items = snapshot
+        else:
+            queue, queue_sha256 = load_stable_generation_queue(generation_input.queue)
+            if queue_sha256 != generation_input.queue_sha256:
+                raise OfflinePackError("Generation queue changed before confirmation")
+            state = (
+                load_generation_state_from_snapshot(
+                    state_path, queue, queue_sha256, validate_files=False
+                )
+                if state_path.exists()
+                else {"items": {}}
+            )
+            state_items = _state_items(state)
         _record_acceptance_phase("resume-state", phase_started, cpu_started)
-        state_items = _state_items(state)
         results = tuple(state_items.values())
         saved = {
             result["line_id"]: result["file_sha256"]

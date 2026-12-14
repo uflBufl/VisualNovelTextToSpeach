@@ -5,8 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib
-from collections.abc import Mapping
-from dataclasses import asdict
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, TypeAlias
 
@@ -38,6 +39,7 @@ from vntts.authoring.failure_repair import (
 )
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
+    RecordingPaths,
     contained_generation_path,
     safe_generation_relative_path,
     validate_success_file_with_speech_quality,
@@ -127,6 +129,28 @@ StateItems: TypeAlias = dict[str, StateObject]
 QueueById: TypeAlias = dict[str, VoiceGenerationQueueItem]
 
 
+@dataclass(frozen=True)
+class ValidatedRecordings:
+    """Successful item evidence from the last prepared dialogue."""
+
+    queue_by_id: QueueById
+    items: StateItems
+
+    def matches(self, item: VoiceGenerationQueueItem, result: StateObject) -> bool:
+        previous = self.items.get(item.queue_id)
+        if (
+            previous is None
+            or result.get("status") not in ("approved", "generated")
+            or self.queue_by_id.get(item.queue_id) != item
+        ):
+            return False
+        # A copied take can have a different local path. Compare all other
+        # fields, including review evidence and JSON types (True == 1 in Python).
+        return json.dumps(previous | {"path": None}) == json.dumps(
+            result | {"path": None}
+        )
+
+
 def generation_state_items(state: StateObject) -> StateItems:
     items = state.get("items")
     if not isinstance(items, dict) or not all(
@@ -212,6 +236,7 @@ def load_generation_state_from_snapshot(
     state_document: StateObject | None = None,
     selected_line_ids: frozenset[str] | None = None,
     validate_files: bool = True,
+    validated_recordings: ValidatedRecordings | None = None,
 ) -> StateObject:
     """Load captured queue authority with optional selected-line audio auditing."""
     state_path = generation_state_file(state_path)
@@ -237,6 +262,7 @@ def load_generation_state_from_snapshot(
         queue_sha256,
         selected_line_ids=selected_line_ids,
         validate_files=validate_files,
+        validated_recordings=validated_recordings,
     )
     return state
 
@@ -487,6 +513,7 @@ def _validate_state_document(
     *,
     selected_line_ids: frozenset[str] | None = None,
     validate_files: bool = True,
+    validated_recordings: ValidatedRecordings | None = None,
 ) -> None:
     schema_pair = (state.get("schema"), state.get("schema_version"))
     if type(state.get("schema_version")) is not int or schema_pair != (
@@ -509,12 +536,22 @@ def _validate_state_document(
     queue_by_id = (
         None if queue is None else {item.queue_id: item for item in queue.items}
     )
+    locations = RecordingPaths(output_directory)
     for queue_id, result in state_items.items():
         item = None if queue_by_id is None else queue_by_id.get(queue_id)
+        if (
+            not validate_files
+            and validated_recordings is not None
+            and item is not None
+            and isinstance(result, dict)
+            and validated_recordings.matches(item, result)
+        ):
+            _validate_success_location(result, queue_id, output_directory, locations)
+            continue
         _validate_state_item(
             queue_id,
             result,
-            output_directory,
+            locations,
             queue_by_id,
             validate_files=(
                 validate_files
@@ -547,7 +584,7 @@ def _validate_state_metadata(
 def _validate_state_item(
     queue_id: object,
     result: object,
-    output_directory: Path,
+    locations: RecordingPaths,
     queue_by_id: QueueById | None,
     *,
     validate_files: bool = True,
@@ -579,9 +616,10 @@ def _validate_state_item(
         _validate_success_item(
             queue_id,
             result,
-            output_directory,
+            locations.output,
             queue_item,
             validate_files=validate_files,
+            locations=None if validate_files else locations,
         )
     _validate_failure_repair_record(result, queue_id, queue_item)
     _validate_seed_application(result, queue_id)
@@ -2692,6 +2730,7 @@ def _validate_success_item(
     queue_item: VoiceGenerationQueueItem | None,
     *,
     validate_files: bool = True,
+    locations: RecordingPaths | None = None,
 ) -> None:
     if queue_item is not None and (
         result.get("line_id") != queue_item.line_id
@@ -2703,15 +2742,39 @@ def _validate_success_item(
     _validate_success_item_inputs(result, queue_id)
     _validate_synthesis_identity(result, queue_id, queue_item)
     _validate_current_success_item(result, queue_id)
-    relative = safe_generation_relative_path(
-        result.get("path"), f"State item {queue_id!r} path"
-    )
-    audio = contained_generation_path(output_directory, relative, "Generated WAV")
-    _validate_success_audio_event_composition(result, queue_id, output_directory)
+    audio = _validate_success_location(result, queue_id, output_directory, locations)
     if not validate_files:
         return
     _required_sha256(result.get("file_sha256"), f"State item {queue_id!r} file_sha256")
     _validate_success_speech_quality(result, queue_id, audio)
+
+
+def validate_recording_locations(
+    output: Path, items: Iterable[tuple[str, StateObject]]
+) -> None:
+    """File links can change without a write to the generation database."""
+    locations = RecordingPaths(output)
+    for key, result in items:
+        if result.get("status") in ("approved", "generated"):
+            _validate_success_location(result, key, output, locations)
+
+
+def _validate_success_location(
+    result: StateObject,
+    queue_id: str,
+    output_directory: Path,
+    locations: RecordingPaths | None = None,
+) -> Path:
+    relative = safe_generation_relative_path(
+        result.get("path"), f"State item {queue_id!r} path"
+    )
+    audio = (
+        locations.resolve(relative, "Generated WAV")
+        if locations is not None
+        else contained_generation_path(output_directory, relative, "Generated WAV")
+    )
+    _validate_success_audio_event_composition(result, queue_id, output_directory)
+    return audio
 
 
 def _validate_success_item_inputs(result: StateObject, queue_id: str) -> None:
@@ -2968,6 +3031,7 @@ __all__ = [
     "STATE_SCHEMA",
     "STATE_VERSION",
     "StateItems",
+    "ValidatedRecordings",
     "generation_state_items",
     "contained_state_path",
     "control_directory_digest",
@@ -2986,6 +3050,7 @@ __all__ = [
     "validate_failure_repair_record",
     "validate_generation_state_document",
     "validate_live_fallback_evidence",
+    "validate_recording_locations",
     "validate_seed_application",
     "validate_success_item",
     "validate_synthesis_identity",

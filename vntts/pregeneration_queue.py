@@ -39,6 +39,7 @@ from vntts.audio_store import (
     _sync_directory,
     _sync_regular_file,
     link_shared_audio,
+    stage_shared_audio,
 )
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.audio_events import (
@@ -54,12 +55,15 @@ from vntts.authoring.generation_state import (
     STATE_SCHEMA,
     STATE_VERSION,
     BulkGenerationError,
+    StateItems,
+    ValidatedRecordings,
     generation_state_file,
     generation_state_items,
     generation_state_sha256,
     generation_state_snapshot,
     load_generation_state_from_snapshot,
     load_stable_generation_queue,
+    validate_recording_locations,
     write_generation_state,
 )
 from vntts.authoring.publication import (
@@ -263,6 +267,19 @@ class _RecordingHistory:
     profile: str
     identities: dict[str, QueueItemReuseIdentity] | None = None
     sources: dict[Path, _RecordingScan] = field(default_factory=dict)
+    validated: ValidatedRecordings | None = None
+    state_revision: tuple[object, ...] | None = None
+
+    def remember(
+        self,
+        queue: VoiceGenerationQueue,
+        items: StateItems,
+        revision: tuple[object, ...] | None,
+    ) -> None:
+        self.validated = ValidatedRecordings(
+            {item.queue_id: item for item in queue.items}, items
+        )
+        self.state_revision = revision
 
 
 @dataclass(frozen=True)
@@ -300,6 +317,32 @@ class PregenerationInputStore:
     def __init__(self, job_store: PregenerationJobStore) -> None:
         self.job_store = job_store
         self._previous: _PreparedDialogue | None = None
+
+    def resume_snapshot(
+        self, prepared: PregenerationInput
+    ) -> tuple[VoiceGenerationQueue, StateItems] | None:
+        """Share one preparation with its forecast while both files are current."""
+        previous = self._previous
+        if previous is None or previous.prepared != prepared:
+            return None
+        try:
+            if sha256_file(prepared.queue) != prepared.queue_sha256:
+                return None
+        except OSError, ValueError:
+            return None
+        state = generation_state_path(prepared.output_directory)
+        if not state.exists():
+            return previous.queue, {}
+        history = previous.history
+        if (
+            history.validated is None
+            or history.state_revision is None
+            or _resume_revision(state) != history.state_revision
+        ):
+            return None
+        items = history.validated.items
+        validate_recording_locations(prepared.output_directory, items.items())
+        return previous.queue, items
 
     def load_for_review(self, job_id: str, identity: str) -> PregenerationInput:
         if not is_lowercase_sha256(identity):
@@ -396,6 +439,7 @@ class PregenerationInputStore:
             ):
                 history.identities = prior.history.identities
                 history.sources = prior.history.sources.copy()
+                history.validated = prior.history.validated
             _reuse_completed_audio(
                 result, queue, plan, self.job_store, history, job.created_at
             )
@@ -938,14 +982,19 @@ def _reuse_completed_audio(
     """Carry verified completed lines across voice-plan revisions without rendering."""
     state_path = generation_state_path(current.output_directory)
     queue_sha256 = current.queue_sha256
-    existing = (
-        load_generation_state_from_snapshot(
-            state_path, queue, queue_sha256, validate_files=False
+    protected: StateItems = {}
+    existing = None
+    if state_path.exists():
+        revision = _resume_revision(state_path)
+        existing = load_generation_state_from_snapshot(
+            state_path,
+            queue,
+            queue_sha256,
+            validate_files=False,
+            validated_recordings=history.validated,
         )
-        if state_path.exists()
-        else None
-    )
-    protected = {} if existing is None else generation_state_items(existing)
+        protected = generation_state_items(existing)
+        history.remember(queue, protected, revision)
     if existing is not None and existing.get("active") is not None:
         _initialize_audio_event_omissions(current, queue, decided_at=decided_at)
         return
@@ -959,6 +1008,7 @@ def _reuse_completed_audio(
             recordings,
             controls,
             decided_at,
+            history,
             new_output=existing is None,
         )
         if existing is None:
@@ -1066,23 +1116,37 @@ def _select_reusable_recordings(
 def _recording_revision(
     directory: Path, state: Path, document: dict[str, object]
 ) -> tuple[object, ...]:
-    validate_database_path(state)
     files = [
         directory / name
         for name in ("queue.jsonl", "story-index.jsonl", "voice-manifest.json")
     ]
     if document.get("source_audio_semantic_evidence_sha256") is not None:
         files.append(directory / "source-audio-semantic-evidence.json")
-    files.append(state)
+    return (
+        document,
+        *(reusable_file_signature(path) or sha256_file(path) for path in files),
+        *_state_revision(state),
+    )
+
+
+def _state_revision(state: Path) -> tuple[object, ...]:
+    validate_database_path(state)
+    files = [state]
     files.extend(
         sidecar
         for suffix in ("-wal", "-shm", "-journal")
         if (sidecar := state.with_name(state.name + suffix)).exists()
     )
-    return (
-        document,
-        *(reusable_file_signature(path) or sha256_file(path) for path in files),
-    )
+    return tuple(reusable_file_signature(path) or sha256_file(path) for path in files)
+
+
+def _resume_revision(state: Path) -> tuple[object, ...] | None:
+    # Leave an in-progress transaction or disappearing journal to SQLite.
+    try:
+        revision = _state_revision(state)
+    except OSError, ValueError:
+        return None
+    return revision if len(revision) == 1 else None
 
 
 @dataclass
@@ -1112,6 +1176,10 @@ class _RecordingSelection:
         if saved is not None and saved.allowed:
             eligible = self.matching(saved)
             retained = eligible.intersection(saved.recordings)
+            if retained:
+                validate_recording_locations(
+                    state.parent, ((key, saved.recordings[key][1]) for key in retained)
+                )
             needed.difference_update(saved.checked)
             needed.update(eligible - retained)
             if not needed:
@@ -1267,6 +1335,7 @@ class _RecordingSelection:
                 old_sha256,
                 state_document=state,
                 validate_files=False,
+                validated_recordings=self.history.validated,
             )
             for queue_id in eligible:
                 result = old_items[queue_id]
@@ -1308,6 +1377,7 @@ def _publish_reused_recordings(
     recordings: _ReusableRecordings,
     controls: dict[str, object],
     decided_at: str,
+    history: _RecordingHistory,
     *,
     new_output: bool,
 ) -> None:
@@ -1316,11 +1386,10 @@ def _publish_reused_recordings(
     try:
         with staged_directory(output.parent, prefix=".generation-reuse-") as staging:
             items = {}
-            for queue_id, (source, result) in recordings.items():
-                digest = str(result["file_sha256"])
-                relative = f"audio/{digest}.wav"
-                link_shared_audio(source, staging / relative, expected_sha256=digest)
-                items[queue_id] = {**result, "path": relative}
+            with stage_shared_audio(staging) as link:
+                for queue_id, (source, result) in recordings.items():
+                    relative = link(source, str(result["file_sha256"]))
+                    items[queue_id] = {**result, "path": relative}
             if new_output:
                 # The selected takes were already admitted against these exact
                 # dialogue and synthesis identities. Finish in private staging.
@@ -1350,7 +1419,10 @@ def _publish_reused_recordings(
                         changed_items=changed,
                         controls_unchanged=True,
                     )
+                revision = _resume_revision(staged_state)
                 rename_directory_no_replace(staging, output)
+                _sync_directory(output.parent)
+                history.remember(queue, items, revision)
                 return
             with GenerationLease(
                 output,
@@ -1359,11 +1431,18 @@ def _publish_reused_recordings(
             ):
                 state_path = generation_state_path(output)
                 latest = load_generation_state_from_snapshot(
-                    state_path, queue, queue_sha256, validate_files=False
+                    state_path,
+                    queue,
+                    queue_sha256,
+                    validate_files=False,
+                    validated_recordings=history.validated,
                 )
                 if latest.get("active") is not None:
                     return
                 latest_items = generation_state_items(latest)
+                audio = output / "audio"
+                if audio.is_symlink() or audio.is_junction():
+                    raise PregenerationQueueError("Saved audio directory is linked")
                 for queue_id, result in items.items():
                     if queue_id not in latest_items:
                         relative = str(result["path"])
@@ -1381,6 +1460,7 @@ def _publish_reused_recordings(
                     else controls
                 )
                 write_generation_state(state_path, latest)
+                history.remember(queue, latest_items, _resume_revision(state_path))
     except (AtomicPublicationError, BulkGenerationError, OSError, ValueError) as error:
         raise PregenerationQueueError(
             f"Unable to reuse saved offline audio: {error}"

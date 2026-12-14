@@ -1,9 +1,9 @@
 # TODO
 
-## Saved audio after a Stories voice edit
+## Stories voice edits
 
-- [ ] Profile the first edit after reopening a partially generated story. In `_reuse_completed_audio`, the current output protects its existing results, so the first new output may need to admit most of the same lines from older inputs. Reuse verified results where catalog precedence and review decisions permit. Compare first edit, later edits, newly reviewed audio and undo against independent preparation.
-- [ ] In `_publish_reused_recordings`, measure creating and syncing a hard link per retained recording. Check whether private staging can sync directories once per batch. Trace the subsequent state reload in `OfflinePackPublisher.inspect_changes`. Preserve atomic recovery, old playable outputs and accurate progress if generation or review updates the state concurrently.
+- [ ] Before the voice list is painted, trace the remaining UI-thread `VoiceLibrary._read_index` during save and narrator refresh. Reuse a current library snapshot where possible. Check external binding changes, rollback, and the selected role on return.
+- [ ] Prototype delaying hard links for intermediate voice choices until a playable output is actually needed. Each distinct retained WAV still needs a link in every new self-contained output. Check forecast, review, generation, cancellation, reopening and undo against independently materialized outputs, including edits made during generation. Keep previously published outputs playable.
 
 ## Desktop UX follow-up
 
