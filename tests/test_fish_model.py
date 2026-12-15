@@ -5,6 +5,8 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
+from vntts.asset_integrity import model_file_identity
+from vntts.document_identity import sha256_file
 from vntts.fish_model import (
     CODEC_FILE,
     CODEC_REVISION,
@@ -76,6 +78,41 @@ class FishModelTest(unittest.TestCase):
         with self.assertRaises(TTSConfigurationError):
             fish_model_directory(str(directory), verify=False)
 
+    def test_digest_reuse_requires_reliable_file_change_times(self):
+        directory = self.model()
+        weights = directory / "model.safetensors"
+        for system, ctime, reusable in (
+            ("nt", 123456789, False),
+            ("posix", 123000000, False),
+            ("posix", 123456789, True),
+        ):
+            weights.write_bytes(b"model")
+            unchanged = model_file_identity(weights)._replace(inode=1, ctime_ns=ctime)
+            with (
+                self.subTest(system=system, ctime=ctime),
+                patch("vntts.asset_integrity.os_name", system),
+                patch(
+                    "vntts.fish_model.model_file_identity",
+                    side_effect=lambda path: (
+                        unchanged if path == weights else model_file_identity(path)
+                    ),
+                ),
+                patch("vntts.asset_integrity.sha256_file", wraps=sha256_file) as read,
+            ):
+                self.assertEqual(fish_model_directory(str(directory)), directory)
+                read.reset_mock()
+                if reusable:
+                    self.assertEqual(fish_model_directory(str(directory)), directory)
+                    self.assertNotIn(
+                        weights, [call.args[0] for call in read.call_args_list]
+                    )
+                else:
+                    weights.write_bytes(b"other")
+                    with self.assertRaisesRegex(
+                        TTSConfigurationError, "missing or damaged"
+                    ):
+                        fish_model_directory(str(directory))
+
     def test_default_model_is_local_only_and_unknown_remote_source_is_rejected(self):
         directory = self.model()
         with patch(
@@ -107,7 +144,7 @@ class FishModelTest(unittest.TestCase):
             patch("vntts.speech_catalog.hub_cache", return_value=cache),
             patch("vntts.pocket_model.cache_roots", return_value=(cache,)),
             patch(
-                "vntts.fish_model._digest",
+                "vntts.fish_model.model_file_sha256",
                 side_effect=AssertionError("UI must not hash weights"),
             ),
         ):

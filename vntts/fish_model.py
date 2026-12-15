@@ -2,18 +2,17 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from functools import lru_cache
-from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
+from vntts.asset_integrity import model_file_identity, model_file_sha256
 from vntts.huggingface_assets import (
     AssetProgress,
     SnapshotSize,
     with_model_download_progress,
 )
-from vntts.path_safety import copy_regular_file, open_regular_binary
+from vntts.path_safety import copy_regular_file
 from vntts.release_backends import FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE
 from vntts.runtime_platform import is_windows_x64
 from vntts.services.tts_engine import TTSConfigurationError
@@ -68,23 +67,6 @@ MODEL_4BIT_SHA256 = {
     "model.safetensors.index.json": "0a3a55c4051c60b83f9e4e77be6b1ce33d2a975f22cb3ead0b22dfdecd16baac",
 }
 LICENSE_URL = "https://huggingface.co/fishaudio/s2-pro/blob/1de9996b6be38b745688de084d87a5633f714e4e/LICENSE.md"
-
-
-def _identity(path: Path) -> tuple[int, ...]:
-    info = path.stat()
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
-
-
-@lru_cache(maxsize=32)
-def _digest(path: Path, _identity: tuple[int, ...]) -> str:
-    with open_regular_binary(path) as stream:
-        return file_digest(stream, "sha256").hexdigest()
 
 
 def fish_gguf_requested(source: object) -> bool:
@@ -264,12 +246,12 @@ def fish_model_directory(source: str | None = None, *, verify: bool = True) -> P
     try:
         if directory is not None:
             for name, path in _model_files(directory, files):
-                identity = _identity(path)
-                if not path.is_file() or identity[2] != files[name]:
+                identity = model_file_identity(path)
+                if not path.is_file() or identity.size != files[name]:
                     break
                 if verify and (
-                    _digest(path.resolve(), identity) != checksums[name]
-                    or _identity(path) != identity
+                    model_file_sha256(path.resolve(), identity) != checksums[name]
+                    or model_file_identity(path) != identity
                 ):
                     break
             else:

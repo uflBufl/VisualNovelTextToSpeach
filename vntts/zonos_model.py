@@ -1,12 +1,10 @@
 """Pinned ZONOS3-Mini GGUF assets, shared with existing Hugging Face caches."""
 
 from collections.abc import Callable
-from functools import lru_cache
-from hashlib import file_digest
 from pathlib import Path
-from sys import platform
 from threading import Event
 
+from vntts.asset_integrity import model_file_identity, model_file_sha256
 from vntts.huggingface_assets import (
     AssetProgress,
     SnapshotSize,
@@ -38,34 +36,6 @@ MODEL_FILES = (
 )
 
 
-def _read_digest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
-
-
-@lru_cache(maxsize=24)
-def _digest_for_identity(path: Path, identity: tuple[int, ...]) -> str:
-    return _read_digest(path)
-
-
-def _digest(path: Path, identity: tuple[int, ...]) -> str:
-    # Windows reports creation time as ctime, so writes can leave this key unchanged.
-    if platform == "win32":
-        return _read_digest(path)
-    return _digest_for_identity(path, identity)
-
-
-def _identity(path: Path) -> tuple[int, ...]:
-    info = path.stat()
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
-
-
 def _cached_files(
     *,
     recorded: dict[str, object] | None = None,
@@ -77,13 +47,16 @@ def _cached_files(
         for cache in roots:
             path = asset_path(cache, (MODEL_REPO, MODEL_REVISION, name))
             try:
-                identity = _identity(path)
-                if identity[2] != size or not path.is_file():
+                identity = model_file_identity(path)
+                if identity.size != size or not path.is_file():
                     continue
                 if recorded is not None:
-                    if recorded.get(digest) != list(identity):
+                    if not identity.reusable or recorded.get(digest) != list(identity):
                         continue
-                elif _digest(path, identity) != digest or _identity(path) != identity:
+                elif (
+                    model_file_sha256(path, identity) != digest
+                    or model_file_identity(path) != identity
+                ):
                     continue
             except OSError:
                 continue
@@ -96,8 +69,6 @@ def _cached_files(
 
 def zonos_files_match_record(record: object) -> bool:
     """Check unchanged, previously verified files without reading weights on the UI thread."""
-    if platform == "win32":
-        return False
     return isinstance(record, dict) and len(_cached_files(recorded=record)) == len(
         MODEL_FILES
     )
