@@ -83,7 +83,6 @@ from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.person_link_suggestions import PersonLinkSuggestion
-from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_audition import COMPARISON_PREVIEW_TEXT
 from vntts.pregeneration_audition_ui import (
@@ -169,6 +168,7 @@ from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.presentation import (
     compact_runtime_label,
     speech_configuration_label,

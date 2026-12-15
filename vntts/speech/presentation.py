@@ -5,7 +5,6 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from vntts.pocket_model import pocket_model_ready
 from vntts.release_backends import (
     FISH_GGUF_CHOICES,
     SPEECH_BACKEND_LABELS,
@@ -13,6 +12,7 @@ from vntts.release_backends import (
     speech_model_choice,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     compatible_voice_binding,
@@ -60,26 +60,26 @@ def _engine_model_identity(
             f"{name} with voice cloning" if pocket_cloning else f"{name} preset-only"
         )
     elif backend == "moss-tts":
-        from vntts.moss_cpp_backend import moss_cpp_requested
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
         if moss_cpp_requested(model):
-            from vntts.moss_cpp_installation import configured_paths
+            from vntts.speech.backends.moss.cpp_installation import configured_paths
 
             model = configured_paths(model)[1].name
         elif not model:
-            from vntts.speech.backends import default_moss_tts_model
+            from vntts.speech.backends.moss.profiles import default_moss_tts_model
 
             model = default_moss_tts_model
     elif backend == "zonos3-mini":
-        from vntts.zonos_model import MODEL_REPO
+        from vntts.speech.backends.zonos.model import MODEL_REPO
 
         model = MODEL_REPO
     elif backend == "fish-s2-pro":
-        from vntts.fish_model import fish_runtime_source
+        from vntts.speech.backends.fish.model import fish_runtime_source
 
         model = fish_runtime_source(model)
     elif backend == "qwen-tts":
-        from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
+        from vntts.speech.backends.qwen.model import QWEN_CUDA_MODEL, QWEN_MODEL
 
         model = QWEN_CUDA_MODEL if sys.platform == "win32" else QWEN_MODEL
     elif not model:

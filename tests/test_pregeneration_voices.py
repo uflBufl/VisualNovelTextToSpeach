@@ -26,7 +26,6 @@ from tests.voice_manifest_fixtures import (
     write_player_candidate_manifest,
 )
 from vntts.content_revision import reusable_file_signature
-from vntts.fish_model import MODEL_GGUF
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.pregeneration_queue import (
     PregenerationInputStore,
@@ -50,6 +49,7 @@ from vntts.pregeneration_voices import (
 )
 from vntts.preparation_catalog import PreparationCatalog
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import MODEL_GGUF
 from vntts.story_voice_references import consolidate_voice_references
 from vntts.versioned_json import write_versioned_json
 from vntts.voice_library import VoiceLibrary
@@ -103,8 +103,8 @@ class VoicePlanStoreTest(unittest.TestCase):
             self.assertEqual(group.source_id, "character:rhiannon")
 
     def test_apple_chatterbox_voice_plans_bind_the_mlx_model_identity(self):
-        from vntts.chatterbox_mlx_host import MODEL_IDENTITY
         from vntts.pregeneration_voices import _synthesis_controls
+        from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
 
         settings = AppSettings(speech_backend="chatterbox-nano")
         with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
@@ -1116,7 +1116,10 @@ class VoicePlanStoreTest(unittest.TestCase):
             self.assertTrue(record.call_args_list[0].kwargs["operation_id"])
 
     def test_self_service_preserves_selected_backend_and_normalizes_profile(self):
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=False,
+        ):
             unsupported_moss = resolve_pregeneration_settings(
                 AppSettings(
                     speech_backend="moss-tts",
@@ -1149,12 +1152,12 @@ class VoicePlanStoreTest(unittest.TestCase):
 
     @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
     def test_fish_voice_plan_pins_model_for_reuse_and_generation(self):
-        from vntts.fish_model import (
+        from vntts.pregeneration_queue import _generation_controls_match
+        from vntts.speech.backends.fish.model import (
             MODEL_4BIT_IDENTITY,
             MODEL_4BIT_REPO,
             MODEL_IDENTITY,
         )
-        from vntts.pregeneration_queue import _generation_controls_match
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1185,7 +1188,10 @@ class VoicePlanStoreTest(unittest.TestCase):
                     self.assertFalse(_generation_controls_match(controls, plan))
 
     def test_self_service_drops_mlx_model_when_openmoss_is_required(self):
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=True,
+        ):
             settings = resolve_pregeneration_settings(
                 AppSettings(
                     speech_backend="moss-tts",

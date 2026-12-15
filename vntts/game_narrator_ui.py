@@ -70,7 +70,6 @@ from vntts.game_narrator import (
 )
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
-from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
@@ -103,6 +102,7 @@ from vntts.reference_transcripts import (
 from vntts.role_portrait import role_portrait, role_portraits
 from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.presentation import engine_model_label, speech_model_label
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend

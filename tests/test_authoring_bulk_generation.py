@@ -5749,7 +5749,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             prepare.assert_not_called()
             check.assert_not_called()
 
-    @patch("vntts.fish_batch.sys.platform", "darwin")
+    @patch("vntts.speech.backends.fish.batch.sys.platform", "darwin")
     def test_fish_wide_batch_splits_in_order_when_available_memory_drops(self):
         requests = [SynthesisRequest("Ada", str(i)) for i in range(6)]
         render = Mock(side_effect=lambda group: list(group))

@@ -16,7 +16,7 @@ def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
             "game_narrator",
             "game_narrator_ui",
             "model_download_ui",
-            "pocket_model",
+            "speech.backends.pocket.model",
             "pocket_setup_ui",
             "pregeneration_audition",
             "pregeneration_ui",
@@ -30,7 +30,7 @@ def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
 @contextmanager
 def public_pocket_model_readiness(ready: bool = True) -> Iterator[Mock]:
     """Give UI tests a deterministic installed public model without network access."""
-    from vntts.pocket_model import PocketPublicAssetsStatus
+    from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus
 
     status = Mock(
         return_value=PocketPublicAssetsStatus(
@@ -38,7 +38,7 @@ def public_pocket_model_readiness(ready: bool = True) -> Iterator[Mock]:
         )
     )
     with ExitStack() as stack:
-        for module in ("pocket_model", "model_download_ui"):
+        for module in ("speech.backends.pocket.model", "model_download_ui"):
             stack.enter_context(
                 patch(f"vntts.{module}.pocket_public_assets_status", status)
             )

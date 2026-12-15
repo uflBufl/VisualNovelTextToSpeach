@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import moss_native_pause_probe as probe
-from tests.native_moss_fixtures import FakeNativeBackend as _FakeBackend
-from tests.native_moss_fixtures import OwnedServer as _OwnedServer
 from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from tests.speech.backends.moss.native_fixtures import FakeNativeBackend as _FakeBackend
+from tests.speech.backends.moss.native_fixtures import OwnedServer as _OwnedServer
 from vntts.authoring.speech_quality import SpeechSilenceSpan
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion

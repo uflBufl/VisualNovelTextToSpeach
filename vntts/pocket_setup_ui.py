@@ -21,7 +21,7 @@ from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_assets import AssetProgress
 from vntts.huggingface_auth import sign_in_to_hub
-from vntts.pocket_model import pocket_model_ready, prepare_pocket_model
+from vntts.speech.backends.pocket.model import pocket_model_ready, prepare_pocket_model
 from vntts.speech.errors import TTSConfigurationError
 from vntts.ui_text import copy_text
 

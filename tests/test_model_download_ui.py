@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.fish_model import LICENSE_URL  # noqa: E402
 from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
 from vntts.model_download_ui import (  # noqa: E402
@@ -36,15 +35,16 @@ from vntts.model_download_ui import (  # noqa: E402
     ModelSetup,
     ReadingModelDialog,
 )
-from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
-from vntts.qwen_model import QwenAssetsStatus  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
     speech_model_choice,
 )
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.speech.backends.fish.model import LICENSE_URL  # noqa: E402
+from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus  # noqa: E402
+from vntts.speech.backends.qwen.model import QwenAssetsStatus  # noqa: E402
 from vntts.speech.catalog import (  # noqa: E402
     SpeechModelDetails,
     SpeechModelMemory,
@@ -1241,7 +1241,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
     def test_fish_catalogue_prepares_shared_setup_and_checks_installed_assets(self):
-        from vntts.fish_model import MODEL_GGUF
+        from vntts.speech.backends.fish.model import MODEL_GGUF
 
         setup = ModelSetup()
         self.addCleanup(setup.shutdown)
@@ -1306,8 +1306,8 @@ class ModelDownloadUITest(unittest.TestCase):
 
     @patch("sys.platform", "darwin")
     def test_fish_quantization_cards_have_independent_readiness_and_actions(self):
-        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO, MODEL_REPO
 
         setup = self.make_setup()
         entries = {
@@ -1358,7 +1358,7 @@ class ModelDownloadUITest(unittest.TestCase):
             with patch.object(setup, "open_dialog"):
                 panel.cards[FISH_4BIT_CHOICE].download.click()
             self.assertEqual(setup.backend, FISH_4BIT_CHOICE)
-            with patch("vntts.fish_model.fish_assets_size") as size:
+            with patch("vntts.speech.backends.fish.model.fish_assets_size") as size:
                 setup._inspect(FISH_4BIT_CHOICE)
                 size.assert_called_once_with(MODEL_4BIT_REPO)
             with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
@@ -1371,7 +1371,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
 
     def test_fish_gguf_setup_uses_its_own_download_and_assignment_for_both_roles(self):
-        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+        from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8
 
         setup = self.make_setup()
         owner = QDialog()
@@ -1392,7 +1392,9 @@ class ModelDownloadUITest(unittest.TestCase):
             patch(
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
-            patch("vntts.fish_gguf_installation.fish_gguf_assets_size") as size,
+            patch(
+                "vntts.speech.backends.fish.gguf_installation.fish_gguf_assets_size"
+            ) as size,
             patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
             patch("vntts.speech.catalog.remove_configured_speech") as remove,
         ):
@@ -1426,8 +1428,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 remove.assert_called_with("fish-s2-pro", model)
 
     def test_windows_fish_setup_uses_q4_for_legacy_mlx_requests(self):
-        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_GGUF
         from vntts.release_backends import packaged_speech_backend_available
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO, MODEL_GGUF
 
         setup = self.make_setup()
         with (
@@ -1437,7 +1439,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.packaged_speech_backend_available",
                 packaged_speech_backend_available,
             ),
-            patch("vntts.fish_model.fish_assets_size") as size,
+            patch("vntts.speech.backends.fish.model.fish_assets_size") as size,
             patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
         ):
             setup.request_ready(
@@ -1469,8 +1471,12 @@ class ModelDownloadUITest(unittest.TestCase):
         self.assertTrue(setup.state().busy)
 
     def test_fish_catalogue_does_not_duplicate_stale_or_pinned_story_sources(self):
-        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
+        from vntts.speech.backends.fish.model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_4BIT_REPO,
+            MODEL_REPO,
+        )
 
         setup = self.make_setup()
         entries = {

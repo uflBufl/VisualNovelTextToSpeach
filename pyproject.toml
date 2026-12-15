@@ -134,7 +134,7 @@ explicit = true
 include = ["vntts*"]
 
 [tool.setuptools.package-data]
-vntts = ["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"]
+vntts = ["icons/lucide/*.svg", "icons/lucide/LICENSE", "speech/backends/zonos/assets/*"]
 
 [tool.setuptools.exclude-package-data]
 vntts = ["_windows_crash.c"]

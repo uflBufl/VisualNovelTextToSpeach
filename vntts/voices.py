@@ -24,10 +24,10 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.application_directories import get_local_data_directory
 from vntts.cleanup import cleanup_on_exit, temporary_directory
-from vntts.coqui_models import DEFAULT_XTTS, XTTS_V2_SPEAKERS
 from vntts.document_identity import file_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import open_regular_candidate, read_regular_text
+from vntts.speech.backends.coqui.models import DEFAULT_XTTS, XTTS_V2_SPEAKERS
 from vntts.voice_library import (
     VoiceBinding,
     VoiceBindingRollback,

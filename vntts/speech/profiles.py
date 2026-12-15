@@ -1,5 +1,7 @@
 """Generation profiles and playback settings shared by speech backends."""
 
+from collections.abc import Mapping
+
 from vntts.speech.errors import TTSConfigurationError
 
 tts_profiles: dict[str, dict[str, object]] = {
@@ -58,3 +60,59 @@ def validate_speed(speed: object) -> float:
     if not 0.5 <= speed <= 1.5:
         raise TTSConfigurationError("Speech speed must be between 0.5 and 1.5")
     return float(speed)
+
+
+_language_names = {
+    "ar": "Arabic",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fr": "French",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "mk": "Macedonian",
+    "ms": "Malay",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "sw": "Swahili",
+    "th": "Thai",
+    "tl": "Tagalog",
+    "tr": "Turkish",
+    "vi": "Vietnamese",
+    "yue": "Cantonese",
+    "zh": "Chinese",
+}
+
+
+def normalize_speech_language(language: object) -> str:
+    value = str(language or "English").strip()
+    return _language_names.get(value.casefold().replace("_", "-"), value)
+
+
+def resolve_generation_profile(
+    name: object,
+    *,
+    profiles: Mapping[str, Mapping[str, float]],
+    backend: str,
+) -> tuple[str, dict[str, float]]:
+    profile_name = str(name or "stable").strip().casefold()
+    try:
+        return profile_name, dict(profiles[profile_name])
+    except KeyError as error:
+        available = ", ".join(sorted(profiles))
+        raise TTSConfigurationError(
+            f"Unknown {backend} voice profile {name!r}; available profiles: {available}"
+        ) from error

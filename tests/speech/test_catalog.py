@@ -152,15 +152,16 @@ class SpeechCatalogTest(unittest.TestCase):
             self.assertIsNone(speech_model_throughput("moss-tts", "custom/model"))
 
     def test_zonos_ready_requires_runtime_and_verified_local_files(self):
+        from vntts.speech.backends.zonos.model import MODEL_REPO
         from vntts.speech.catalog import _record_path
-        from vntts.zonos_model import MODEL_REPO
 
         with (
             patch(
                 "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
             ) as runtime,
             patch(
-                "vntts.zonos_model.zonos_files_match_record", return_value=True
+                "vntts.speech.backends.zonos.model.zonos_files_match_record",
+                return_value=True,
             ) as matches,
         ):
             self.assertFalse(configured_speech_ready("zonos3-mini"))
@@ -179,7 +180,7 @@ class SpeechCatalogTest(unittest.TestCase):
         cancelled, progress = Event(), Mock()
         with (
             patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
-            patch("vntts.zonos_model.zonos_model_files") as files,
+            patch("vntts.speech.backends.zonos.model.zonos_model_files") as files,
             patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("zonos3-mini", None, cancelled, progress)
@@ -304,7 +305,9 @@ class SpeechCatalogTest(unittest.TestCase):
         for name in expected:
             (model / name).write_bytes(b"present")
         with (
-            patch("vntts.pocket_model.cache_roots", return_value=(cache,)),
+            patch(
+                "vntts.speech.backends.model_cache.cache_roots", return_value=(cache,)
+            ),
             patch.dict(
                 "vntts.speech.catalog.PINNED_FILES", {CHATTERBOX_REPO: expected}
             ),
@@ -445,7 +448,7 @@ class SpeechCatalogTest(unittest.TestCase):
             self.assertEqual(details.attribution, "Built with Fish Audio")
 
     def test_native_managed_truncated_weights_are_unavailable(self):
-        from vntts.moss_cpp_installation import MODEL_REVISION, MODELS
+        from vntts.speech.backends.moss.cpp_installation import MODEL_REVISION, MODELS
 
         native = self.local / "models" / "moss-cpp"
         directory = native / MODEL_REVISION
@@ -460,7 +463,10 @@ class SpeechCatalogTest(unittest.TestCase):
             patch(
                 "vntts.speech.catalog.moss_cpp_paths", return_value=(server, *weights)
             ),
-            patch("vntts.moss_cpp_installation.installation_root", return_value=native),
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.installation_root",
+                return_value=native,
+            ),
         ):
             self.assertFalse(configured_speech_ready("moss-tts"))
 
@@ -521,7 +527,7 @@ class SpeechCatalogTest(unittest.TestCase):
             )
 
     def test_native_removal_preserves_explicit_model_and_executable(self):
-        from vntts.moss_cpp_installation import MODEL_REVISION, MODELS
+        from vntts.speech.backends.moss.cpp_installation import MODEL_REVISION, MODELS
 
         native = self.local / "models" / "moss-cpp"
         directory = native / MODEL_REVISION
@@ -533,7 +539,10 @@ class SpeechCatalogTest(unittest.TestCase):
         server.write_bytes(b"server")
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=True),
-            patch("vntts.moss_cpp_installation.installation_root", return_value=native),
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.installation_root",
+                return_value=native,
+            ),
         ):
             self.assertFalse(configured_speech_removable("moss-tts", str(weights[0])))
             self.assertTrue(configured_speech_removable("moss-tts"))
@@ -555,7 +564,9 @@ class SpeechCatalogTest(unittest.TestCase):
         (snapshot / "model.safetensors").write_bytes(b"existing weights")
         expected = {CHATTERBOX_REPO: {"model.safetensors": len(b"existing weights")}}
         with (
-            patch("vntts.pocket_model.cache_roots", return_value=(shared,)),
+            patch(
+                "vntts.speech.backends.model_cache.cache_roots", return_value=(shared,)
+            ),
             patch(
                 "vntts.speech.catalog.inspect_snapshot",
                 side_effect=FileNotFoundError("No old metadata"),

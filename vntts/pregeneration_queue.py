@@ -89,13 +89,6 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
-from vntts.fish_context import (
-    FISH_CONTEXT_INSTRUCTION_FIELD,
-    FISH_CONTEXT_VERSION,
-    fish_context_instructions,
-    validate_fish_instruction,
-)
-from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
     read_state,
     recorded_queue_ids,
@@ -135,6 +128,13 @@ from vntts.source_audio_semantics import (
     project_source_audio_semantics,
     source_audio_semantic_reuse_identities,
 )
+from vntts.speech.backends.fish.context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    FISH_CONTEXT_VERSION,
+    fish_context_instructions,
+    validate_fish_instruction,
+)
+from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.story_voice_confirmation import (
     confirmation_matches,

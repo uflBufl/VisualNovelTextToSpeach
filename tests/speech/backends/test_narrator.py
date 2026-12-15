@@ -1,0 +1,98 @@
+"""Verify narrator changes on local adapters without loading voice models."""
+
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from vntts.audio.cache import PersistentAudioCache
+from vntts.controller import AppController
+from vntts.speech.backends.chatterbox.backend import ChatterboxNanoVoiceRouterBackend
+from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
+from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
+from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
+from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
+from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
+from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
+
+
+class NarratorVoiceTest(unittest.TestCase):
+    def test_chatterbox_drops_only_the_old_narrator_conditioning(self):
+        router = object.__new__(ChatterboxNanoVoiceRouterBackend)
+        router.conditionals = {"narrator": object(), "other": object()}
+        fallback = Path("default.wav")
+        controller = SimpleNamespace(
+            voice_router=router,
+            settings=SimpleNamespace(tts_speaker_wav=fallback),
+        )
+        source = Path("narrator.wav")
+        voice = CharacterVoice("Narrator", "Custom", references=(source,))
+        AppController._apply_narrator_voice(controller, voice)
+        self.assertEqual(router.narrator_reference, source)
+        self.assertEqual(set(router.conditionals), {"other"})
+        router.conditionals["narrator"] = object()
+        AppController._apply_narrator_voice(controller, None)
+        self.assertEqual(router.narrator_reference, fallback)
+        self.assertEqual(set(router.conditionals), {"other"})
+
+    def test_streaming_narrator_switch_uses_the_selected_recording(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "narrator.wav"
+            source.write_bytes(b"selected")
+            fallback = Path(directory) / "default.wav"
+            fallback.write_bytes(b"default")
+            voice = CharacterVoice("Narrator", "Custom", references=(source,))
+            for adapter in (
+                MossTTSVoiceRouterBackend,
+                QwenTTSVoiceRouterBackend,
+                FishTTSVoiceRouterBackend,
+                ZonosTTSVoiceRouterBackend,
+            ):
+                with self.subTest(backend=adapter.name):
+                    router = object.__new__(adapter)
+                    router.registry = CharacterVoiceRegistry()
+                    router.persistent_cache_keys = SpeechCacheKeyFactory(
+                        PersistentAudioCache(
+                            Path(directory) / "cache", sample_rate=16_000, max_entries=0
+                        ),
+                        backend=adapter.name,
+                        model=object(),
+                        sample_rate=16_000,
+                    )
+                    controller = SimpleNamespace(
+                        voice_router=router,
+                        settings=SimpleNamespace(tts_speaker_wav=fallback),
+                    )
+                    AppController._apply_narrator_voice(controller, voice)
+                    selected = router._resolve_conditioning("Narrator")
+                    self.assertEqual(selected.source, source.resolve())
+                    prompt = object()
+                    router.prompt_audio_codes = {selected.cache_identity: prompt}
+                    AppController._apply_narrator_voice(controller, None)
+                    default = router._resolve_conditioning("Narrator")
+                    self.assertEqual(default.source, fallback.resolve())
+                    self.assertNotIn(default.cache_identity, router.prompt_audio_codes)
+                    AppController._apply_narrator_voice(controller, voice)
+                    restored = router._resolve_conditioning("Narrator")
+                    self.assertIs(
+                        router.prompt_audio_codes[restored.cache_identity], prompt
+                    )
+
+    def test_pocket_presets_and_fallbacks_match_in_process_and_isolated(self):
+        source = Path("narrator.wav")
+        preset = CharacterVoice("Narrator", "bella")
+        custom = CharacterVoice("Narrator", "Custom", references=(source,))
+        for adapter in (PocketTTSVoiceRouterBackend, IsolatedSpeechBackend):
+            with self.subTest(adapter=adapter.__name__):
+                router = object.__new__(adapter)
+                router.name = "pocket-tts"
+                router.set_narrator_voice(custom, "fallback")
+                self.assertEqual(router.narrator_reference, source)
+                router.set_narrator_voice(preset, "fallback")
+                self.assertEqual(router.narrator_reference, "bella")
+                router.set_narrator_voice(None, "fallback")
+                self.assertEqual(router.narrator_reference, "fallback")
+                router.set_narrator_voice(None)
+                self.assertEqual(router.narrator_reference, "alba")

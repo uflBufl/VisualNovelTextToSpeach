@@ -38,7 +38,7 @@ def announcement_cue(
     if backend == "fish-s2-pro":
         return AnnouncementCue(f"{label}:", instruction=_FISH_ANNOUNCEMENT_INSTRUCTION)
     if backend == "zonos3-mini":
-        from vntts.zonos_backend import ZONOS_ANNOUNCEMENT_PROFILE
+        from vntts.speech.backends.zonos.backend import ZONOS_ANNOUNCEMENT_PROFILE
 
         return AnnouncementCue(
             f"{label}:", generation_profile=ZONOS_ANNOUNCEMENT_PROFILE

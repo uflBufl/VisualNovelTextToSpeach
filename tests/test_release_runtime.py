@@ -608,7 +608,9 @@ class ReleaseRuntimeTest(unittest.TestCase):
             (project / "pyproject.toml").write_text("[project]")
             names = (
                 "__init__.py",
-                "chatterbox_mlx_worker.py",
+                "speech/backends/__init__.py",
+                "speech/backends/chatterbox/__init__.py",
+                "speech/backends/chatterbox/mlx_worker.py",
                 "speech/__init__.py",
                 "speech/worker/__init__.py",
                 "speech/worker/bootstrap.py",
@@ -671,7 +673,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
                     "-B",
                     "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]); "
-                    "from vntts.chatterbox_mlx_worker import main; "
+                    "from vntts.speech.backends.chatterbox.mlx_worker import main; "
                     "raise SystemExit(main())",
                     str(package.parent),
                 ],

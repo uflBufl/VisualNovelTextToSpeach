@@ -131,7 +131,11 @@ class ReleaseBackendsTest(unittest.TestCase):
 
     @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_quantization_choices_share_backend_and_preserve_identity(self):
-        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_REPO
+        from vntts.speech.backends.fish.model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_4BIT_REPO,
+            MODEL_REPO,
+        )
 
         self.assertEqual(
             speech_model_selection(FISH_4BIT_CHOICE), ("fish-s2-pro", MODEL_4BIT_REPO)
@@ -145,7 +149,11 @@ class ReleaseBackendsTest(unittest.TestCase):
 
     @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_selection_preserves_matching_local_copy_and_drops_stale_models(self):
-        from vntts.fish_model import MODEL_4BIT_FILES, MODEL_4BIT_REPO, MODEL_FILES
+        from vntts.speech.backends.fish.model import (
+            MODEL_4BIT_FILES,
+            MODEL_4BIT_REPO,
+            MODEL_FILES,
+        )
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

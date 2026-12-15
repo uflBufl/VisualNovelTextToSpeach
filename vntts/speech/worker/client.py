@@ -43,22 +43,24 @@ from vntts.audio.playback import (
     outcome_for_prepared,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.fish_backend import FISH_NARRATOR
-from vntts.fish_batch import FISH_MAX_BATCH_SIZE
-from vntts.fish_model import (
-    fish_model_bits,
-    fish_model_identity,
-    fish_runtime_source,
-)
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_activity import ModelActivity, begin_model_activity
 from vntts.runtime_paths import get_bundle_root, source_root
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.speaker_announcements import announcement_cue
-from vntts.speech.backends import (
+from vntts.speech.backends.fish.batch import FISH_MAX_BATCH_SIZE
+from vntts.speech.backends.fish.model import (
+    FISH_NARRATOR,
+    fish_model_bits,
+    fish_model_identity,
+    fish_runtime_source,
+)
+from vntts.speech.backends.pocket.voices import (
+    pocket_narrator_reference,
     pocket_voice_reference_identifier,
     resolve_pocket_voice_source,
 )
+from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import (
     SpeechRuntimeError,
@@ -102,7 +104,7 @@ from vntts.speech.worker.protocol import (
     _serialize_registry,
     _speech_instruction,
 )
-from vntts.speech.worker.registry import _CAPABILITIES
+from vntts.speech.worker.registry import backend_class
 from vntts.speech.worker.runtime import _validate_worker_runtime, _worker_bootstrap
 from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
@@ -110,7 +112,6 @@ from vntts.voices import (
     CharacterVoiceRegistry,
     normalize_character_name,
 )
-from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 
 ProcessFactory: TypeAlias = Callable[..., object]
 PlaybackGuard: TypeAlias = Callable[[], bool] | None
@@ -118,8 +119,8 @@ WarmupProgress: TypeAlias = Callable[[int, int, str], None]
 StartupProgress: TypeAlias = Callable[[str], None] | None
 
 if TYPE_CHECKING:
-    from vntts import chatterbox_mlx_host
     from vntts.runtime_ownership import RuntimeUse
+    from vntts.speech.backends.chatterbox import mlx_host
 
 
 class FatalSpeechWorkerError(TTSSynthesisError):
@@ -319,17 +320,18 @@ class IsolatedSpeechBackend:
             "zonos3-mini": ZONOS_AUTO_SPEAKER,
             "moss-tts-delay": "MOSS Delay reference voice",
         }[backend]
-        self._mlx_cache: chatterbox_mlx_host.ChatterboxAudioCache | None = None
-        self.capabilities = _CAPABILITIES[backend]
+        self._mlx_cache: mlx_host.ChatterboxAudioCache | None = None
         if backend == "chatterbox-nano" and runtime_platform.uses_chatterbox_mlx():
-            from vntts import chatterbox_mlx_host
+            from vntts.speech.backends.chatterbox import mlx_host
 
-            self._mlx_cache = chatterbox_mlx_host.ChatterboxAudioCache(worker_options)
+            self._mlx_cache = mlx_host.ChatterboxAudioCache(worker_options)
             self.capabilities = SpeechBackendCapabilities(
                 voice_cloning=True, streaming=True, concurrent_prepare_and_play=True
             )
-            self.model_identity = chatterbox_mlx_host.MODEL_IDENTITY
-            self.sample_rate = chatterbox_mlx_host.SAMPLE_RATE
+            self.model_identity = mlx_host.MODEL_IDENTITY
+            self.sample_rate = mlx_host.SAMPLE_RATE
+        else:
+            self.capabilities = backend_class(backend).capabilities
         self.generation_profile = generation_profile or (
             "expressive"
             if backend == "moss-tts-delay"
@@ -349,7 +351,7 @@ class IsolatedSpeechBackend:
                 cast(str | None, worker_options.get("model_name"))
             )
         if backend == "pocket-tts":
-            from vntts.pocket_model import (
+            from vntts.speech.backends.pocket.model import (
                 POCKET_DEFAULT_MODEL,
                 normalize_pocket_model_name,
             )
@@ -428,7 +430,10 @@ class IsolatedSpeechBackend:
             self.startup_progress("Checking Qwen3-TTS runtime...")
         directory = self._runtime_directory
         if self.name == "qwen-tts":
-            from vntts.qwen_model import ensure_qwen_runtime, resolve_qwen_runtime_paths
+            from vntts.speech.backends.qwen.model import (
+                ensure_qwen_runtime,
+                resolve_qwen_runtime_paths,
+            )
 
             paths = (
                 ensure_qwen_runtime(
@@ -660,7 +665,9 @@ class IsolatedSpeechBackend:
         environment = ModelAssetManager().huggingface_environment()
         environment["PYTHONNOUSERSITE"] = "1"
         if self.name == "pocket-tts":
-            from vntts.pocket_model import configure_pocket_playback_environment
+            from vntts.speech.backends.pocket.model import (
+                configure_pocket_playback_environment,
+            )
 
             configure_pocket_playback_environment(
                 environment,
@@ -1122,7 +1129,7 @@ class IsolatedSpeechBackend:
         return value
 
     def _chatterbox_reference(self, voice: str) -> str | None:
-        from vntts.chatterbox_mlx_host import voice_reference
+        from vntts.speech.backends.chatterbox.mlx_host import voice_reference
 
         return voice_reference(self.registry, voice, self.narrator_reference)
 
@@ -1172,7 +1179,7 @@ class IsolatedSpeechBackend:
             return (yield from self._render_frames(request, voice_options))
 
     def _render_chatterbox(
-        self, request: SynthesisRequest, cache: chatterbox_mlx_host.ChatterboxAudioCache
+        self, request: SynthesisRequest, cache: mlx_host.ChatterboxAudioCache
     ) -> Generator[SynthesisChunk, None, SynthesisResult]:
         if self._stop_requested.is_set() or request.cancellation_requested():
             return self._cancelled_result(request, [])
@@ -1884,15 +1891,12 @@ class IsolatedSpeechBackend:
     def set_narrator_voice(
         self, voice: CharacterVoice | None, fallback: str | Path | None = None
     ) -> None:
-        self.narrator_reference = (
-            voice.references[0]
-            if voice is not None and voice.references
-            else voice.speaker
-            if voice is not None and self.name == "pocket-tts"
-            else fallback or "alba"
-            if self.name == "pocket-tts"
-            else fallback
-        )
+        if self.name == "pocket-tts":
+            self.narrator_reference = pocket_narrator_reference(voice, fallback)
+        else:
+            self.narrator_reference = (
+                voice.references[0] if voice and voice.references else fallback
+            )
 
     def clear_runtime_cache(self) -> None:
         if self._mlx_cache is not None:

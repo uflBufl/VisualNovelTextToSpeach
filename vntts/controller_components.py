@@ -59,7 +59,6 @@ from vntts.generated_audio import (
     RouteDecision,
     _narrator_fallback_role,
 )
-from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.sparse import cached_sparse_ocr_model
@@ -69,7 +68,6 @@ from vntts.ocr.worker import (
     configure_sparse_ocr,
     open_ocr_worker,
 )
-from vntts.pocket_model import pocket_model_ready
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.reading.speech import play_typed_text, raise_playback_failure
@@ -81,7 +79,9 @@ from vntts.runtime_config import (
 )
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 from vntts.speaker_announcements import announcement_label
-from vntts.speech.backends import XTTSVoiceRouterBackend
+from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
+from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.runtime import clear_voice_memory_caches

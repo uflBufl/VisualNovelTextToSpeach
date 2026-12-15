@@ -5,17 +5,8 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-from vntts.qwen_backend import QwenTTSVoiceRouterBackend
-from vntts.speech.backends import (
-    ChatterboxNanoVoiceRouterBackend,
-    MossTTSVoiceRouterBackend,
-    PocketTTSVoiceRouterBackend,
-)
-from vntts.zonos_backend import ZonosTTSVoiceRouterBackend
-
 if TYPE_CHECKING:
+    from vntts.speech.backends.moss.delay_backend import MossTTSDelayVoiceRouterBackend
     from vntts.speech.contracts import SpeechBackend
 
 
@@ -73,17 +64,43 @@ _REQUIRED_MODULES = {
     "moss-tts-delay": _COMMON_REQUIRED_MODULES
     + ("torch", "transformers", "tokenizers", "safetensors"),
 }
-_BACKEND_CLASSES: dict[
-    str, type[SpeechBackend] | type[MossTTSDelayVoiceRouterBackend]
-] = {
-    "pocket-tts": PocketTTSVoiceRouterBackend,
-    "chatterbox-nano": ChatterboxNanoVoiceRouterBackend,
-    "moss-tts": MossTTSVoiceRouterBackend,
-    "qwen-tts": QwenTTSVoiceRouterBackend,
-    "fish-s2-pro": FishTTSVoiceRouterBackend,
-    "zonos3-mini": ZonosTTSVoiceRouterBackend,
-    "moss-tts-delay": MossTTSDelayVoiceRouterBackend,
-}
-_CAPABILITIES = {
-    name: backend.capabilities for name, backend in _BACKEND_CLASSES.items()
-}
+
+
+def backend_class(
+    backend: str,
+) -> type[SpeechBackend] | type[MossTTSDelayVoiceRouterBackend]:
+    """Import only the chosen implementation in the host or model process."""
+    match backend:
+        case "pocket-tts":
+            from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
+
+            return PocketTTSVoiceRouterBackend
+        case "chatterbox-nano":
+            from vntts.speech.backends.chatterbox.backend import (
+                ChatterboxNanoVoiceRouterBackend,
+            )
+
+            return ChatterboxNanoVoiceRouterBackend
+        case "moss-tts":
+            from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
+
+            return MossTTSVoiceRouterBackend
+        case "qwen-tts":
+            from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
+
+            return QwenTTSVoiceRouterBackend
+        case "fish-s2-pro":
+            from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
+
+            return FishTTSVoiceRouterBackend
+        case "zonos3-mini":
+            from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
+
+            return ZonosTTSVoiceRouterBackend
+        case "moss-tts-delay":
+            from vntts.speech.backends.moss.delay_backend import (
+                MossTTSDelayVoiceRouterBackend,
+            )
+
+            return MossTTSDelayVoiceRouterBackend
+    raise KeyError(backend)

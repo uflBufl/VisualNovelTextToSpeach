@@ -295,12 +295,6 @@ from vntts.authoring.workspace_foundation import (
 )
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import file_sha256, sha256_file
-from vntts.fish_batch import (
-    FISH_BASE_BATCH_SIZE,
-    FISH_MAX_BATCH_SIZE,
-    fish_batch_capacity,
-)
-from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
     GenerationBatch,
     GenerationProgressCursor,
@@ -321,6 +315,12 @@ from vntts.pregeneration_contract import (
 )
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.speaker_announcements import announcement_cue, announcement_label
+from vntts.speech.backends.fish.batch import (
+    FISH_BASE_BATCH_SIZE,
+    FISH_MAX_BATCH_SIZE,
+    fish_batch_capacity,
+)
+from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.content_advice import (
     is_unrelated_speech_transcript,
     normalize_speech_text,
@@ -2559,8 +2559,8 @@ def _execute_generation_item(
 def _speaker_recording(
     run: _GenerationExecutionContext, label: str, narrator: RecordedVoice
 ) -> tuple[Path, JsonDocument] | None:
-    from vntts.fish_model import fish_gguf_requested
-    from vntts.moss_cpp_installation import moss_cpp_requested
+    from vntts.speech.backends.fish.model import fish_gguf_requested
+    from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
     native = (run.provider == "moss-tts" and moss_cpp_requested(run.model)) or (
         run.provider == "fish-s2-pro" and fish_gguf_requested(run.model)

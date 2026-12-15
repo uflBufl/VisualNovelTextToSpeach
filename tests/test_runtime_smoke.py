@@ -81,7 +81,9 @@ class RuntimeSmokeTest(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             check_runtime(backend)
                 with (
-                    patch("vntts.moss_delay_backend.MossTTSDelayVoiceRouterBackend"),
+                    patch(
+                        "vntts.speech.backends.moss.delay_backend.MossTTSDelayVoiceRouterBackend"
+                    ),
                     patch(
                         "vntts.authoring.sound_effect_benchmark.benchmark_sound_effects"
                     ),
@@ -272,7 +274,7 @@ class RuntimeSmokeTest(unittest.TestCase):
             patch("vntts.runtime_platform.sys.platform", "darwin"),
             patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
             patch(
-                "vntts.chatterbox_mlx_worker.runtime_health",
+                "vntts.speech.backends.chatterbox.mlx_worker.runtime_health",
                 return_value={"device": "metal"},
             ) as health,
         ):

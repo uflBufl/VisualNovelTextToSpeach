@@ -64,7 +64,7 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
                     )
 
     def test_xtts_preset_attribution_is_bound_to_the_generating_model(self):
-        from vntts.coqui_models import DEFAULT_XTTS
+        from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "voices.json"

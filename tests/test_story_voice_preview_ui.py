@@ -1093,7 +1093,10 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.assertFalse(self.dialog.confirmation_options_scroll.isHidden())
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False)
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=False,
+    )
     def test_narrator_configuration_keeps_model_identity_without_duplicate_label(
         self, _native
     ):

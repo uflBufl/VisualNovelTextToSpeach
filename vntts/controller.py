@@ -77,8 +77,6 @@ from vntts.dialog_capture import (
     recognize_live_frame,
     report_runtime_error,
 )
-from vntts.fish_context import fish_context_instructions
-from vntts.fish_model import fish_gguf_requested
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -125,7 +123,6 @@ from vntts.ocr.worker import (
     recognize_dialogue_band,
     recognize_native_dialogue,
 )
-from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_setup import PregenerationJobStore
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading.auto_advance import DialogueAdvancer
@@ -198,14 +195,12 @@ from vntts.settings import (
     is_live_sequence_audio_mode,
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
-from vntts.speech.backends import (
-    ChatterboxNanoVoiceRouterBackend,
-    MossTTSPreparedSpeech,
-    MossTTSVoiceRouterBackend,
-    PocketTTSVoiceRouterBackend,
-)
+from vntts.speech.backends.coqui.engine import TTSEngine
+from vntts.speech.backends.fish.context import fish_context_instructions
+from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.streaming import PreparedStreamingSpeech
 from vntts.speech.contracts import SpeechBackend
-from vntts.speech.engine import TTSEngine
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.worker.factories import (
     create_chatterbox_worker_backend,
@@ -3100,27 +3095,6 @@ class AppController:
         set_narrator_voice = getattr(voice_router, "set_narrator_voice", None)
         if callable(set_narrator_voice):
             set_narrator_voice(voice, self.settings.tts_speaker_wav)
-        elif isinstance(voice_router, PocketTTSVoiceRouterBackend):
-            voice_router.narrator_reference = (
-                voice.references[0]
-                if voice is not None and voice.references
-                else voice.speaker
-                if voice is not None
-                else self.settings.tts_speaker_wav or "alba"
-            )
-        elif isinstance(voice_router, MossTTSVoiceRouterBackend):
-            voice_router.narrator_reference = (
-                voice.references[0]
-                if voice is not None and voice.references
-                else self.settings.tts_speaker_wav
-            )
-        elif isinstance(voice_router, ChatterboxNanoVoiceRouterBackend):
-            voice_router.narrator_reference = (
-                voice.references[0]
-                if voice is not None and voice.references
-                else self.settings.tts_speaker_wav
-            )
-            voice_router.conditionals.pop("narrator", None)
         else:
             setattr(voice_router, "narrator_voice", voice)
 
@@ -6764,7 +6738,7 @@ class AppController:
                 f"model: {prepared.model or 'not recorded'}; "
                 f"voice role: {prepared.voice_character or 'not recorded'}; {source}"
             )
-        if isinstance(prepared, MossTTSPreparedSpeech):
+        if isinstance(prepared, PreparedStreamingSpeech):
             source = {
                 "fresh-generation": "fresh generation",
                 "memory-cache": "memory cache",

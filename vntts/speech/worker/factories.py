@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeGuard, cast
 
-from vntts.fish_model import (
+from vntts.runtime_preparation import Cancellation
+from vntts.speech.backends.fish.model import (
     fish_gguf_requested,
     fish_runtime_source,
 )
-from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
-from vntts.runtime_preparation import Cancellation
+from vntts.speech.backends.qwen.model import QWEN_CUDA_MODEL, QWEN_MODEL
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
 from vntts.speech.worker.client import (
@@ -27,8 +27,8 @@ from vntts.speech.worker.protocol import _serialize_registry
 from vntts.voices import CharacterVoiceRegistry
 
 if TYPE_CHECKING:
-    from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
-    from vntts.moss_cpp_backend import MossCppVoiceRouterBackend
+    from vntts.speech.backends.fish.gguf_backend import FishGgufVoiceRouterBackend
+    from vntts.speech.backends.moss.cpp_backend import MossCppVoiceRouterBackend
 
 
 class _RetainedBackend(Protocol):
@@ -212,7 +212,7 @@ class RetainedWorkerRuntime:
             return json.dumps(stable_options, sort_keys=True, separators=(",", ":"))
         model_cache = None
         if self.backend == "pocket-tts":
-            from vntts.pocket_model import (
+            from vntts.speech.backends.pocket.model import (
                 normalize_pocket_model_name,
                 pocket_model_cache,
                 pocket_public_model_cache,
@@ -253,9 +253,11 @@ def create_chatterbox_worker_backend(
 def create_moss_worker_backend(
     registry: CharacterVoiceRegistry, **options: object
 ) -> MossCppVoiceRouterBackend | IsolatedSpeechBackend:
-    from vntts.moss_cpp_backend import MossCppVoiceRouterBackend, moss_cpp_requested
+    from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
     if moss_cpp_requested(options.get("model_name")):
+        from vntts.speech.backends.moss.cpp_backend import MossCppVoiceRouterBackend
+
         return MossCppVoiceRouterBackend(registry, **options)
     return _isolated_backend_constructor("moss-tts", registry, **options)
 
@@ -274,7 +276,10 @@ def create_qwen_worker_backend(
         raise TTSConfigurationError("Speech worker startup progress is invalid")
     validate_volume(options.get("volume", 1.0))
     if "runtime_directory" not in options and options.get("defer_startup") is not True:
-        from vntts.qwen_model import ensure_qwen_runtime, resolve_qwen_runtime_paths
+        from vntts.speech.backends.qwen.model import (
+            ensure_qwen_runtime,
+            resolve_qwen_runtime_paths,
+        )
 
         if progress is not None:
             progress("Preparing Qwen3-TTS runtime...")
@@ -299,7 +304,7 @@ def create_fish_worker_backend(
     model_name = fish_runtime_source(cast(str | None, options.get("model_name")))
     options["model_name"] = model_name
     if fish_gguf_requested(model_name):
-        from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
+        from vntts.speech.backends.fish.gguf_backend import FishGgufVoiceRouterBackend
 
         return FishGgufVoiceRouterBackend(registry, **options)
     return _isolated_backend_constructor("fish-s2-pro", registry, **options)

@@ -48,7 +48,7 @@ for module in pkgutil.walk_packages(vntts.audio.__path__, "vntts.audio."):
         importlib.import_module(module.name)
 assert_unloaded(
     "PySide6", "pynput", "sounddevice", "torch", "vntts.app", "vntts.controller",
-    "vntts.speech.backends", "vntts.speech.engine",
+    "vntts.speech.backends.streaming", "vntts.speech.backends.coqui.engine",
 )
 """
         result = subprocess.run(

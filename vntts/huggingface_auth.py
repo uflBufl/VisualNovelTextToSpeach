@@ -199,7 +199,7 @@ def _consume_setup_events(
                 raise TTSConfigurationError("Unexpected Hugging Face sign-in address.")
             authorize(event["url"], event["code"], event["expires_in"])
         elif kind == "terms":
-            from vntts.pocket_model import MODEL_URL
+            from vntts.speech.backends.pocket.model import MODEL_URL
 
             continue_event.clear()
             authorize(MODEL_URL, "", 0)
@@ -256,7 +256,7 @@ def run_hub_setup(
     else:
         interpreter = runtime[1] if runtime else sys.executable
         source = bundle or Path(__file__).resolve().parents[1]
-        bootstrap = "import sys;sys.path.insert(0,sys.argv.pop(1));from vntts.pocket_model_worker import main;main()"
+        bootstrap = "import sys;sys.path.insert(0,sys.argv.pop(1));from vntts.speech.backends.pocket.model_worker import main;main()"
         command = [str(interpreter), "-I", "-B", "-u", "-c", bootstrap, str(source)]
     runtime_use = claim_runtime("pocket-tts", runtime[0]) if runtime else None
     if runtime_use is not None:

@@ -308,7 +308,7 @@ class CurrentVoiceTests(unittest.TestCase):
         self.assertTrue(changed.matches(recording("Ada", (), speaker="marius")))
 
     def test_xtts_preset_recording_requires_its_exact_backend_and_model(self):
-        from vntts.coqui_models import DEFAULT_XTTS
+        from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
         self.library.select("Ada", route="voice", source_id="preset:Ana Florence")
         snapshot = CurrentVoiceSnapshot.capture(self.library, self.settings)

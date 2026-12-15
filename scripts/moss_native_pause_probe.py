@@ -28,17 +28,17 @@ from vntts import support
 from vntts.authoring.speech_quality import measure_generated_speech_samples
 from vntts.cleanup import attempt_cleanup
 from vntts.document_identity import sha256_file
-from vntts.moss_cpp_backend import (
-    MossCppVoiceRouterBackend,
-    NativeHeaders,
-    moss_cpp_paths,
-)
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_audition import _mono_pcm
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings, get_settings_path, load_app_settings
-from vntts.speech.backends import (
+from vntts.speech.backends.moss.cpp_backend import (
+    MossCppVoiceRouterBackend,
+    NativeHeaders,
+    moss_cpp_paths,
+)
+from vntts.speech.backends.moss.profiles import (
     get_moss_tts_generation_profile,
     moss_tts_generation_profiles,
 )

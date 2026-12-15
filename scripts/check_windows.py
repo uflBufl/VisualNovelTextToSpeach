@@ -221,7 +221,7 @@ def _render(
     else:
         import torch
 
-        from vntts.speech.engine import TTSEngine
+        from vntts.speech.backends.coqui.engine import TTSEngine
 
         if not torch.cuda.is_available():
             raise RuntimeError("XTTS CUDA is unavailable")

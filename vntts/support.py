@@ -3668,7 +3668,10 @@ def collect_build_identity() -> SupportDocument:
     # make an old process appear to run the new source. Also works when frozen.
     for module, attribute in (
         ("vntts.support", "record_native_speech"),
-        ("vntts.moss_cpp_backend", "MossCppVoiceRouterBackend._generate"),
+        (
+            "vntts.speech.backends.moss.cpp_backend",
+            "MossCppVoiceRouterBackend._generate",
+        ),
         ("vntts.pregeneration_audition", "VoiceAuditionPreviewService.generate"),
         ("vntts.native_resources", "NativeResourceSampler._run"),
     ):

@@ -535,7 +535,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                         return_value=paths,
                     ),
                     patch(
-                        "vntts.pocket_model.cache_roots",
+                        "vntts.speech.backends.pocket.model.cache_roots",
                         return_value=(self.root / "models",),
                     ),
                 ):

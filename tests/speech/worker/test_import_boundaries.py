@@ -6,13 +6,15 @@ import unittest
 from pathlib import Path
 
 from vntts.runtime_platform import RUNTIME_ENVIRONMENT_VARIABLES
-from vntts.speech.worker.registry import _BACKEND_CLASSES, _REQUIRED_MODULES
+from vntts.speech.worker.registry import _REQUIRED_MODULES, backend_class
 
 
 class WorkerImportTest(unittest.TestCase):
     def test_isolated_backends_have_matching_paths_and_requirements(self):
-        self.assertEqual(_BACKEND_CLASSES.keys(), RUNTIME_ENVIRONMENT_VARIABLES.keys())
-        self.assertEqual(_BACKEND_CLASSES.keys(), _REQUIRED_MODULES.keys())
+        self.assertEqual(_REQUIRED_MODULES.keys(), RUNTIME_ENVIRONMENT_VARIABLES.keys())
+        for backend in _REQUIRED_MODULES:
+            with self.subTest(backend=backend):
+                self.assertEqual(backend_class(backend).name, backend)
 
     def test_settings_and_runtime_lookup_need_only_the_standard_library(self):
         self.run_probe(
@@ -41,8 +43,26 @@ import vntts.speech.worker.{module}
 for name in ("vntts.speech.worker.{excluded}", "PySide6", "torch", "mlx"):
     if name in sys.modules:
         raise AssertionError(f"Unexpected import of {{name}}")
+for name in sys.modules:
+    if name.startswith("vntts.speech.backends.") and name.endswith((".backend", "_backend")):
+        raise AssertionError(f"Worker loaded {{name}} before selecting a backend")
 """
                 )
+
+    def test_selecting_a_streaming_engine_does_not_load_other_engines(self):
+        self.run_probe(
+            """
+from vntts.speech.worker.registry import backend_class
+
+engine = backend_class("fish-s2-pro")
+assert engine.name == "fish-s2-pro"
+loaded = {
+    name for name in sys.modules
+    if name.startswith("vntts.speech.backends.") and name.endswith((".backend", "_backend"))
+}
+assert loaded == {engine.__module__}, loaded
+"""
+        )
 
     def run_probe(self, body, *flags):
         root = Path(__file__).resolve().parents[3]

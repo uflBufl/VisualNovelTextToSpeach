@@ -15,12 +15,16 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.test_pregeneration_generation import generation_inputs
-from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_IDENTITY
 from vntts.pregeneration_audition import BackendConfig, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
 from vntts.pregeneration_generation import OfflineGenerationWorker
-from vntts.speech.backends import MossTTSVoiceRouterBackend
+from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
+from vntts.speech.backends.fish.model import (
+    MODEL_4BIT_IDENTITY,
+    MODEL_4BIT_REPO,
+    MODEL_IDENTITY,
+)
+from vntts.speech.backends.streaming import StreamingVoiceRouterBackend
 from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
@@ -39,7 +43,7 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 class _SyntheticFish(FishTTSVoiceRouterBackend):
     def __init__(self, registry, *, startup_stage=None, **options):
-        MossTTSVoiceRouterBackend.__init__(
+        StreamingVoiceRouterBackend.__init__(
             self,
             registry,
             model_factory=lambda *a, **k: SimpleNamespace(sample_rate=16000),
@@ -94,7 +98,9 @@ def _serve():
 
 class FishWorkerHandoffTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("vntts.fish_model.is_windows_x64", return_value=False))
+        self.enterContext(
+            patch("vntts.speech.backends.fish.model.is_windows_x64", return_value=False)
+        )
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.log = PerformanceLog()
         self.enterContext(patch("vntts.support.performance_log", self.log))

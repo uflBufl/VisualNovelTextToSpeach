@@ -15,9 +15,8 @@ from typing import Protocol, TypeAlias, TypeGuard, cast
 import numpy as np
 
 from vntts.audio.observer import playback_preparation_context
-from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.huggingface_assets import AssetProgress
+from vntts.speech.backends.fish.batch import FISH_MAX_BATCH_SIZE
 from vntts.speech.errors import (
     TTSConfigurationError,
     TTSInputError,
@@ -48,7 +47,7 @@ from vntts.speech.worker.protocol import (
     _synthesis_request_from_document,
     _worker_options,
 )
-from vntts.speech.worker.registry import _BACKEND_CLASSES, _REQUIRED_MODULES
+from vntts.speech.worker.registry import _REQUIRED_MODULES, backend_class
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -106,7 +105,7 @@ def _module_health(
             ) from error
         module_version = str(getattr(module, "__version__", "unknown"))
         if name == "pocket_tts":
-            from vntts.pocket_model import verify_pocket_runtime_version
+            from vntts.speech.backends.pocket.model import verify_pocket_runtime_version
 
             module_version = verify_pocket_runtime_version()
         modules[name] = {"origin": str(origin), "version": module_version}
@@ -216,7 +215,6 @@ def worker_main(
 ) -> int:
     protocol_out = output_stream or sys.stdout.buffer
     protocol_in = input_stream or sys.stdin.buffer
-    backend_classes = backend_classes or _BACKEND_CLASSES
     required_modules = required_modules or _REQUIRED_MODULES
     checking_runtime = False
     try:
@@ -292,9 +290,12 @@ def worker_main(
 
             options["model_progress"] = report_model
         with redirect_stdout(sys.stderr):
-            candidate = _backend_factory(backend_classes[backend_name])(
-                registry, **options
+            factory = (
+                backend_classes[backend_name]
+                if backend_classes
+                else backend_class(backend_name)
             )
+            candidate = _backend_factory(factory)(registry, **options)
         if not _is_worker_backend(candidate):
             raise TTSConfigurationError("Speech worker backend is malformed")
         backend = candidate
@@ -436,6 +437,10 @@ def worker_main(
                     # The preview and story use different disk stores and policies.
                     # Run this on the model thread after any cancelled preview.
                     clear_voice_memory_caches(backend)
+                    from vntts.speech.backends.fish.backend import (
+                        FishTTSVoiceRouterBackend,
+                    )
+
                     cast(FishTTSVoiceRouterBackend, backend).configure_audio_cache(
                         _required_text(command, "directory"),
                         _required_integer(command, "max_entries")

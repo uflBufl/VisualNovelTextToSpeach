@@ -64,7 +64,7 @@ CHATTERBOX_MLX_PROBE_MODULES = (
     "numpy",
     "scipy",
     "soundfile",
-    "vntts.chatterbox_mlx_worker",
+    "vntts.speech.backends.chatterbox.mlx_worker",
     "vntts.speech.worker.bootstrap",
 )
 
@@ -501,7 +501,9 @@ def stage_speech_runtime(
         package = _runtime_site(runtime_root, platform_name) / "vntts"
         for name in (
             "__init__.py",
-            "chatterbox_mlx_worker.py",
+            "speech/backends/__init__.py",
+            "speech/backends/chatterbox/__init__.py",
+            "speech/backends/chatterbox/mlx_worker.py",
             "speech/__init__.py",
             "speech/worker/__init__.py",
             "speech/worker/bootstrap.py",

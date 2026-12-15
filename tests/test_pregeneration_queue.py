@@ -53,7 +53,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
 from vntts.content_revision import reusable_file_signature
-from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, FISH_CONTEXT_VERSION
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import state_path as generation_state_path
 from vntts.pregeneration_contract import PlannedLiveFallback
@@ -90,6 +89,10 @@ from vntts.source_audio_semantics import (
     semantic_text_sha256,
     validate_source_audio_semantic_evidence,
     validate_story_semantic_evidence,
+)
+from vntts.speech.backends.fish.context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    FISH_CONTEXT_VERSION,
 )
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voice_library import VoiceLibrary
@@ -783,7 +786,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
     def test_saved_gguf_automatic_fallback_uses_original_settings_and_selected_lines(
         self,
     ):
-        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+        from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3360,7 +3363,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
 
     def test_gguf_keeps_audio_events_without_building_unsupported_scene_prompts(self):
-        from vntts.fish_model import (
+        from vntts.speech.backends.fish.model import (
             MODEL_GGUF,
             MODEL_GGUF_IDENTITY,
             MODEL_GGUF_Q8,
@@ -4306,7 +4309,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
 
     def test_xtts_preset_queue_generates_recorded_speaker_attribution(self):
-        from vntts.coqui_models import DEFAULT_XTTS
+        from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

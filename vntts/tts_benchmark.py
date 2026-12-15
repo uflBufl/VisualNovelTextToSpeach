@@ -24,9 +24,9 @@ from vntts.cli import cli_error, cli_messages, cli_success
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_utf8_text
 from vntts.path_safety import ensure_separate_output
-from vntts.speech.backends import XTTSVoiceRouterBackend
+from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
+from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.speech.contracts import RenderableBackend, is_renderable_backend
-from vntts.speech.engine import TTSEngine
 from vntts.speech.profiles import default_tts_profile, get_tts_profile
 from vntts.speech.runtime import shutdown_speech_backend
 from vntts.speech.synthesis import (
@@ -345,7 +345,7 @@ def create_backend(
             name,
         )
     if name == "qwen-tts":
-        from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL
+        from vntts.speech.backends.qwen.model import QWEN_CUDA_MODEL, QWEN_MODEL
 
         pinned_model = QWEN_CUDA_MODEL if sys.platform == "win32" else QWEN_MODEL
         if model_name not in {None, pinned_model}:
@@ -368,7 +368,7 @@ def create_backend(
             name,
         )
     if name == "zonos3-mini":
-        from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+        from vntts.speech.backends.zonos.model import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
 
         if model_name not in {None, ZONOS_MODEL, ZONOS_MODEL_IDENTITY}:
             raise ValueError(f"ZONOS3-Mini backend uses {ZONOS_MODEL}")
@@ -413,7 +413,7 @@ def create_backend(
                 **get_tts_profile(default_tts_profile),
                 "voice_dir": str(cache_root / "voices"),
             }
-        from vntts.coqui_models import DEFAULT_XTTS
+        from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
         xtts_model = str(model_name or DEFAULT_XTTS)
         if isinstance(

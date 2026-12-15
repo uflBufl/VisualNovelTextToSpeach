@@ -17,7 +17,7 @@ from vntts.ocr.result import default_minimum_ocr_confidence, format_ocr_confiden
 from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.path_safety import ensure_separate_output, open_regular_binary
 from vntts.settings import get_local_data_directory
-from vntts.speech.engine import TTSEngine
+from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 default_smoke_test_model = "tts_models/en/vctk/vits"

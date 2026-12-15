@@ -114,7 +114,7 @@ class MissingVoicePolicyTest(unittest.TestCase):
             )
 
     def test_builtin_readiness_accepts_only_the_matching_backend_and_model(self):
-        from vntts.coqui_models import DEFAULT_XTTS
+        from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
         for backend, model, speaker, expected in (
             ("coqui-xtts", DEFAULT_XTTS, "Ana Florence", True),

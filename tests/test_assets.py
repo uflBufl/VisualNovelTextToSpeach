@@ -26,8 +26,8 @@ from vntts.assets import (
     ModelIntegrityError,
     VoicePackManager,
 )
-from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.document_identity import file_sha256
+from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
 from vntts.voice_packs import VoiceReplacementRequired
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
 

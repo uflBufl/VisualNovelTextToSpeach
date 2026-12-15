@@ -30,13 +30,13 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     CharacterVoiceRegistry,
     default_voice_choice_id,
     remember_voice_binding,
 )
-from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 
 
 class ZonosAuthoringTest(unittest.TestCase):
@@ -78,7 +78,7 @@ class ZonosAuthoringTest(unittest.TestCase):
             controls = _synthesis_controls(settings)
             self.assertEqual(controls["model_identity"], ZONOS_MODEL_IDENTITY)
             with patch(
-                "vntts.zonos_backend.ZONOS_MODEL_IDENTITY",
+                "vntts.speech.backends.zonos.model.ZONOS_MODEL_IDENTITY",
                 ZONOS_MODEL_IDENTITY + ":changed",
             ):
                 self.assertNotEqual(identity(), first)
@@ -152,7 +152,7 @@ class ZonosAuthoringTest(unittest.TestCase):
     def test_automatic_narrator_materializes_without_recordings_and_reaches_cli(self):
         from vntts.current_voice import CurrentVoiceSnapshot
         from vntts.generated_audio import GeneratedAudioLibrary
-        from vntts.zonos_backend import ZONOS_ANNOUNCEMENT_PROFILE
+        from vntts.speech.backends.zonos.backend import ZONOS_ANNOUNCEMENT_PROFILE
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

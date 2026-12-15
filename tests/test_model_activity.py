@@ -14,7 +14,7 @@ from vntts.model_activity import (
     get_model_activity,
     model_activities,
 )
-from vntts.qwen_backend import QwenTTSVoiceRouterBackend
+from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.worker.bootstrap import write_frame
 from vntts.speech.worker.client import IsolatedSpeechBackend
@@ -77,7 +77,7 @@ class ModelActivityTests(unittest.TestCase):
         )
         with (
             TemporaryDirectory() as directory,
-            patch("vntts.qwen_backend.sys.platform", "darwin"),
+            patch("vntts.speech.backends.qwen.backend.sys.platform", "darwin"),
         ):
             QwenTTSVoiceRouterBackend(
                 CharacterVoiceRegistry(),

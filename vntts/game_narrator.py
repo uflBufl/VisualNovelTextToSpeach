@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from vntts.document_identity import file_sha256, is_sha256
-from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_voices import (
     Cancellation,
     VoiceCandidate,
@@ -23,6 +22,7 @@ from vntts.pregeneration_voices import (
     validated_player_voice_catalog,
     voice_catalog_for_manifest,
 )
+from vntts.speech.backends.pocket.model import pocket_model_ready
 
 if TYPE_CHECKING:
     from vntts.game_voice_inventory import GameVoiceReferenceSession

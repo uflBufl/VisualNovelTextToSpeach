@@ -10,12 +10,15 @@ from typing import NotRequired, Protocol, TypedDict
 
 from scripts import moss_native_pause_probe as probe
 from vntts.json_types import decode_json
-from vntts.moss_cpp_backend import MossCppVoiceRouterBackend, moss_cpp_paths
-from vntts.moss_cpp_installation import _extract_runtime
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import copy_regular_file, read_regular_text
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings, load_app_settings
+from vntts.speech.backends.moss.cpp_backend import (
+    MossCppVoiceRouterBackend,
+    moss_cpp_paths,
+)
+from vntts.speech.backends.moss.cpp_installation import _extract_runtime
 
 
 class _ComparisonOptions(argparse.Namespace):

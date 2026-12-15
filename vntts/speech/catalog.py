@@ -15,40 +15,12 @@ from durable_file import atomic_write_json
 
 from vntts.application_directories import get_local_data_directory
 from vntts.asset_integrity import AssetError, asset_manifest_name
-from vntts.coqui_models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
-from vntts.coqui_models import DEFAULT_XTTS as DEFAULT_XTTS
-from vntts.fish_model import (
-    LICENSE_URL as FISH_LICENSE_URL,
-)
-from vntts.fish_model import (
-    MODEL_4BIT_FILES,
-    MODEL_4BIT_REPO,
-    MODEL_GGUF,
-    cached_four_bit_model,
-    fish_gguf_requested,
-    fish_model_bits,
-    fish_model_directory,
-    fish_model_snapshots,
-    fish_model_source,
-    fish_runtime_source,
-    prepare_four_bit_model,
-)
-from vntts.fish_model import (
-    MODEL_FILES as FISH_MODEL_FILES,
-)
-from vntts.fish_model import (
-    MODEL_REPO as DEFAULT_FISH,
-)
-from vntts.fish_model import (
-    MODEL_REVISION as FISH_REVISION,
-)
 from vntts.huggingface_assets import (
     AssetProgress,
     inspect_snapshot,
     with_model_download_progress,
 )
 from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
-from vntts.moss_cpp_installation import moss_cpp_paths, moss_cpp_requested
 from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
@@ -61,6 +33,37 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
+from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
+from vntts.speech.backends.coqui.models import DEFAULT_XTTS as DEFAULT_XTTS
+from vntts.speech.backends.fish.model import (
+    LICENSE_URL as FISH_LICENSE_URL,
+)
+from vntts.speech.backends.fish.model import (
+    MODEL_4BIT_FILES,
+    MODEL_4BIT_REPO,
+    MODEL_GGUF,
+    cached_four_bit_model,
+    fish_gguf_requested,
+    fish_model_bits,
+    fish_model_directory,
+    fish_model_snapshots,
+    fish_model_source,
+    fish_runtime_source,
+    prepare_four_bit_model,
+)
+from vntts.speech.backends.fish.model import (
+    MODEL_FILES as FISH_MODEL_FILES,
+)
+from vntts.speech.backends.fish.model import (
+    MODEL_REPO as DEFAULT_FISH,
+)
+from vntts.speech.backends.fish.model import (
+    MODEL_REVISION as FISH_REVISION,
+)
+from vntts.speech.backends.moss.cpp_installation import (
+    moss_cpp_paths,
+    moss_cpp_requested,
+)
 from vntts.speech.errors import TTSConfigurationError
 
 if TYPE_CHECKING:
@@ -234,7 +237,10 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     """Compare the model files and speech capabilities of the configured runtime."""
     hardware = "CPU" if sys.platform == "darwin" else "CPU or NVIDIA CUDA"
     if backend == "pocket-tts":
-        from vntts.pocket_model import PINNED_ASSET_SIZES, public_model_assets
+        from vntts.speech.backends.pocket.model import (
+            PINNED_ASSET_SIZES,
+            public_model_assets,
+        )
         from vntts.voices import pocket_tts_preset_voices
 
         size_bytes = sum(
@@ -305,7 +311,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
             ),
         )
     if backend == "zonos3-mini":
-        from vntts.zonos_model import MODEL_FILES
+        from vntts.speech.backends.zonos.model import MODEL_FILES
 
         return SpeechModelDetails(
             "English",
@@ -324,7 +330,7 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
     if backend == "fish-s2-pro":
         model_name = fish_runtime_source(model_name)
         if fish_gguf_requested(model_name):
-            from vntts.fish_gguf_installation import (
+            from vntts.speech.backends.fish.gguf_installation import (
                 fish_gguf_download_bytes,
                 fish_gguf_required_bytes,
             )
@@ -475,7 +481,7 @@ def _revision(source: str) -> str | None:
 def cached_remote_model(source: str) -> Path | None:
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
-    from vntts.pocket_model import cache_roots
+    from vntts.speech.backends.model_cache import cache_roots
 
     if source == MODEL_4BIT_REPO:
         for cache in dict.fromkeys((hub_cache(), *cache_roots())):
@@ -529,7 +535,7 @@ def _chatterbox_files() -> dict[str, int]:
 
 def cached_chatterbox_model() -> Path | None:
     """Find complete pinned Nano files without Hub requests or copying weights."""
-    from vntts.pocket_model import cache_roots
+    from vntts.speech.backends.model_cache import cache_roots
 
     expected = _chatterbox_files()
     for cache in dict.fromkeys((hub_cache(), *cache_roots())):
@@ -635,7 +641,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
     try:
         if backend == "fish-s2-pro":
             if fish_gguf_requested(model_name):
-                from vntts.fish_gguf_installation import fish_gguf_ready
+                from vntts.speech.backends.fish.gguf_installation import fish_gguf_ready
 
                 return fish_gguf_ready(model_name)
 
@@ -645,8 +651,11 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
             fish_model_directory(model_name, verify=False)
             return True
         if backend == "zonos3-mini":
+            from vntts.speech.backends.zonos.model import (
+                MODEL_REPO,
+                zonos_files_match_record,
+            )
             from vntts.speech.worker.runtime import resolve_speech_runtime_paths
-            from vntts.zonos_model import MODEL_REPO, zonos_files_match_record
 
             resolve_speech_runtime_paths(backend)
             record = json.loads(_record_path(MODEL_REPO).read_text(encoding="utf-8"))
@@ -654,7 +663,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
         if backend == "coqui-xtts":
             return _coqui_ready(model_name or DEFAULT_XTTS)
         if backend == "moss-tts" and moss_cpp_requested(model_name):
-            from vntts.moss_cpp_installation import (
+            from vntts.speech.backends.moss.cpp_installation import (
                 MODEL_REVISION,
                 MODELS,
                 installation_root,
@@ -769,7 +778,7 @@ def prepare_configured_speech(
         model_name = fish_runtime_source(model_name)
     if backend == "zonos3-mini":
         from vntts.runtime_installation import ensure_speech_runtime
-        from vntts.zonos_model import MODEL_REPO, zonos_model_files
+        from vntts.speech.backends.zonos.model import MODEL_REPO, zonos_model_files
 
         ensure_speech_runtime(
             backend,
@@ -795,7 +804,7 @@ def prepare_configured_speech(
             ),
         )
     elif backend == "fish-s2-pro" and fish_gguf_requested(model_name):
-        from vntts.fish_gguf_installation import ensure_fish_gguf
+        from vntts.speech.backends.fish.gguf_installation import ensure_fish_gguf
 
         ensure_fish_gguf(
             model_name,
@@ -804,7 +813,7 @@ def prepare_configured_speech(
             allow_download=True,
         )
     elif backend == "moss-tts" and moss_cpp_requested(model_name):
-        from vntts.moss_cpp_installation import ensure_moss_cpp
+        from vntts.speech.backends.moss.cpp_installation import ensure_moss_cpp
 
         ensure_moss_cpp(
             model_name,
@@ -894,7 +903,11 @@ def _owned_coqui_path(model_name: str | None) -> Path | None:
 
 
 def _owned_native_weights(model_name: str | None) -> tuple[Path, ...]:
-    from vntts.moss_cpp_installation import MODEL_REVISION, MODELS, installation_root
+    from vntts.speech.backends.moss.cpp_installation import (
+        MODEL_REVISION,
+        MODELS,
+        installation_root,
+    )
 
     if os.environ.get("VNTTS_MOSS_GGUF") or str(model_name or "").lower().endswith(
         ".gguf"
@@ -915,7 +928,7 @@ def _owned_native_weights(model_name: str | None) -> tuple[Path, ...]:
 
 def configured_speech_removable(backend: str, model_name: str | None = None) -> bool:
     if backend == "fish-s2-pro" and fish_gguf_requested(model_name):
-        from vntts.fish_gguf_installation import fish_gguf_removable
+        from vntts.speech.backends.fish.gguf_installation import fish_gguf_removable
 
         return fish_gguf_removable(fish_model_source(model_name))
     if backend == "coqui-xtts":
@@ -934,7 +947,7 @@ def _remote_snapshots(backend: str, model_name: str | None) -> set[tuple[str, st
     if backend == "fish-s2-pro":
         return fish_model_snapshots(model_name)
     if backend == "zonos3-mini":
-        from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+        from vntts.speech.backends.zonos.model import MODEL_REPO, MODEL_REVISION
 
         return {(MODEL_REPO, MODEL_REVISION)}
     if backend == "chatterbox-nano":
@@ -962,13 +975,13 @@ def _remote_removal(
 
 def remove_configured_speech(backend: str, model_name: str | None = None) -> None:
     if backend == "fish-s2-pro" and fish_gguf_requested(model_name):
-        from vntts.fish_gguf_installation import remove_fish_gguf
+        from vntts.speech.backends.fish.gguf_installation import remove_fish_gguf
 
         remove_fish_gguf(fish_model_source(model_name))
         return
     if backend == "moss-tts" and moss_cpp_requested(model_name):
         from vntts.authoring.advisory_lock import exclusive_advisory_lock
-        from vntts.moss_cpp_installation import installation_root
+        from vntts.speech.backends.moss.cpp_installation import installation_root
 
         files = _owned_native_weights(model_name)
         if files:

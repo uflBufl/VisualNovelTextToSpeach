@@ -32,7 +32,6 @@ from vntts.authoring.generation_state import (
     generation_item_status,
 )
 from vntts.document_identity import is_lowercase_sha256, sha256_file
-from vntts.fish_batch import FISH_BASE_BATCH_SIZE
 from vntts.generation_database import measure_generation_run
 from vntts.generation_database import state_path as generation_state_path
 from vntts.pregeneration_contract import (
@@ -50,6 +49,7 @@ from vntts.pregeneration_generation import (
 )
 from vntts.pregeneration_queue import PregenerationInput
 from vntts.pregeneration_voices import VoicePlan
+from vntts.speech.backends.fish.batch import FISH_BASE_BATCH_SIZE
 from vntts.voices import (
     CharacterVoiceRegistry,
     pocket_tts_preset_voices,

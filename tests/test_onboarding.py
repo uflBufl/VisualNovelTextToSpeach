@@ -36,7 +36,6 @@ from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.capture.native import CaptureError  # noqa: E402
 from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
 from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
-from vntts.coqui_models import COQUI_MODEL_SOURCES  # noqa: E402
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.game_pack import (  # noqa: E402
@@ -45,7 +44,6 @@ from vntts.game_pack import (  # noqa: E402
     game_pack_component_paths,
 )
 from vntts.model_assets import ModelAssetManager  # noqa: E402
-from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
@@ -55,6 +53,10 @@ from vntts.settings import (  # noqa: E402
     AppSettings,
     content_path_setting_names,
     load_app_settings,
+)
+from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES  # noqa: E402
+from vntts.speech.backends.moss.cpp_installation import (
+    MossCppInstallRequired,  # noqa: E402
 )
 from vntts.speech.errors import TTSSynthesisError  # noqa: E402
 from vntts.ui_text import plain_label_text  # noqa: E402
@@ -403,8 +405,8 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                     run.assert_not_called()
 
     def test_fish_gguf_diagnostics_verify_native_files_without_python_or_download(self):
-        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
         from vntts.release_backends import SPEECH_MODEL_LABELS
+        from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8
         from vntts.speech.errors import TTSConfigurationError
 
         diagnostics = OnboardingDiagnostics()
@@ -415,7 +417,9 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                 patch("platform.machine", return_value="AMD64"),
                 patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
                 patch("vntts.onboarding.resolve_speech_runtime_paths") as resolve,
-                patch("vntts.fish_gguf_installation.fish_gguf_paths") as paths,
+                patch(
+                    "vntts.speech.backends.fish.gguf_installation.fish_gguf_paths"
+                ) as paths,
                 patch.object(diagnostics, "run", return_value=()),
             ):
                 settings = AppSettings(speech_backend="fish-s2-pro", tts_model=source)

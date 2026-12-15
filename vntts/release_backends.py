@@ -40,7 +40,7 @@ SPEECH_MODEL_LABELS = {
 def speech_model_choice(backend: str, model_name: str | None) -> str:
     """Key of a concrete model in installed-model pickers and preparation."""
     if backend == "fish-s2-pro":
-        from vntts.fish_model import fish_model_bits, fish_model_source
+        from vntts.speech.backends.fish.model import fish_model_bits, fish_model_source
 
         # Also used to label archived audio. Keep its original model identity.
         source = fish_model_source(model_name)
@@ -64,7 +64,7 @@ def speech_model_selection(
     if choice in {"fish-s2-pro", FISH_4BIT_CHOICE}:
         if is_windows_x64():
             return "fish-s2-pro", FISH_GGUF_CHOICE
-        from vntts.fish_model import MODEL_4BIT_REPO, local_fish_bits
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO, local_fish_bits
 
         four_bit = choice == FISH_4BIT_CHOICE
         if local_fish_bits(custom_model) == (4 if four_bit else 8):

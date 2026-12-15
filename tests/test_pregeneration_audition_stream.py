@@ -18,10 +18,13 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
 from tests.pregeneration_fixtures import ambiguous_fixture  # noqa: E402
-from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_IDENTITY  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionPreviewService  # noqa: E402
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.speech.backends.fish.model import (  # noqa: E402
+    MODEL_GGUF,
+    MODEL_GGUF_IDENTITY,
+)
 from vntts.story_voice_preview_ui import StoryVoicePreview  # noqa: E402
 
 
@@ -45,11 +48,16 @@ class StreamingPreviewTest(unittest.TestCase):
         self.samples = np.linspace(3200, 9600, 44100, dtype="<i2")
         self.pcm = self.samples.astype(np.float32) / 32768
         self.enterContext(
-            patch("vntts.fish_gguf_backend.is_windows_x64", return_value=True)
+            patch(
+                "vntts.speech.backends.fish.gguf_backend.is_windows_x64",
+                return_value=True,
+            )
         )
-        self.enterContext(patch("vntts.fish_gguf_backend.fish_gguf_paths"))
+        self.enterContext(
+            patch("vntts.speech.backends.fish.gguf_backend.fish_gguf_paths")
+        )
         self.server = self.enterContext(
-            patch("vntts.fish_gguf_backend.FishServer")
+            patch("vntts.speech.backends.fish.gguf_backend.FishServer")
         ).return_value
         self.server.process = None
 

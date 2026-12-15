@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from vntts.application_directories import get_local_data_directory
-from vntts.pocket_model import (
-    asset_path,
+from vntts.speech.backends.model_cache import asset_path
+from vntts.speech.backends.pocket.model import (
     model_assets,
     pocket_model_cache,
     public_model_assets,
 )
-from vntts.qwen_backend import (
+from vntts.speech.backends.qwen.model import (
     QWEN_CUDA_MODEL,
     QWEN_CUDA_REVISION,
     QWEN_MODEL,
@@ -48,11 +48,11 @@ def _eligible_snapshots(
                 )
             }
         elif backend == "zonos3-mini":
-            from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+            from vntts.speech.backends.zonos.model import MODEL_REPO, MODEL_REVISION
 
             snapshots = {(MODEL_REPO, MODEL_REVISION)}
         elif backend == "fish-s2-pro":
-            from vntts.fish_model import fish_model_snapshots
+            from vntts.speech.backends.fish.model import fish_model_snapshots
 
             snapshots = fish_model_snapshots(model_name)
         elif backend == "qwen-tts":

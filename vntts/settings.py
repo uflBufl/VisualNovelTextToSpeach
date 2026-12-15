@@ -378,7 +378,7 @@ class AppSettings:
             self.speech_backend,
             self.offline_speech_backend,
         ):
-            from vntts.fish_model import fish_runtime_source
+            from vntts.speech.backends.fish.model import fish_runtime_source
 
             # Migrate active preferences only. Existing recordings keep their
             # original model identity, including those made with Windows MLX.

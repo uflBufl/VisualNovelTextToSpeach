@@ -9,7 +9,7 @@ from vntts.model_catalog_assets import (
     managed_snapshot_removal,
     remove_managed_model,
 )
-from vntts.qwen_backend import QWEN_MODEL, QWEN_REVISION
+from vntts.speech.backends.qwen.model import QWEN_MODEL, QWEN_REVISION
 
 
 class ModelCatalogAssetsTest(unittest.TestCase):
@@ -44,7 +44,7 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         return snapshot, target
 
     def test_zonos_removal_preserves_other_revisions_and_external_cache(self):
-        from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
+        from vntts.speech.backends.zonos.model import MODEL_REPO, MODEL_REVISION
 
         snapshot, _blob = self.snapshot(MODEL_REPO, MODEL_REVISION)
         retained, _shared = self.snapshot(MODEL_REPO, "f" * 40, blob="retained")
@@ -59,7 +59,11 @@ class ModelCatalogAssetsTest(unittest.TestCase):
         self.assertTrue(external.exists())
 
     def test_fish_removal_keeps_other_quantization_and_external_weights(self):
-        from vntts.fish_model import MODEL_4BIT_REPO, MODEL_REPO, fish_model_snapshots
+        from vntts.speech.backends.fish.model import (
+            MODEL_4BIT_REPO,
+            MODEL_REPO,
+            fish_model_snapshots,
+        )
 
         for selected, retained in (
             (MODEL_4BIT_REPO, MODEL_REPO),
@@ -133,10 +137,10 @@ class ModelCatalogAssetsTest(unittest.TestCase):
     def test_pocket_removal_preserves_other_variant_shared_files_and_external_cache(
         self,
     ):
-        from vntts.pocket_model import (
+        from vntts.speech.backends.model_cache import asset_path
+        from vntts.speech.backends.pocket.model import (
             POCKET_18M_MODEL,
             POCKET_DEFAULT_MODEL,
-            asset_path,
             model_assets,
             public_model_assets,
         )
@@ -196,7 +200,7 @@ class ModelCatalogAssetsTest(unittest.TestCase):
                 shared_file.unlink()
 
     def test_pocket_removal_rejects_an_aliased_language_directory(self):
-        from vntts.pocket_model import model_assets
+        from vntts.speech.backends.pocket.model import model_assets
 
         repo, revision, _filename = model_assets()[0]
         snapshot, _blob = self.snapshot(repo, revision)

@@ -38,7 +38,6 @@ from vntts.generated_audio import (  # noqa: E402
 from vntts.huggingface_assets import SnapshotSize  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
-from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pregeneration_queue import PregenerationInputStore  # noqa: E402
 from vntts.pregeneration_recovery import OfflineRecoveryWorker  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
@@ -54,6 +53,7 @@ from vntts.pregeneration_voices import (  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
+from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
 
 PHASE_ENV = "VNTTS_FRESH_INSTALL_JOURNEY_PHASE"

@@ -57,14 +57,8 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
-from vntts.fish_model import (
-    fish_gguf_requested,
-    fish_model_identity,
-    fish_runtime_source,
-)
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
-from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -79,6 +73,15 @@ from vntts.pregeneration_voices import (
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import (
+    fish_gguf_requested,
+    fish_model_identity,
+    fish_runtime_source,
+)
+from vntts.speech.backends.pocket.model import (
+    pocket_model_ready,
+    pocket_public_assets_status,
+)
 from vntts.speech.runtime import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
@@ -405,7 +408,9 @@ class VoiceAuditionPreviewService:
                     self._backend_config is not None
                     and self._backend_config.backend == "fish-s2-pro"
                 ):
-                    from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
+                    from vntts.speech.backends.fish.gguf_backend import (
+                        FishGgufVoiceRouterBackend,
+                    )
 
                     preview, self._backend = self._backend, None
                     self._backend_config = None
@@ -456,7 +461,7 @@ class VoiceAuditionPreviewService:
             # another one. Only an actual preview should evict that model.
             if self._backend_config is not None and self._backend_config != config:
                 return
-            from vntts.moss_cpp_backend import moss_cpp_requested
+            from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
             if (
                 config.backend == "moss-tts"
@@ -867,7 +872,7 @@ class VoiceAuditionPreviewService:
         if progress is not None:
             options["startup_progress"] = progress
         if config.backend == "moss-tts":
-            from vntts.moss_cpp_backend import moss_cpp_requested
+            from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
             if not moss_cpp_requested(config.model):
                 # Preview waits for the full waveform, so decode fewer audio chunks.
@@ -1421,17 +1426,17 @@ def preview_identity(
         from vntts.runtime_platform import uses_chatterbox_mlx
 
         if uses_chatterbox_mlx():
-            from vntts.chatterbox_mlx_host import MODEL_IDENTITY
+            from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
 
             document["model"] = MODEL_IDENTITY
     if backend == "fish-s2-pro":
         document["model"] = fish_model_identity(model)
     if backend == "zonos3-mini":
-        from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
+        from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
 
         document["model"] = ZONOS_MODEL_IDENTITY
     if backend == "qwen-tts":
-        from vntts.qwen_backend import (
+        from vntts.speech.backends.qwen.model import (
             QWEN_CUDA_MODEL,
             QWEN_CUDA_REVISION,
             QWEN_MODEL,
@@ -1444,14 +1449,12 @@ def preview_identity(
             else (QWEN_MODEL, QWEN_REVISION)
         )
     if backend == "moss-tts":
-        from vntts.moss_cpp_backend import (
-            NATIVE_GENERATION_CONTRACT,
-            moss_cpp_requested,
-        )
+        from vntts.speech.backends.moss.cpp_backend import NATIVE_GENERATION_CONTRACT
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
         if moss_cpp_requested(model):
             document["native_generation_contract"] = NATIVE_GENERATION_CONTRACT
-            from vntts.moss_cpp_installation import configured_paths
+            from vntts.speech.backends.moss.cpp_installation import configured_paths
             from vntts.speech.runtime import _source_identity
 
             document["native_files"] = [
@@ -1468,7 +1471,7 @@ def preview_identity(
                 )
             }
         else:
-            from vntts.speech.backends import default_moss_tts_model
+            from vntts.speech.backends.moss.profiles import default_moss_tts_model
 
             document["model"] = (
                 model or os.environ.get("VNTTS_MOSS_MODEL") or default_moss_tts_model
@@ -1524,7 +1527,7 @@ def _backend_config(plan: VoicePlan) -> BackendConfig:
 def _native_moss_preview(plan: VoicePlan) -> bool:
     if plan.synthesis_backend != "moss-tts":
         return False
-    from vntts.moss_cpp_backend import moss_cpp_requested
+    from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
     return bool(moss_cpp_requested(plan.synthesis_model))
 
@@ -1702,7 +1705,7 @@ def _cached_preview(
     except (OSError, ValueError, VoiceAuditionError) as error:
         raise VoiceAuditionError(f"Cached voice preview is invalid: {error}") from error
     if reused and plan.synthesis_backend == "moss-tts":
-        from vntts.moss_cpp_backend import moss_cpp_requested
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
         from vntts.support import record_native_speech
 
         if moss_cpp_requested(plan.synthesis_model):

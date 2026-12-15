@@ -39,10 +39,12 @@ class ReleasePackagingTest(unittest.TestCase):
                 dependency_collection.collect_packaged_dependencies([], [], [])
 
     def test_bundled_hub_sign_in_restores_pipes_before_starting_the_worker(self):
-        worker = ModuleType("vntts.pocket_model_worker")
+        worker = ModuleType("vntts.speech.backends.pocket.model_worker")
         worker.main = Mock()
         with (
-            patch.dict(sys.modules, {"vntts.pocket_model_worker": worker}),
+            patch.dict(
+                sys.modules, {"vntts.speech.backends.pocket.model_worker": worker}
+            ),
             patch("vntts.worker_stdio.restore_worker_stdio") as restore,
             patch.object(
                 sys, "argv", ["VisualNovelTextToSpeech", "--huggingface-sign-in"]
@@ -84,8 +86,14 @@ class ReleasePackagingTest(unittest.TestCase):
         ).split()
         app_data = [
             ("vntts/icons/lucide/play.svg", "vntts/icons/lucide"),
-            ("vntts/zonos_assets/pause-embeddings.npy", "vntts/zonos_assets"),
-            ("vntts/zonos_assets/en-us-alignment.json", "vntts/zonos_assets"),
+            (
+                "vntts/speech/backends/zonos/assets/pause-embeddings.npy",
+                "vntts/speech/backends/zonos/assets",
+            ),
+            (
+                "vntts/speech/backends/zonos/assets/en-us-alignment.json",
+                "vntts/speech/backends/zonos/assets",
+            ),
         ]
         datas, binaries, hidden_imports = [], [], []
         with (
@@ -115,7 +123,11 @@ class ReleasePackagingTest(unittest.TestCase):
 
         collect_data_files.assert_called_once_with(
             "vntts",
-            includes=["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"],
+            includes=[
+                "icons/lucide/*.svg",
+                "icons/lucide/LICENSE",
+                "speech/backends/zonos/assets/*",
+            ],
         )
         self.assertEqual(
             collect_all.call_args_list, [call(package) for package in packages]

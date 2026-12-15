@@ -655,7 +655,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self.worker.backend_reservation.assert_not_called()
 
     def test_native_fish_pair_is_opt_in_for_gguf_only(self):
-        from vntts.fish_model import (
+        from vntts.speech.backends.fish.model import (
             MODEL_4BIT_IDENTITY,
             MODEL_GGUF_IDENTITY,
             MODEL_GGUF_Q8_IDENTITY,
@@ -673,7 +673,10 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             )
             with (
                 self.subTest(model=model, option=option),
-                patch("vntts.fish_batch.sys", SimpleNamespace(platform="win32")),
+                patch(
+                    "vntts.speech.backends.fish.batch.sys",
+                    SimpleNamespace(platform="win32"),
+                ),
                 patch.dict(os.environ, {"VNTTS_FISH_GGUF_BATCH_SIZE": option}),
                 self.worker.generation_session(self.generation_input, plan),
             ):
@@ -682,14 +685,17 @@ class OfflineGenerationSessionTest(unittest.TestCase):
     def test_fish_cuda_renders_one_story_line_even_with_abundant_host_ram(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         with (
-            patch("vntts.fish_batch.sys", SimpleNamespace(platform="win32")),
+            patch(
+                "vntts.speech.backends.fish.batch.sys",
+                SimpleNamespace(platform="win32"),
+            ),
             patch("psutil.virtual_memory") as memory,
             self.worker.generation_session(self.generation_input, plan),
         ):
             self.assertEqual(self.worker.generation_batch_size, 1)
             memory.assert_not_called()
 
-    @patch("vntts.fish_batch.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.backends.fish.batch.sys", SimpleNamespace(platform="darwin"))
     def test_fish_batch_capacity_is_stable_for_the_session_and_follows_memory(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         for total, available, capacity in ((32, 8, 6), (24, 16, 3), (36, 7, 3)):

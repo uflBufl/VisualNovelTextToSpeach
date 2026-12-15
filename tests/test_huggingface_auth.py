@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 from huggingface_hub import constants
 
 from vntts import huggingface_auth as auth
-from vntts.pocket_model_worker import main
 from vntts.runtime_preparation import RuntimePreparationCancelled
+from vntts.speech.backends.pocket.model_worker import main
 from vntts.speech.errors import TTSConfigurationError
 
 
@@ -70,7 +70,9 @@ class HuggingFaceAuthTest(unittest.TestCase):
                 },
             ),
             patch("huggingface_hub.hf_api.whoami", return_value={"name": "example"}),
-            patch("vntts.pocket_model_worker._download_originals") as download,
+            patch(
+                "vntts.speech.backends.pocket.model_worker._download_originals"
+            ) as download,
             redirect_stdout(output),
         ):
             main()
@@ -101,7 +103,7 @@ class HuggingFaceAuthTest(unittest.TestCase):
         with (
             patch("sys.stdin", io.StringIO('{"sign_in_only":true}\n')),
             patch(
-                "vntts.pocket_model_worker._authorize",
+                "vntts.speech.backends.pocket.model_worker._authorize",
                 side_effect=ValueError("private-response"),
             ),
             redirect_stdout(output),

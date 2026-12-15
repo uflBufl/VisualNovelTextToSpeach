@@ -351,7 +351,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                         service.generate(plan, group, source, cancel_event=cancel)
                 self.assertEqual(len(backend.requests), 1)
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False)
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=False,
+    )
     def test_warmup_reuses_the_same_backend_for_real_preview(self, _native):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -445,7 +448,8 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 self.assertFalse(preview.result(timeout=5).reused)
                 self.assertTrue(service.can_prefetch(plan))
                 with patch(
-                    "vntts.moss_cpp_backend.moss_cpp_requested", return_value=True
+                    "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                    return_value=True,
                 ):
                     service.warmup(settings, cancel_event=Event())
             factory.assert_called_once()
@@ -581,7 +585,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
         service = VoiceAuditionPreviewService(backend_factory=factory)
         self.addCleanup(service.close)
         settings = AppSettings(speech_backend="moss-tts")
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=True,
+        ):
             service.warmup(settings, cancel_event=Event())
             service.warmup(settings, cancel_event=Event())
             factory.assert_called_once()
@@ -615,7 +622,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             with (
                 patch.dict(os.environ, {}, clear=True),
                 patch("vntts.runtime_paths.source_runtime_project", return_value=None),
-                patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False),
+                patch(
+                    "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                    return_value=False,
+                ),
                 patch("builtins.__import__", side_effect=reject_huggingface),
             ):
                 missing_snapshot = identity()
@@ -647,7 +657,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             with (
                 patch.dict(os.environ, {}, clear=True),
                 patch("vntts.runtime_paths.source_runtime_project", return_value=None),
-                patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False),
+                patch(
+                    "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                    return_value=False,
+                ),
                 patch.dict(
                     "sys.modules",
                     {
@@ -1043,7 +1056,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             finally:
                 service.close()
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True)
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=True,
+    )
     def test_generates_one_exact_preview_then_reuses_persistent_wav(self, _native):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1086,7 +1102,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 ),
             )
             with (
-                patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True),
+                patch(
+                    "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                    return_value=True,
+                ),
                 patch("vntts.support.record_native_speech") as native_event,
             ):
                 second = second_service.generate(plan, group, source_id)
@@ -1143,11 +1162,17 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             self.addCleanup(service.close)
             source_id = group.candidates[0].source_id
             # MLX retains the pre-fix identity, previously shared with native.
-            with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
+            with patch(
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                return_value=False,
+            ):
                 old = service.generate(plan, group, source_id)
-            with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True):
+            with patch(
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                return_value=True,
+            ):
                 with patch(
-                    "vntts.moss_cpp_backend.NATIVE_GENERATION_CONTRACT",
+                    "vntts.speech.backends.moss.cpp_backend.NATIVE_GENERATION_CONTRACT",
                     "nonzero-seed-v1",
                 ):
                     old_native = service.generate(plan, group, source_id)
@@ -1161,7 +1186,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             self.assertTrue(repeated.reused)
             self.assertEqual(len(backend.requests), 3)
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True)
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=True,
+    )
     def test_native_limit_retry_uses_a_fresh_seed_and_persists_it(self, _native):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1447,7 +1475,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             self.assertEqual(second_backend.requests, [])
             self.assertTrue(second.generate(plan, group, source_id).reused)
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True)
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=True,
+    )
     def test_native_quality_failure_refreshes_the_backend_cache(self, _native):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1658,7 +1689,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             )
 
             with (
-                patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True),
+                patch(
+                    "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                    return_value=True,
+                ),
                 patch("vntts.support.record_native_speech") as native_event,
             ):
                 with self.assertRaisesRegex(VoiceAuditionError, "excessive-clipping"):

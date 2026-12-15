@@ -11,10 +11,10 @@ from typing import Protocol, TypeAlias, TypeGuard
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.fish_context import validate_fish_instruction
 from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
+from vntts.speech.backends.fish.context import validate_fish_instruction
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,

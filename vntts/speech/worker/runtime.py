@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 def _worker_bootstrap(backend: str) -> str:
     module = (
-        "vntts.chatterbox_mlx_worker"
+        "vntts.speech.backends.chatterbox.mlx_worker"
         if backend == "chatterbox-nano" and runtime_platform.uses_chatterbox_mlx()
         else "vntts.speech.worker.bootstrap"
     )

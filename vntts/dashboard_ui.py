@@ -53,7 +53,6 @@ from vntts.capture.targets import list_windows
 from vntts.capture.ui.picker import GameWindowPicker
 from vntts.capture.window import WindowCaptureError, WindowInfo
 from vntts.inline_notice import InlineNotice
-from vntts.pocket_model import pocket_model_ready
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_label,
@@ -64,6 +63,7 @@ from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.presentation import (
     engine_model_label,
     playback_details,

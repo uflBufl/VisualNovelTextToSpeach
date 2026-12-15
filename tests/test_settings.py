@@ -85,8 +85,8 @@ class SettingsTest(unittest.TestCase):
 
     @patch("sys.platform", "darwin")
     def test_fish_quantization_roundtrips_and_switches_independent_preferences(self):
-        from vntts.fish_model import MODEL_4BIT_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO
 
         original = AppSettings(
             speech_backend="fish-s2-pro",
@@ -110,14 +110,14 @@ class SettingsTest(unittest.TestCase):
     @patch("sys.platform", "win32")
     @patch("platform.machine", lambda: "AMD64")
     def test_windows_fish_migrates_both_preferences_and_roundtrips_q8(self):
-        from vntts.fish_model import (
+        from vntts.pregeneration_voices import resolve_pregeneration_settings
+        from vntts.speech.backends.fish.model import (
             MODEL_4BIT_REPO,
             MODEL_GGUF,
             MODEL_GGUF_Q8,
             MODEL_GGUF_Q8_IDENTITY,
             MODEL_IDENTITY,
         )
-        from vntts.pregeneration_voices import resolve_pregeneration_settings
 
         old = AppSettings.from_mapping(
             {

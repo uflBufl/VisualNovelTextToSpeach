@@ -12,7 +12,10 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 from vntts.authoring.generation_lease import BulkGenerationError
-from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, validate_fish_instruction
+from vntts.speech.backends.fish.context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    validate_fish_instruction,
+)
 from vntts.voices import synthesis_character_for_line
 
 

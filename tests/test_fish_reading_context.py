@@ -9,8 +9,6 @@ from tests.story_fixtures import write_synthetic_game_pack
 from vntts.audio.playback import PreparedPlayback
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
-from vntts.fish_context import fish_context_instructions
-from vntts.fish_model import MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     LiveFallbackDecision,
@@ -23,6 +21,8 @@ from vntts.reading.content.discovery import (
 from vntts.reading.sequence.cursor import write_live_sequence_plan
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.context import fish_context_instructions
+from vntts.speech.backends.fish.model import MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 

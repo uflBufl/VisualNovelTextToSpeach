@@ -55,8 +55,6 @@ from vntts.chapter_voice_preload import (
 from vntts.cleanup import cleanup_on_exit
 from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import sha256_file
-from vntts.fish_batch import fish_batch_capacity
-from vntts.fish_model import fish_gguf_requested
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
@@ -68,7 +66,6 @@ from vntts.generation_database import (
 )
 from vntts.generation_database import state_path as generation_state_path
 from vntts.generation_stall import GenerationStallWatchdog
-from vntts.moss_cpp_backend import moss_cpp_requested
 from vntts.pregeneration_contract import (
     OfflineGenerationCancelled as OfflineGenerationCancelled,
 )
@@ -90,6 +87,9 @@ from vntts.pregeneration_setup import (
     load_verified_story_index_document,
 )
 from vntts.pregeneration_voices import VoicePlan
+from vntts.speech.backends.fish.batch import fish_batch_capacity
+from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.runtime import shutdown_speech_backend
 from vntts.speech.worker.factories import (
     FishWorkerHandoff,

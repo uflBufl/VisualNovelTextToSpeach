@@ -15,7 +15,6 @@ from vntts.capture.native import (
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.cleanup import cleanup_on_exit
-from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.hotkeys import (
     HotkeyValidationError,
     validate_hotkey_assignments,
@@ -37,6 +36,7 @@ from vntts.runtime_preparation import (
     check_runtime_cancelled,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
 from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
 
@@ -181,8 +181,10 @@ class OnboardingDiagnostics:
             or platform.machine().casefold() not in {"amd64", "x86_64"}
         ):
             return None
-        from vntts.moss_cpp_backend import moss_cpp_requested
-        from vntts.moss_cpp_installation import managed_download_space
+        from vntts.speech.backends.moss.cpp_installation import (
+            managed_download_space,
+            moss_cpp_requested,
+        )
 
         if not moss_cpp_requested(settings.tts_model):
             return None
@@ -199,14 +201,14 @@ class OnboardingDiagnostics:
         selected_window: WindowInfo | None = None,
     ) -> tuple[DiagnosticResult, ...]:
         """Only the setup journey provisions dependencies; ordinary probes stay read-only."""
-        from vntts.moss_cpp_backend import moss_cpp_requested
         from vntts.runtime_installation import ensure_speech_runtime
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
         check_runtime_cancelled(cancellation)
         if settings.speech_backend == "moss-tts" and moss_cpp_requested(
             settings.tts_model
         ):
-            from vntts.moss_cpp_installation import ensure_moss_cpp
+            from vntts.speech.backends.moss.cpp_installation import ensure_moss_cpp
 
             ensure_moss_cpp(
                 settings.tts_model,
@@ -428,7 +430,8 @@ class OnboardingDiagnostics:
     def _check_model(
         self, settings: AppSettings, *, cancellation: Cancellation = None
     ) -> DiagnosticResult:
-        from vntts.moss_cpp_backend import moss_cpp_paths, moss_cpp_requested
+        from vntts.speech.backends.moss.cpp_backend import moss_cpp_paths
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
         if settings.speech_backend == "moss-tts" and moss_cpp_requested(
             settings.tts_model
@@ -450,7 +453,7 @@ class OnboardingDiagnostics:
             )
         choice = settings.live_model_choice
         if choice in FISH_GGUF_CHOICES:
-            from vntts.fish_gguf_installation import fish_gguf_paths
+            from vntts.speech.backends.fish.gguf_installation import fish_gguf_paths
 
             name = SPEECH_MODEL_LABELS[choice]
             try:

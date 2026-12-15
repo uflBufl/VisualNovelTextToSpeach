@@ -8776,7 +8776,7 @@ class MainTest(unittest.TestCase):
                 "pocket-tts", backend_factory=lambda *_args, **_kwargs: backend
             )
             return runtime(registry)
-        from vntts.moss_runtime import RetainedMossRuntime
+        from vntts.speech.backends.moss.runtime import RetainedMossRuntime
 
         backend.registry = registry
         backend.narrator_reference = None
@@ -8796,7 +8796,9 @@ class MainTest(unittest.TestCase):
             root, backend_factory=lambda *_args, **_kwargs: backend
         )
         self.addCleanup(runtime.shutdown)
-        with patch("vntts.moss_runtime.moss_cpp_requested", return_value=True):
+        with patch(
+            "vntts.speech.backends.moss.runtime.moss_cpp_requested", return_value=True
+        ):
             return runtime.backend_for(registry, model_name="test-native")
 
     def test_retained_leases_preserve_typed_dialogue_announcements_and_cancellation(

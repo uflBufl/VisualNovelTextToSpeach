@@ -16,7 +16,8 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.fish_model import (  # noqa: E402
+from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.speech.backends.fish.model import (  # noqa: E402
     MODEL_GGUF,
     MODEL_GGUF_IDENTITY,
     MODEL_GGUF_Q8,
@@ -24,7 +25,6 @@ from vntts.fish_model import (  # noqa: E402
     MODEL_IDENTITY,
     MODEL_REPO,
 )
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 
 
 class VoiceComparisonIdentityTest(unittest.TestCase):
@@ -224,7 +224,10 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         ):
             with (
                 self.subTest(windows=windows, model=model),
-                patch("vntts.fish_model.is_windows_x64", return_value=windows),
+                patch(
+                    "vntts.speech.backends.fish.model.is_windows_x64",
+                    return_value=windows,
+                ),
             ):
                 self.panel.start(
                     replace(plan, synthesis_model=model, synthesis_profile="default"),

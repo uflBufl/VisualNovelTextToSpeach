@@ -3,8 +3,8 @@ from pathlib import Path
 
 import torch
 
-from vntts.coqui_runtime import ManagedCoquiTTS
 from vntts.settings import get_local_data_directory
+from vntts.speech.backends.coqui.runtime import ManagedCoquiTTS
 
 project_root = Path(__file__).resolve().parents[1]
 default_reference = project_root / "samples" / "speakers" / "01.wav"

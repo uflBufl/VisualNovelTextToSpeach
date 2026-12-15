@@ -21,8 +21,8 @@ from tests.symlink_support import symlink_or_skip
 from vntts.audio.control import AudioDeviceChangedError
 from vntts.audio.observer import playback_preparation_context
 from vntts.audio.playback import replay_audio_capture_context
-from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.model_assets import ModelAssetManager
+from vntts.speech.backends.fish.batch import FISH_MAX_BATCH_SIZE
 from vntts.speech.errors import (
     SpeechRuntimeError,
     TTSConfigurationError,
@@ -199,10 +199,12 @@ class BackendFactoryTests(unittest.TestCase):
         self.addCleanup(runtime.shutdown)
         with (
             patch(
-                "vntts.pocket_model.pocket_model_cache", return_value=None
+                "vntts.speech.backends.pocket.model.pocket_model_cache",
+                return_value=None,
             ) as cloning,
             patch(
-                "vntts.pocket_model.pocket_public_model_cache", return_value=None
+                "vntts.speech.backends.pocket.model.pocket_public_model_cache",
+                return_value=None,
             ) as public,
         ):
             runtime(registry, model_name="english_18m_2026-10").shutdown()
@@ -220,11 +222,11 @@ class BackendFactoryTests(unittest.TestCase):
         self.addCleanup(runtime.shutdown)
         with (
             patch(
-                "vntts.pocket_model.pocket_model_cache",
+                "vntts.speech.backends.pocket.model.pocket_model_cache",
                 side_effect=[None, Path("/same-hub")],
             ),
             patch(
-                "vntts.pocket_model.pocket_public_model_cache",
+                "vntts.speech.backends.pocket.model.pocket_public_model_cache",
                 return_value=Path("/same-hub"),
             ),
         ):
@@ -233,8 +235,11 @@ class BackendFactoryTests(unittest.TestCase):
         self.assertEqual(factory.call_count, 2)
         public.shutdown.assert_called_once_with()
 
-    @patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=True)
-    @patch("vntts.moss_cpp_backend.MossCppVoiceRouterBackend")
+    @patch(
+        "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+        return_value=True,
+    )
+    @patch("vntts.speech.backends.moss.cpp_backend.MossCppVoiceRouterBackend")
     def test_native_moss_passes_model_options(self, native, _requested):
         registry = CharacterVoiceRegistry()
 
@@ -1282,7 +1287,7 @@ class WorkerRenderCancellationTests(unittest.TestCase):
 
 class FishBatchWorkerTests(unittest.TestCase):
     def test_cold_start_records_worker_stages_for_the_selected_precision(self):
-        from vntts.fish_model import MODEL_4BIT_REPO
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO
         from vntts.support import PerformanceLog
 
         process = FakeProcess(None)
@@ -2764,8 +2769,8 @@ print("worker-import-ready")
         self.assertEqual(results, ["0", "1", "2", "3"])
 
     def test_worker_reuses_scoped_pocket_sources_across_speaker_switches(self):
-        from tests.speech.test_backends import FakePocketModel
-        from vntts.speech.backends import PocketTTSVoiceRouterBackend
+        from tests.speech.backends.fakes import FakePocketModel
+        from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
 
         registry = CharacterVoiceRegistry()
         with TemporaryDirectory() as directory:
@@ -3460,9 +3465,13 @@ print("worker-import-ready")
                     "vntts.speech.worker.client.get_bundle_root",
                     return_value=bundle_root,
                 ),
-                patch("vntts.pocket_model.pocket_model_cache", return_value=None),
                 patch(
-                    "vntts.pocket_model.pocket_public_model_cache", return_value=None
+                    "vntts.speech.backends.pocket.model.pocket_model_cache",
+                    return_value=None,
+                ),
+                patch(
+                    "vntts.speech.backends.pocket.model.pocket_public_model_cache",
+                    return_value=None,
                 ),
                 patch.dict(
                     os.environ,
@@ -3521,7 +3530,7 @@ print("worker-import-ready")
                     return_value=bundle_root,
                 ),
                 patch(
-                    "vntts.pocket_model.pocket_model_cache",
+                    "vntts.speech.backends.pocket.model.pocket_model_cache",
                     return_value=bundle_root / "prepared-model",
                 ),
                 patch.dict(

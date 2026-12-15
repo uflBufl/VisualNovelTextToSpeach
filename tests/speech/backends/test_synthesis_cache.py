@@ -1,0 +1,142 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from vntts.audio.cache import PersistentAudioCache
+from vntts.document_identity import file_sha256
+from vntts.speech.backends.chatterbox.backend import ChatterboxNanoVoiceRouterBackend
+from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
+from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
+from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
+from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
+from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
+from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.voices import CharacterVoiceRegistry
+
+
+class SynthesisKeyTest(unittest.TestCase):
+    def test_reference_is_hashed_once_per_request_without_reusable_file_stamps(self):
+        for backend_type in (
+            MossTTSVoiceRouterBackend,
+            FishTTSVoiceRouterBackend,
+            QwenTTSVoiceRouterBackend,
+            ZonosTTSVoiceRouterBackend,
+        ):
+            with (
+                self.subTest(backend=backend_type.name),
+                TemporaryDirectory() as directory,
+            ):
+                source = Path(directory) / "reference.wav"
+                source.write_bytes(b"first")
+                backend = object.__new__(backend_type)
+                backend.narrator_reference = source
+                backend.registry = CharacterVoiceRegistry()
+                backend.speed = 1.0
+                backend.language = "English"
+                backend.generation_profile = "stable"
+                backend.generation_options = {}
+                backend.streaming_first_chunk_frames = 4
+                backend.streaming_interval = 0.25
+                backend.persistent_cache_keys = SpeechCacheKeyFactory(
+                    PersistentAudioCache(
+                        Path(directory) / "cache", sample_rate=16_000, max_entries=0
+                    ),
+                    backend=backend_type.name,
+                    model=object(),
+                    sample_rate=16_000,
+                )
+
+                def identities():
+                    voice = backend._resolve_conditioning("Narrator")
+                    return voice.cache_identity, backend._persistent_conditioning_key(
+                        voice, "A line."
+                    )
+
+                with (
+                    patch(
+                        "vntts.content_revision.reusable_file_signature",
+                        return_value=None,
+                    ),
+                    patch(
+                        "vntts.speech.runtime.file_sha256", wraps=file_sha256
+                    ) as reads,
+                ):
+                    memory, saved = identities()
+                    reads.assert_called_once()
+                    source.write_bytes(b"other")
+                    changed_memory, changed_saved = identities()
+                    self.assertNotEqual(memory, changed_memory)
+                    self.assertNotEqual(saved, changed_saved)
+                    self.assertEqual(reads.call_count, 2)
+
+    def test_request_identity_ignores_storage_policy_without_loading_conditioning(self):
+        for backend_type in (
+            ChatterboxNanoVoiceRouterBackend,
+            PocketTTSVoiceRouterBackend,
+            MossTTSVoiceRouterBackend,
+        ):
+            with (
+                self.subTest(backend=backend_type.name),
+                TemporaryDirectory() as directory,
+            ):
+                backend = object.__new__(backend_type)
+                backend.registry = CharacterVoiceRegistry()
+                backend.narrator_reference = "alba"
+                backend.speed = 1.0
+                backend.language = "English"
+                backend.generation_profile = (
+                    "stable" if backend_type is MossTTSVoiceRouterBackend else "default"
+                )
+                backend.generation_options = {"temperature": 0.8}
+                backend.streaming_first_chunk_frames = 4
+                backend.streaming_interval = 0.25
+                backend.persistent_audio_cache = PersistentAudioCache(
+                    directory, sample_rate=16_000, max_entries=0
+                )
+                backend.persistent_cache_keys = SpeechCacheKeyFactory(
+                    backend.persistent_audio_cache,
+                    backend=backend_type.name,
+                    model=object(),
+                    model_identity="fixture-model",
+                    sample_rate=16_000,
+                )
+                backend.model = Mock()
+                backend._resolve_voice_state = Mock(
+                    side_effect=AssertionError("loaded voice state")
+                )
+                backend._resolve_conditioning_prompt = Mock(
+                    side_effect=AssertionError("loaded prompt codes")
+                )
+                if backend_type is not ChatterboxNanoVoiceRouterBackend:
+                    backend._resolve_voice_source = Mock(
+                        return_value=("narrator", Path(directory) / "reference.wav")
+                    )
+                request = SynthesisRequest(
+                    voice="Narrator",
+                    text="  Hello   world.  ",
+                    generation_profile=backend.generation_profile,
+                    cache_policy=SynthesisCachePolicy.BYPASS,
+                )
+                first = backend.synthesis_key(request)
+                backend.persistent_audio_cache.max_entries = 20
+                second = backend.synthesis_key(
+                    SynthesisRequest(
+                        voice=request.voice,
+                        text="Hello world.",
+                        generation_profile=backend.generation_profile,
+                        cache_policy=SynthesisCachePolicy.USE,
+                    )
+                )
+                self.assertEqual(first, second)
+                backend.speed = 1.1
+                self.assertNotEqual(first, backend.synthesis_key(request))
+                backend.model.generate.assert_not_called()
+                backend._resolve_voice_state.assert_not_called()
+                backend._resolve_conditioning_prompt.assert_not_called()
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,11 +20,11 @@ from vntts.controller_components import (
 )
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
-from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.settings import AppSettings
-from vntts.speech.backends import XTTSVoiceRouterBackend
+from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
+from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry, CharacterVoiceRouter
 
 

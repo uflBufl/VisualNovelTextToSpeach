@@ -61,7 +61,6 @@ from vntts.authoring.terminal_conflict_records import (
 )
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256
-from vntts.fish_context import FISH_CONTEXT_INSTRUCTION_FIELD, validate_fish_instruction
 from vntts.json_types import has_schema_version as _has_exact_schema_version
 from vntts.json_types import is_json_object
 from vntts.numeric_values import optional_finite_number
@@ -71,6 +70,10 @@ from vntts.pregeneration_contract import (
     TERMINAL_LINE_FAILURE_KINDS,
     is_terminal_line_failure,
     supports_generation_seed,
+)
+from vntts.speech.backends.fish.context import (
+    FISH_CONTEXT_INSTRUCTION_FIELD,
+    validate_fish_instruction,
 )
 from vntts.speech.synthesis import (
     SynthesisCompletion,

@@ -43,7 +43,7 @@ It emits schema `vntts.openmoss.capabilities`, version `1`, and booleans
 default/min/max thread fields. `local_gpu` means the binary compiled the path;
 `vulkan_available` is no-model backend-device enumeration for this machine.
 The application now pins an adaptive runtime. See
-[`moss_cpp_installation.py`](../../vntts/moss_cpp_installation.py) for the
+[`moss/cpp_installation.py`](../../vntts/speech/backends/moss/cpp_installation.py) for the
 managed archive URL and checksum.
 
 After a successful load, `/info.placement` reports actual `backbone`, `device`,

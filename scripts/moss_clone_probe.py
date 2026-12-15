@@ -12,13 +12,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.moss_compat import install_moss_quantized_codec_compat
+from vntts.speech.backends.moss.compat import install_moss_quantized_codec_compat
 
 if TYPE_CHECKING:
-    from vntts.speech.backends import _MossGeneratedChunk
+    from vntts.speech.backends.streaming import GeneratedChunk
 
 
-def _collect(results: Iterable[_MossGeneratedChunk]) -> NDArray[np.float32]:
+def _collect(results: Iterable[GeneratedChunk]) -> NDArray[np.float32]:
     chunks = []
     for result in results:
         audio = result.audio

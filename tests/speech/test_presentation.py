@@ -31,7 +31,10 @@ class SpeechPresentationTest(unittest.TestCase):
             "Pocket TTS with voice cloning",
         )
         self.assertEqual(speech_model_label("pocket-tts"), "Pocket TTS preset-only")
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=False,
+        ):
             self.assertEqual(
                 speech_model_label("moss-tts", "moss-tts-local-v1.5-mlx-int8"),
                 "MOSS Local v1.5 (8-bit MLX)",
@@ -48,7 +51,7 @@ class SpeechPresentationTest(unittest.TestCase):
 
     @patch("sys.platform", "darwin")
     def test_fish_labels_show_selected_quantization_and_exact_repository(self):
-        from vntts.fish_model import (
+        from vntts.speech.backends.fish.model import (
             MODEL_4BIT_IDENTITY,
             MODEL_4BIT_REPO,
             MODEL_IDENTITY,
@@ -69,8 +72,12 @@ class SpeechPresentationTest(unittest.TestCase):
             self.assertEqual(readable_model_name(identity), f"Fish S2 Pro ({bits}-bit)")
 
     def test_windows_live_fish_labels_do_not_relabel_recorded_mlx_audio(self):
-        from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_GGUF, MODEL_GGUF_Q8
         from vntts.release_backends import SPEECH_MODEL_LABELS
+        from vntts.speech.backends.fish.model import (
+            MODEL_4BIT_IDENTITY,
+            MODEL_GGUF,
+            MODEL_GGUF_Q8,
+        )
 
         with (
             patch("sys.platform", "win32"),
@@ -300,7 +307,10 @@ class SpeechPresentationTest(unittest.TestCase):
 
     def test_compact_model_identity_keeps_exact_version_in_details(self):
         model = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=False,
+        ):
             label = speech_model_label("moss-tts", model)
             self.assertIn("8-bit MLX", label)
             self.assertNotIn("shraey/", label)
@@ -314,7 +324,10 @@ class SpeechPresentationTest(unittest.TestCase):
         for path in (model, model.replace("/", "\\") + "\\"):
             with self.subTest(path=path):
                 self.assertEqual(readable_model_name(path), "Local v1.5 (8-bit MLX)")
-        with patch("vntts.moss_cpp_backend.moss_cpp_requested", return_value=False):
+        with patch(
+            "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+            return_value=False,
+        ):
             self.assertIn(model, engine_model_label("moss-tts", model))
         self.assertEqual(readable_model_name("/custom/snapshots/model"), "model")
         self.assertEqual(readable_model_name("/models--org--/snapshots/rev"), "rev")

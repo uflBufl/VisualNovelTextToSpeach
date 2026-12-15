@@ -100,7 +100,7 @@ from vntts.settings import (
     capture_target_identity,
     content_path_import_errors,
 )
-from vntts.speech.backends import default_moss_tts_model
+from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.presentation import speech_configuration_rows
 from vntts.theme import (
     add_section_heading,
@@ -1368,7 +1368,9 @@ class DiagnosticsPage(QWizardPage):
         self.cancel_button.setEnabled(False)
         self.cancel_button.hide()
         if error is not None:
-            from vntts.moss_cpp_installation import MossCppInstallRequired
+            from vntts.speech.backends.moss.cpp_installation import (
+                MossCppInstallRequired,
+            )
 
             if isinstance(error, MossCppInstallRequired):
                 self.moss_download_allowed = False

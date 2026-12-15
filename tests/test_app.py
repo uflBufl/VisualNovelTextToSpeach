@@ -99,7 +99,6 @@ from vntts.generated_audio import (  # noqa: E402
 )
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
-from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
 from vntts.ocr.detection import StoryTextModelRequired  # noqa: E402
 from vntts.ocr.regions import (  # noqa: E402
@@ -140,6 +139,9 @@ from vntts.settings import (  # noqa: E402
     settings_schema_version,
 )
 from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
+from vntts.speech.backends.moss.cpp_installation import (
+    MossCppInstallRequired,  # noqa: E402
+)
 from vntts.speech.errors import SpeechRuntimeError  # noqa: E402
 from vntts.storage_ui import StorageDialog  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
@@ -8218,8 +8220,8 @@ class TrayApplicationTest(unittest.TestCase):
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
     @patch("platform.machine", lambda: "arm64")
     def test_settings_mlx_variants_switch_from_catalog_and_model_menus(self):
-        from vntts.fish_model import MODEL_4BIT_REPO
         from vntts.release_backends import FISH_4BIT_CHOICE
+        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO
 
         self._check_fish_model_menus(
             "fish-s2-pro", None, FISH_4BIT_CHOICE, MODEL_4BIT_REPO
@@ -8229,7 +8231,7 @@ class TrayApplicationTest(unittest.TestCase):
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="win32"))
     @patch("platform.machine", lambda: "AMD64")
     def test_settings_gguf_variants_switch_from_catalog_and_model_menus(self):
-        from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
+        from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8
 
         self._check_fish_model_menus(
             MODEL_GGUF, MODEL_GGUF, MODEL_GGUF_Q8, MODEL_GGUF_Q8

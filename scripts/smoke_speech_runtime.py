@@ -69,7 +69,7 @@ def _check_sound_effect_text_encoder(directory: Path) -> None:
 
 
 def _qwen_without_cuda() -> str:
-    from vntts.qwen_backend import _cuda_inference_dtype
+    from vntts.speech.backends.qwen.backend import _cuda_inference_dtype
     from vntts.speech.errors import TTSConfigurationError
 
     try:
@@ -101,7 +101,7 @@ def check_runtime(
     if backend == "moss-soundeffect-v2":
         report["package_version"] = version("moss-soundeffect-v2")
     elif backend == "chatterbox-nano" and uses_chatterbox_mlx():
-        from vntts.chatterbox_mlx_worker import runtime_health
+        from vntts.speech.backends.chatterbox.mlx_worker import runtime_health
 
         try:
             report["worker_dependencies"] = runtime_health(
@@ -146,7 +146,9 @@ def check_runtime(
         report["torch"] = torch.__version__
         report["cuda_runtime"] = torch.version.cuda
         if backend == "moss-tts-delay":
-            from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
+            from vntts.speech.backends.moss.delay_backend import (
+                MossTTSDelayVoiceRouterBackend,
+            )
             from vntts.speech.errors import TTSConfigurationError
             from vntts.voices import CharacterVoiceRegistry
 

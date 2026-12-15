@@ -499,7 +499,7 @@ def _resume_run_config(
 ) -> JsonDocument:
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         if backend == "fish-s2-pro":
-            from vntts.fish_model import (
+            from vntts.speech.backends.fish.model import (
                 MODEL_4BIT_REPO,
                 MODEL_GGUF,
                 MODEL_GGUF_Q8,
@@ -519,7 +519,10 @@ def _resume_run_config(
             source = fish_runtime_source(source)
             pinned_model = fish_model_identity(source) if source in pinned else source
         else:
-            from vntts.zonos_backend import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+            from vntts.speech.backends.zonos.model import (
+                ZONOS_MODEL,
+                ZONOS_MODEL_IDENTITY,
+            )
 
             label, model_repo, pinned_model = (
                 "ZONOS3-Mini",
@@ -2410,7 +2413,7 @@ def _validate_full_carry_forward_item(
 ) -> None:
     model = run_config.get("model")
     if run_config.get("backend") == "fish-s2-pro":
-        from vntts.fish_model import fish_model_identity
+        from vntts.speech.backends.fish.model import fish_model_identity
 
         model = fish_model_identity(cast(str | None, model))
     expected = {
@@ -2522,7 +2525,7 @@ def _workspace_generation_provenance(
         queue_overrides,
     )
     if backend == "fish-s2-pro":
-        from vntts.fish_model import fish_model_identity
+        from vntts.speech.backends.fish.model import fish_model_identity
 
         model = fish_model_identity(model)
     fingerprint: str = canonical_document_sha256(

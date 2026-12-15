@@ -26,7 +26,6 @@ from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.authoring.generation_failures import failure_record
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.speech_quality import SpeechQuality, SpeechSilenceValidationError
-from vntts.fish_model import MODEL_GGUF_IDENTITY
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import measure_generation_phase, measure_generation_run
 from vntts.pregeneration_contract import PlannedLiveFallback
@@ -50,6 +49,7 @@ from vntts.pregeneration_recovery import (
     plan_automatic_recovery,
 )
 from vntts.pregeneration_voices import VoicePlan
+from vntts.speech.backends.fish.model import MODEL_GGUF_IDENTITY
 from vntts.speech.errors import TTSInputError, TTSSynthesisError
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.support import PerformanceLog

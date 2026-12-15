@@ -20,7 +20,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--huggingface-sign-in"]:
     from vntts.worker_stdio import restore_worker_stdio
 
     restore_worker_stdio(include_stdin=True)
-    from vntts.pocket_model_worker import main as hub_setup_main
+    from vntts.speech.backends.pocket.model_worker import main as hub_setup_main
 
     hub_setup_main()
     raise SystemExit(0)
@@ -172,8 +172,6 @@ from vntts.model_download_ui import (
     ModelSetup,
 )
 from vntts.model_picker_ui import InstalledModelPicker
-from vntts.moss_cpp_installation import MossCppInstallRequired
-from vntts.moss_runtime import RetainedMossRuntime
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
@@ -249,7 +247,9 @@ from vntts.settings import (
 )
 from vntts.settings_navigation import SettingsNavigation
 from vntts.speaker_mapping_ui import SpeakerMappingController
-from vntts.speech.backends import default_moss_tts_model
+from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
+from vntts.speech.backends.moss.profiles import default_moss_tts_model
+from vntts.speech.backends.moss.runtime import RetainedMossRuntime
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.presentation import (
     playback_labels,

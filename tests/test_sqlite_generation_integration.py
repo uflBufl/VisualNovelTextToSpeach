@@ -34,7 +34,6 @@ from vntts.authoring.generation_state import (
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
 from vntts.document_identity import sha256_file
 from vntts.generation_database import read_state, state_path
-from vntts.moss_cpp_installation import moss_cpp_requested
 from vntts.pregeneration_generation import (
     OfflineGenerationError,
     OfflineGenerationWorker,
@@ -44,6 +43,7 @@ from vntts.pregeneration_queue import PregenerationInputStore
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore
 from vntts.settings import AppSettings
+from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding

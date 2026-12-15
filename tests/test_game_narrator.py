@@ -34,7 +34,6 @@ from tests.voice_manifest_fixtures import (
     write_manifest,
     write_player_candidate_manifest,
 )
-from vntts.fish_model import MODEL_IDENTITY, MODEL_REPO
 from vntts.game_narrator import (
     bind_voice_library_selection,
     game_character_preview_plan,
@@ -55,6 +54,7 @@ from vntts.pregeneration_voices import (
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import MODEL_IDENTITY, MODEL_REPO
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry
 

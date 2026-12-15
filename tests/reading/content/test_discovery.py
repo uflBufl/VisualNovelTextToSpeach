@@ -1147,7 +1147,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
     @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32"))
     @patch("platform.machine", lambda: "AMD64")
     def test_windows_prefers_selected_gguf_but_can_still_play_mlx(self):
-        from vntts.fish_model import (
+        from vntts.speech.backends.fish.model import (
             MODEL_GGUF,
             MODEL_GGUF_IDENTITY,
             MODEL_GGUF_Q8,

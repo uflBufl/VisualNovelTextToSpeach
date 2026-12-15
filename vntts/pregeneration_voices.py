@@ -70,7 +70,6 @@ from vntts.person_link_suggestions import (
     PersonLinkSuggestion,
     suggest_person_links,
 )
-from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_setup import (
     PregenerationJob,
     PregenerationJobStore,
@@ -84,6 +83,7 @@ from vntts.reference_transcripts import (
     resolve_candidate_transcript,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.profiles import default_tts_profile, get_tts_profile
 from vntts.story_voice_references import (
     catalog_reference_exists,
@@ -410,7 +410,7 @@ def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
             tts_language=settings.effective_tts_language,
         )
     if backend == "moss-tts":
-        from vntts.moss_cpp_backend import moss_cpp_requested
+        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
         model = settings.tts_model
         if moss_cpp_requested(model) and not str(model or "").lower().endswith(".gguf"):
@@ -700,7 +700,7 @@ class VoicePlan:
     @property
     def recording_model(self) -> str | None:
         if self.synthesis_backend == "fish-s2-pro":
-            from vntts.fish_model import fish_model_identity
+            from vntts.speech.backends.fish.model import fish_model_identity
 
             return fish_model_identity(self.synthesis_model)
         return self.synthesis_model
@@ -3717,7 +3717,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         "narrator_reference": _path_identity(settings.tts_speaker_wav),
     }
     if settings.speech_backend == "fish-s2-pro":
-        from vntts.fish_model import (
+        from vntts.speech.backends.fish.model import (
             MODEL_4BIT_REPO,
             MODEL_REPO,
             fish_gguf_requested,
@@ -3735,14 +3735,14 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         )
         controls["model_identity"] = identity
     if settings.speech_backend == "zonos3-mini":
-        from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
+        from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
 
         controls["model_identity"] = ZONOS_MODEL_IDENTITY
     if settings.speech_backend == "chatterbox-nano":
         from vntts.runtime_platform import uses_chatterbox_mlx
 
         if uses_chatterbox_mlx():
-            from vntts.chatterbox_mlx_host import MODEL_IDENTITY
+            from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
 
             controls["model_identity"] = MODEL_IDENTITY
     return controls

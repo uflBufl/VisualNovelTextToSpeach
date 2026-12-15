@@ -14,7 +14,6 @@ import vntts.pregeneration_audition as audition_module
 from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
-from vntts.fish_model import MODEL_IDENTITY
 from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
@@ -30,6 +29,7 @@ from vntts.pregeneration_contract import OfflineGenerationCancelled
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import MODEL_IDENTITY
 from vntts.speech.worker.client import FatalSpeechWorkerError
 from vntts.support import PerformanceLog
 from vntts.voice_library import VoiceLibrary

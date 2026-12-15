@@ -63,23 +63,7 @@ from vntts.model_assets import ModelAssetManager
 from vntts.model_card import ModelCard, catalog_title
 from vntts.model_catalog_assets import managed_model_removable, remove_managed_model
 from vntts.model_download_worker import download_model_snapshot
-from vntts.moss_cpp_backend import moss_cpp_paths, moss_cpp_requested
-from vntts.moss_cpp_installation import ensure_moss_cpp, managed_download_space
-from vntts.pocket_model import (
-    estimate_pocket_public_assets_download_size,
-    pocket_model_ready,
-    pocket_public_assets_status,
-    prepare_pocket_public_assets,
-    repair_pocket_runtime,
-)
 from vntts.pocket_setup_ui import HubSignInPanel, PocketCloningPanel
-from vntts.qwen_backend import (
-    QWEN_CUDA_MODEL,
-    QWEN_CUDA_REVISION,
-    QWEN_MODEL,
-    QWEN_REVISION,
-)
-from vntts.qwen_model import ensure_qwen_runtime, qwen_assets_status
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
     FISH_GGUF_CHOICES,
@@ -91,6 +75,27 @@ from vntts.release_backends import (
 )
 from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.settings import AppSettings
+from vntts.speech.backends.moss.cpp_backend import moss_cpp_paths
+from vntts.speech.backends.moss.cpp_installation import (
+    ensure_moss_cpp,
+    managed_download_space,
+    moss_cpp_requested,
+)
+from vntts.speech.backends.pocket.model import (
+    estimate_pocket_public_assets_download_size,
+    pocket_model_ready,
+    pocket_public_assets_status,
+    prepare_pocket_public_assets,
+    repair_pocket_runtime,
+)
+from vntts.speech.backends.qwen.model import (
+    QWEN_CUDA_MODEL,
+    QWEN_CUDA_REVISION,
+    QWEN_MODEL,
+    QWEN_REVISION,
+    ensure_qwen_runtime,
+    qwen_assets_status,
+)
 from vntts.speech.errors import TTSConfigurationError
 
 QWEN_BACKEND = "qwen-tts"
@@ -124,7 +129,7 @@ MODEL_NAMES = {
 
 def _setup_choice(backend: str, model_name: str | None) -> str:
     if backend == "fish-s2-pro":
-        from vntts.fish_model import fish_runtime_source
+        from vntts.speech.backends.fish.model import fish_runtime_source
 
         model_name = fish_runtime_source(model_name)
     return speech_model_choice(backend, model_name)
@@ -768,13 +773,13 @@ class ModelSetup(QObject):
 
     def _inspect(self, backend: str) -> SnapshotSize:
         if backend in FISH_CHOICES:
-            from vntts.fish_model import fish_assets_size
+            from vntts.speech.backends.fish.model import fish_assets_size
 
             return fish_assets_size(
                 _configured_selection(backend, self._legacy_model_names.get(backend))[1]
             )
         if backend == "zonos3-mini":
-            from vntts.zonos_model import zonos_assets_size
+            from vntts.speech.backends.zonos.model import zonos_assets_size
 
             return zonos_assets_size()
         if backend == MOSS_BACKEND and not moss_cpp_requested(

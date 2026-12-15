@@ -32,7 +32,7 @@ class BenchmarkBackend:
 
 def create_backend(name, reference):
     if name == "pocket-tts":
-        from vntts.speech.backends import activate_pocket_tts_runtime
+        from vntts.speech.backends.pocket.backend import activate_pocket_tts_runtime
 
         try:
             activate_pocket_tts_runtime()
@@ -64,7 +64,7 @@ def create_backend(name, reference):
 
     reference = Path(reference).expanduser().resolve()
     if name in {"xtts", "xtts-stream"}:
-        from vntts.speech.engine import TTSEngine
+        from vntts.speech.backends.coqui.engine import TTSEngine
 
         engine = TTSEngine(
             model_name="tts_models/multilingual/multi-dataset/xtts_v2",
@@ -104,7 +104,7 @@ def create_backend(name, reference):
 
     try:
         from vntts.model_assets import ModelAssetManager
-        from vntts.speech.backends import (
+        from vntts.speech.backends.chatterbox.backend import (
             activate_chatterbox_runtime,
             select_torch_device,
         )

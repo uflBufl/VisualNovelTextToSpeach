@@ -5,7 +5,11 @@ def collect_packaged_dependencies(datas, binaries, hidden_imports):
     datas.extend(
         collect_data_files(
             "vntts",
-            includes=["icons/lucide/*.svg", "icons/lucide/LICENSE", "zonos_assets/*"],
+            includes=[
+                "icons/lucide/*.svg",
+                "icons/lucide/LICENSE",
+                "speech/backends/zonos/assets/*",
+            ],
         )
     )
     provider_datas, provider_binaries, provider_imports = collect_all("r1999extractor")
