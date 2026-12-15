@@ -22,7 +22,7 @@ import vntts.pregeneration_audition as audition_module
 from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
-from vntts.audio_store import SharedAudioStore
+from vntts.audio.store import SharedAudioStore
 from vntts.document_identity import sha256_file
 from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import (
@@ -207,7 +207,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             sidecar = preview.path.with_suffix(".json")
             metadata = sidecar.read_bytes()
             with patch(
-                "vntts.audio_store.os.link",
+                "vntts.audio.store.os.link",
                 side_effect=OSError(errno.EXDEV, "cross-device link"),
             ):
                 with self.assertRaisesRegex(OSError, "same filesystem"):

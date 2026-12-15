@@ -20,7 +20,7 @@ from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QTextCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from tests.native_clip_fixtures import FakeClipController  # noqa: E402
+from tests.audio.native_clip_fixtures import FakeClipController  # noqa: E402
 from tests.pregeneration_fixtures import (  # noqa: E402
     FakeBackend,
     ambiguous_fixture,
@@ -28,7 +28,8 @@ from tests.pregeneration_fixtures import (  # noqa: E402
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
-from vntts.authoring.pcm_playback import PersistentPcmPlayer  # noqa: E402
+from vntts.audio.clips import PersistentPcmPlayer  # noqa: E402
+from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.pregeneration_audition import (  # noqa: E402
     COMPARISON_PREVIEW_TEXT,
@@ -43,7 +44,6 @@ from vntts.pregeneration_setup import (  # noqa: E402
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import VoiceCandidate, VoiceDecisionStore  # noqa: E402
-from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.story_voice_preview_ui import StoryVoicePreview  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
@@ -161,7 +161,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.select(self.group)
         message = "Rust audio worker is missing. Run cargo build --release --locked"
         with patch(
-            "vntts.rust_audio.check_audio_runtime", side_effect=RuntimeError(message)
+            "vntts.audio.runtime.check_audio_runtime", side_effect=RuntimeError(message)
         ):
             self.row_button(self.group).click()
         self.assertFalse(preview.active)

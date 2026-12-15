@@ -48,10 +48,10 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.audio_output import PcmAdmission, pcm_admission_context
+from vntts.audio.control import PcmAdmission, pcm_admission_context
+from vntts.audio.observer import observe_playback_start, playback_preparation_context
+from vntts.audio.playback import ReplayAudio
 from vntts.history import DialogueHistory, DialogueHistoryEntry
-from vntts.playback import ReplayAudio
-from vntts.playback_observer import observe_playback_start, playback_preparation_context
 from vntts.qt_dialogs import CloseGuardedDialog, confirm_export_destination
 from vntts.role_portrait import role_icon, role_portraits
 from vntts.support import record_background_operation

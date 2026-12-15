@@ -796,7 +796,7 @@ class ReadingDiagnosticSession:
             self.runtime.stop()
             raise
         if target is not None:
-            from vntts.rust_audio import active_audio_workers
+            from vntts.audio.rust.worker import active_audio_workers
 
             self.recording = NativeDiagnosticRecording(
                 self.directory,

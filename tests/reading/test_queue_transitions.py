@@ -3,7 +3,7 @@ from threading import Event, Thread
 from unittest.mock import Mock
 
 from tests.reading import test_live as live_tests
-from vntts.audio_output import playback_pause_context
+from vntts.audio.control import playback_pause_context
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 

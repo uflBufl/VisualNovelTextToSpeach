@@ -64,6 +64,9 @@ from vntts_artifacts.audio import Pcm16MonoWavError
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.cohort_bundle import (
     CohortReviewBundle,
     build_cohort_review_bundle,
@@ -92,9 +95,6 @@ from vntts.authoring.workbench import (
     workspace_voice_snapshot,
 )
 from vntts.json_types import decode_json
-from vntts.pcm_wav import pcm16_mono_layout
-from vntts.playback_button import set_playback_button_state
-from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.searchable_combo import SearchableComboBox
 from vntts.section_button import SectionButton

@@ -230,7 +230,7 @@ class FatalCrashesTest(unittest.TestCase):
             (
                 "Windows fatal exception: access violation",
                 "Current thread 0xabc [private-thread-name] (most recent call first):",
-                '  File "C:\\Users\\private-player\\project\\vntts\\playback.py", line 42 in play',
+                '  File "C:\\Users\\private-player\\project\\vntts\\audio\\playback.py", line 42 in play',
                 '  File "/Volumes/private-player/source/scripts/probe.py", line 7 in <module>',
                 '  File "/private/private-player/secret.py", line 9 in external_call',
                 '  File "/private/secrets.py", line 10 in PRIVATE DIALOGUE',
@@ -249,7 +249,7 @@ class FatalCrashesTest(unittest.TestCase):
         self.assertEqual(
             frames,
             [
-                {"file": "vntts/playback.py", "line": 42, "function": "play"},
+                {"file": "vntts/audio/playback.py", "line": 42, "function": "play"},
                 {"file": "scripts/probe.py", "line": 7, "function": "<module>"},
                 {"file": "<external>", "line": 9, "function": "external_call"},
             ],
@@ -268,7 +268,7 @@ class FatalCrashesTest(unittest.TestCase):
             self.assertNotIn(private, serialized)
 
     def test_report_bounds_input_faults_threads_and_frames(self):
-        frame = '  File "/private/project/vntts/playback.py", line 42 in play\n'
+        frame = '  File "/private/project/vntts/audio/playback.py", line 42 in play\n'
         thread = "Thread 0xabc (most recent call first):\n" + frame * 80
         current = (
             "Current thread 0xdef (most recent call first):\n"

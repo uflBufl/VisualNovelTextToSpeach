@@ -11,7 +11,7 @@ from tests.bulk_generation_fixtures import audio_samples
 from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
 from vntts.application_directories import data_folder_control_directory
-from vntts.audio_store import SharedAudioStore
+from vntts.audio.store import SharedAudioStore
 from vntts.data_folder import data_folder_size, request_data_folder_move
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.preparation_catalog import PreparationCatalogError

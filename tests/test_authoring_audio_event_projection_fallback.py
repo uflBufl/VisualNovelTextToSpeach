@@ -13,13 +13,14 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 import vntts.authoring.audio_event_projection_fallback as successor_module
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.authoring_fixtures import (
     create_audio_event_projection_fixture,
 )
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
+from vntts.audio.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.authoring.audio_event_projection_fallback import (
     create_audio_event_projection_fallback_workspace,
     validate_audio_event_projection_fallback_workspace,
@@ -34,7 +35,6 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
-from vntts.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.speech_backend import SpeechBackendCapabilities
 
 

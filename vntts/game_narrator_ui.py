@@ -56,6 +56,7 @@ from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.player import QtPcmPlayer
 from vntts.document_identity import sha256_file
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
 from vntts.game_content_importer import GameContentImportError, Reverse1999GameImporter
@@ -95,7 +96,6 @@ from vntts.pregeneration_voices import (
     resolve_pregeneration_settings,
     voice_catalog_for_manifest,
 )
-from vntts.qt_audio import QtPcmPlayer
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,
     resolve_candidate_transcript,

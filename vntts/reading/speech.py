@@ -2,13 +2,13 @@
 
 from collections.abc import Callable
 
-from vntts.playback import (
+from vntts.audio.playback import (
     PlaybackOutcome,
     PlaybackStatus,
     PreparedPlayback,
     prepare_spoken_text,
 )
-from vntts.playback import TypedPlaybackBackend as TypedPlaybackBackend
+from vntts.audio.playback import TypedPlaybackBackend as TypedPlaybackBackend
 from vntts.services.tts_engine import (
     AudioPlaybackError,
     TTSConfigurationError,

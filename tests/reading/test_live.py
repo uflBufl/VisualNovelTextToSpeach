@@ -2541,7 +2541,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(reader.runtime_control_snapshot()["audio_source"], "")
 
     def test_snapshot_keeps_short_completed_line_between_ui_refreshes(self):
-        from vntts.playback_observer import playback_started_context
+        from vntts.audio.observer import playback_started_context
 
         def play(*_args):
             playback_started_context.get()()
@@ -2559,7 +2559,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
 
     def test_speaking_follows_pcm_onset_and_not_playback_dispatch(self):
-        from vntts.playback_observer import playback_started_context
+        from vntts.audio.observer import playback_started_context
 
         transitions = []
         reader = self.create_reader(
@@ -3874,7 +3874,12 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_generated_completion_starts_after_announcement_and_source_lead(self):
         from itertools import product
 
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
+        from vntts.audio.playback import (
+            PlaybackOutcome,
+            PlaybackStatus,
+            PreparedPlayback,
+        )
         from vntts.controller import AppController, PreparedLiveChunkRoutes
         from vntts.generated_audio import (
             GeneratedAudioFallbackBackend,
@@ -3882,7 +3887,6 @@ class LiveDialogReaderTest(unittest.TestCase):
             LiveTTSRoute,
             PendingGeneratedAudioRoute,
         )
-        from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
         from vntts.settings import AppSettings
 
         for transition, interruptible in product(
@@ -4227,8 +4231,12 @@ class LiveDialogReaderTest(unittest.TestCase):
         advance.assert_not_called()
 
     def test_sequence_replay_completion_preserves_pending_advance_and_cursor(self):
+        from vntts.audio.playback import (
+            PlaybackOutcome,
+            PlaybackStatus,
+            PreparedPlayback,
+        )
         from vntts.controller import AppController
-        from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
         from vntts.settings import AppSettings
 
         played = []

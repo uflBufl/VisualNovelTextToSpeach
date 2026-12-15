@@ -17,6 +17,7 @@ from typing import Iterator, NotRequired, TypeAlias, TypedDict, TypeGuard
 from durable_file import atomic_write_json
 from vntts_artifacts.audio import Pcm16MonoWavError
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
@@ -59,7 +60,6 @@ from vntts.authoring.workbench import (
 from vntts.authoring.workbench_contracts import ReviewItem
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import read_regular_bytes, read_regular_text
-from vntts.pcm_wav import pcm16_mono_layout
 
 TERMINAL_CONFLICT_REVIEW_SCHEMA = "vntts.authoring-terminal-conflict-review"
 TERMINAL_CONFLICT_REVIEW_VERSION = 1

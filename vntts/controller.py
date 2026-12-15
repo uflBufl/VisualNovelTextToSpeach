@@ -17,8 +17,18 @@ from uuid import uuid4
 
 from PIL import Image
 
-from vntts.audio_lifecycle import audio_lifecycle_context
-from vntts.audio_output import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.lifecycle import audio_lifecycle_context
+from vntts.audio.observer import observe_playback_start
+from vntts.audio.playback import (
+    PreparedPlayback,
+    ReplayAudio,
+    SilentPlayback,
+    outcome_for_prepared,
+    prepare_spoken_text,
+    replay_audio_capture_context,
+    spoken_text_for_backend,
+)
 from vntts.authoring.audio_events import (
     fish_audio_event_text,
     plan_inline_audio_events,
@@ -115,16 +125,6 @@ from vntts.ocr.worker import (
     recognize_dialogue_band,
     recognize_native_dialogue,
 )
-from vntts.playback import (
-    PreparedPlayback,
-    ReplayAudio,
-    SilentPlayback,
-    outcome_for_prepared,
-    prepare_spoken_text,
-    replay_audio_capture_context,
-    spoken_text_for_backend,
-)
-from vntts.playback_observer import observe_playback_start
 from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_setup import PregenerationJobStore
 from vntts.profiles import GameProfileStore, resolve_story_region

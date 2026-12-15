@@ -17,7 +17,7 @@ from threading import get_ident
 from time import perf_counter, process_time
 from uuid import uuid4
 
-from vntts.audio_store import _sync_directory, _sync_regular_file
+from vntts.audio.store import _sync_directory, _sync_regular_file
 from vntts.content_revision import can_reuse_stat
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json

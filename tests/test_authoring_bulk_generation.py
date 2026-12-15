@@ -36,7 +36,7 @@ from tests.bulk_generation_fixtures import (
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
-from vntts.audio_cache import PersistentAudioCache
+from vntts.audio.cache import PersistentAudioCache
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.bulk_generation import (
     STATE_SCHEMA,

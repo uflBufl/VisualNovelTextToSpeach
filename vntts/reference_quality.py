@@ -16,10 +16,10 @@ import numpy as np
 from durable_file import atomic_write_json
 from numpy.typing import NDArray
 
+from vntts.audio.pcm import decode_pcm16
 from vntts.cli import cli_error, cli_messages
 from vntts.numeric_values import optional_finite_scalar
 from vntts.path_safety import ensure_separate_output, read_regular_bytes
-from vntts.pcm_samples import decode_pcm16
 
 
 class ReferenceQualityReport(TypedDict):

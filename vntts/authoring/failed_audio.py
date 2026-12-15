@@ -7,13 +7,13 @@ from pathlib import Path
 
 from durable_file import atomic_write_bytes
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.document_identity import is_lowercase_sha256
 from vntts.path_safety import (
     contained_no_replace_destination,
     contained_regular_file,
     read_regular_bytes,
 )
-from vntts.pcm_wav import pcm16_mono_layout
 
 
 def _relative_path(queue_id: str) -> Path:

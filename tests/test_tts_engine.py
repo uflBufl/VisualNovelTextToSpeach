@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.playback import PlaybackStatus, PreparedPlayback
+from vntts.audio.playback import PlaybackStatus, PreparedPlayback
 from vntts.services.tts_engine import (
     AudioPlaybackError,
     TTSConfigurationError,

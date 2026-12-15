@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 from tests.reading.sequence.test_cursor import plan_input, write_story
 from tests.story_fixtures import write_synthetic_game_pack
+from vntts.audio.playback import PreparedPlayback
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.fish_context import fish_context_instructions
@@ -15,7 +16,6 @@ from vntts.generated_audio import (
     LiveFallbackDecision,
     PendingGeneratedAudioRoute,
 )
-from vntts.playback import PreparedPlayback
 from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,

@@ -19,6 +19,7 @@ from vntts_artifacts.audio import (
     write_pcm16_wav,
 )
 
+from vntts.audio.pcm import pcm16_to_float32
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -45,7 +46,6 @@ from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
-from vntts.pcm_samples import pcm16_to_float32
 
 SILENCE_COMPARISON_SCHEMA = "vntts.authoring-silence-comparison"
 SILENCE_COMPARISON_VERSION = 1

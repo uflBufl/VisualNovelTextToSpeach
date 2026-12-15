@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from vntts import support
-from vntts.audio_lifecycle import audio_lifecycle_context
+from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.settings import AppSettings
 from vntts.support import AudioLifecycleLog, RuntimeSupportLog, SupportBundleBuilder
 

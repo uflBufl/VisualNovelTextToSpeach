@@ -25,6 +25,10 @@ if TYPE_CHECKING:
     )
 
 from vntts.asset_integrity import ModelIntegrityError
+from vntts.audio.observer import playback_started_context
+from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
+from vntts.audio.playback import TypedPlaybackBackend as _TypedPlaybackBackend
+from vntts.audio.system import system_output_available
 from vntts.capture.screenshot import ScreenCaptureError, get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo
@@ -65,9 +69,6 @@ from vntts.ocr.worker import (
     configure_sparse_ocr,
     open_ocr_worker,
 )
-from vntts.playback import PlaybackOutcome, PreparedPlayback
-from vntts.playback import TypedPlaybackBackend as _TypedPlaybackBackend
-from vntts.playback_observer import playback_started_context
 from vntts.pocket_model import pocket_model_ready
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.snapshot import read_live_snapshot
@@ -85,7 +86,6 @@ from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.speech_worker import clear_voice_memory_caches
 from vntts.synthesis import SynthesisCachePolicy
-from vntts.system_audio import system_output_available
 from vntts.voice_library import VoiceLibraryReadSnapshot
 from vntts.voices import (
     CharacterVoice,

@@ -22,10 +22,15 @@ from vntts_artifacts.generated_audio import (
     write_generated_audio_manifest,
 )
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
-from vntts.audio_output import PcmAdmission, PcmAdmissionRejected, pcm_admission_context
+from vntts.audio.control import (
+    PcmAdmission,
+    PcmAdmissionRejected,
+    pcm_admission_context,
+)
+from vntts.audio.playback import PreparedPlayback, SilentPlayback, outcome_for_prepared
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
@@ -50,7 +55,6 @@ from vntts.generated_audio import (
     recorded_voice_identity,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PreparedPlayback, SilentPlayback, outcome_for_prepared
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -1418,7 +1422,7 @@ class GeneratedAudioTest(unittest.TestCase):
         self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)
 
     def test_ready_pending_route_waits_for_resume_or_cancellation(self):
-        from vntts.audio_output import PlaybackPause, playback_pause_context
+        from vntts.audio.control import PlaybackPause, playback_pause_context
 
         for action in ("resume", "stop", "scene-change"):
             with self.subTest(action=action), TemporaryDirectory() as directory:
@@ -2526,7 +2530,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     self.assertEqual(route.trace.audio_line_id, "game:1")
                     self.assertIsNone(resolver.current_match)
                     with patch(
-                        "vntts.audio_lifecycle.record_audio_lifecycle"
+                        "vntts.audio.lifecycle.record_audio_lifecycle"
                     ) as events:
                         denied = backend.play_route(route, playback_guard=lambda: False)
                         events.assert_not_called()
@@ -2807,7 +2811,7 @@ class GeneratedAudioTest(unittest.TestCase):
                             return_value=False,
                         ) as wait,
                         patch(
-                            "vntts.audio_lifecycle.record_audio_lifecycle"
+                            "vntts.audio.lifecycle.record_audio_lifecycle"
                         ) as lifecycle,
                     ):
                         outcome = backend.play_route(route)
@@ -3329,7 +3333,7 @@ class GeneratedAudioTest(unittest.TestCase):
             Mock(effective_source="generated"),
         )
         self.assertIsNone(route.first_audio_ms)
-        from vntts.playback import replay_audio_capture_context
+        from vntts.audio.playback import replay_audio_capture_context
 
         with replay_audio_capture_context.set(True):
             outcome = backend.play_route(route)

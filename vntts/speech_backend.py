@@ -15,20 +15,19 @@ from numpy.typing import NDArray
 from vntts_artifacts.atomic_io import atomic_output_path
 
 from vntts.application_directories import get_local_data_directory
-from vntts.audio_cache import BoundedCache, PersistentAudioCache
-from vntts.audio_output import (
+from vntts.audio.cache import PersistentAudioCache
+from vntts.audio.control import playback_pause_context
+from vntts.audio.observer import playback_preparation_context
+from vntts.audio.output import (
     AudioOutput,
     StreamingAudioStream,
     SynchronousPcmPlaybackMixin,
     playback_error_status,
-    playback_pause_context,
     resolve_audio_output,
     sanitize_playback_audio,
     stream_underflowed,
 )
-from vntts.document_identity import canonical_document_sha256
-from vntts.numeric_values import optional_finite_number
-from vntts.playback import (
+from vntts.audio.playback import (
     PlaybackOutcome,
     PlaybackStatus,
     PreparedPlayback,
@@ -39,7 +38,9 @@ from vntts.playback import (
     prepared_playback_from_render,
     synthesized_mono_pcm,
 )
-from vntts.playback_observer import playback_preparation_context
+from vntts.bounded_cache import BoundedCache
+from vntts.document_identity import canonical_document_sha256
+from vntts.numeric_values import optional_finite_number
 from vntts.services.tts_engine import (
     AudioPlaybackError,
     TTSConfigurationError,

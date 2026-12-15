@@ -17,7 +17,7 @@ from vntts.application_directories import (
     data_folder_control_directory,
     get_local_data_directory,
 )
-from vntts.audio_store import SharedAudioStore
+from vntts.audio.store import SharedAudioStore
 from vntts.data_folder import _read_record, _write_record, data_folder_move_needed
 from vntts.path_safety import open_regular_text, read_regular_bytes
 from vntts.preparation_catalog import PreparationCatalog

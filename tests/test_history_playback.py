@@ -5,10 +5,10 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.audio_output import AudioDeviceChangedError
+from vntts.audio.control import AudioDeviceChangedError
+from vntts.audio.observer import observe_playback_start
+from vntts.audio.playback import ReplayAudio
 from vntts.history_playback import HistoryAudioPlayer
-from vntts.playback import ReplayAudio
-from vntts.playback_observer import observe_playback_start
 
 
 class _Output:
@@ -98,7 +98,7 @@ class HistoryAudioPlayerTest(unittest.TestCase):
         with (
             observe_playback_start(started),
             patch(
-                "vntts.system_audio.get_system_audio_output", return_value=output
+                "vntts.audio.system.get_system_audio_output", return_value=output
             ) as shared_output,
         ):
             self.assertTrue(self.play(HistoryAudioPlayer(), [_clip(), _clip()]))
@@ -111,7 +111,7 @@ class HistoryAudioPlayerTest(unittest.TestCase):
         started = Mock()
         with (
             observe_playback_start(started),
-            patch("vntts.system_audio.get_system_audio_output") as shared_output,
+            patch("vntts.audio.system.get_system_audio_output") as shared_output,
         ):
             self.assertFalse(
                 self.play(HistoryAudioPlayer(), [_clip()], cancelled=cancelled)

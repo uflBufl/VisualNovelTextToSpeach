@@ -24,8 +24,9 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer
 from vntts.inline_notice import InlineNotice
-from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_failures import (
     PreparationFailure,
     ReviewSource,
@@ -34,7 +35,6 @@ from vntts.pregeneration_failures import (
     load_preparation_failure_audio,
 )
 from vntts.pregeneration_queue import PregenerationInput
-from vntts.qt_audio import QtPcmPlayer
 from vntts.section_button import SectionButton
 
 

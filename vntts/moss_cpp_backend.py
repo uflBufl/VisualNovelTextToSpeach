@@ -30,15 +30,15 @@ from typing import BinaryIO, ClassVar, Protocol, TypeAlias, TypedDict, TypeGuard
 import numpy as np
 import soundfile as sf
 
-from vntts.audio_output import AudioOutput
+from vntts.audio.output import AudioOutput
+from vntts.audio.pcm import decode_pcm16
+from vntts.audio.playback import PreparedPlayback
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.moss_cpp_installation import moss_cpp_paths as moss_cpp_paths
 from vntts.moss_cpp_installation import moss_cpp_requested as moss_cpp_requested
 from vntts.native_resources import NativeResourceSampler, NativeResourceSnapshot
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary
-from vntts.pcm_samples import decode_pcm16
-from vntts.playback import PreparedPlayback
 from vntts.services.tts_engine import (
     TTSConfigurationError,
     TTSSynthesisError,

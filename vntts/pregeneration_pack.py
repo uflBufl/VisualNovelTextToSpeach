@@ -42,7 +42,7 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
-from vntts.audio_store import SharedAudioStore, link_shared_audio
+from vntts.audio.store import SharedAudioStore, link_shared_audio
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
     RecordingPaths,

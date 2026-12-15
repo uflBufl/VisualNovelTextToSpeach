@@ -17,8 +17,9 @@ from vntts_artifacts.generated_audio import (
     write_generated_audio_manifest,
 )
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, SequenceEventLease
 from vntts.dialog_capture import CapturedDialogFrame
@@ -33,7 +34,6 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,

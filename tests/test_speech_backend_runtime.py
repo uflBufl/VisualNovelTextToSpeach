@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.symlink_support import symlink_or_skip
-from vntts.audio_cache import BoundedCache
+from vntts.bounded_cache import BoundedCache
 from vntts.services.tts_engine import TTSConfigurationError
 from vntts.speech_backend_runtime import (
     activate_backend_runtime,

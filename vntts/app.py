@@ -89,7 +89,10 @@ from vntts.action_icons import set_action_icon
 from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase, ReadingStart
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
-from vntts.audio_output import PcmAdmission, pcm_admission_context
+from vntts.audio.control import PcmAdmission, pcm_admission_context
+from vntts.audio.observer import observe_playback_start
+from vntts.audio.runtime import AudioRuntimeUnavailable, check_audio_runtime
+from vntts.audio.system import system_output_available
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.calibration import (
     CaptureWindowVisibility,
@@ -185,7 +188,6 @@ from vntts.ocr.ui.review import OCRReviewDialog
 from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
-from vntts.playback_observer import observe_playback_start
 from vntts.player_session import PlayerSessionOwner
 from vntts.pregeneration_audition import VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import (
@@ -230,7 +232,6 @@ from vntts.release_smoke_test import (
 )
 from vntts.runtime_config import get_hotkey, get_live_hotkey
 from vntts.runtime_paths import configure_bundled_dependencies
-from vntts.rust_audio import AudioRuntimeUnavailable, check_audio_runtime
 from vntts.section_button import SectionButton
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import (
@@ -276,7 +277,6 @@ from vntts.support import (
     support_bundle_path,
 )
 from vntts.support_ui import SupportCenterDialog
-from vntts.system_audio import system_output_available
 from vntts.theme import (
     add_section_heading,
     heading_label,
@@ -6709,7 +6709,7 @@ def _run_desktop(
         if failure is not None:
             QMessageBox.warning(None, "Audio cleanup could not finish", str(failure))
     configure_application_error_log(get_local_data_directory() / "errors.log")
-    from vntts.system_audio import initialize_audio_device_monitor
+    from vntts.audio.ui.devices import initialize_audio_device_monitor
 
     initialize_audio_device_monitor()
     tray_application = TrayApplication(application, desktop_started_at=started_at)

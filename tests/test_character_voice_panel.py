@@ -20,14 +20,14 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.authoring.pcm_playback import PcmClip, PlaybackSnapshot  # noqa: E402
+from vntts.audio.clips import PcmClip, PlaybackSnapshot  # noqa: E402
+from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionReference  # noqa: E402
 from vntts.pregeneration_audition_ui import (  # noqa: E402
     ReferenceColumn,
     VoiceAuditionPanel,
 )
-from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 
 
 class CharacterVoicePanelTest(unittest.TestCase):

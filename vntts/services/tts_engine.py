@@ -8,9 +8,9 @@ from typing import Protocol, TypeAlias, TypeGuard
 
 import numpy as np
 
-from vntts.audio_cache import BoundedCache
-from vntts.audio_output import AudioData, AudioOutput, SynchronousPcmPlaybackMixin
-from vntts.playback import PlaybackStatus, PreparedPlayback
+from vntts.audio.output import AudioData, AudioOutput, SynchronousPcmPlaybackMixin
+from vntts.audio.playback import PlaybackStatus, PreparedPlayback
+from vntts.bounded_cache import BoundedCache
 from vntts.synthesis import SynthesisCachePolicy
 
 SpeakerWav: TypeAlias = str | PathLike[str] | list[str]

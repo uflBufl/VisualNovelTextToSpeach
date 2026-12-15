@@ -10,7 +10,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
 
-from vntts.audio_output import match_output_sample_rate
+from vntts.audio.output import match_output_sample_rate
 from vntts.reading_diagnostics_analysis import (
     RATE,
     _audio,

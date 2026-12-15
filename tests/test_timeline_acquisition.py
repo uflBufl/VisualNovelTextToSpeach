@@ -498,7 +498,7 @@ class TimelineAcquisitionEntrypointTest(unittest.TestCase):
             patch.object(app, "configure_fatal_crash_log"),
             patch.object(app, "enable_windows_dpi_awareness"),
             patch.object(app.QApplication, "instance", return_value=application),
-            patch("vntts.system_audio.initialize_audio_device_monitor"),
+            patch("vntts.audio.ui.devices.initialize_audio_device_monitor"),
             patch.object(app, "TrayApplication", return_value=tray),
         ):
             if fail_start:

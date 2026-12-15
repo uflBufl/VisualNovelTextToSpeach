@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from vntts_artifacts.story_index import write_story_index_document
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.chapter_voice_preload import ChapterVoicePreloader

@@ -8,13 +8,13 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.playback import (
+from vntts.audio.observer import playback_preparation_context
+from vntts.audio.playback import (
     PlaybackOutcome,
     PlaybackStatus,
     PreparedPlayback,
     replay_audio_capture_context,
 )
-from vntts.playback_observer import playback_preparation_context
 from vntts.services.tts_engine import AudioPlaybackError, TTSConfigurationError
 from vntts.speech_backend import (
     ChatterboxNanoVoiceRouterBackend,

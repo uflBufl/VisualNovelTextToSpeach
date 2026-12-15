@@ -10,7 +10,7 @@ from typing import TypeGuard
 
 import numpy as np
 
-from vntts.authoring.audio_frames import frame_rms
+from vntts.audio.frames import frame_rms
 from vntts.synthesis import (
     SynthesisChunkStream,
     SynthesisCompletion,

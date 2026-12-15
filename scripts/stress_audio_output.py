@@ -14,13 +14,13 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from vntts.audio_output import (
+from vntts.audio.output import (
     match_output_sample_rate,
     prepared_output_stream,
     resolve_audio_output,
     write_pcm_chunks,
 )
-from vntts.rust_audio import portaudio_library
+from vntts.audio.runtime import portaudio_library
 from vntts.support import configure_audio_lifecycle_log
 
 
@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     finally:
         options.output.write_text(json.dumps(receipt, indent=2) + "\n")
-        from vntts.system_audio import get_system_audio_output
+        from vntts.audio.system import get_system_audio_output
 
         get_system_audio_output().module._terminate()
 

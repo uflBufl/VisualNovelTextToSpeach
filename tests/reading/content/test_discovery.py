@@ -15,7 +15,7 @@ from vntts_artifacts.generated_audio import (
 )
 from vntts_artifacts.hashing import text_sha256
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.story_fixtures import write_synthetic_game_pack
 from tests.symlink_support import symlink_or_skip

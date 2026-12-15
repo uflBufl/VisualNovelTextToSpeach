@@ -18,7 +18,8 @@ from vntts_artifacts.hashing import text_sha256
 
 from tests.capture.native_fixtures import native_frame
 from tests.pocket_model_fixtures import pocket_model_readiness
-from vntts.audio_output import AudioDeviceChangedError
+from vntts.audio.control import AudioDeviceChangedError
+from vntts.audio.playback import PreparedPlayback, SilentPlayback
 from vntts.capture.native import CaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
@@ -73,7 +74,6 @@ from vntts.main import (
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
-from vntts.playback import PreparedPlayback, SilentPlayback
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
     CanonicalDialogRoute,
@@ -168,7 +168,7 @@ class RecordingAnnouncementBackend:
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
-        from vntts.playback_observer import playback_started_context
+        from vntts.audio.observer import playback_started_context
 
         started = playback_started_context.get()
         if started is not None:
@@ -1502,7 +1502,7 @@ class MainTest(unittest.TestCase):
         return manifest, line
 
     def test_setup_uses_prepared_audio_without_initializing_any_live_engine(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
 
         for engine in ("pocket-tts", "coqui-xtts", "moss-tts"):
             for scenario in ("generated", "original"):
@@ -1634,7 +1634,7 @@ class MainTest(unittest.TestCase):
                     )
 
     def test_setup_requires_an_audible_ready_route(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
         from vntts.generated_audio import (
             AudioEventOmissionRoute,
             PendingGeneratedAudioRoute,
@@ -1690,7 +1690,7 @@ class MainTest(unittest.TestCase):
                 prepare_live.assert_not_called()
 
     def test_setup_corrupt_recording_and_unavailable_fallback_does_not_succeed(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
 
         with TemporaryDirectory() as directory:
             manifest, line = self._prepared_reading_fixture(Path(directory), "corrupt")
@@ -1729,7 +1729,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(device.plays, [])
 
     def test_setup_prepared_playback_failure_or_cancellation_is_not_success(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
 
         for scenario in ("failed", "cancelled", "cancel-before-play"):
             with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
@@ -1828,7 +1828,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(caller.is_alive())
 
     def test_prepared_reading_starts_while_the_retained_fallback_model_is_loading(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
         from vntts.generated_audio import GeneratedAudioLibrary
         from vntts.speech_worker import RetainedWorkerRuntime
 
@@ -7598,7 +7598,7 @@ class MainTest(unittest.TestCase):
                 controller._prepare_original_speech(line)
 
     def test_ocr_test_accepts_original_speech_without_completion_timing(self):
-        from tests.audio_output_fixtures import FakeAudioOutput
+        from tests.audio.output_fixtures import FakeAudioOutput
 
         line = ChapterDialogue(
             "game:1",

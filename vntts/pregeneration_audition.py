@@ -26,8 +26,8 @@ from vntts_artifacts.audio import Pcm16MonoWavError, write_pcm16_wav
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from vntts.application_directories import get_local_data_directory
-from vntts.audio_cache import BoundedCache
-from vntts.audio_store import SharedAudioStore, link_shared_audio
+from vntts.audio.store import SharedAudioStore, link_shared_audio
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
@@ -48,6 +48,7 @@ from vntts.authoring.speech_quality import (
     SpeechSilenceValidationError,
     inspect_generated_speech_samples,
 )
+from vntts.bounded_cache import BoundedCache
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import (
@@ -63,7 +64,6 @@ from vntts.fish_model import (
 )
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, read_regular_bytes
-from vntts.pcm_wav import pcm16_mono_layout
 from vntts.pocket_model import pocket_model_ready, pocket_public_assets_status
 from vntts.pregeneration_contract import (
     OfflineGenerationCancelled,

@@ -16,7 +16,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.audio_output_fixtures import FakeAudioOutput  # noqa: E402
+from tests.audio.output_fixtures import FakeAudioOutput  # noqa: E402
 from tests.bulk_generation_fixtures import audio_samples  # noqa: E402
 from tests.pocket_model_fixtures import (
     pocket_model_readiness,

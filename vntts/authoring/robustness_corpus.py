@@ -24,7 +24,7 @@ from vntts_artifacts import (
 )
 from vntts_artifacts.hashing import text_sha256
 
-from vntts.authoring.audio_frames import frame_rms
+from vntts.audio.frames import frame_rms
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,

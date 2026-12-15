@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
-from vntts.audio_output import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, PreparedLiveChunkRoutes
 from vntts.dialog_capture import CapturedDialogFrame
@@ -18,7 +19,6 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings

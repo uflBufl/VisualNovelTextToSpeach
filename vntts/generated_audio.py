@@ -28,30 +28,18 @@ from vntts_artifacts.generated_audio import (
 )
 
 from vntts import generation_database
-from vntts.audio_cache import BoundedCache
-from vntts.audio_output import (
+from vntts.audio.control import playback_pause_context
+from vntts.audio.output import (
     PlaybackAudioOutput,
     match_output_sample_rate,
     playback_cancelled,
     playback_error_status,
-    playback_pause_context,
     prepared_output_stream,
     resolve_audio_output,
     write_pcm_chunks,
 )
-from vntts.authoring.audio_events import (
-    FISH_AUDIO_EVENTS_TRANSFORM,
-    fish_audio_event_text,
-    plan_inline_audio_events,
-    spoken_text_for_tts,
-)
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
-from vntts.dialog import is_symbol_only_text
-from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
-from vntts.json_types import has_schema_version
-from vntts.path_safety import read_regular_bytes
-from vntts.pcm_samples import decode_pcm16
-from vntts.playback import (
+from vntts.audio.pcm import decode_pcm16
+from vntts.audio.playback import (
     MAX_REPLAY_AUDIO_BYTES,
     PreparedPlayback,
     ReplayAudio,
@@ -61,12 +49,24 @@ from vntts.playback import (
     prepare_spoken_text,
     replay_audio_capture_context,
 )
-from vntts.playback import (
+from vntts.audio.playback import (
     PlaybackOutcome as PlaybackOutcome,
 )
-from vntts.playback import (
+from vntts.audio.playback import (
     PlaybackStatus as PlaybackStatus,
 )
+from vntts.authoring.audio_events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    fish_audio_event_text,
+    plan_inline_audio_events,
+    spoken_text_for_tts,
+)
+from vntts.bounded_cache import BoundedCache
+from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.dialog import is_symbol_only_text
+from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
+from vntts.json_types import has_schema_version
+from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration_contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
     is_terminal_line_failure,
@@ -1916,7 +1916,7 @@ class AudioRoutePlaybackOwner:
                     PlaybackStatus.INTERRUPTED,
                     None,
                 )
-            from vntts.audio_lifecycle import record_audio_lifecycle
+            from vntts.audio.lifecycle import record_audio_lifecycle
             from vntts.reading_diagnostics import retain_diagnostic_source
 
             record_audio_lifecycle(
@@ -1940,7 +1940,7 @@ class AudioRoutePlaybackOwner:
             def first_write() -> None:
                 nonlocal first_audio_at
                 first_audio_at = self.router.clock()
-                from vntts.audio_lifecycle import record_audio_lifecycle
+                from vntts.audio.lifecycle import record_audio_lifecycle
 
                 record_audio_lifecycle(
                     "first-pcm",

@@ -36,7 +36,7 @@ from vntts_artifacts.voice_manifest import (
 )
 
 from vntts.application_directories import resolve_data_reference
-from vntts.audio_store import (
+from vntts.audio.store import (
     SharedAudioStore,
     _sync_directory,
     _sync_regular_file,

@@ -64,7 +64,12 @@ from vntts.app import (  # noqa: E402
 )
 from vntts.application_lifecycle import ReadingStart  # noqa: E402
 from vntts.async_ui import LatestTaskRunner  # noqa: E402
-from vntts.audio_output import PcmAdmissionRejected, pcm_admission_context  # noqa: E402
+from vntts.audio.control import (  # noqa: E402
+    PcmAdmissionRejected,
+    pcm_admission_context,
+)
+from vntts.audio.observer import playback_started_context  # noqa: E402
+from vntts.audio.runtime import AudioRuntimeUnavailable  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.capture.native import CaptureError  # noqa: E402
 from vntts.capture.screenshot import ScreenCaptureError  # noqa: E402
@@ -109,7 +114,6 @@ from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.ocr.ui.corrections import OCRCorrectionsDialog  # noqa: E402
 from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
-from vntts.playback_observer import playback_started_context  # noqa: E402
 from vntts.pregeneration_audition import VoiceAuditionCancelled  # noqa: E402
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 from vntts.pregeneration_failures import PreparationFailure  # noqa: E402
@@ -128,7 +132,6 @@ from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E40
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
-from vntts.rust_audio import AudioRuntimeUnavailable  # noqa: E402
 from vntts.services.tts_engine import SpeechRuntimeError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
@@ -7659,7 +7662,7 @@ class TrayApplicationTest(unittest.TestCase):
                 ),
                 patch("vntts.data_folder.default_data_directory", return_value=root),
                 patch("vntts.app.configure_application_error_log"),
-                patch("vntts.system_audio.initialize_audio_device_monitor"),
+                patch("vntts.audio.ui.devices.initialize_audio_device_monitor"),
                 patch("vntts.app.QMessageBox.warning") as warning,
                 patch("vntts.app.TrayApplication") as tray,
                 desktop_storage_lock(),

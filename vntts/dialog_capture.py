@@ -15,7 +15,8 @@ from numpy.typing import NDArray
 from PIL import Image
 from scipy.ndimage import label, maximum_filter
 
-from vntts.audio_cache import BoundedCache
+from vntts.audio.playback import spoken_text_for_backend
+from vntts.bounded_cache import BoundedCache
 from vntts.capture.provenance import CaptureProvenance, notify_capture_provenance
 from vntts.capture.screenshot import (
     PathInput,
@@ -50,7 +51,6 @@ from vntts.ocr.result import (
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import recognize_dialog_image_result
-from vntts.playback import spoken_text_for_backend
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 

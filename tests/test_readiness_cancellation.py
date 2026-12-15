@@ -3,9 +3,9 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 
+from vntts.audio.runtime import AudioRuntimeUnavailable
 from vntts.onboarding import OnboardingDiagnostics, probe_tesseract
 from vntts.runtime_preparation import RuntimePreparationCancelled
-from vntts.rust_audio import AudioRuntimeUnavailable
 from vntts.settings import AppSettings
 
 

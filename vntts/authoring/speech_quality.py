@@ -14,11 +14,11 @@ import numpy as np
 from numpy.typing import NDArray
 from vntts_artifacts.audio import Pcm16MonoWavError, read_pcm16_mono_wav
 
-from vntts.authoring.audio_frames import frame_rms
+from vntts.audio.frames import frame_rms
+from vntts.audio.pcm import pcm16_to_float32
 from vntts.authoring.failure_repair import safe_sentence_segments
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.numeric_values import optional_finite_number as optional_finite_number
-from vntts.pcm_samples import pcm16_to_float32
 
 SILENCE_DBFS = -45.0
 SILENCE_FRAME_MS = 80

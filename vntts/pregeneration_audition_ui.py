@@ -69,12 +69,13 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.clips import PcmPlaybackError
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
 from vntts.authoring.audio_events import voice_sample_text
-from vntts.authoring.pcm_playback import PcmPlaybackError
 from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
 from vntts.path_safety import read_regular_bytes
-from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
     PreviewChunkListener,
@@ -96,7 +97,6 @@ from vntts.pregeneration_voices import (
     VoicePlan,
     is_playable_main_voice_source,
 )
-from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.reference_quality import duration_rejection_reason
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,

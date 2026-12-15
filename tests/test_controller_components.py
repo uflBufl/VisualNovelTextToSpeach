@@ -6,8 +6,10 @@ from threading import Event, RLock
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
+from vntts.audio.observer import observe_playback_start, playback_started_context
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
@@ -20,8 +22,6 @@ from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr.corrections import OCRCorrectionStore
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.playback_observer import observe_playback_start, playback_started_context
 from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.settings import AppSettings
 from vntts.speech_backend import XTTSVoiceRouterBackend

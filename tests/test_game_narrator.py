@@ -1364,8 +1364,8 @@ class GameNarratorTest(unittest.TestCase):
         )
 
     def test_playback_keeps_recordings_and_actions_in_place_through_progress(self):
+        from vntts.audio.ui.player import QtPcmPlayer
         from vntts.dashboard_ui import ControlDashboard
-        from vntts.qt_audio import QtPcmPlayer
 
         dialog = self.recording_draft_editor()
         panel = dialog.voice_panel

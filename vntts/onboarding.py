@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeGuard
 
+from vntts.audio.runtime import AudioRuntimeUnavailable
 from vntts.capture.native import (
     SOURCE_BUILD_COMMAND,
     CaptureError,
@@ -35,7 +36,6 @@ from vntts.runtime_preparation import (
     ProgressCallback,
     check_runtime_cancelled,
 )
-from vntts.rust_audio import AudioRuntimeUnavailable
 from vntts.settings import AppSettings
 from vntts.speech_worker import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
@@ -603,7 +603,7 @@ def probe_tesseract(*, language: str = "eng", cancellation: Cancellation = None)
 
 
 def probe_audio_output() -> object:
-    from vntts.system_audio import get_system_audio_output
+    from vntts.audio.system import get_system_audio_output
 
     device = get_system_audio_output().query_devices(kind="output")
     if not device:

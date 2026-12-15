@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import (
     AppController,
     PreparedLiveChunkRoutes,
@@ -21,7 +22,6 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 
@@ -60,7 +60,7 @@ class ManualPlaybackBackend:
         return self.play_prepared(route.prepared, playback_guard=playback_guard)
 
     def play_prepared(self, _prepared, *, playback_guard=None):
-        from vntts.playback_observer import playback_started_context
+        from vntts.audio.observer import playback_started_context
 
         if playback_guard is not None and not playback_guard():
             return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)

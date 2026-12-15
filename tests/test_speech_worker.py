@@ -18,11 +18,11 @@ import numpy as np
 
 from tests.speech_worker_fixtures import FakeProcess
 from tests.symlink_support import symlink_or_skip
-from vntts.audio_output import AudioDeviceChangedError
+from vntts.audio.control import AudioDeviceChangedError
+from vntts.audio.observer import playback_preparation_context
+from vntts.audio.playback import replay_audio_capture_context
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.model_assets import ModelAssetManager
-from vntts.playback import replay_audio_capture_context
-from vntts.playback_observer import playback_preparation_context
 from vntts.services.tts_engine import SpeechRuntimeError, TTSInputError
 from vntts.speech_backend import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_worker import (

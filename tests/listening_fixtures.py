@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from vntts_artifacts.audio import write_pcm16_wav
 
-from vntts.authoring.pcm_playback import PcmClip, PlaybackSnapshot
+from vntts.audio.clips import PcmClip, PlaybackSnapshot
 from vntts.document_identity import sha256_file
 
 

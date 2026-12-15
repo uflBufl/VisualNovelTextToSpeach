@@ -7,10 +7,10 @@ import numpy as np
 
 from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.test_main import RecordingAnnouncementBackend
+from vntts.audio.observer import playback_started_context
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, ReplayAudio
 from vntts.controller import AppController, PreparedLiveChunkRoutes
 from vntts.history import DialogueHistory
-from vntts.playback import PlaybackOutcome, PlaybackStatus, ReplayAudio
-from vntts.playback_observer import playback_started_context
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry

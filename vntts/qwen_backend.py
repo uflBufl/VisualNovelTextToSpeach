@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, ClassVar, Protocol, cast
 
-from vntts.audio_output import AudioOutput
+from vntts.audio.output import AudioOutput
 from vntts.huggingface_assets import AssetProgress
 from vntts.services.tts_engine import TTSConfigurationError, validate_volume
 from vntts.speech_backend import (

@@ -23,7 +23,6 @@ from vntts_artifacts.voice_manifest import (
     validate_voice_manifest,
 )
 
-from vntts.audio_cache import BoundedCache
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
@@ -35,6 +34,7 @@ from vntts.authoring.speech_quality import (
     SpeechQuality,
     measure_generated_speech_samples,
 )
+from vntts.bounded_cache import BoundedCache
 from vntts.document_identity import canonical_document_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes

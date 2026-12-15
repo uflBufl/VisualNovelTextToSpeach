@@ -9,9 +9,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.audio_output import PlaybackPause, playback_pause_context
-from vntts.audio_store import AudioCatalogError
-from vntts.playback import PlaybackStatus, replay_audio_capture_context
+from vntts.audio.control import PlaybackPause, playback_pause_context
+from vntts.audio.playback import PlaybackStatus, replay_audio_capture_context
+from vntts.audio.store import AudioCatalogError
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
     MOSS_ANNOUNCEMENT_INSTRUCTION,
@@ -990,7 +990,7 @@ class MossTTSBackendTest(unittest.TestCase):
         consumer.is_alive.side_effect = (True, True, False, False)
 
         with (
-            patch("vntts.audio_output.monotonic", side_effect=lambda: now[0]),
+            patch("vntts.audio.control.monotonic", side_effect=lambda: now[0]),
             patch("vntts.speech_backend.Thread", return_value=consumer) as thread,
         ):
             pause.set_paused(True)

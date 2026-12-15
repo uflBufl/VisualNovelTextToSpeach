@@ -10,20 +10,20 @@ from time import monotonic
 from typing import ParamSpec, Protocol, TypeAlias, TypeVar, cast
 from uuid import uuid4
 
-from vntts.audio_lifecycle import audio_lifecycle_context
-from vntts.audio_output import (
+from vntts.audio.control import (
     PcmAdmission,
     PcmAdmissionRejected,
     PlaybackPause,
     pcm_admission_context,
     playback_pause_context,
 )
+from vntts.audio.lifecycle import audio_lifecycle_context
+from vntts.audio.observer import observe_playback_start
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.playback_observer import observe_playback_start
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.reading_diagnostics import retain_visual_wait_frames
@@ -2956,13 +2956,13 @@ class LiveDialogReader:
             audio_lifecycle_context.reset(token)
 
     def _play_current_chunk(self, chunk: SpeechChunk, prepared: object) -> None:
+        from vntts.audio.playback import PreparedPlayback
         from vntts.generated_audio import (
             GeneratedAudioRoute,
             LiveFallbackRoute,
             LiveTTSRoute,
             SourceAudioRoute,
         )
-        from vntts.playback import PreparedPlayback
 
         if not self.wait_until_playable(chunk):
             return

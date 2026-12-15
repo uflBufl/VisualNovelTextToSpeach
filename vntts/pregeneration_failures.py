@@ -19,7 +19,7 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts import generation_database
-from vntts.audio_store import _sync_directory
+from vntts.audio.store import _sync_directory
 from vntts.authoring.failed_audio import failed_audio_path, read_failed_audio
 from vntts.authoring.generation_failures import normalized_failure_record
 from vntts.authoring.generation_lease import (

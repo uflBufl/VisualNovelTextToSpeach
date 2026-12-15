@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.speech import play_typed_text
 from vntts.services.tts_engine import (
     AudioPlaybackError,

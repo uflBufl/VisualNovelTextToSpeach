@@ -7,7 +7,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from vntts.application_directories import get_local_data_directory
-from vntts.audio_cache import BoundedCache, PersistentAudioCache
+from vntts.audio.cache import PersistentAudioCache
+from vntts.bounded_cache import BoundedCache
 from vntts.speech_backend import (
     TTSConfigurationError,
     TTSSynthesisError,

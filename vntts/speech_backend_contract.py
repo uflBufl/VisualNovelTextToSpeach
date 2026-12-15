@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Protocol, TypeGuard
 
-from vntts.playback import TypedPlaybackBackend
+from vntts.audio.playback import TypedPlaybackBackend
 from vntts.synthesis import SynthesisChunkStream, SynthesisRequest
 
 

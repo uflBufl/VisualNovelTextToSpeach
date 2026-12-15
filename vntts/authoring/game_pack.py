@@ -30,6 +30,7 @@ from vntts_artifacts.live_sequence import (
 from vntts_artifacts.story_index import StoryIndexError, load_story_index_document
 from vntts_artifacts.voice_manifest import VoiceManifestError, normalize_character_name
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
@@ -79,7 +80,6 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
-from vntts.pcm_wav import pcm16_mono_layout
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidence,
     SourceAudioSemanticEvidenceError,

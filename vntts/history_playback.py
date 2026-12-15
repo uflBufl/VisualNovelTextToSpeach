@@ -5,7 +5,7 @@ from threading import Event, Lock
 
 import numpy as np
 
-from vntts.audio_output import (
+from vntts.audio.output import (
     AudioOutput,
     match_output_sample_rate,
     prepared_output_stream,
@@ -13,7 +13,7 @@ from vntts.audio_output import (
     sanitize_playback_audio,
     write_pcm_chunks,
 )
-from vntts.playback import ReplayAudio
+from vntts.audio.playback import ReplayAudio
 from vntts.speech_backend_runtime import validate_volume
 
 

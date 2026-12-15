@@ -8,6 +8,7 @@ from pathlib import Path
 
 from durable_file import atomic_write_json
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.publication import (
     AtomicPublicationError,
     no_replace_destination,
@@ -20,7 +21,6 @@ from vntts.document_identity import (
 )
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import read_regular_bytes, read_regular_text
-from vntts.pcm_wav import pcm16_mono_layout
 
 SILENCE_FAILURE_EVIDENCE_SCHEMA = "vntts.authoring-silence-failure-evidence"
 SILENCE_FAILURE_EVIDENCE_VERSION = 1

@@ -43,6 +43,9 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.clips import PcmClip
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
 from vntts.authoring.cohort_bundle import (
     CohortBundleCohort,
     CohortBundleProjection,
@@ -64,7 +67,6 @@ from vntts.authoring.cohort_review import (
     COHORT_REVIEW_DEFECT_REASONS,
     CohortReviewError,
 )
-from vntts.authoring.pcm_playback import PcmClip
 from vntts.authoring.review_context_ui import (
     ReviewDecisionContext,
     review_model_label,
@@ -77,8 +79,6 @@ from vntts.authoring.voice_quality_gate import (
 )
 from vntts.authoring.workbench import prepare_review_audio, review_technical_summary
 from vntts.cli import print_json
-from vntts.playback_button import set_playback_button_state
-from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip

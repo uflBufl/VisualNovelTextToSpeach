@@ -358,7 +358,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         self.assertIn("no game window selected", logged.output[0])
 
     def test_missing_audio_runtime_has_installation_remediation_and_can_recover(self):
-        from vntts.rust_audio import AudioRuntimeUnavailable
+        from vntts.audio.runtime import AudioRuntimeUnavailable
 
         probe = Mock(side_effect=AudioRuntimeUnavailable("Run cargo build"))
         diagnostics = OnboardingDiagnostics(audio_probe=probe)

@@ -26,6 +26,7 @@ from vntts_artifacts import (
 from vntts_artifacts.audio import write_pcm16_wav
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
+from vntts.audio.pcm import decode_pcm16
 from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.generation_state import (
     load_generation_state_from_snapshot,
@@ -55,7 +56,6 @@ from vntts.document_identity import file_sha256, is_lowercase_sha256, sha256_fil
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
-from vntts.pcm_samples import decode_pcm16
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference_bytes
 from vntts.voices import load_voice_manifest
 

@@ -63,6 +63,8 @@ from shiboken6 import isValid
 from vntts.action_icons import action_icon, set_action_icon
 from vntts.application_directories import get_local_data_directory
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
@@ -81,7 +83,6 @@ from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.person_link_suggestions import PersonLinkSuggestion
-from vntts.playback_button import set_playback_button_state
 from vntts.pocket_model import pocket_model_ready
 from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration_audition import COMPARISON_PREVIEW_TEXT
@@ -153,7 +154,6 @@ from vntts.preparation_state import (
     StopDestination,
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
-from vntts.qt_audio import QtPcmPlayer
 from vntts.reading.sequence.prepare import (
     PreparedSequenceCancelled,
     PreparedSequenceError,

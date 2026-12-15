@@ -26,14 +26,15 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
 from tests.qt_task_fixtures import destruction_threads  # noqa: E402
-from vntts.audio_output import PcmAdmissionRejected, resolve_audio_output  # noqa: E402
-from vntts.history import DialogueHistory  # noqa: E402
-from vntts.history_ui import DialogueHistoryDialog  # noqa: E402
-from vntts.playback import ReplayAudio  # noqa: E402
-from vntts.playback_observer import (  # noqa: E402
+from vntts.audio.control import PcmAdmissionRejected  # noqa: E402
+from vntts.audio.observer import (  # noqa: E402
     playback_preparation_context,
     playback_started_context,
 )
+from vntts.audio.output import resolve_audio_output  # noqa: E402
+from vntts.audio.playback import ReplayAudio  # noqa: E402
+from vntts.history import DialogueHistory  # noqa: E402
+from vntts.history_ui import DialogueHistoryDialog  # noqa: E402
 from vntts.support import PerformanceLog  # noqa: E402
 
 

@@ -16,15 +16,16 @@ from vntts_artifacts.audio import write_pcm16_wav
 from vntts_artifacts.file_integrity import sha256_file
 
 import vntts.authoring.listening as listening_module
+from tests.audio.native_clip_fixtures import FakeClipController
 from tests.authoring_fixtures import tree_hashes
 from tests.listening_fixtures import (
     FakePlayback,
     write_listening_fixture,
     write_model_reports,
 )
-from tests.native_clip_fixtures import FakeClipController
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
+from vntts.audio.clips import PcmClip, PersistentPcmPlayer
 from vntts.authoring.listening import (
     REPORT_SCHEMA,
     ModelListeningError,
@@ -39,7 +40,6 @@ from vntts.authoring.listening import (
 )
 from vntts.authoring.listening_cli import main as listening_main
 from vntts.authoring.listening_import import import_listening_session
-from vntts.authoring.pcm_playback import PcmClip, PersistentPcmPlayer
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

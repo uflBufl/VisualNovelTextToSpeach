@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import QMetaObject, QObject, Signal
 
 from vntts.async_ui import LatestTaskRunner
-from vntts.audio_output import StreamingAudioStream, resolve_audio_output
+from vntts.audio.output import StreamingAudioStream, resolve_audio_output
 from vntts.pregeneration_audition import PreviewChunkListener
 from vntts.synthesis import SynthesisChunk
 

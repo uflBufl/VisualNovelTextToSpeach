@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from vntts.audio_store import _sync_directory, _sync_regular_file
+from vntts.audio.store import _sync_directory, _sync_regular_file
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 
 Source = tuple[str, str, str]

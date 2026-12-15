@@ -7,7 +7,8 @@ from unittest.mock import Mock
 import numpy as np
 
 from tests.reading.test_live import QueuedExecutor
-from vntts.audio_output import pcm_admission_context, resolve_audio_output
+from vntts.audio.control import pcm_admission_context
+from vntts.audio.output import resolve_audio_output
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 

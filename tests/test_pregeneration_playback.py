@@ -11,7 +11,7 @@ from vntts_artifacts.story_index import (
     write_story_index_document,
 )
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.bulk_generation_fixtures import audio_samples
 from tests.pregeneration_fixtures import fixture
 from tests.story_fixtures import write_verified_source_story

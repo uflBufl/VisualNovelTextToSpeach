@@ -16,6 +16,7 @@ from durable_file import atomic_write_json
 from PIL import Image
 from vntts_artifacts.audio import Pcm16MonoWavError
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
@@ -27,7 +28,6 @@ from vntts.path_safety import (
     copy_regular_file,
     read_regular_bytes,
 )
-from vntts.pcm_wav import pcm16_mono_layout
 
 QUALITY_REVIEW_SCHEMA = "vntts.authoring-source-reference-quality-review"
 QUALITY_REVIEW_VERSION = 1

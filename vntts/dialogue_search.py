@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, overload
 
 from rapidfuzz.distance import Levenshtein
 
-from vntts.audio_cache import BoundedCache
+from vntts.bounded_cache import BoundedCache
 from vntts.dialog import is_symbol_only_text
 from vntts.story_text_matching import prepare_text, retrieval_distance
 

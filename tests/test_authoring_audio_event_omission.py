@@ -11,11 +11,12 @@ from vntts_artifacts.generated_audio import (
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.authoring.audio_event_omission as successor_module
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.authoring_fixtures import create_test_workspace
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
+from vntts.audio.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.authoring.audio_event_omission import (
     create_audio_event_omission_workspace,
     validate_audio_event_omission_workspace,
@@ -38,7 +39,6 @@ from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
 )
-from vntts.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend import SpeechBackendCapabilities

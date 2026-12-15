@@ -11,6 +11,7 @@ from typing import TypeAlias, TypedDict, TypeGuard
 from durable_file import atomic_write_json
 from vntts_artifacts.audio import Pcm16MonoWavError
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -45,7 +46,6 @@ from vntts.authoring.terminal_conflict_review import (
 )
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import read_regular_bytes
-from vntts.pcm_wav import pcm16_mono_layout
 
 TERMINAL_CONFLICT_RESOLUTION_SCHEMA = "vntts.authoring-terminal-conflict-resolution"
 TERMINAL_CONFLICT_RESOLUTION_VERSION = 1

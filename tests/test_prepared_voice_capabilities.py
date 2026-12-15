@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, PreparedLiveChunkRoutes
 from vntts.generated_audio import (
@@ -21,7 +22,6 @@ from vntts.generated_audio import (
     PendingGeneratedAudioRoute,
     PreparedGeneratedAudio,
 )
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.tracking import SpeechChunk
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.settings import AppSettings

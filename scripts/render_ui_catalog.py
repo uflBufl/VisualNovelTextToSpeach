@@ -1418,7 +1418,7 @@ def _voice_audition_story(
 
 
 def _voice_original_playback_story(panel: VoiceAuditionPanel) -> None:
-    from vntts.qt_audio import QtPcmPlayer
+    from vntts.audio.ui.player import QtPcmPlayer
 
     panel.a_original.click()
     panel.original_runner._task_finished(
@@ -1440,8 +1440,8 @@ def _voice_preview_playback_story(
     resources: ExitStack,
     write_sample: Callable[[Path], None],
 ) -> None:
+    from vntts.audio.ui.player import QtPcmPlayer
     from vntts.document_identity import sha256_file
-    from vntts.qt_audio import QtPcmPlayer
 
     preview = (
         Path(resources.enter_context(temporary_directory(prefix="vntts-ui-catalog-")))
@@ -3469,7 +3469,7 @@ def _render_stories(
     def dialogue_history(state: str) -> DialogueHistoryDialog:
         import numpy as np
 
-        from vntts.playback import ReplayAudio
+        from vntts.audio.playback import ReplayAudio
 
         history = DialogueHistory(
             clock=lambda: datetime(2026, 9, 22, 12, 34, tzinfo=timezone.utc)

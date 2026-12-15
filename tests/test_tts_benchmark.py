@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.symlink_support import symlink_or_skip
-from vntts.audio_cache import BoundedCache
+from vntts.bounded_cache import BoundedCache
 from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.synthesis import (
     SynthesisCachePolicy,

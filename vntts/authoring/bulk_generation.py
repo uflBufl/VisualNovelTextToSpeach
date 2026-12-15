@@ -34,7 +34,9 @@ from vntts_artifacts.voice_manifest import (
     normalize_character_name,
 )
 
-from vntts.audio_store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
+from vntts.audio.pcm import pcm16_to_float32
+from vntts.audio.playback import announcement_pcm
+from vntts.audio.store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
 from vntts.authoring.audio_events import (
     FISH_AUDIO_EVENTS_TRANSFORM,
     audio_event_plan_for_record,
@@ -313,8 +315,6 @@ from vntts.generation_database import (
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
-from vntts.pcm_samples import pcm16_to_float32
-from vntts.playback import announcement_pcm
 from vntts.pregeneration_contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS as AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
 )

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from durable_file import atomic_write_text
 
-from vntts.playback import MAX_REPLAY_AUDIO_BYTES, ReplayAudio
+from vntts.audio.playback import MAX_REPLAY_AUDIO_BYTES, ReplayAudio
 
 
 @dataclass(frozen=True)

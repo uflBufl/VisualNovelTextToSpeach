@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, overload
 
 from vntts_artifacts.story_index import StoryIndexDocument
 
-from vntts.audio_store import _sync_directory, _sync_regular_file
+from vntts.audio.store import _sync_directory, _sync_regular_file
 from vntts.dialogue_search import text_projection as _projection
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import decode_json, is_json_object

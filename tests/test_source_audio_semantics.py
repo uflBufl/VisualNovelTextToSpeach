@@ -13,7 +13,7 @@ from vntts_artifacts.story_index import (
     write_story_index_document,
 )
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.story_fixtures import (
     semantic_evidence_document,
     semantic_evidence_entry,

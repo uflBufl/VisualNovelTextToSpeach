@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.failure_reference_audit import (
     FailureReferenceAudio,
@@ -50,8 +52,6 @@ from vntts.authoring.review_context_ui import (
 from vntts.cli import print_json
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
-from vntts.playback_button import set_playback_button_state
-from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip

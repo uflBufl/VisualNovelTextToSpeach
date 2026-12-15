@@ -7,8 +7,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 from vntts_artifacts.generated_audio import text_sha256
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.test_plotvoc_source_audio import QUOTE, plotvoc_story
+from vntts.audio.playback import PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
@@ -20,7 +21,6 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PreparedPlayback
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend_contract import SpeechBackendCapabilities

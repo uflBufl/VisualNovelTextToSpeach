@@ -16,6 +16,7 @@ from typing import Any, cast
 import soundfile as sf
 import soxr
 
+from vntts.audio.pcm import decode_pcm16
 from vntts.fish_backend import FISH_NARRATOR, FishVoiceRouterBase, _FishChunk
 from vntts.fish_gguf_installation import ensure_fish_gguf, fish_gguf_paths
 from vntts.fish_gguf_server import DEVICE, RATE, SPEAKER_TAG, FishServer
@@ -25,7 +26,6 @@ from vntts.fish_model import (
     fish_model_identity,
     fish_runtime_source,
 )
-from vntts.pcm_samples import decode_pcm16
 from vntts.runtime_platform import is_windows_x64
 from vntts.runtime_preparation import (
     Cancellation,

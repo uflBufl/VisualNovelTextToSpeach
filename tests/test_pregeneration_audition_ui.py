@@ -28,6 +28,7 @@ from tests.pregeneration_fixtures import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.action_icons import action_icon  # noqa: E402
+from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
 from vntts.person_link_suggestions import PersonLinkSuggestion  # noqa: E402
 from vntts.pregeneration_audition import (  # noqa: E402
@@ -55,7 +56,6 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoiceDecisionStore,
 )
 from vntts.preparation_state import PreparationStage  # noqa: E402
-from vntts.qt_audio import QtPcmPlayer  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 from vntts.voices import default_voice_choice_id  # noqa: E402
@@ -2659,7 +2659,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     "Rust audio worker is missing; run cargo build --release --locked"
                 )
                 with patch(
-                    "vntts.rust_audio.check_audio_runtime",
+                    "vntts.audio.runtime.check_audio_runtime",
                     side_effect=RuntimeError(message),
                 ):
                     (panel.a_original if original else panel.a_play).click()

@@ -28,6 +28,7 @@ from vntts_artifacts.voice_manifest import (
     normalize_character_name,
 )
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.audio_events import (
     AUDIO_EVENT_PLAN_FIELD,
     audio_event_plan_for_record,
@@ -49,7 +50,6 @@ from vntts.chapter_voice_preload import (
 from vntts.document_identity import canonical_document_sha256, file_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
-from vntts.pcm_wav import pcm16_mono_layout
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import synthesis_character_for_line, voice_manifest_entries_at_path
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
-from vntts.audio_store import (
+from vntts.audio.store import (
     SharedAudioStore,
     _sync_directory,
     _sync_regular_file,

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vntts.application_directories import get_local_data_directory
-from vntts.audio_store import link_shared_audio
+from vntts.audio.store import link_shared_audio
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 
 

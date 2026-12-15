@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
 from vntts.authoring.review_context_ui import (
     ReviewDecisionContext,
     review_form_layout,
@@ -40,8 +42,6 @@ from vntts.authoring.source_reference_quality_records import (
     record_source_reference_quality_decision,
 )
 from vntts.path_safety import read_regular_bytes
-from vntts.playback_button import set_playback_button_state
-from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.section_button import SectionButton
 from vntts.ui_text import shortcut_tooltip

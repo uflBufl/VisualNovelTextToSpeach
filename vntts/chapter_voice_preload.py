@@ -31,7 +31,7 @@ from vntts_artifacts.story_index import (
     load_story_index_document,
 )
 
-from vntts.audio_cache import BoundedCache
+from vntts.bounded_cache import BoundedCache
 from vntts.cleanup import temporary_directory
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.document_identity import is_lowercase_sha256

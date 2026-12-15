@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
+from vntts.audio.ui.button import set_playback_button_state
+from vntts.audio.ui.player import QtPcmPlayer
 from vntts.authoring.legacy_reason_review import (
     LegacyReasonReview,
     LegacyReasonReviewError,
@@ -33,8 +35,6 @@ from vntts.authoring.legacy_reason_review import (
     write_reason_review_progress,
 )
 from vntts.authoring.review_context_ui import review_scroll_area
-from vntts.playback_button import set_playback_button_state
-from vntts.qt_audio import QtPcmPlayer
 
 _REASON_LABELS = {
     "pause_or_pacing": "Bad pause or pacing",

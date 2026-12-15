@@ -8,6 +8,7 @@ from typing import TypeAlias
 
 from vntts_artifacts.audio import Pcm16MonoWavError
 
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -16,7 +17,6 @@ from vntts.authoring.authority import (
 )
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_regular_file
-from vntts.pcm_wav import pcm16_mono_layout
 
 JsonObject: TypeAlias = dict[str, object]
 RENDER_HYPOTHESIS_REVIEW_SCHEMA = "vntts.authoring-render-hypothesis-review"

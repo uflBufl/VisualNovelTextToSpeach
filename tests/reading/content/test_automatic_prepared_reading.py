@@ -7,8 +7,9 @@ from unittest.mock import Mock, patch
 
 from vntts_artifacts.generated_audio import text_sha256
 
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.story_fixtures import write_synthetic_game_pack
+from vntts.audio.playback import PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.controller import AppController
@@ -19,7 +20,6 @@ from vntts.generated_audio import (
     LiveTTSRoute,
 )
 from vntts.ocr.result import OCRResult
-from vntts.playback import PreparedPlayback
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,

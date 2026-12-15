@@ -1630,7 +1630,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
             source = root / "source.wav"
             source.write_bytes(b"verified audio")
             destination = root / "pack" / "audio.wav"
-            with patch("vntts.audio_store.os.link", side_effect=OSError("no links")):
+            with patch("vntts.audio.store.os.link", side_effect=OSError("no links")):
                 with self.assertRaisesRegex(OfflinePackError, "hard-link"):
                     _link_verified_file(source, destination, sha256_file(source))
             self.assertEqual(source.read_bytes(), b"verified audio")

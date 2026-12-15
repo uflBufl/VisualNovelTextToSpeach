@@ -10,9 +10,10 @@ from PySide6.QtCore import QEvent, QMetaObject, QObject, QThreadPool, Signal
 from PySide6.QtMultimedia import QMediaPlayer
 
 from vntts.async_ui import LatestTaskRunner
-from vntts.authoring.pcm_playback import PcmPlaybackError
+from vntts.audio.clips import PcmPlaybackError
+from vntts.audio.ui.button import PlaybackState
+from vntts.audio.ui.player import QtPcmPlayer
 from vntts.path_safety import read_regular_bytes
-from vntts.playback_button import PlaybackState
 from vntts.pregeneration_audition import (
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -27,7 +28,6 @@ from vntts.pregeneration_audition_ui import (
     _VoiceAuditionPreviewer,
 )
 from vntts.pregeneration_voices import VoiceGroup, VoicePlan
-from vntts.qt_audio import QtPcmPlayer
 
 logger = logging.getLogger(__name__)
 

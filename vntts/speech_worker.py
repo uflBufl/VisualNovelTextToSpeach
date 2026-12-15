@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeGuard, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.audio_output import (
+from vntts.audio.observer import playback_preparation_context
+from vntts.audio.output import (
     AudioOutput,
     StreamingAudioStream,
     playback_cancelled,
@@ -38,6 +39,14 @@ from vntts.audio_output import (
     resolve_audio_output,
     sanitize_playback_audio,
     stream_underflowed,
+)
+from vntts.audio.playback import (
+    PlaybackOutcome,
+    PlaybackStatus,
+    PreparedPlayback,
+    ReplayAudioCapture,
+    announcement_chunks,
+    outcome_for_prepared,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.fish_backend import FISH_NARRATOR, FishTTSVoiceRouterBackend
@@ -53,15 +62,6 @@ from vntts.huggingface_assets import AssetProgress
 from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
 from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-from vntts.playback import (
-    PlaybackOutcome,
-    PlaybackStatus,
-    PreparedPlayback,
-    ReplayAudioCapture,
-    announcement_chunks,
-    outcome_for_prepared,
-)
-from vntts.playback_observer import playback_preparation_context
 from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL, QwenTTSVoiceRouterBackend
 from vntts.runtime_paths import (
     RUNTIME_ENVIRONMENT_VARIABLES,
@@ -2641,7 +2641,7 @@ class IsolatedSpeechBackend:
                         if first_audio_at is None:
                             first_audio_at = self.clock()
                             first_audio_ms = (first_audio_at - started) * 1000
-                            from vntts.audio_lifecycle import record_audio_lifecycle
+                            from vntts.audio.lifecycle import record_audio_lifecycle
 
                             record_audio_lifecycle(
                                 "first-pcm",

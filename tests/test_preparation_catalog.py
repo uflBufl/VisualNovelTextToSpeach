@@ -13,7 +13,7 @@ from unittest.mock import patch
 import vntts.preparation_catalog as catalog_module
 from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.story_fixtures import write_story_index
-from vntts.audio_store import SharedAudioStore
+from vntts.audio.store import SharedAudioStore
 from vntts.pregeneration_setup import (
     PregenerationJobStore,
     PregenerationSetupError,

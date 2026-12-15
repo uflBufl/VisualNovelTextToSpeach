@@ -38,13 +38,13 @@ from vntts_artifacts.story_index import (
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.application_directories import get_config_directory, get_local_data_directory
-from vntts.audio_cache import BoundedCache
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.authoring.asr_model import (
     ManagedAsrModelError,
     install_managed_asr_model,
     resolve_managed_asr_model,
 )
+from vntts.bounded_cache import BoundedCache
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _validated_source_audio_coverage,

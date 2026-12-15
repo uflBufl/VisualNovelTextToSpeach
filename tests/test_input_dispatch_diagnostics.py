@@ -8,8 +8,8 @@ from pynput import keyboard
 
 from tests import test_controller_transition_observation as sequence_fixtures
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.controller import AppController
-from vntts.playback import PlaybackOutcome, PlaybackStatus
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.settings import AppSettings
 from vntts.support import GenerationTimelineLog

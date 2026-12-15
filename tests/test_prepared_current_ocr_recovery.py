@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests import test_controller_transition_observation as transitions
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.ocr.result import OCRResult
-from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 
 
 class PreparedCurrentOCRRecoveryTest(unittest.TestCase):

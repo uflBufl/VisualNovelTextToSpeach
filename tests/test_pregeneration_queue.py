@@ -21,7 +21,7 @@ from vntts_artifacts.live_sequence import write_live_sequence_plan
 from vntts_artifacts.story_index import StoryIndexError, load_story_index_document
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
-import vntts.audio_store as audio_store_module
+import vntts.audio.store as audio_store_module
 import vntts.authoring.generation_state as generation_state
 import vntts.pregeneration_queue as queue_module
 import vntts.reading.sequence.chapters as sequence_chapters

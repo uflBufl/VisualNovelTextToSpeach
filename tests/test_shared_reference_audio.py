@@ -13,8 +13,8 @@ import soundfile as sf
 from vntts_artifacts.audio import write_pcm16_wav
 
 from tests.symlink_support import symlink_or_skip
-from vntts.audio_cache import PersistentAudioCache
-from vntts.audio_store import AudioCatalogError, SharedAudioStore, SharedAudioStoreError
+from vntts.audio.cache import PersistentAudioCache
+from vntts.audio.store import AudioCatalogError, SharedAudioStore, SharedAudioStoreError
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_queue import (
     PregenerationQueueError,
@@ -127,7 +127,7 @@ class SharedReferenceAudioTest(unittest.TestCase):
             first, _ = materialize(root, source, expected, "first")
             original = first.read_bytes()
             with patch(
-                "vntts.audio_store.os.link", side_effect=OSError("cross-device")
+                "vntts.audio.store.os.link", side_effect=OSError("cross-device")
             ):
                 with self.assertRaises(SharedAudioStoreError):
                     materialize(root, source, expected, "second")
@@ -189,16 +189,16 @@ class AudioSnapshotTest(unittest.TestCase):
             write_pcm16_wav(source, [0.125, 0.25], 16000)
             store = SharedAudioStore(root / "store")
             with patch(
-                "vntts.audio_store.open_regular_binary", wraps=open_regular_binary
+                "vntts.audio.store.open_regular_binary", wraps=open_regular_binary
             ) as read:
                 store.put("key", source)
             self.assertEqual(read.call_count, 1)
             cache = PersistentAudioCache(store.directory, sample_rate=16000)
             with (
                 patch(
-                    "vntts.audio_store.open_regular_binary", wraps=open_regular_binary
+                    "vntts.audio.store.open_regular_binary", wraps=open_regular_binary
                 ) as read,
-                patch("vntts.audio_cache.wave.open", wraps=wave.open) as decode,
+                patch("vntts.audio.cache.wave.open", wraps=wave.open) as decode,
             ):
                 np.testing.assert_array_equal(cache.get("key"), [0.125, 0.25])
             self.assertEqual(read.call_count, 1)
@@ -233,14 +233,14 @@ class AudioSnapshotTest(unittest.TestCase):
             saved = store.put("key", source)
             with (
                 patch(
-                    "vntts.audio_store.open_regular_binary", wraps=open_regular_binary
+                    "vntts.audio.store.open_regular_binary", wraps=open_regular_binary
                 ) as read,
                 patch(
-                    "vntts.audio_store.wave.open",
+                    "vntts.audio.store.wave.open",
                     side_effect=AssertionError("WAV revalidation"),
                 ),
                 patch(
-                    "vntts.audio_store.hashlib.sha256",
+                    "vntts.audio.store.hashlib.sha256",
                     side_effect=AssertionError("checksum revalidation"),
                 ),
             ):
@@ -255,7 +255,7 @@ class AudioSnapshotTest(unittest.TestCase):
             store = SharedAudioStore(root / "store")
             saved = store.put("key", source)
             with patch(
-                "vntts.audio_store.open_regular_binary",
+                "vntts.audio.store.open_regular_binary",
                 side_effect=PermissionError("denied"),
             ):
                 with self.assertRaisesRegex(AudioCatalogError, "denied"):

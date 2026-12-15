@@ -50,6 +50,7 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.audio.ui.button import set_playback_button_state
 from vntts.calibration import (
     CaptureWindowVisibility,
     DialogRegionOverlay,
@@ -85,7 +86,6 @@ from vntts.onboarding import (
     capture_timed_out,
     is_diagnostic_results,
 )
-from vntts.playback_button import set_playback_button_state
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_label,

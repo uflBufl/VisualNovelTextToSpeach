@@ -12,13 +12,14 @@ from vntts_artifacts.generated_audio import (
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.authoring.reviewed_rejection_fallback as rejection
-from tests.audio_output_fixtures import FakeAudioOutput
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.authoring_fixtures import (
     create_audio_event_projection_fixture,
     create_test_workspace,
 )
 from tests.generation_state_fixtures import replace_generation_state
 from vntts import generation_database
+from vntts.audio.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import BulkGenerationError, load_generation_state
 from vntts.authoring.game_pack import _decision_records
@@ -35,7 +36,6 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
-from vntts.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.speech_backend import SpeechBackendCapabilities
 
 
