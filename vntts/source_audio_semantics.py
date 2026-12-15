@@ -13,6 +13,7 @@ from durable_file import atomic_write_json
 from r1999extractor.source_audio_matching import (
     BOUNDED_SEMANTIC_EVIDENCE_METHOD,
     SOURCE_AUDIO_COMPARISON,
+    _protected_word,
     classify_source_audio_text,
 )
 from r1999extractor.source_audio_matching import (
@@ -22,6 +23,7 @@ from r1999extractor.source_audio_policy import (
     apply_main_story_source_audio_policy,
     has_full_main_story_source_audio,
 )
+from rapidfuzz.distance import Levenshtein
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -88,6 +90,48 @@ class SourceAudioSemanticEvidenceError(RuntimeError):
     """Semantic source-audio evidence is missing, stale or malformed."""
 
 
+def _interior_asr_match(expected: str, observed: str) -> bool:
+    """Allow one local spelling or word-boundary error inside a long utterance."""
+    words = expected.split()
+    heard = observed.split()
+    if len(heard) < 9 or len(words) - len(heard) not in (0, 1):
+        return False
+    for index, (word, sound) in enumerate(zip(words, heard, strict=False)):
+        if word == sound:
+            continue
+        # Require at least two unchanged words at each end. Never excuse
+        # a missing prefix, a truncated ending or another mismatch.
+        if index < 2 or index + 2 >= len(heard):
+            return False
+        # Share the pinned extractor's number and negation policy. Its
+        # public comparison cannot evaluate word joins or short substitutions.
+        if any(
+            not token.isascii() or not token.isalpha() or _protected_word(token)
+            for token in (word, sound)
+        ):
+            return False
+        if len(words) != len(heard):
+            # A following "in" can sound like an -ing ending, with a silent
+            # final e dropped in the spelling. A bare deletion cannot match.
+            base = word.removesuffix("e")
+            return (
+                words[index + 1] == "in"
+                and len(base) >= 4
+                and sound == base + "ing"
+                and words[index + 2 :] == heard[index + 1 :]
+            )
+        # A long word can retain its stem and final sound while the ASR
+        # changes its ending. Keep the allowed difference inside that ending.
+        return (
+            min(len(word), len(sound)) >= 9
+            and word[:7] == sound[:7]
+            and word[-1] == sound[-1]
+            and Levenshtein.distance(word, sound, score_cutoff=3) <= 3
+            and words[index + 1 :] == heard[index + 1 :]
+        )
+    return False
+
+
 def source_audio_coverage(
     entry: SourceAudioSemanticEvidenceEntry,
 ) -> Literal["full", "partial"]:
@@ -102,10 +146,11 @@ def source_audio_coverage(
         # Preserve every other word and require the negative construction in both.
         replacement = r"\g<subject>\g<adverbs>can not"
         left, matches = _NEGATIVE_ABILITY.subn(replacement, expected)
-        right, observed_matches = _NEGATIVE_ABILITY.subn(
-            replacement, normalize_semantic_text(entry["observed_transcript"])
-        )
+        observed = normalize_semantic_text(entry["observed_transcript"])
+        right, observed_matches = _NEGATIVE_ABILITY.subn(replacement, observed)
         if matches and matches == observed_matches and left == right:
+            return "full"
+        if _interior_asr_match(expected, observed):
             return "full"
     return entry["verdict"]
 

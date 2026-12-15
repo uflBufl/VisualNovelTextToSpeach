@@ -1,5 +1,6 @@
 import unittest
 from dataclasses import replace
+from time import monotonic
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -8,7 +9,11 @@ from PIL import Image
 from tests import test_story_ocr_authority as authority
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterVoicePreloader
-from vntts.dialog_capture import CapturedDialogFrame, OCRUncertainError
+from vntts.dialog_capture import (
+    CapturedDialogFrame,
+    DialogFrameEquivalence,
+    OCRUncertainError,
+)
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
@@ -971,6 +976,140 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             recognized_result=raw,
         )
         return controller, reader, line, successor, raw, frame
+
+    def short_dialogue(self):
+        previous = authority.story_line(
+            "My life will be different!", "Narcissus", "previous"
+        )
+        line = replace(authority.story_line("Narcissus.", "Doris"), sequence=2)
+        following = replace(
+            authority.story_line("Narcissus falls quiet.", line_id="next"), sequence=3
+        )
+        return previous, line, following
+
+    def dialogue_frame(self, line, text):
+        return CapturedDialogFrame(
+            Image.new("RGB", (300, 100)),
+            0,
+            OCRRegions(DialogRegion(0, 0, 1, 0.4), DialogRegion(0, 0.4, 1, 0.6)),
+            recognized_result=replace(
+                self.raw(line), text=text, confidence=87, dialogue_confidence=87
+            ),
+        )
+
+    def test_noisy_short_reply_recovers_before_or_after_live_playback(self):
+        previous, line, following = self.short_dialogue()
+        noisy = line.text + " | y eo"
+        for late in (False, True):
+            with self.subTest(late=late):
+                controller, harness, _ = self.ordinary((previous, line, following))
+                reader = harness.reader
+                reader.recognize_frame = controller._recognize_live_frame
+                reader.frame_equivalent = DialogFrameEquivalence(
+                    controller._live_frame_evidence_context
+                )
+                reader.frame_routed = controller._bind_live_frame_evidence
+
+                def push(row, text):
+                    harness.clock.advance(0.2)
+                    frame = self.dialogue_frame(row, text)
+                    with reader.pause_condition:
+                        reader.latest_frame = frame
+                        reader.latest_frame_captured_at = monotonic()
+                        reader.latest_frame_visible = True
+                        reader.frame_version += 1
+                        reader.pause_condition.notify_all()
+                        self.assertTrue(
+                            reader.pause_condition.wait_for(
+                                lambda: (
+                                    reader.processed_frame_version
+                                    == reader.frame_version
+                                ),
+                                timeout=2,
+                            ),
+                            harness.errors,
+                        )
+
+                with (
+                    patch(
+                        "vntts.reading.live.Timer",
+                        side_effect=harness.timer_scheduler.create,
+                    ),
+                    patch("vntts.controller.recognize_native_dialogue") as native,
+                ):
+                    harness.start()
+                    try:
+                        push(previous, previous.text)
+                        harness.finish_playback()
+                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        push(previous, previous.text)
+                        self.assertEqual(harness.advance_calls, [1])
+                        native.return_value = ("", 0) if late else (line.text, 94)
+                        for _ in range(4):
+                            push(line, noisy)
+                        harness.finish_playback()
+                        spoken = harness.played[-1][0]
+                        self.assertEqual(spoken.text, noisy if late else line.text)
+                        self.assertEqual(spoken.line_id, None if late else line.line_id)
+                        push(line, line.text)
+                        self.assertEqual(
+                            reader.current_canonical_chunk().line_id, line.line_id
+                        )
+                        self.assertIs(
+                            reader.accepted_chunks[spoken.playback_id], spoken
+                        )
+                        native.return_value = line.text, 94
+                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        push(line, line.text + " | c oO")
+                        self.assertEqual(harness.advance_calls, [1, 2])
+                        self.assertEqual(harness.speech_executor.jobs, [])
+                        push(following, following.text)
+                        harness.finish_playback()
+                        self.assertEqual(
+                            harness.played[-1][0].line_id, following.line_id
+                        )
+                        self.assertEqual(harness.errors, [])
+                    finally:
+                        harness.stop()
+
+    def test_suspected_extra_characters_need_a_confirmed_immediate_successor(self):
+        previous, line, following = self.short_dialogue()
+        for case in ("no key", "wrong speaker", "competing", "expired", "valid"):
+            with self.subTest(case=case):
+                rows = (previous, line, following)
+                if case == "competing":
+                    rows += (replace(line, line_id="other"),)
+                controller, harness, _ = self.ordinary(rows, owner=previous)
+                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                reader = harness.reader
+                if case != "no key":
+                    reader.last_auto_advance_dispatched_generation = (
+                        reader.active_generation
+                    )
+                    reader.pending_auto_advance_generation = reader.active_generation
+                    reader._set_generation(reader.active_generation + 1)
+                if case == "expired":
+                    reader._set_generation(reader.active_generation + 1)
+                speaker = previous if case == "wrong speaker" else line
+                frame = self.dialogue_frame(speaker, line.text + " | a qo")
+                with patch("vntts.controller.recognize_native_dialogue") as native:
+                    resolve = controller._resolve_story_ocr_result
+                    for observed in (
+                        (line.text, 19),
+                        ("Narciss", 98),
+                        (following.text, 98),
+                    ):
+                        native.return_value = observed
+                        self.assertIsNone(
+                            resolve(frame.recognized_result, frame=frame).line
+                        )
+                    native.return_value = line.text, 96
+                    actual = resolve(frame.recognized_result, frame=frame)
+                    if case == "valid":
+                        self.assertEqual(actual.line, line)
+                    else:
+                        self.assertIsNone(actual.line)
+                        native.assert_not_called()
 
     def test_native_recheck_confirms_only_the_fully_seen_current_line(self):
         controller, reader, line, successor, raw, frame = self.noisy_current_dialogue()

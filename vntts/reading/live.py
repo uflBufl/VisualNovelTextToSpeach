@@ -673,6 +673,7 @@ class LiveDialogReader:
     def _reset_frame_observations(self) -> None:
         self._screen_observation_serial = 0
         self._fully_observed_dialog: RecognizedDialog | None = None
+        self._late_ocr_identity: SpeechChunk | None = None
         self._layout_context = ("dialogue", "dialogue", True)
         self.reading_session: ReadingSession | None = None
         self.observation_uncertain = False
@@ -695,6 +696,7 @@ class LiveDialogReader:
             return
         self._layout_context = context
         self._fully_observed_dialog = None
+        self._late_ocr_identity = None
         self.frame_route_epoch += 1
         self.dialog_ready_generation = None
         self.routed_frame = None
@@ -1557,16 +1559,24 @@ class LiveDialogReader:
             )
             if generation is None:
                 return None
-            current = {
-                (chunk.line_id, chunk.character, chunk.text): chunk
-                for chunk in self.accepted_chunks.values()
-                if chunk.line_id
-                and chunk.generation == generation
-                and chunk.run_id == self.run_id
-                and not chunk.explicit_replay
-                and chunk.playback_id not in self.cancelled_chunk_ids
-            }
+            current = {}
+            for chunk in self._dialogue_chunks(generation):
+                late = self._late_ocr_identity
+                if late is not None and late.playback_id == chunk.playback_id:
+                    chunk = late
+                if chunk.line_id:
+                    current[chunk.line_id, chunk.character, chunk.text] = chunk
             return next(iter(current.values())) if len(current) == 1 else None
+
+    def _dialogue_chunks(self, generation: int) -> Iterable[SpeechChunk]:
+        return (
+            chunk
+            for chunk in self.accepted_chunks.values()
+            if chunk.generation == generation
+            and chunk.run_id == self.run_id
+            and not chunk.explicit_replay
+            and chunk.playback_id not in self.cancelled_chunk_ids
+        )
 
     def _owns_chunk(self, chunk: SpeechChunk) -> bool:
         return (
@@ -2368,7 +2378,8 @@ class LiveDialogReader:
                     and canonical.dialog.line_id != tracker.canonical_line_id
                 ):
                     return None
-                return self._ocr_callback(
+                previous_id = tracker.canonical_line_id
+                chunks = self._ocr_callback(
                     "tracking-identified",
                     tracker.observe_identified,
                     canonical.dialog.character,
@@ -2376,6 +2387,30 @@ class LiveDialogReader:
                     canonical.dialog.line_id,
                     exact=True,
                 )
+                if (
+                    not chunks
+                    and previous_id is None
+                    and tracker.canonical_line_id == canonical.dialog.line_id
+                    and tracker.committed_text == text
+                ):
+                    # The tracker corrected an already spoken OCR line. Retain
+                    # its identity for fresh visual checks only. The playback
+                    # and its history must still describe what was heard.
+                    with self.state_lock:
+                        generation = (
+                            tracker.generation + self._explicit_generation_offset
+                        )
+                        accepted = tuple(self._dialogue_chunks(generation))
+                        if (
+                            generation == self.active_generation
+                            and len(accepted) == 1
+                            and accepted[0].line_id is None
+                            and accepted[0].character == character
+                        ):
+                            self._late_ocr_identity = replace(
+                                accepted[0], text=text, line_id=canonical.dialog.line_id
+                            )
+                return chunks
             else:
                 return None
         elif line_id is None:

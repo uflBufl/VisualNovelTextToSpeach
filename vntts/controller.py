@@ -2411,6 +2411,30 @@ class AppController:
     ) -> OCRResult:
         return self._resolve_story_ocr_result(result, lease=lease).ocr_result
 
+    @staticmethod
+    def _story_ocr_anchor(
+        reader: LiveDialogReader,
+        preloader: ChapterVoicePreloader,
+        *,
+        allow_advance_origin: bool,
+    ) -> tuple[ChapterDialogue | None, bool, bool]:
+        """Return the accepted line, its key dispatch and use of the prior generation."""
+        using_origin = False
+        with reader.state_lock:
+            chunk = reader.current_canonical_chunk()
+            if chunk is None and allow_advance_origin:
+                chunk = reader.current_canonical_chunk(confirmed_advance_origin=True)
+                using_origin = chunk is not None
+            if chunk is None or not chunk.line_id:
+                return None, False, False
+            dispatched = (
+                reader.last_auto_advance_dispatched_generation == chunk.generation
+            )
+        line = preloader.line_for_id(chunk.line_id)
+        if line is None or (chunk.character, chunk.text) != (line.speaker, line.text):
+            return None, False, False
+        return line, dispatched, using_origin
+
     def _resolve_story_ocr_result(
         self,
         result: OCRResult,
@@ -2494,33 +2518,18 @@ class AppController:
                 )
             ):
                 reader = self.live_reader
-                chunk = None
+                current_line = None
                 if isinstance(reader, LiveDialogReader) and (
                     plan is None or settings.live_sequence_mode == "off"
                 ):
-                    with reader.state_lock:
-                        chunk = reader.current_canonical_chunk()
-                        if chunk is None and automatic_prepared_reading:
-                            chunk = reader.current_canonical_chunk(
-                                confirmed_advance_origin=True
-                            )
-                            using_advance_origin = chunk is not None
-                        event_transition_dispatched = (
-                            chunk is not None
-                            and reader.last_auto_advance_dispatched_generation
-                            == chunk.generation
+                    current_line, event_transition_dispatched, using_advance_origin = (
+                        self._story_ocr_anchor(
+                            reader,
+                            preloader,
+                            allow_advance_origin=automatic_prepared_reading,
                         )
-                current_line = (
-                    preloader.line_for_id(chunk.line_id)
-                    if chunk is not None and chunk.line_id is not None
-                    else None
-                )
-                if (
-                    current_line is None
-                    or chunk is None
-                    or (chunk.character, chunk.text)
-                    != (current_line.speaker, current_line.text)
-                ):
+                    )
+                if current_line is None:
                     if not confident:
                         return _StoryOCRResolution(result, "ocr-uncertain")
                 else:
@@ -2783,11 +2792,10 @@ class AppController:
             if (
                 match == "expected-no-match"
                 and equivalent_speech is None
-                and fully_observed_line_id is not None
                 and line_ids is not None
                 and frame is not None
             ):
-                retry = self._recheck_current_dialogue(
+                retry = self._recheck_dialogue(
                     frame,
                     result,
                     speaker,
@@ -2795,6 +2803,12 @@ class AppController:
                     line_ids,
                     fully_observed_line_id,
                     settings,
+                    allow_successor=(
+                        automatic_prepared_reading
+                        and (plan is None or settings.live_sequence_mode == "off")
+                        and isinstance(backend, GeneratedAudioFallbackBackend)
+                        and backend.library is not None
+                    ),
                 )
                 if retry is not None:
                     line, match, result = retry
@@ -2831,28 +2845,61 @@ class AppController:
             result, match, line, equivalent_speech, rechecked_text
         )
 
-    def _recheck_current_dialogue(
+    @staticmethod
+    def _unique_successor(
+        rows: Sequence[ChapterDialogue], current: ChapterDialogue
+    ) -> ChapterDialogue | None:
+        position = _story_position(current)
+        following = (row for row in rows if _story_position(row) > position)
+        first = next(following, None)
+        if first is None:
+            return None
+        second = next(following, None)
+        if second is not None and _story_position(second) == _story_position(first):
+            return None
+        return first
+
+    def _recheck_dialogue(
         self,
         frame: CapturedDialogFrame,
         result: OCRResult,
         speaker: str,
         preloader: ChapterVoicePreloader,
         line_ids: tuple[str, ...],
-        current_id: str,
+        current_id: str | None,
         settings: AppSettings,
+        *,
+        allow_successor: bool,
     ) -> tuple[ChapterDialogue, str, OCRResult] | None:
         # Upscaling can turn moving highlights into confident extra words.
         reader = self.live_reader
-        if (
-            frame.ocr_regions is None
-            or not isinstance(reader, LiveDialogReader)
-            or not reader.can_recheck_dialogue(current_id, result.text)
-        ):
+        if frame.ocr_regions is None or not isinstance(reader, LiveDialogReader):
             return None
-        current = preloader.line_for_id(current_id)
-        if current is None or (
+        target = None
+        if current_id and reader.can_recheck_dialogue(current_id, result.text):
+            target = preloader.line_for_id(current_id)
+        elif allow_successor and speaker:
+            # A noisy first read can otherwise reach live TTS before we learn
+            # the line ID. A dispatched key owns only its immediate successor,
+            # including the first visual generation after the transition.
+            if reader.auto_advance is None or not reader.layout_navigation_allowed():
+                return None
+            previous, dispatched, _ = self._story_ocr_anchor(
+                reader, preloader, allow_advance_origin=True
+            )
+            if previous is None or not dispatched:
+                return None
+            target = self._unique_successor(
+                preloader.chapter_rows(previous.chapter), previous
+            )
+            if target is None or target.line_id not in line_ids:
+                return None
+            key = preloader.matching_shape(target).key
+            if not key or f" {key} " not in f" {prepare_text(result.text).key} ":
+                return None
+        if target is None or (
             speaker
-            and _normalize_story_text(speaker) != _normalize_story_text(current.speaker)
+            and _normalize_story_text(speaker) != _normalize_story_text(target.speaker)
         ):
             return None
         text, score = recognize_native_dialogue(
@@ -2866,10 +2913,10 @@ class AppController:
         candidate, method = preloader.resolve_complete_among(
             speaker, corrected, line_ids, update_context=False
         )
-        if candidate != current:
+        if candidate != target:
             return None
         return (
-            current,
+            target,
             method,
             replace(
                 result,
@@ -2903,18 +2950,7 @@ class AppController:
         expected = [current] if include_current and current is not None else []
         successor = sequence_line
         if transition_dispatched and current is not None:
-            position = _story_position(current)
-            next_line = next(
-                (row for row in rows if _story_position(row) > position), None
-            )
-            if (
-                next_line is not None
-                and sum(
-                    _story_position(row) == _story_position(next_line) for row in rows
-                )
-                == 1
-            ):
-                successor = next_line
+            successor = self._unique_successor(rows, current)
         speaker_key = _normalize_story_text(speaker)
         if sequence_line is not None and (
             speaker and _normalize_story_text(sequence_line.speaker) != speaker_key

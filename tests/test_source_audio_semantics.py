@@ -33,6 +33,7 @@ from vntts.source_audio_semantics import (
     reset_stale_source_audio_semantics,
     semantic_preprocessing_is_current,
     semantic_text_sha256,
+    source_audio_coverage,
     source_audio_semantic_reuse_identities,
     source_audio_semantics_need_migration,
     validate_source_audio_semantic_evidence,
@@ -122,6 +123,17 @@ def publish_semantic_story(story, evidence, records=None):
 
 
 class SourceAudioSemanticEvidenceTest(unittest.TestCase):
+    def test_interior_word_join_keeps_negations_and_numbers_exact(self):
+        for word in ("seventeen", "thirteen", "nothing", "without", "nobody", "never"):
+            with self.subTest(word=word):
+                entry = {
+                    "locale": "en",
+                    "verdict": "partial",
+                    "normalized_expected_text": f"they found {word} in the field by the old house",
+                    "observed_transcript": f"they found {word}ing the field by the old house",
+                }
+                self.assertEqual(source_audio_coverage(entry), "partial")
+
     def test_bounded_evidence_reaches_game_route_for_real_asr_mismatches(self):
         from vntts.chapter_voice_preload import ChapterVoicePreloader
         from vntts.generated_audio import (
@@ -155,6 +167,78 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                 "It's simply cannot be tamed!",
                 "partial",
                 "full",
+            ),
+            (
+                "Death is but the final ripple in life's waters, perhaps the calmest of all.",
+                "Death is but the final rippling life's waters, perhaps the calmest of all.",
+                "partial",
+                "full",
+            ),
+            (
+                "And while those waters yet stir, Narcissus, you should ...",
+                "And while those waters yet stir, Narcissists, you should.",
+                "partial",
+                "full",
+            ),
+            (
+                "I heard the children sing in the hall after dinner.",
+                "I heard the children singing the hall after dinner.",
+                "partial",
+                "full",
+            ),
+            (
+                "I saw the ships near Alexandria before the storm.",
+                "I saw the ships near Aleksandria before the storm.",
+                "partial",
+                "partial",
+            ),
+            (
+                "I left the keys with Katherine before the storm.",
+                "I left the keys with Katherinne before the storm.",
+                "partial",
+                "full",
+            ),
+            (
+                "I left the keys with Katherine before the storm.",
+                "I left the keys with Katherinabelle before the storm.",
+                "partial",
+                "partial",
+            ),
+            (
+                "Death is but the final ripple in life's waters, perhaps the calmest of all.",
+                "Death is but the final ripple life's waters, perhaps the calmest of all.",
+                "partial",
+                "partial",
+            ),
+            (
+                "And while those waters yet stir, Narcissus, you should ...",
+                "And while those waters yet stir, Narcissists, you ...",
+                "partial",
+                "partial",
+            ),
+            (
+                "And while those waters yet stir, Narcissus, you should ...",
+                "And while those waters yet stir, someone, you should.",
+                "partial",
+                "partial",
+            ),
+            (
+                "The clock will strike seventeen times before we return.",
+                "The clock will strike seventeeen times before we return.",
+                "partial",
+                "partial",
+            ),
+            (
+                "Narcissus.",
+                "Nice success.",
+                "partial",
+                "partial",
+            ),
+            (
+                "Narcissus, my child.",
+                "Nice success.",
+                "partial",
+                "partial",
             ),
             (
                 "It simply could not be tamed!",
