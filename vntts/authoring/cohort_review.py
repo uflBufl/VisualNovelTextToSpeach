@@ -15,7 +15,6 @@ from vntts.authoring.authority import (
 )
 from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.generation_review import ReviewAuthority, review_generation_cohort
-from vntts.authoring.generation_state import decode_generation_state_snapshot
 from vntts.authoring.workbench import (
     REVIEW_ATTENTION_POLICY_VERSION,
     REVIEW_NOTABLE_INTERNAL_PAUSE_SECONDS,
@@ -27,8 +26,8 @@ from vntts.authoring.workbench import (
 )
 from vntts.authoring.workspace_config import workspace_successor_config_fingerprint
 from vntts.authoring.workspace_inspection import load_review_items_snapshot
-from vntts.document_identity import is_lowercase_sha256
-from vntts.generation_database import snapshot_file
+from vntts.document_identity import is_lowercase_sha256, sha256_file
+from vntts.generation_database import read_review_rows
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import read_regular_bytes, read_regular_text
 
@@ -680,8 +679,10 @@ def load_cohort_review_decision(path: str | Path) -> CohortReviewDecision:
 
 
 def _load_bound_review_workspace(
-    workspace_directory: str | Path, plan_document: JsonObject
-) -> tuple[Path, JsonObject, Path, Path, JsonObject]:
+    workspace_directory: str | Path,
+    plan_document: JsonObject,
+    queue_ids: frozenset[str],
+) -> tuple[Path, Path, Path, JsonObject]:
     """Load only controls bound by one exact cohort plan.
 
     Pregeneration input/reference validation is intentionally absent here: it
@@ -694,13 +695,23 @@ def _load_bound_review_workspace(
     _validate_bound_workspace_identity(directory, workspace, plan_document)
     _validate_bound_workspace_fingerprint(workspace, plan_document)
     queue_path, state_path = _bound_workspace_paths(directory)
-    queue_payload, state_payload, state = _bound_workspace_controls(
-        queue_path, state_path
-    )
-    state = _validate_bound_control_identity(
-        queue_payload, state_payload, state, plan_document
-    )
-    return directory, workspace, queue_path, state_path, state
+    try:
+        queue_sha256 = sha256_file(queue_path)
+        if queue_sha256 != plan_document["queue_sha256"]:
+            raise CohortReviewError("Cohort review queue changed before projection")
+        rows = read_review_rows(
+            state_path,
+            queue_ids,
+            queue_sha256=queue_sha256,
+            state_sha256=_required_sha256(
+                plan_document["state_sha256"], "State SHA-256"
+            ),
+        )
+    except (OSError, ValueError) as error:
+        raise CohortReviewError(
+            f"Unable to read cohort review controls: {error}"
+        ) from error
+    return directory, queue_path, state_path, rows
 
 
 def _bound_workspace_document(directory: Path) -> JsonObject:
@@ -793,41 +804,6 @@ def _bound_workspace_paths(directory: Path) -> tuple[Path, Path]:
     return queue_path, state_path
 
 
-def _bound_workspace_controls(
-    queue_path: Path, state_path: Path
-) -> tuple[bytes, bytes, object]:
-    try:
-        queue_payload = read_regular_bytes(queue_path)
-        state_payload = snapshot_file(state_path)
-        state = decode_generation_state_snapshot(state_payload)
-    except (OSError, UnicodeDecodeError, ValueError) as error:
-        raise CohortReviewError(
-            f"Unable to read cohort review controls: {error}"
-        ) from error
-    return queue_payload, state_payload, state
-
-
-def _validate_bound_control_identity(
-    queue_payload: bytes,
-    state_payload: bytes,
-    state: object,
-    plan_document: JsonObject,
-) -> JsonObject:
-    if hashlib.sha256(queue_payload).hexdigest() != plan_document["queue_sha256"]:
-        raise CohortReviewError("Cohort review queue changed before projection")
-    if hashlib.sha256(state_payload).hexdigest() != plan_document["state_sha256"]:
-        raise CohortReviewError("Cohort review state changed before projection")
-    if (
-        not isinstance(state, dict)
-        or not isinstance(state.get("items"), dict)
-        or state.get("queue_sha256") != plan_document["queue_sha256"]
-    ):
-        raise CohortReviewError(
-            "Cohort review queue identity changed before projection"
-        )
-    return state
-
-
 def apply_cohort_review_decision(
     workspace_directory: str | Path,
     plan: CohortReviewPlan | Mapping[str, object],
@@ -841,13 +817,17 @@ def apply_cohort_review_decision(
         raise CohortReviewError(
             "Expand decisions create a new plan and cannot be applied"
         )
-    _directory, _workspace, queue_path, state_path, state = (
-        _load_bound_review_workspace(workspace_directory, plan_document)
+    targets = _object_list(decision_document.get("target_items"))
+    queue_ids = frozenset(
+        _required_text(target.get("queue_id"), "Queue ID") for target in targets
+    )
+    _directory, queue_path, state_path, rows = _load_bound_review_workspace(
+        workspace_directory, plan_document, queue_ids
     )
     authorities: dict[str, ReviewAuthority] = {}
-    for target in _object_list(decision_document.get("target_items")):
+    for target in targets:
         queue_id = _required_text(target.get("queue_id"), "Queue ID")
-        item = _object(state.get("items")).get(queue_id)
+        item = rows.get(queue_id)
         if not isinstance(item, dict):
             raise CohortReviewError(f"Cohort review item disappeared: {queue_id}")
         authorities[queue_id] = ReviewAuthority(
@@ -909,8 +889,10 @@ def execute_cohort_review_decision(
     plan_document = _validated_plan_document(plan)
     decision_document = _decision_input_document(decision)
     _validate_decision_against_plan(plan_document, decision_document)
-    workspace, _configuration, _queue, _state_path, _state = (
-        _load_bound_review_workspace(workspace_directory, plan_document)
+    # Saving evidence only needs the plan identities. Projection checks them
+    # again after the evidence write and fetches the actual target rows.
+    workspace, _queue, _state_path, _rows = _load_bound_review_workspace(
+        workspace_directory, plan_document, frozenset()
     )
     evidence_directory = workspace / "cohort-reviews"
     if evidence_directory.is_symlink():

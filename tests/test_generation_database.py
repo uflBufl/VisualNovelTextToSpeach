@@ -129,6 +129,41 @@ class GenerationDatabaseTest(unittest.TestCase):
                 database.review_item(path, "two", update=decide, **authority)
             self.assertEqual(database.read_state(path), original)
 
+    def test_cohort_receipt_detects_raw_edits_without_revision_changes(self):
+        for sql in (
+            "UPDATE items SET payload=json_set(payload,'$.provenance.seed',7) WHERE queue_id='two'",
+            "UPDATE items SET attempts=3 WHERE queue_id='two'",
+            "UPDATE items SET review_status='pending_review' WHERE queue_id='one'",
+            "UPDATE run SET metadata=json_set(metadata,'$.language','fr')",
+            "DELETE FROM controls",
+        ):
+            with self.subTest(sql=sql), TemporaryDirectory() as directory:
+                path = Path(directory) / "generation-state.sqlite3"
+                original = state()
+                database.write_state(path, original)
+                with closing(sqlite3.connect(path, timeout=0)) as other:
+
+                    def decide(rows):
+                        self.assertEqual(list(rows), ["one"])
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                            other.execute("BEGIN IMMEDIATE")
+                        return {"one": {**rows["one"], "review_status": "rejected"}}
+
+                    _, receipt = database.review_cohort(
+                        path,
+                        frozenset({"one"}),
+                        state_sha256=sha256_file(path),
+                        queue_sha256=original["queue_sha256"],
+                        update=decide,
+                    )
+                    self.assertEqual(receipt.verify(path), sha256_file(path))
+                    with other:
+                        self.assertEqual(other.execute(sql).rowcount, 1)
+                    with self.assertRaisesRegex(
+                        ValueError, "changed after review commit"
+                    ):
+                        receipt.verify(path)
+
     def test_generation_measurements_aggregate_fast_transactions_until_completion(self):
         log = PerformanceLog()
         with (

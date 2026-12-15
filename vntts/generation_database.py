@@ -1205,20 +1205,54 @@ def write_state(
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)
 
 
-def _check_review_snapshot(
-    connection: sqlite3.Connection, path: Path, expected_sha256: str
-) -> None:
-    # Read through SQLite. Opening and closing a second descriptor for the
-    # database can release the connection's POSIX locks. WAL is rejected by
-    # _verify, so the committed pages must match the displayed file exactly.
+def _review_digest(connection: sqlite3.Connection, path: Path) -> str:
+    # A second descriptor for this file could release SQLite's POSIX locks on
+    # close. _verify rejects WAL, so serialized pages represent the whole file.
     payload = connection.serialize()
-    if (
-        len(payload) != path.stat().st_size
-        or hashlib.sha256(payload).hexdigest() != expected_sha256
-    ):
+    if len(payload) != path.stat().st_size:
+        raise ValueError("Review authority changed during the transaction")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _review_rows(
+    connection: sqlite3.Connection,
+    path: Path,
+    queue_ids: frozenset[str],
+    state_sha256: str,
+    queue_sha256: str,
+) -> dict[str, object]:
+    if _review_digest(connection, path) != state_sha256:
         raise ValueError(
             "Review authority changed after the item was displayed; refresh before deciding"
         )
+    if _progress_header(connection)[0] != queue_sha256:
+        raise ValueError("Generation state items or queue identity changed")
+    return _read_items(connection, None, queue_ids, False)
+
+
+def _finish_review(
+    connection: sqlite3.Connection,
+    path: Path,
+    identity: os.stat_result,
+    changes: dict[str, object],
+) -> None:
+    if not os.path.samestat(identity, path.stat(follow_symlinks=False)):
+        raise ValueError("Review authority changed during the transaction")
+    if changes:
+        _write_items(connection, changes, tuple(changes))
+        connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")
+
+
+def read_review_rows(
+    path: Path,
+    queue_ids: frozenset[str],
+    *,
+    state_sha256: str,
+    queue_sha256: str,
+) -> dict[str, object]:
+    """Admit a saved plan against its exact database, reading only its targets."""
+    with _connection(path) as connection:
+        return _review_rows(connection, path, queue_ids, state_sha256, queue_sha256)
 
 
 def review_item(
@@ -1236,21 +1270,73 @@ def review_item(
     """
     identity = path.stat(follow_symlinks=False)
     with _connection(path, write=update is not None) as connection:
-        _check_review_snapshot(connection, path, state_sha256)
-        if _progress_header(connection)[0] != queue_sha256:
-            raise ValueError("Generation state items or queue identity changed")
-        items = _read_items(connection, None, frozenset((queue_id,)), False)
+        items = _review_rows(
+            connection, path, frozenset((queue_id,)), state_sha256, queue_sha256
+        )
         item = items.get(queue_id)
         if not isinstance(item, dict):
             raise ValueError(f"Generated queue item does not exist: {queue_id}")
         if update is not None:
             item = update(item)
-        if not os.path.samestat(identity, path.stat(follow_symlinks=False)):
-            raise ValueError("Review authority changed during the transaction")
-        if update is not None:
-            _write_items(connection, {queue_id: item}, (queue_id,))
-            connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")
+        _finish_review(
+            connection, path, identity, {queue_id: item} if update is not None else {}
+        )
         return item
+
+
+@dataclass
+class CohortReviewWrite:
+    """Expected raw SQLite records for the independent post-commit check."""
+
+    run: tuple[object, ...]
+    controls: dict[str, str]
+    rows: dict[str, tuple[object, ...]]
+
+    @classmethod
+    def _capture(
+        cls, connection: sqlite3.Connection, *, writing: bool
+    ) -> CohortReviewWrite:
+        # Keep payloads opaque. A selected-row readback alone would miss a
+        # concurrent edit to another recording or its synthesis controls.
+        run = connection.execute(
+            "SELECT queue_sha256, metadata, controls_kind, revision + ? FROM run",
+            (int(writing),),
+        ).fetchone()
+        controls = dict(connection.execute("SELECT identity, payload FROM controls"))
+        rows = {
+            row[0]: row
+            for row in connection.execute(f"SELECT {_ITEM_COLUMNS} FROM items")
+        }
+        return cls(run, controls, rows)
+
+    def verify(self, path: Path) -> str:
+        """Bind the receipt digest to the same committed state we compared."""
+        with _connection(path) as connection:
+            if self != self._capture(connection, writing=False):
+                raise ValueError("Cohort state changed after review commit")
+            return _review_digest(connection, path)
+
+
+def review_cohort(
+    path: Path,
+    queue_ids: frozenset[str],
+    *,
+    state_sha256: str,
+    queue_sha256: str,
+    update: Callable[[dict[str, object]], dict[str, dict[str, object]]],
+) -> tuple[dict[str, dict[str, object]], CohortReviewWrite]:
+    """Decide only displayed rows while holding a single SQLite write lock."""
+    identity = path.stat(follow_symlinks=False)
+    with _connection(path, write=True) as connection:
+        items = _review_rows(connection, path, queue_ids, state_sha256, queue_sha256)
+        expected = CohortReviewWrite._capture(connection, writing=True)
+        changes = update(items)
+        if not changes or not changes.keys() <= queue_ids:
+            raise ValueError("Cohort changes must belong to the displayed selection")
+        for key, item in changes.items():
+            expected.rows[key] = (key, *_item_index(item), _encode(item))
+        _finish_review(connection, path, identity, dict(changes))
+        return changes, expected
 
 
 def replace_items_if_current(

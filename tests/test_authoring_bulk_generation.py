@@ -1309,37 +1309,14 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 items[1]["queue_id"]: "approved",
             }
             before = tree_hashes(root)
-            for name in (
-                "_assert_cohort_review_snapshot_stable",
-                "_assert_cohort_commit_authority",
+            for module, name in (
+                (generation_database, "_review_digest"),
+                (review_module, "sha256_file"),
             ):
                 with self.subTest(recheck=name):
-                    check = getattr(review_module, name)
-                    checksum = review_module.sha256_file
-                    failure = PermissionError("Cohort state recheck was blocked")
-
-                    def unreadable_state(path):
-                        if Path(path) == result.state:
-                            raise failure
-                        return checksum(path)
-
-                    def fail_final_check(*args, **kwargs):
-                        with (
-                            patch.object(
-                                generation_database,
-                                "sha256_file",
-                                side_effect=unreadable_state,
-                            ),
-                            patch.object(
-                                review_module,
-                                "sha256_file",
-                                side_effect=unreadable_state,
-                            ),
-                        ):
-                            return check(*args, **kwargs)
-
+                    failure = PermissionError("Cohort recheck was blocked")
                     with (
-                        patch.object(review_module, name, side_effect=fail_final_check),
+                        patch.object(module, name, side_effect=failure),
                         self.assertRaises(BulkGenerationError) as caught,
                     ):
                         review_module.review_generation_cohort(
@@ -1463,18 +1440,17 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             state = generation_database.read_state(result.state)
             selected = items[0]["queue_id"]
             unchanged = items[1]["queue_id"]
-            proposed, changes, _ = review_module._cohort_review_proposed_state(
-                state,
+            changes = review_module._cohort_review_changes(
+                state["items"],
                 authorities,
                 {selected: "approved", unchanged: "pending_review"},
                 {},
             )
-            self.assertEqual(changes, {selected: proposed["items"][selected]})
-            self.assertIs(proposed["items"][unchanged], state["items"][unchanged])
+            self.assertEqual(list(changes), [selected])
+            self.assertEqual(changes[selected]["review_status"], "approved")
             self.assertEqual(
                 state["items"][selected]["review_status"], "pending_review"
             )
-            self.assertEqual(proposed["items"][selected]["review_status"], "approved")
             audio = result.state.parent / state["items"][selected]["path"]
             self.assertEqual(authorities[selected].audio_sha256, sha256_file(audio))
             audio.write_bytes(b"replaced")
@@ -3059,10 +3035,10 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     side_effect=track_validation,
                 ),
                 patch.object(
-                    review_module,
-                    "decode_generation_state_snapshot",
-                    wraps=review_module.decode_generation_state_snapshot,
-                ) as decode,
+                    generation_database,
+                    "_read_items",
+                    wraps=generation_database._read_items,
+                ) as read_items,
             ):
                 review_module.review_generation_cohort(
                     result.state,
@@ -3077,7 +3053,8 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             with self.assertRaisesRegex(BulkGenerationError, "checksum mismatch"):
                 self.approved_entries(result.state)
 
-        decode.assert_called_once()
+        read_items.assert_called_once()
+        self.assertEqual(read_items.call_args.args[2], frozenset({second["queue_id"]}))
         self.assertEqual(
             checked,
             [
@@ -3159,9 +3136,9 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             ]
 
             with patch.object(
-                review_module,
-                "write_generation_state",
-                wraps=review_module.write_generation_state,
+                generation_database,
+                "_write_items",
+                wraps=generation_database._write_items,
             ) as write:
                 commits = review_module.review_generation_cohort(
                     result.state,
@@ -3175,12 +3152,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     provenance={"test": "partial-mixed-cohort"},
                 )
 
+            write.assert_called_once()
             self.assertEqual(
-                write.call_args.kwargs,
-                {
-                    "changed_items": (first["queue_id"], second["queue_id"]),
-                    "controls_unchanged": True,
-                },
+                write.call_args.args[2], (first["queue_id"], second["queue_id"])
+            )
+            self.assertEqual(
+                {commit.authority.state_sha256 for commit in commits},
+                {sha256_file(result.state)},
             )
             state = load_generation_state(result.state)
             entries = self.approved_entries(result.state, validate_files=False)
@@ -3198,6 +3176,54 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
         )
         self.assertEqual(state["items"][third["queue_id"]], pending_before)
         self.assertEqual([entry["line_id"] for entry in entries], [second["line_id"]])
+
+    def test_partial_cohort_detects_neighbor_edits_before_and_after_commit(self):
+        for when in ("before", "after"):
+            with self.subTest(when=when), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item("selected"), queue_item("neighbor")]
+                queue = write_queue(root / "queue.jsonl", items)
+                result = self.run_generation(
+                    queue, root / "output", SyntheticRenderer()
+                )
+                selected, neighbor = (row["queue_id"] for row in items)
+                authorities = generation_review_authorities(result.state, [selected])
+                transaction = generation_database.review_cohort
+
+                def edit_neighbor(path, ids, **options):
+                    self.assertTrue((path.parent / ".generation-lease.json").exists())
+                    if when == "after":
+                        receipt = transaction(path, ids, **options)
+                    info = path.stat()
+                    state = generation_database.read_state(path)
+                    state["items"][neighbor]["review_status"] = "rejected"
+                    generation_database.write_state(
+                        path, state, changed_items=(neighbor,)
+                    )
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    if when == "after":
+                        return receipt
+                    return transaction(path, ids, **options)
+
+                with (
+                    patch.object(generation_database, "review_cohort", edit_neighbor),
+                    self.assertRaisesRegex(BulkGenerationError, "changed") as error,
+                ):
+                    review_module.review_generation_cohort(
+                        result.state, queue, authorities, "approved", provenance={}
+                    )
+                self.assertEqual(
+                    "decision was saved" in str(error.exception), when == "after"
+                )
+                saved = generation_database.read_state(result.state)["items"]
+                self.assertEqual(saved[neighbor]["review_status"], "rejected")
+                self.assertEqual(
+                    saved[selected]["review_status"],
+                    "approved" if when == "after" else "pending_review",
+                )
+                self.assertFalse(
+                    (result.state.parent / ".generation-lease.json").exists()
+                )
 
     def test_mixed_cohort_wav_change_before_commit_commits_nothing(self):
         with TemporaryDirectory() as directory:
@@ -3260,7 +3286,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 )
                 for item in (first, second)
             }
-            original_write = review_module.write_generation_state
+            original_write = generation_database.review_cohort
 
             def steal_after_state_commit(path, state, **options):
                 saved = original_write(path, state, **options)
@@ -3273,8 +3299,8 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
             with (
                 patch.object(
-                    review_module,
-                    "write_generation_state",
+                    generation_database,
+                    "review_cohort",
                     side_effect=steal_after_state_commit,
                 ),
                 self.assertRaisesRegex(BulkGenerationError, "lease ownership changed"),
@@ -3308,7 +3334,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             authority = generation_review_authority(result.state, item["queue_id"])
             state = load_generation_state(result.state, queue)
             audio = result.state.parent / state["items"][item["queue_id"]]["path"]
-            original_write = review_module.write_generation_state
+            original_write = generation_database.review_cohort
 
             def mutate_after_state_commit(path, state, **options):
                 saved = original_write(path, state, **options)
@@ -3318,8 +3344,8 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
             with (
                 patch.object(
-                    review_module,
-                    "write_generation_state",
+                    generation_database,
+                    "review_cohort",
                     side_effect=mutate_after_state_commit,
                 ),
                 self.assertRaisesRegex(BulkGenerationError, "decision was saved"),

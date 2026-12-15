@@ -50,7 +50,8 @@ class AuthoringCohortReviewTest(unittest.TestCase):
             updated, finished = threading.Event(), threading.Event()
             errors = []
             write = generation_database._write
-            read = generation_database.read_regular_bytes
+            plan = build_cohort_review_plan(workspace)
+            read = generation_database._review_digest
 
             def notified(*args, **kwargs):
                 write(*args, **kwargs)
@@ -68,26 +69,23 @@ class AuthoringCohortReviewTest(unittest.TestCase):
 
             thread = threading.Thread(target=writer)
 
-            def capture(candidate):
-                if candidate == path:
-                    thread.start()
-                    self.assertTrue(updated.wait(10))
-                    self.assertFalse(finished.wait(0.1))
-                return read(candidate)
+            def capture(connection, candidate):
+                self.assertEqual(candidate, path)
+                thread.start()
+                self.assertTrue(updated.wait(10))
+                self.assertFalse(finished.wait(0.1))
+                return read(connection, candidate)
 
             try:
                 with (
                     patch.object(generation_database, "_write", side_effect=notified),
                     patch.object(
-                        generation_database, "read_regular_bytes", side_effect=capture
-                    ),
-                    patch.object(
-                        cohort_review_module, "read_regular_bytes", side_effect=capture
+                        generation_database, "_review_digest", side_effect=capture
                     ),
                 ):
-                    _queue, payload, state = (
-                        cohort_review_module._bound_workspace_controls(
-                            workspace / "queue.jsonl", path
+                    _directory, _queue, _path, rows = (
+                        cohort_review_module._load_bound_review_workspace(
+                            workspace, plan.document, frozenset({queue_id})
                         )
                     )
             finally:
@@ -95,8 +93,7 @@ class AuthoringCohortReviewTest(unittest.TestCase):
 
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
-            self.assertEqual(state, original)
-            self.assertEqual(generation_database.read_snapshot(payload), original)
+            self.assertEqual(rows, {queue_id: original["items"][queue_id]})
             self.assertEqual(generation_database.read_state(path), changed)
 
     def test_second_state_projection_cannot_hide_pending_items(self):
@@ -1141,6 +1138,59 @@ class AuthoringCohortReviewTest(unittest.TestCase):
                 json.loads(decision_path.read_text(encoding="utf-8")),
             )
 
+    def test_execute_checks_only_targets_and_rechecks_after_writing_evidence(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), TemporaryDirectory() as directory:
+                workspace, path, queue_id = self.create_pending_workspace(
+                    Path(directory)
+                )
+                plan = build_cohort_review_plan(workspace)
+                decision = build_cohort_review_decision(
+                    plan,
+                    plan.document["cohorts"][0]["cohort_id"],
+                    "accepted",
+                    reviewed_queue_ids=[queue_id],
+                )
+                write = cohort_review_module._write_or_validate_document
+
+                def save_evidence(target, document, label):
+                    write(target, document, label)
+                    if changed and target.name.startswith("decision-"):
+                        config = workspace / "workspace.json"
+                        data = json.loads(config.read_text(encoding="utf-8"))
+                        data["narrator_character"] = "Changed narrator"
+                        config.write_text(json.dumps(data), encoding="utf-8")
+
+                with (
+                    patch.object(
+                        cohort_review_module,
+                        "_write_or_validate_document",
+                        save_evidence,
+                    ),
+                    patch.object(
+                        generation_database,
+                        "_read_items",
+                        wraps=generation_database._read_items,
+                    ) as reads,
+                ):
+                    if changed:
+                        with self.assertRaisesRegex(
+                            CohortReviewError, "configuration changed"
+                        ):
+                            execute_cohort_review_decision(workspace, plan, decision)
+                    else:
+                        execute_cohort_review_decision(workspace, plan, decision)
+                selections = [call.args[2] for call in reads.call_args_list]
+                self.assertTrue(
+                    all(ids is not None and ids <= {queue_id} for ids in selections)
+                )
+                if changed:
+                    self.assertFalse(any(selections))
+                status = generation_database.read_state(path)["items"][queue_id][
+                    "review_status"
+                ]
+                self.assertEqual(status, "pending_review" if changed else "approved")
+
     def test_terminal_decision_preserves_exact_state_and_playback_provenance(self):
         with TemporaryDirectory() as directory:
             workspace, state_path, queue_id = self.create_pending_workspace(
@@ -1297,7 +1347,7 @@ class AuthoringCohortReviewTest(unittest.TestCase):
             state_before = state_path.read_bytes()
             with (
                 patch(
-                    "vntts.authoring.generation_review.write_generation_state",
+                    "vntts.generation_database._write_items",
                     side_effect=OSError("injected state commit failure"),
                 ),
                 self.assertRaisesRegex(

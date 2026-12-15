@@ -529,7 +529,7 @@ class TerminalConflictWorkspaceTest(unittest.TestCase):
     def test_merged_workspace_is_accepted_by_cohort_authority_loader(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            primary, _secondary, _queue_id, _report, _review, successor = (
+            primary, _secondary, queue_id, _report, _review, successor = (
                 self.create_successor(root, "approved")
             )
             result = merge_terminal_conflict_resolution(
@@ -537,7 +537,7 @@ class TerminalConflictWorkspaceTest(unittest.TestCase):
             )
             workspace = load_workspace_authority(result.directory)[1]
 
-            loaded = _load_bound_review_workspace(
+            directory_path, _queue, state_path, rows = _load_bound_review_workspace(
                 result.directory,
                 {
                     "workspace_id": workspace["workspace_id"],
@@ -552,9 +552,18 @@ class TerminalConflictWorkspaceTest(unittest.TestCase):
                         ).read_bytes()
                     ).hexdigest(),
                 },
+                frozenset({queue_id}),
             )
 
-            self.assertEqual(loaded[1]["workspace_id"], workspace["workspace_id"])
+            self.assertEqual(directory_path.name, workspace["workspace_id"])
+            self.assertEqual(
+                rows,
+                {
+                    queue_id: generation_database.read_state(state_path)["items"][
+                        queue_id
+                    ]
+                },
+            )
 
     def test_orphaned_terminal_provenance_cannot_enter_manifest(self):
         with TemporaryDirectory() as directory:

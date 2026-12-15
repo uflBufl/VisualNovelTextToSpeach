@@ -28,10 +28,8 @@ from vntts.authoring.generation_state import (
     generation_state_file,
     generation_state_sha256,
     generation_state_snapshot,
-    read_generation_state_document,
     read_generation_state_payload,
     validate_generation_state_snapshot,
-    write_generation_state,
 )
 from vntts.authoring.generation_state import contained_state_path as _within
 from vntts.authoring.generation_state import generation_state_items as _state_items
@@ -159,11 +157,9 @@ def assert_review_authorities(
     return state, snapshots
 
 
-def _cohort_review_snapshot(authorities: object) -> tuple[str, str]:
-    if not isinstance(authorities, dict) or not authorities:
-        raise BulkGenerationError("Cohort review authorities must be a non-empty map")
-    if any(not isinstance(value, ReviewAuthority) for value in authorities.values()):
-        raise BulkGenerationError("Cohort review authority snapshot is invalid")
+def _cohort_review_snapshot(
+    authorities: Mapping[str, ReviewAuthority],
+) -> tuple[str, str]:
     state = {value.state_sha256 for value in authorities.values()}
     queue = {value.queue_sha256 for value in authorities.values()}
     if len(state) != 1 or len(queue) != 1:
@@ -431,15 +427,76 @@ def review_generation_cohort(
     provenance = _cohort_review_provenance(provenance)
     state_path = generation_state_file(state_path)
     queue_path = Path(queue_path).expanduser().resolve()
-    authority_values = _cohort_review_authority_values(authorities)
-    return _commit_review_generation_cohort(
-        state_path, queue_path, authorities, decisions, provenance, authority_values
+    state_sha256, queue_sha256 = _cohort_review_snapshot(authorities)
+    with _GenerationLease(
+        state_path.parent,
+        queue_sha256,
+        process_checker=process_is_alive,
+    ) as lease:
+
+        def update(rows: JsonDocument) -> StateItems:
+            # _read_items has already checked each selected JSON object and index.
+            items = cast(StateItems, rows)
+            changes = _cohort_review_changes(items, authorities, decisions, provenance)
+            _validate_cohort_approved_wavs(changes, state_path, authorities=authorities)
+            # SQLite protects the rows. Files outside it, including skipped
+            # recordings, must still match the displayed cohort at the write.
+            for queue_id, authority in authorities.items():
+                audio = _review_audio_path(state_path, queue_id, items[queue_id])
+                if sha256_file(audio) != authority.audio_sha256:
+                    raise BulkGenerationError(
+                        "Cohort review authority changed before commit"
+                    )
+            if sha256_file(queue_path) != queue_sha256:
+                raise BulkGenerationError(
+                    "Cohort review queue changed before the final commit"
+                )
+            lease.assert_owned()
+            return changes
+
+        try:
+            changes, expected = generation_database.review_cohort(
+                state_path,
+                frozenset(authorities),
+                state_sha256=state_sha256,
+                queue_sha256=queue_sha256,
+                update=update,
+            )
+        except (OSError, ValueError) as error:
+            raise BulkGenerationError(
+                f"Unable to save review decision: {error}"
+            ) from error
+        try:
+            lease.assert_owned()
+            committed_state_sha256 = expected.verify(state_path)
+            if sha256_file(queue_path) != queue_sha256:
+                raise BulkGenerationError("Cohort review queue changed after commit")
+            _validate_cohort_approved_wavs(changes, state_path)
+        except (BulkGenerationError, OSError, ValueError) as error:
+            raise BulkGenerationError(
+                f"Cohort review decision was saved, but authority changed: {error}"
+            ) from error
+        lease.mark_committed()
+    return tuple(
+        ReviewCommit(
+            queue_id=queue_id,
+            status=_generation_text(item.get("status"), "Review status"),
+            review_status=decisions[queue_id],
+            updated_at=_generation_text(item["updated_at"], "Review time"),
+            authority=ReviewAuthority(
+                queue_sha256=queue_sha256,
+                state_sha256=committed_state_sha256,
+                item_sha256=_canonical_sha256(item),
+                audio_sha256=authorities[queue_id].audio_sha256,
+            ),
+        )
+        for queue_id, item in changes.items()
     )
 
 
-def _cohort_review_decisions(authorities: object, decision: object) -> dict[str, str]:
-    if not _is_review_authorities(authorities):
-        raise BulkGenerationError("Cohort review authorities must be a non-empty map")
+def _cohort_review_decisions(
+    authorities: Mapping[str, ReviewAuthority], decision: object
+) -> dict[str, str]:
     if isinstance(decision, str):
         decisions = {queue_id: decision for queue_id in authorities}
     elif _is_review_decisions(decision):
@@ -464,96 +521,8 @@ def _cohort_review_decisions(authorities: object, decision: object) -> dict[str,
 def _cohort_review_provenance(provenance: object) -> JsonDocument:
     if not _is_json_document(provenance):
         raise BulkGenerationError("Cohort review provenance must be an object")
-    return provenance
-
-
-def _cohort_review_authority_values(
-    authorities: Mapping[str, ReviewAuthority],
-) -> list[ReviewAuthority]:
-    authority_values = list(authorities.values())
-    if len({value.queue_sha256 for value in authority_values}) != 1:
-        raise BulkGenerationError("Cohort review queue authorities do not match")
-    if len({value.state_sha256 for value in authority_values}) != 1:
-        raise BulkGenerationError("Cohort review state authorities do not match")
-    return authority_values
-
-
-def _commit_review_generation_cohort(
-    state_path: Path,
-    queue_path: Path,
-    authorities: Mapping[str, ReviewAuthority],
-    decisions: Mapping[str, str],
-    provenance: JsonDocument,
-    authority_values: Sequence[ReviewAuthority],
-) -> tuple[ReviewCommit, ...]:
-    with _GenerationLease(
-        state_path.parent,
-        authority_values[0].queue_sha256,
-        process_checker=process_is_alive,
-    ) as lease:
-        state, snapshots = assert_review_authorities(
-            state_path, authorities, queue_path
-        )
-        _assert_cohort_items_pending(snapshots)
-        proposed, changes, updated_at = _cohort_review_proposed_state(
-            state, authorities, decisions, provenance
-        )
-        captures = {
-            key: AuthoritySnapshot(
-                _review_audio_path(state_path, key, item),
-                snapshots[key][1],
-                authorities[key].audio_sha256,
-            )
-            for key, item in changes.items()
-            if item["review_status"] == "approved"
-        }
-        _validate_cohort_approved_wavs(changes, state_path.parent, captures=captures)
-        _assert_cohort_commit_authority(state_path, queue_path, authorities, snapshots)
-        lease.assert_owned()
-        _save_review_state(state_path, proposed, tuple(changes))
-        try:
-            lease.assert_owned()
-            if read_generation_state_document(state_path) != proposed:
-                raise BulkGenerationError("Cohort state changed after review commit")
-            if sha256_file(queue_path) != authority_values[0].queue_sha256:
-                raise BulkGenerationError("Cohort review queue changed after commit")
-            _validate_cohort_approved_wavs(changes, state_path.parent)
-        except BulkGenerationError as error:
-            raise BulkGenerationError(
-                f"Cohort review decision was saved, but authority changed: {error}"
-            ) from error
-        lease.mark_committed()
-    committed_state_sha256 = sha256_file(state_path)
-    return tuple(
-        ReviewCommit(
-            queue_id=queue_id,
-            status=_generation_text(item.get("status"), "Review status"),
-            review_status=decisions[queue_id],
-            updated_at=updated_at,
-            authority=ReviewAuthority(
-                queue_sha256=_generation_text(
-                    proposed.get("queue_sha256"), "Queue SHA-256"
-                ),
-                state_sha256=committed_state_sha256,
-                item_sha256=_canonical_sha256(item),
-                audio_sha256=authorities[queue_id].audio_sha256,
-            ),
-        )
-        for queue_id, item in changes.items()
-    )
-
-
-def _assert_cohort_items_pending(
-    snapshots: Mapping[str, tuple[JsonDocument, bytes]],
-) -> None:
-    for queue_id, (item, _audio) in snapshots.items():
-        if (item.get("status"), item.get("review_status")) != (
-            "generated",
-            "pending_review",
-        ):
-            raise BulkGenerationError(
-                f"Cohort item is no longer pending review: {queue_id}"
-            )
+    # All rows share the decision evidence. Only per-recording fields differ.
+    return copy.deepcopy(provenance)
 
 
 def _reviewed_item(item: JsonDocument, decision: str, updated_at: str) -> JsonDocument:
@@ -565,76 +534,57 @@ def _reviewed_item(item: JsonDocument, decision: str, updated_at: str) -> JsonDo
     }
 
 
-def _cohort_review_proposed_state(
-    state: JsonDocument,
+def _cohort_review_changes(
+    items: StateItems,
     authorities: Mapping[str, ReviewAuthority],
     decisions: Mapping[str, str],
     provenance: JsonDocument,
-) -> tuple[JsonDocument, StateItems, str]:
-    updated_at = datetime.now(timezone.utc).isoformat()
-    items = _state_items(state)
+) -> StateItems:
     changes: StateItems = {}
+    updated_at = datetime.now(timezone.utc).isoformat()
     for queue_id, authority in authorities.items():
-        decision = decisions[queue_id]
-        if decision == "pending_review":
+        item = review_snapshot_item(items, queue_id, authority)
+        if (item.get("status"), item.get("review_status")) != (
+            "generated",
+            "pending_review",
+        ):
+            raise BulkGenerationError(
+                f"Cohort item is no longer pending review: {queue_id}"
+            )
+        status = decisions[queue_id]
+        if status == "pending_review":
             continue
-        item = _reviewed_item(items[queue_id], decision, updated_at)
-        item["cohort_review"] = {
-            **copy.deepcopy(provenance),
-            "projection_review_status": decision,
+        proposed = _reviewed_item(item, status, updated_at)
+        proposed["cohort_review"] = {
+            **provenance,
+            "projection_review_status": status,
             "target_audio_sha256": authority.audio_sha256,
         }
-        changes[queue_id] = item
-    return {**state, "items": items | changes}, changes, updated_at
-
-
-@publication_errors(BulkGenerationError)
-def _assert_cohort_commit_authority(
-    state_path: Path,
-    queue_path: Path,
-    authorities: Mapping[str, ReviewAuthority],
-    snapshots: Mapping[str, tuple[JsonDocument, bytes]],
-) -> None:
-    # The digest binds all the rows already decoded above. Only the files can
-    # have changed while preparing the decisions, including unsampled WAVs.
-    for queue_id, (item, _payload) in snapshots.items():
-        audio = _review_audio_path(state_path, queue_id, item)
-        if sha256_file(audio) != authorities[queue_id].audio_sha256:
-            raise BulkGenerationError("Cohort review authority changed before commit")
-    state_sha256, queue_sha256 = _cohort_review_snapshot(authorities)
-    if generation_state_sha256(state_path) != state_sha256:
-        raise BulkGenerationError("Cohort review state changed before the final commit")
-    if sha256_file(queue_path) != queue_sha256:
-        raise BulkGenerationError("Cohort review queue changed before the final commit")
+        changes[queue_id] = proposed
+    return changes
 
 
 def _validate_cohort_approved_wavs(
     changes: StateItems,
-    output_directory: Path,
+    state_path: Path,
     *,
-    captures: Mapping[str, AuthoritySnapshot] | None = None,
+    authorities: Mapping[str, ReviewAuthority] | None = None,
 ) -> None:
-    """Check admitted bytes before the write and live approved files afterwards."""
+    """Check one approved recording at a time, then recheck live files after commit."""
     for queue_id, item in changes.items():
         if item["review_status"] != "approved":
             continue
-        if captures is not None:
-            _validate_success_file(queue_id, item, captures[queue_id])
-        else:
-            relative = _safe_relative(item.get("path"), f"State item {queue_id!r} path")
-            audio = _within(output_directory, relative, "Generated WAV")
+        audio = _review_audio_path(state_path, queue_id, item)
+        if authorities is None:
             _validate_success_file(queue_id, item, audio)
-
-
-def _save_review_state(
-    state_path: Path, proposed: JsonDocument, changed_items: tuple[str, ...]
-) -> None:
-    try:
-        write_generation_state(
-            state_path, proposed, changed_items=changed_items, controls_unchanged=True
-        )
-    except (OSError, BulkGenerationError) as error:
-        raise BulkGenerationError(f"Unable to save review decision: {error}") from error
+        else:
+            authority = authorities[queue_id]
+            captured = AuthoritySnapshot(
+                audio,
+                _review_snapshot_audio(audio, queue_id, authority),
+                authority.audio_sha256,
+            )
+            _validate_success_file(queue_id, item, captured)
 
 
 # Preserve existing public record identities for imports and stored pickles.
