@@ -1204,7 +1204,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 popup.assert_called_once()
                 self.assertFalse(dialog.selection_panel.game_source_menu.isVisible())
             with patch(
-                "vntts.pregeneration.ui.dialog.QFileDialog.getOpenFileName",
+                "vntts.pregeneration.ui.game_sources.QFileDialog.getOpenFileName",
                 return_value=("", ""),
             ) as choose_index:
                 dialog.selection_panel.import_index_action.trigger()
@@ -1228,10 +1228,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            dialog.import_installed_game()
+            dialog.sources.import_installed_game()
             self.application.processEvents()
             self.assertIs(dialog.workflow.stage, PreparationStage.IMPORTING)
-            self.assertTrue(dialog.discovery_panel.isVisibleTo(dialog))
+            self.assertTrue(dialog.sources.discovery_panel.isVisibleTo(dialog))
             self.assertTrue(dialog.selection_panel.isHidden())
             self.assertTrue(dialog.cancel_button.isVisibleTo(dialog))
             self.assertTrue(dialog.cancel_button.isEnabled())
@@ -1278,7 +1278,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertGreater(dialog.selection_panel.stories.height(), initial_height)
             self.assertTrue(dialog.selection_panel.stories.isVisibleTo(dialog))
             other = replace(content, story_index_sha256="f" * 64, game="Other game")
-            dialog._apply_discovery(ContentDiscovery((content, other)))
+            dialog.sources.apply_discovery(ContentDiscovery((content, other)))
             self.assertTrue(
                 dialog.selection_panel.game_source_button.isVisibleTo(dialog)
             )
@@ -1326,7 +1326,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.selection_panel.stories.setFocus()
             self.application.processEvents()
             tree_position = dialog.selection_panel.stories.verticalScrollBar().value()
-            dialog.refresh()
+            dialog.sources.refresh()
             self.application.processEvents()
             self.assertEqual(
                 dialog.selection_panel.stories.current_story_item().data(
@@ -1595,7 +1595,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             dialog.selection_panel.header.checkbox.click()
-            dialog._set_discovery_loading(False)
+            dialog.sources._set_loading(False)
             self.assertFalse(dialog.continue_button.isEnabled())
             dialog._save_selection()
             self.assertIsNone(dialog.job())

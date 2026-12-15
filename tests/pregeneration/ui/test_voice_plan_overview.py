@@ -1314,8 +1314,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
             lambda: self.dialog._show_voice_plan_error(
                 ValueError("Voice is unavailable")
             ),
-            lambda: self.dialog._set_discovery_loading(True),
-            lambda: self.dialog._apply_discovery(ContentDiscovery(())),
+            lambda: self.dialog.sources._set_loading(True),
+            lambda: self.dialog.sources.apply_discovery(ContentDiscovery(())),
         )
         for transition in transitions:
             self.show_plan((self.saved_group(),))

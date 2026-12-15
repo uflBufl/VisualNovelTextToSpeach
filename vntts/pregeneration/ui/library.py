@@ -383,15 +383,8 @@ class StorySelectionPanel(WrappingPanel):
         if restoring_selection:
             self.stories.reveal_checked_story()
 
-    def set_controls_enabled(
-        self, enabled: bool, *, can_change: bool, can_import: bool
-    ) -> None:
+    def set_controls_enabled(self, enabled: bool, *, can_change: bool) -> None:
         self.engine_controls.setEnabled(can_change)
-        self.game_source_button.setEnabled(can_change)
-        self.refresh_sources.setEnabled(can_change)
-        self.import_index_action.setEnabled(can_change)
-        self.detect_game_action.setEnabled(can_import)
-        self.import_game_folder_action.setEnabled(can_import)
         self.stories.setEnabled(enabled)
         self.search.setEnabled(enabled)
         self.status_filter.setEnabled(enabled)

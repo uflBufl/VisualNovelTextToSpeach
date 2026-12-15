@@ -766,7 +766,7 @@ def _catalog_selected_speech_lines(
     assert job is not None
     return tuple(
         line_id
-        for content in dialog._content
+        for content in dialog.sources.content
         for selection in content.selections
         if selection.selection_id in job.selected_story_ids
         for line_id in selection.line_ids[selection.original_audio_lines :]

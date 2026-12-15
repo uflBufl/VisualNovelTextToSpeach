@@ -1078,6 +1078,7 @@ class ControlDashboardTest(unittest.TestCase):
             ContentDiscovery,
             PregenerationJobStore,
         )
+        from vntts.pregeneration.jobs.sources import SourceScan
         from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
         with TemporaryDirectory() as directory:
@@ -1098,8 +1099,10 @@ class ControlDashboardTest(unittest.TestCase):
                 dialog.selection_panel.game_source_menu.close()
                 shown.clear()
                 for _ in range(2):
-                    dialog._set_discovery_loading(True)
-                    dialog._discovery_finished(ContentDiscovery(()), None)
+                    dialog.sources._set_loading(True)
+                    dialog.sources._discovery_finished(
+                        SourceScan(ContentDiscovery(())), None
+                    )
                     self.application.processEvents()
                     self.assertEqual(shown, [])
             dialog.reject()

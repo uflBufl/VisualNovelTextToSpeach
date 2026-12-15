@@ -492,7 +492,7 @@ def _second_process(root):
                 application,
                 lambda: (
                     tray.pregeneration_dialog is not None
-                    and not tray.pregeneration_dialog.discovery_runner.active
+                    and not tray.pregeneration_dialog.sources.discovering
                 ),
                 "Restart did not restore the story library",
             )
