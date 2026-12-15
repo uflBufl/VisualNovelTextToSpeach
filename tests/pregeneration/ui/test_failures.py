@@ -10,7 +10,10 @@ from PySide6.QtCore import QObject, Qt, Signal  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from vntts.pregeneration.jobs.failures import PreparationFailure  # noqa: E402
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 
@@ -42,6 +45,7 @@ class PreparationFailuresPanelTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.pool = ManualThreadPool()
         self.player = Player()
         self.owner = QWidget()

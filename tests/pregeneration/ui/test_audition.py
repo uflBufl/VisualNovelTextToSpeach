@@ -25,7 +25,10 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.action_icons import action_icon  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
@@ -121,6 +124,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
 
     def finish_task(self, task):
         task.run()
@@ -3234,6 +3240,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.enterContext(installed_speech_models())
         self._voice_library_directory = TemporaryDirectory()
         self._voice_library_patch = patch(

@@ -1,15 +1,52 @@
 """Bundled Lucide icons using ordinary Qt icons and the button palette."""
 
+from functools import lru_cache
 from importlib.resources import files
 
 from PySide6.QtCore import QEvent, QObject, Qt, Slot
-from PySide6.QtGui import QAction, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QIcon,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QPixmapCache,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
 
+@lru_cache(maxsize=128)
+def _icon_svg(name: str) -> bytes:
+    return files("vntts").joinpath("icons", "lucide", f"{name}.svg").read_bytes()
+
+
+def _icon_pixmap(name: str, color: QColor) -> QPixmap:
+    # Let Qt bound the native images and retire them with the GUI. A palette
+    # change commonly leaves some modes or the entire icon unchanged.
+    rgb = color.name()
+    opacity = color.alphaF()
+    key = f"vntts:lucide:64:{name}:{rgb}:{opacity}"
+    cached = QPixmap()
+    if QPixmapCache.find(key, cached):
+        return cached
+    renderer = QSvgRenderer(
+        _icon_svg(name).replace(b"currentColor", rgb.encode("ascii"))
+    )
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    try:
+        painter.setOpacity(opacity)
+        renderer.render(painter)
+    finally:
+        painter.end()
+    QPixmapCache.insert(key, pixmap)
+    return pixmap
+
+
 def action_icon(name: str, palette: QPalette | None = None) -> QIcon:
-    svg = files("vntts").joinpath("icons", "lucide", f"{name}.svg").read_bytes()
     palette = palette or QApplication.palette()
     icon = QIcon()
     # Native pixmap icons avoid PySide's unsafe Python QIconEngine.clone lifetime.
@@ -26,19 +63,7 @@ def action_icon(name: str, palette: QPalette | None = None) -> QIcon:
             QPalette.ColorRole.HighlightedText,
         ),
     ):
-        color = palette.color(group, role)
-        renderer = QSvgRenderer(
-            svg.replace(b"currentColor", color.name().encode("ascii"))
-        )
-        pixmap = QPixmap(64, 64)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        try:
-            painter.setOpacity(color.alphaF())
-            renderer.render(painter)
-        finally:
-            painter.end()
-        icon.addPixmap(pixmap, mode)
+        icon.addPixmap(_icon_pixmap(name, palette.color(group, role)), mode)
     return icon
 
 

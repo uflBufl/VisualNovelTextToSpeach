@@ -25,7 +25,10 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
     clean_wav_bytes,
     fixture,
 )
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
@@ -49,6 +52,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.pocket_readiness = self.enterContext(pocket_model_readiness(True))
         self.enterContext(installed_speech_models())
         temporary = TemporaryDirectory()

@@ -26,7 +26,10 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.audio.clips import PersistentPcmPlayer  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
@@ -60,6 +63,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(installed_speech_models())
         self.directory = TemporaryDirectory()

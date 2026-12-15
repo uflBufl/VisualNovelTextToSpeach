@@ -27,7 +27,10 @@ from tests.pocket_model_fixtures import (  # noqa: E402
     pocket_model_readiness,
 )
 from tests.pregeneration.job_fixtures import fixture  # noqa: E402
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from tests.story_fixtures import (  # noqa: E402
     write_story_episodes,
     write_story_index,
@@ -170,6 +173,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(installed_speech_models())
         self._voice_library_directory = TemporaryDirectory()

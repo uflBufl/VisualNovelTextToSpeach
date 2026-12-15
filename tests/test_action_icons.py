@@ -1,14 +1,16 @@
 import os
 import unittest
 from importlib.resources import files
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSize  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QIcon, QPalette  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QIcon, QPalette, QPixmapCache  # noqa: E402
 from PySide6.QtSvg import QSvgRenderer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
+from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.action_icons import action_icon, set_action_icon  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
@@ -22,6 +24,34 @@ class ActionIconsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
+
+    def test_reuses_rendered_modes_after_a_palette_change(self):
+        QPixmapCache.clear()
+        palette = QPalette(self.application.palette())
+        role = QPalette.ColorRole.ButtonText
+        palette.setColor(QPalette.ColorGroup.Active, role, QColor(53, 95, 162, 213))
+        first = action_icon("play", palette)
+        with patch("vntts.action_icons.QSvgRenderer", wraps=QSvgRenderer) as render:
+            repeated = action_icon("play", palette)
+            render.assert_not_called()
+            self.assertEqual(first.pixmap(64).toImage(), repeated.pixmap(64).toImage())
+            palette.setColor(QPalette.ColorGroup.Active, role, QColor(53, 95, 162, 82))
+            faded = action_icon("play", palette)
+            render.assert_called_once()
+            self.assertNotEqual(first.pixmap(64).toImage(), faded.pixmap(64).toImage())
+            self.assertEqual(
+                first.pixmap(64, QIcon.Mode.Disabled).toImage(),
+                faded.pixmap(64, QIcon.Mode.Disabled).toImage(),
+            )
+
+            QPixmapCache.clear()
+            render.reset_mock()
+            restored = action_icon("play", palette)
+            self.assertTrue(render.called)
+            self.assertEqual(restored.pixmap(64).toImage(), faded.pixmap(64).toImage())
 
     def test_bundled_icons_are_valid_and_render_visible_pixels(self):
         assets = files("vntts").joinpath("icons", "lucide")
@@ -84,6 +114,7 @@ class ActionIconsTest(unittest.TestCase):
                         self.assertEqual(colors, {expected})
         finally:
             self.application.setPalette(original)
+            self.application.processEvents()
 
     def test_menu_icons_follow_palette_and_latest_action_until_deleted(self):
         original = self.application.palette()
@@ -110,6 +141,7 @@ class ActionIconsTest(unittest.TestCase):
             action.deleteLater()
             QCoreApplication.sendPostedEvents(action, QEvent.Type.DeferredDelete)
             self.application.setPalette(original)
+            self.application.processEvents()
 
     def test_icons_can_be_copied_and_modified_independently(self):
         original = action_icon("play")
@@ -147,6 +179,7 @@ class ActionIconsTest(unittest.TestCase):
                 )
         finally:
             self.application.setPalette(original)
+            self.application.processEvents()
 
     def test_full_and_compact_reading_icons_follow_the_available_action(self):
         dashboard = ControlDashboard(AppSettings())

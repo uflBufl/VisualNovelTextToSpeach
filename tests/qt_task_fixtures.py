@@ -4,7 +4,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Event, get_ident
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRunnable, Qt, QThreadPool
+
+
+def flush_deferred_deletes() -> None:
+    """Finish deleteLater cleanups in tests without a running Qt event loop."""
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def destruction_threads(obj: QObject) -> list[int]:
