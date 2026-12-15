@@ -52,11 +52,11 @@ class ReferenceTranscriber:
         self, payload: bytes, cancel_event: Cancellation | None
     ) -> str | None:
         """An optional original-speech check must not block synthesis on ASR failure."""
-        from vntts.authoring.robustness_asr import SpeechRobustnessAsrError
+        from vntts.speech.whisper import AsrError
 
         try:
             return self._transcribe(lambda: payload, cancel_event or threading.Event())
-        except SpeechRobustnessAsrError:
+        except AsrError:
             return None
 
     def _transcribe(
@@ -77,9 +77,9 @@ class ReferenceTranscriber:
                     model = resolve_managed_asr_model()
                 except ManagedAsrModelError:
                     return None
-                from vntts.authoring.robustness_asr import _WhisperTranscriber
+                from vntts.speech.whisper import WhisperTranscriber
 
-                self._whisper = _WhisperTranscriber(model)
+                self._whisper = WhisperTranscriber(model)
             if cancel_event.is_set():
                 return None
             reference = read_original()

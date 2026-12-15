@@ -45,6 +45,27 @@ for name in ("PySide6", "vntts.controller", "vntts.pregeneration.ui"):
         raise AssertionError(f"Pocket test fixture loaded {name}")
 """)
 
+    def test_reference_recognition_does_not_load_diagnostic_reports(self):
+        self.run_probe("""
+import sys
+import threading
+
+sys.path.insert(0, sys.argv[1])
+from vntts.reference_transcripts import ReferenceTranscriber
+
+cancelled = threading.Event()
+cancelled.set()
+assert ReferenceTranscriber().recognize(b"", cancelled) is None
+for name in (
+    "vntts.authoring.robustness_asr",
+    "vntts.authoring.robustness_corpus",
+    "vntts.authoring.bulk_generation",
+    "transformers",
+):
+    if name in sys.modules:
+        raise AssertionError(f"Cancelled reference recognition loaded {name}")
+""")
+
     def run_probe(self, probe):
         result = subprocess.run(
             [

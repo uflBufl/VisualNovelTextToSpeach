@@ -177,7 +177,7 @@ class ReferenceTranscriptTest(unittest.TestCase):
             )
         with (
             patch("vntts.authoring.asr_model.resolve_managed_asr_model"),
-            patch("vntts.authoring.robustness_asr._WhisperTranscriber") as whisper,
+            patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
         ):
             whisper.return_value.return_value = "Stop the train!"
             live = registry_with_voice_library(

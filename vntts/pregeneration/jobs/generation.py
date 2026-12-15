@@ -182,9 +182,9 @@ _whisper_startup = ThreadPoolExecutor(
 
 def _load_whisper() -> Callable[[bytes], str]:
     from vntts.authoring.asr_model import resolve_managed_asr_model
-    from vntts.authoring.robustness_asr import _WhisperTranscriber
+    from vntts.speech.whisper import WhisperTranscriber
 
-    return _WhisperTranscriber(resolve_managed_asr_model())
+    return WhisperTranscriber(resolve_managed_asr_model())
 
 
 class _GenerationBackendSession:
@@ -269,8 +269,8 @@ class _GenerationBackendSession:
         if self._transcription_unavailable:
             return None
         from vntts.authoring.asr_model import ManagedAsrModelError
-        from vntts.authoring.robustness_asr import (
-            SpeechRobustnessAsrError,
+        from vntts.speech.whisper import (
+            AsrError,
             WhisperDecodeLimit,
         )
 
@@ -291,7 +291,7 @@ class _GenerationBackendSession:
         except WhisperDecodeLimit as error:
             # Only this clip failed verification. Keep the model for the next one.
             raise SpeechCheckIncomplete(str(error)) from error
-        except (ManagedAsrModelError, SpeechRobustnessAsrError) as error:
+        except (ManagedAsrModelError, AsrError) as error:
             self._transcribe = None
             self._transcription_unavailable = True
             logging.getLogger(__name__).info("Fish speech check unavailable: %s", error)

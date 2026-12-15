@@ -722,7 +722,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 self.assertEqual(self.worker.generation_batch_size, 1)
 
     def test_whisper_loop_blocks_only_the_unverified_fish_recording(self):
-        from vntts.authoring.robustness_asr import WhisperDecodeLimit
+        from vntts.speech.whisper import WhisperDecodeLimit
 
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         items = [queue_item("loop"), queue_item("next")]

@@ -93,9 +93,9 @@ def _raise_if_cancelled(cancel_event: _Cancellation | None) -> None:
 
 
 def _whisper_transcriber(model_directory: Path) -> Callable[[bytes], str]:
-    from vntts.authoring.robustness_asr import _WhisperTranscriber
+    from vntts.speech.whisper import WhisperTranscriber
 
-    return _WhisperTranscriber(model_directory)
+    return WhisperTranscriber(model_directory)
 
 
 class PreviewContentAdvisor:

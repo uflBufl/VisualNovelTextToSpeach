@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import io
 import math
 import re
-import wave
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
@@ -22,9 +20,11 @@ from vntts_artifacts import (
     VoiceGenerationQueueError,
     VoiceGenerationQueueItem,
 )
+from vntts_artifacts.audio import Pcm16MonoWavError
 from vntts_artifacts.hashing import text_sha256
 
 from vntts.audio.frames import frame_rms
+from vntts.audio.pcm import decode_pcm16_mono_wav
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -355,27 +355,9 @@ def _workspace_snapshot(
 
 def _read_pcm16(payload: bytes) -> tuple[NDArray[np.int16], int]:
     try:
-        with wave.open(io.BytesIO(payload), "rb") as source:
-            if (
-                source.getcomptype() != "NONE"
-                or source.getnchannels() != 1
-                or source.getsampwidth() != 2
-            ):
-                raise SpeechRobustnessCorpusError(
-                    "Robustness audio must be mono 16-bit PCM WAV"
-                )
-            rate = source.getframerate()
-            count = source.getnframes()
-            samples: NDArray[np.int16] = np.frombuffer(
-                source.readframes(count), dtype=np.int16
-            )
-    except (EOFError, OSError, ValueError, wave.Error) as error:
-        raise SpeechRobustnessCorpusError(
-            f"Unable to decode robustness audio: {error}"
-        ) from error
-    if rate < 1 or len(samples) != count or count < 1:
-        raise SpeechRobustnessCorpusError("Robustness audio WAV data is invalid")
-    return samples, rate
+        return decode_pcm16_mono_wav(payload)
+    except Pcm16MonoWavError as error:
+        raise SpeechRobustnessCorpusError(str(error)) from error
 
 
 def _max_exact_active_repeat(

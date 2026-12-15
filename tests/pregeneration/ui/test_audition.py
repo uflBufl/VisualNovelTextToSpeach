@@ -697,7 +697,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch("vntts.authoring.asr_model.resolve_managed_asr_model") as resolve,
-            patch("vntts.authoring.robustness_asr._WhisperTranscriber") as whisper,
+            patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
         ):
             defer = Mock(side_effect=lambda plan, group, *_args, **_kw: (plan, group))
             panel, pool, service = self._draft_panel(Path(directory), deferred=defer)

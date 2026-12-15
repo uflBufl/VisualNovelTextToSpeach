@@ -5,17 +5,13 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Literal, Protocol, TypeAlias, TypedDict, runtime_checkable
 
-import numpy as np
 from durable_file import atomic_write_json
-from numpy.typing import NDArray
-from scipy.signal import resample_poly
 
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
@@ -27,12 +23,13 @@ from vntts.authoring.bulk_generation import BulkGenerationError, sha256_control_
 from vntts.authoring.publication import no_replace_destination, publication_errors
 from vntts.authoring.robustness_corpus import (
     SpeechRobustnessCorpusError,
-    _read_pcm16,
     load_speech_robustness_corpus,
 )
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_text
+from vntts.speech.whisper import AsrError as SpeechRobustnessAsrError
+from vntts.speech.whisper import WhisperTranscriber
 
 SPEECH_ROBUSTNESS_ASR_SCHEMA = "vntts.speech-robustness-asr-report"
 SPEECH_ROBUSTNESS_ASR_VERSION = 3
@@ -88,11 +85,6 @@ class _RobustnessSample(TypedDict):
     synthesis: JsonDocument
 
 
-class _AsrInput(TypedDict):
-    array: NDArray[np.float32]
-    sampling_rate: int
-
-
 class _Transcriber(Protocol):
     def __call__(self, payload: bytes) -> str: ...
 
@@ -105,31 +97,6 @@ class _BatchTranscriber(Protocol):
 _RateMetric: TypeAlias = Literal[
     "word_error_rate", "missing_word_rate", "inserted_word_rate"
 ]
-
-
-class SpeechRobustnessAsrError(RuntimeError):
-    """ASR diagnostic evidence cannot be produced or validated."""
-
-
-class WhisperDecodeLimit(SpeechRobustnessAsrError):
-    """Whisper ran out of decoding steps before completing this clip."""
-
-
-class _WhisperDecodeBudget:
-    def __init__(self, audio: _AsrInput) -> None:
-        seconds = len(audio["array"]) / audio["sampling_rate"]
-        # Allow fast speech, subword splits and timestamps, including the
-        # fixed overhead of very short utterances. Each clip has its own budget.
-        self.remaining = max(32, 16 + ceil(12 * seconds))
-
-    def __call__(self, input_ids: object, scores: object) -> bool:
-        # Returning True here would let the pipeline publish a partial transcript.
-        self.remaining -= 1
-        if self.remaining < 0:
-            raise WhisperDecodeLimit(
-                "Whisper could not finish checking this recording."
-            )
-        return False
 
 
 @dataclass(frozen=True)
@@ -225,80 +192,6 @@ def compare_speech_transcript(
         "missing_word_rate": round(edits["deletions"] / denominator, 6),
         "inserted_word_rate": round(edits["insertions"] / denominator, 6),
     }
-
-
-class _WhisperTranscriber:
-    _pipeline: Callable[..., object]
-
-    def __init__(self, model_directory: Path, *, device: str = "cpu") -> None:
-        try:
-            from transformers import (
-                AutoModelForSpeechSeq2Seq,
-                AutoProcessor,
-                pipeline,
-            )
-
-            processor = AutoProcessor.from_pretrained(
-                model_directory, local_files_only=True
-            )
-            model = AutoModelForSpeechSeq2Seq.from_pretrained(
-                model_directory, local_files_only=True
-            )
-            model.eval()
-            self._pipeline = pipeline(
-                "automatic-speech-recognition",
-                model=model,
-                tokenizer=processor.tokenizer,
-                feature_extractor=processor.feature_extractor,
-                device=device,
-            )
-        except Exception as error:
-            raise SpeechRobustnessAsrError(
-                f"Unable to load local ASR model: {error}"
-            ) from error
-
-    @staticmethod
-    def _input(payload: bytes) -> _AsrInput:
-        try:
-            pcm, rate = _read_pcm16(payload)
-        except SpeechRobustnessCorpusError as error:
-            raise SpeechRobustnessAsrError(
-                f"Unable to decode robustness WAV for ASR: {error}"
-            ) from error
-        samples = pcm.astype(np.float32)
-        samples /= 32768.0
-        # Transformers 4.57.6 passes the source rate twice to torchaudio,
-        # leaving non-16k audio unresampled. Supply Whisper's native rate.
-        if rate != 16_000:
-            samples = np.asarray(resample_poly(samples, 16_000, rate), dtype=np.float32)
-        return {"array": samples, "sampling_rate": 16_000}
-
-    @staticmethod
-    def _text(result: object) -> str:
-        text = result.get("text") if isinstance(result, dict) else None
-        if not isinstance(text, str):
-            raise SpeechRobustnessAsrError("ASR returned no transcript text")
-        return text.strip()
-
-    def __call__(self, payload: bytes) -> str:
-        audio = self._input(payload)
-        try:
-            result = self._pipeline(
-                audio,
-                return_timestamps=True,
-                generate_kwargs={"stopping_criteria": [_WhisperDecodeBudget(audio)]},
-            )
-        except WhisperDecodeLimit:
-            raise
-        except Exception as error:
-            raise SpeechRobustnessAsrError(
-                f"Unable to transcribe robustness WAV: {error}"
-            ) from error
-        return self._text(result)
-
-    def transcribe_many(self, payloads: Sequence[bytes]) -> list[str]:
-        # Mixed-rate clips need independent preprocessing and decoding budgets.
-        return [self(payload) for payload in payloads]
 
 
 def _text_field(document: JsonDocument, field: str, label: str) -> str:
@@ -643,7 +536,7 @@ def build_speech_robustness_asr_report(
     remaining = samples[len(records) :]
     transcribe = transcriber
     if remaining and transcribe is None:
-        transcribe = _WhisperTranscriber(model, device=device)
+        transcribe = WhisperTranscriber(model, device=device)
     batch_size = 8 if isinstance(transcribe, _BatchTranscriber) else 1
     for offset in range(0, len(remaining), batch_size):
         batch = remaining[offset : offset + batch_size]

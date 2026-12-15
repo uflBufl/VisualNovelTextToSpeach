@@ -25,7 +25,6 @@ from vntts.authoring.cohort_review import (
 )
 from vntts.authoring.robustness_asr import (
     SpeechRobustnessAsrError,
-    _WhisperTranscriber,
     build_speech_robustness_asr_report,
     compare_speech_transcript,
     write_speech_robustness_asr_report,
@@ -36,6 +35,7 @@ from vntts.authoring.robustness_corpus import (
     load_speech_robustness_corpus,
     publish_speech_robustness_corpus,
 )
+from vntts.speech.whisper import WhisperDecodeLimit, WhisperTranscriber
 
 
 def _pending_workspace(root, *, text=None):
@@ -444,7 +444,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         ):
             with self.subTest(payload_length=len(payload)):
                 with self.assertRaises(SpeechRobustnessAsrError):
-                    _WhisperTranscriber._input(payload)
+                    WhisperTranscriber._input(payload)
 
     def test_asr_resume_preserves_sample_metadata_and_immutable_model(self):
         with TemporaryDirectory() as directory:
@@ -825,7 +825,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         self.assertEqual(json.loads(checked.getvalue())["sample_count"], 1)
 
     def test_whisper_bounds_each_clip_and_never_returns_partial_text(self):
-        transcriber = object.__new__(_WhisperTranscriber)
+        transcriber = object.__new__(WhisperTranscriber)
 
         def decode(audio, *, return_timestamps, generate_kwargs):
             self.assertTrue(return_timestamps)
@@ -838,9 +838,9 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         transcriber._pipeline = decode
         short = _wav_bytes(np.ones(16_000))
         long = _wav_bytes(np.ones(16_000 * 8))
-        with self.assertRaises(asr_module.WhisperDecodeLimit):
+        with self.assertRaises(WhisperDecodeLimit):
             transcriber(short)
-        with self.assertRaises(asr_module.WhisperDecodeLimit):
+        with self.assertRaises(WhisperDecodeLimit):
             transcriber.transcribe_many([long, short])
         self.assertEqual(transcriber.transcribe_many([long, long]), ["finished"] * 2)
 
@@ -848,7 +848,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         for rate in (16_000, 24_000, 48_000):
             with self.subTest(rate=rate):
                 samples = 8_000 * np.sin(2 * np.pi * 440 * np.arange(rate) / rate)
-                result = _WhisperTranscriber._input(_wav_bytes(samples, rate))
+                result = WhisperTranscriber._input(_wav_bytes(samples, rate))
                 self.assertEqual(result["sampling_rate"], 16_000)
                 self.assertEqual(len(result["array"]), 16_000)
                 spectrum = np.abs(np.fft.rfft(result["array"]))
