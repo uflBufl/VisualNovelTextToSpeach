@@ -54,8 +54,8 @@ from vntts.speech.backends.fish.model import (
     fish_runtime_source,
 )
 from vntts.speech.backends.pocket.voices import (
+    PocketVoiceSource,
     pocket_narrator_reference,
-    pocket_voice_reference_identifier,
     resolve_pocket_voice_source,
 )
 from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
@@ -306,6 +306,7 @@ class IsolatedSpeechBackend:
     ) -> None:
         self.name = backend
         self.registry = registry
+        self._pocket_narrator_voice: CharacterVoice | None = None
         self.narrator_reference = (
             narrator_reference or "alba"
             if backend == "pocket-tts"
@@ -1134,7 +1135,7 @@ class IsolatedSpeechBackend:
         self,
         request: SynthesisRequest,
         *,
-        voice_source: tuple[str, str | Path] | None = None,
+        voice_source: PocketVoiceSource | None = None,
     ) -> Generator[SynthesisChunk, None, SynthesisResult]:
         report_preparation = playback_preparation_context.get()
         waiting = report_preparation is not None and self._request_lock.locked()
@@ -1160,12 +1161,7 @@ class IsolatedSpeechBackend:
             voice_options = {
                 "registry": _serialize_registry(self.registry, (request.voice,)),
                 "pocket_voice_source": (
-                    None
-                    if voice_source is None
-                    else {
-                        "voice_key": voice_source[0],
-                        "source": str(voice_source[1]),
-                    }
+                    None if voice_source is None else voice_source.document()
                 ),
                 "narrator_reference": (
                     str(self.narrator_reference)
@@ -1424,14 +1420,15 @@ class IsolatedSpeechBackend:
         voice_reference_id = None
         voice_source = None
         if self.name == "pocket-tts":
-            voice_key, source = resolve_pocket_voice_source(
+            voice_source = resolve_pocket_voice_source(
                 self.registry,
                 self.narrator_reference or "alba",
                 character,
                 voice=voice_override,
+                narrator_voice=self._pocket_narrator_voice,
             )
-            voice_source = voice_key, source
-            voice_reference_id = pocket_voice_reference_identifier(voice_key, source)
+            voice_key = voice_source.voice_key
+            voice_reference_id = voice_source.identifier
         payload = RemotePreparedSpeech(
             voice=character,
             voice_key=voice_key,
@@ -1879,6 +1876,7 @@ class IsolatedSpeechBackend:
         self, voice: CharacterVoice | None, fallback: str | Path | None = None
     ) -> None:
         if self.name == "pocket-tts":
+            self._pocket_narrator_voice = voice
             self.narrator_reference = pocket_narrator_reference(voice, fallback)
         else:
             self.narrator_reference = (

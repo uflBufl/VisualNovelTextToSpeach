@@ -15,7 +15,7 @@ from vntts.speech.cache import SpeechCacheKeyFactory, resolved_file_identity
 from vntts.speech.catalog import CHATTERBOX_REPO, PINNED_REVISIONS
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
-from vntts.voices import CharacterVoiceRegistry, is_narrator
+from vntts.voices import CharacterVoiceRegistry, is_narrator, resolve_narrator_reference
 
 MODEL_IDENTITY = (
     f"{CHATTERBOX_REPO}@{PINNED_REVISIONS[CHATTERBOX_REPO]}:chatterbox-mlx-1.3.3-fp16"
@@ -31,25 +31,21 @@ class VoiceReference(TypedDict):
 def voice_reference(
     registry: CharacterVoiceRegistry, character: str, narrator: str | Path | None
 ) -> VoiceReference:
-    voice = registry.resolve(character)
+    voice, path = registry.resolve_with_reference(character)
     if is_narrator(character) or voice is None:
-        source = narrator
-    elif voice.references:
-        source = voice.references[0]
-    else:
+        path = resolve_narrator_reference(narrator or None, voice, path)
+    elif path is None:
         raise TTSConfigurationError(
             f"Voice {voice.character!r} has no reference recording"
         )
-    if not source:
+    if path is None:
         return VoiceReference(
             chatterbox_reference=None, chatterbox_reference_identity=None
         )
-    path = Path(source).expanduser()
     if not path.is_file():
         raise TTSConfigurationError(
             f"Chatterbox voice reference does not exist: {path}"
         )
-    path = path.resolve()
     return VoiceReference(
         chatterbox_reference=str(path),
         chatterbox_reference_identity=resolved_file_identity(path),

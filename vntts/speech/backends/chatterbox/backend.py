@@ -35,7 +35,7 @@ from vntts.speech.backends.common import (
 )
 from vntts.speech.cache import (
     SpeechCacheKeyFactory,
-    _source_identity,
+    resolved_file_identity,
     voice_artifact_cache_path,
 )
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -61,6 +61,7 @@ from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
     is_narrator,
+    resolve_narrator_reference,
 )
 
 
@@ -450,18 +451,20 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         return self.live_mode_active
 
     def _voice_prompt(self, character: str) -> VoicePrompt:
-        voice = self.registry.resolve(character)
+        voice, path = self.registry.resolve_with_reference(character)
         if is_narrator(character) or voice is None:
             if not self.narrator_reference:
                 return VoicePrompt("narrator", None, "embedded-default")
             key, reference = "narrator", self.narrator_reference
+            path = resolve_narrator_reference(reference, voice, path)
         elif voice.references:
             key, reference = voice.speaker, voice.references[0]
         else:
             raise TTSConfigurationError(
                 f"Voice {voice.character!r} has no reference recording"
             )
-        return VoicePrompt(key, reference, _source_identity(reference))
+        assert path is not None
+        return VoicePrompt(key, reference, resolved_file_identity(path))
 
     def _resolve_conditionals(self, prompt: VoicePrompt) -> object:
         if prompt.source is None:

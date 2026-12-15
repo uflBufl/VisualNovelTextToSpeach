@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TypeAlias, TypedDict
+from typing import TYPE_CHECKING, TypeAlias, TypedDict
 
 from vntts.speech.synthesis import SynthesisCachePolicy
+
+if TYPE_CHECKING:
+    from vntts.speech.backends.pocket.voices import PocketVoiceSource
 
 
 @dataclass(frozen=True)
@@ -17,7 +19,7 @@ class RemotePreparedSpeech:
     generation_profile: str
     cache_policy: SynthesisCachePolicy
     voice_reference_id: str | None = None
-    voice_source: tuple[str, str | Path] | None = None
+    voice_source: PocketVoiceSource | None = None
     instruction: str | None = None
 
 

@@ -516,6 +516,75 @@ class DeferredWorkerStartupTests(unittest.TestCase):
                 self.assertEqual(prepared.payload.voice_reference_id, identifier)
         self.assertIsNone(backend.process)
 
+    def test_worker_rechecks_the_original_pocket_recording_before_render(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            original, other = root / "voice.wav", root / "other.wav"
+            other.write_bytes(b"same audio")
+            voice = CharacterVoice("Donor", "donor", original, reference_root=root)
+            client = self.backend(audio_output=MagicMock())
+            for mode in ("assigned", "scoped", "narrator", "fallback"):
+                with self.subTest(mode=mode):
+                    original.write_bytes(other.read_bytes())
+                    link = root / "replacement.wav"
+                    symlink_or_skip(link, other)
+                    client.registry = CharacterVoiceRegistry([voice])
+                    if mode == "scoped":
+                        prepared = client.prepare_playback_with_voice(
+                            "Hero", "Line.", voice
+                        )
+                    else:
+                        if mode == "assigned":
+                            client.registry.set_assignment("Hero", "character:donor")
+                        elif mode == "narrator":
+                            client.registry = CharacterVoiceRegistry()
+                            client.set_narrator_voice(voice)
+                        else:
+                            client.narrator_reference = str(original)
+                        prepared = client.prepare_playback("Hero", "Line.")
+
+                    client.registry = CharacterVoiceRegistry()
+                    client.set_narrator_voice(None)
+                    self.ready(client)
+                    process = client.process
+                    backend = FakeWorkerBackend(client.registry)
+                    backend.render_with_voice_source = MagicMock()
+                    write_frame(
+                        process.stdin,
+                        {
+                            "type": "initialize",
+                            "backend": "pocket-tts",
+                            "runtime_site": str(root),
+                            "registry": _serialize_registry(client.registry),
+                            "options": {},
+                        },
+                    )
+
+                    def replies():
+                        # Change the file after the host has sent the command.
+                        link.replace(original)
+                        write_frame(process.stdin, {"type": "shutdown"})
+                        process.stdin.seek(0)
+                        worker_main(
+                            input_stream=process.stdin,
+                            output_stream=process.stdout,
+                            backend_classes={"pocket-tts": lambda registry: backend},
+                            required_modules={"pocket-tts": ()},
+                        )
+                        process.stdout.seek(0)
+                        _read_frame(process.stdout)  # Health
+                        while (frame := _read_frame(process.stdout)) is not None:
+                            yield frame
+
+                    with (
+                        patch.object(client, "_ensure_worker", return_value=process),
+                        patch.object(client, "_next_frame", side_effect=replies()),
+                    ):
+                        outcome = client.play_prepared(prepared)
+                    self.assertIn("symlink", outcome.error or "")
+                    backend.render_with_voice_source.assert_not_called()
+                    original.unlink()
+
     def test_scoped_pocket_voice_is_sent_only_for_its_prepared_playback(self):
         backend = self.backend(audio_output=MagicMock())
         original = CharacterVoice("Horropedia", "anna")

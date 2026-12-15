@@ -388,8 +388,20 @@ def worker_main(
                                 raise TTSConfigurationError(
                                     "Pocket voice source is empty"
                                 )
+                            from vntts.speech.backends.pocket.voices import (
+                                PocketVoiceSource,
+                            )
+
+                            root = (
+                                _required_text(source_document, "reference_root")
+                                if "reference_root" in source_document
+                                else None
+                            )
+                            selected = PocketVoiceSource.from_prepared(
+                                voice_key, reference, root
+                            )
                             render = getattr(backend, "render_with_voice_source")
-                            rendered = render(request, (voice_key, reference))
+                            rendered = render(request, selected)
                         for chunk in rendered:
                             pcm = np.asarray(chunk.pcm, dtype=np.float32, order="C")
                             write_frame(

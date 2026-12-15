@@ -45,13 +45,14 @@ from vntts.speech.backends.common import (
     _to_float32_array,
 )
 from vntts.speech.backends.pocket.voices import (
+    PocketVoiceSource,
     pocket_narrator_reference,
-    pocket_voice_reference_identifier,
     resolve_pocket_voice_source,
 )
 from vntts.speech.cache import (
     SpeechCacheKeyFactory,
     _source_identity,
+    resolved_file_identity,
     voice_artifact_cache_path,
 )
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -125,6 +126,7 @@ class PocketTTSVoiceRouterBackend:
     """Experimental CPU voice cloning with first-chunk streaming playback."""
 
     name = "pocket-tts"
+    _narrator_voice: CharacterVoice | None = None
     generation_profile = "default"
     capabilities = SpeechBackendCapabilities(
         voice_cloning=True,
@@ -280,12 +282,16 @@ class PocketTTSVoiceRouterBackend:
         self, character: str, text: str, voice: CharacterVoice
     ) -> PreparedPlayback:
         source = resolve_pocket_voice_source(
-            self.registry, self.narrator_reference, character, voice=voice
+            self.registry,
+            self.narrator_reference,
+            character,
+            voice=voice,
+            narrator_voice=self._narrator_voice,
         )
         return self._prepare_playback(character, text, source=source)
 
     def _prepare_playback(
-        self, character: str, text: str, *, source: tuple[str, str | Path] | None = None
+        self, character: str, text: str, *, source: PocketVoiceSource | None = None
     ) -> PreparedPlayback:
         payload = self._prepare_request(
             SynthesisRequest(
@@ -313,7 +319,7 @@ class PocketTTSVoiceRouterBackend:
         return self._render_prepared(prepared, request)
 
     def render_with_voice_source(
-        self, request: SynthesisRequest, voice_source: tuple[str, str | Path]
+        self, request: SynthesisRequest, voice_source: PocketVoiceSource
     ) -> SynthesisChunkStream:
         prepared = self._prepare_request(request, source=voice_source)
         self.playback_stop.clear()
@@ -348,17 +354,18 @@ class PocketTTSVoiceRouterBackend:
         return prompt.audio_key(self.persistent_cache_keys, spoken_text, self.speed)
 
     @staticmethod
-    def _voice_prompt(source: tuple[str, str | Path]) -> VoicePrompt:
-        voice_key, reference = source
-        identity = (
-            reference
-            if isinstance(reference, str) and reference in pocket_tts_preset_voices
-            else _source_identity(reference)
-        )
-        return VoicePrompt(voice_key, reference, identity)
+    def _voice_prompt(source: PocketVoiceSource) -> VoicePrompt:
+        reference = source.source
+        if source.resolved_path is not None:
+            identity = resolved_file_identity(source.resolved_path)
+        elif isinstance(reference, str) and reference in pocket_tts_preset_voices:
+            identity = reference
+        else:
+            identity = _source_identity(reference)
+        return VoicePrompt(source.voice_key, reference, identity)
 
     def _prepare_request(
-        self, request: SynthesisRequest, *, source: tuple[str, str | Path] | None = None
+        self, request: SynthesisRequest, *, source: PocketVoiceSource | None = None
     ) -> PocketTTSPreparedSpeech:
         spoken_text, profile, cache_policy = self._validate_render_request(request)
         source = source or self._resolve_voice_source(request.voice)
@@ -394,7 +401,7 @@ class PocketTTSVoiceRouterBackend:
             cache_source,
             profile,
             cache_policy,
-            pocket_voice_reference_identifier(*source),
+            source.identifier,
         )
 
     def _render_prepared(
@@ -744,6 +751,7 @@ class PocketTTSVoiceRouterBackend:
     def set_narrator_voice(
         self, voice: CharacterVoice | None, fallback: str | Path | None = None
     ) -> None:
+        self._narrator_voice = voice
         self.narrator_reference = pocket_narrator_reference(voice, fallback)
 
     def set_volume(self, volume: int | float) -> None:
@@ -844,9 +852,12 @@ class PocketTTSVoiceRouterBackend:
         self._save_voice_state(state, cache_path)
         return state
 
-    def _resolve_voice_source(self, character: str) -> tuple[str, str | Path]:
+    def _resolve_voice_source(self, character: str) -> PocketVoiceSource:
         return resolve_pocket_voice_source(
-            self.registry, self.narrator_reference, character
+            self.registry,
+            self.narrator_reference,
+            character,
+            narrator_voice=self._narrator_voice,
         )
 
     def _voice_state_cache_path(self, voice_key: str, source_identity: str) -> Path:

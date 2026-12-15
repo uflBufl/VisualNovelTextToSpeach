@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from vntts.audio.cache import PersistentAudioCache
 from vntts.document_identity import file_sha256
 from vntts.speech.backends.chatterbox.backend import ChatterboxNanoVoiceRouterBackend
+from vntts.speech.backends.chatterbox.mlx_host import voice_reference
 from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
 from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
 from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
@@ -83,6 +84,48 @@ class SynthesisKeyTest(unittest.TestCase):
                             self.assertNotEqual(memory, changed_memory)
                             self.assertNotEqual(saved, changed_saved)
                             self.assertEqual(reads.call_count, 2)
+
+    def test_owned_prompt_uses_one_resolution_for_model_and_audio_identity(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            ref = root / "hero.wav"
+            ref.write_bytes(b"first")
+            registry = CharacterVoiceRegistry(
+                [CharacterVoice("Hero", "hero", ref, reference_root=root)]
+            )
+            pocket = object.__new__(PocketTTSVoiceRouterBackend)
+            pocket.registry = registry
+            pocket.narrator_reference = "alba"
+            nano = object.__new__(ChatterboxNanoVoiceRouterBackend)
+            nano.registry = registry
+            for name, prompt in (
+                (
+                    "Pocket",
+                    lambda: (
+                        pocket._voice_prompt(
+                            pocket._resolve_voice_source("Hero")
+                        ).source_identity
+                    ),
+                ),
+                ("Nano", lambda: nano._voice_prompt("Hero").source_identity),
+                (
+                    "Nano MLX",
+                    lambda: voice_reference(registry, "Hero", None)[
+                        "chatterbox_reference_identity"
+                    ],
+                ),
+            ):
+                with self.subTest(backend=name):
+                    with patch.object(
+                        Path, "resolve", autospec=True, side_effect=Path.resolve
+                    ) as resolve:
+                        identity = prompt()
+                    self.assertEqual(
+                        identity, f"sha256:{file_sha256(ref)}:{ref.stat().st_size}"
+                    )
+                    self.assertEqual(
+                        sum(call.args[0] == ref for call in resolve.call_args_list), 1
+                    )
 
     def test_request_identity_ignores_storage_policy_without_loading_conditioning(self):
         for backend_type in (

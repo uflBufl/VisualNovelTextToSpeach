@@ -6,9 +6,7 @@
 
 ## Stories generation performance
 
-- [ ] Keep ownership of selected Pocket TTS recordings across deferred playback. A managed file replaced with a link after preparation must be rejected before synthesis or cache access, including per-line overrides. Preserve preset and external paths and the original selection across reassignment.
-  - [ ] Reuse the checked path during immediate Pocket and Chatterbox prompt preparation, including the MLX host. Only recheck across separate operations.
-  - [ ] Test speaker switches, changed WAVs, unowned links, prepared voice overrides, presets and memory-cache hits. Repeat the link replacement on an isolated local Pocket worker with a copied story.
+- [ ] Keep previously recognized transcripts stable in Fish and Qwen worker requests. With two warmed live voices using pending_subtitles, _serialize_registry drops the inactive transcript on every role switch, causing a registry rebuild and a full cache clear. Reproduce with alternating speakers and a batch. Preserve lazy recognition for unused voices and invalidate real recording, transcript or assignment changes.
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
