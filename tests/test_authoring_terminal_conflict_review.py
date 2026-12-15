@@ -12,7 +12,7 @@ from tests.generation_state_fixtures import replace_generation_state
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.authoring import terminal_conflict_review as terminal_module
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.authority import canonical_document_sha256
@@ -27,6 +27,7 @@ from vntts.authoring.terminal_conflict_review import (
     PROGRESS_LEASE_VERSION,
     TERMINAL_CONFLICT_PROGRESS_CARRY_VERSION,
     TerminalConflictReviewError,
+    assert_terminal_conflict_review_source_authorities,
     carry_approved_cohort_terminal_conflict_decisions,
     carry_terminal_conflict_decisions,
     load_terminal_conflict_review,
@@ -52,6 +53,39 @@ class TerminalConflictReviewTest(unittest.TestCase):
 
     def create_fixture(self, root):
         return create_terminal_conflict_fixture(root)
+
+    def test_review_control_reads_are_independent_of_conflict_count(self):
+        counts = []
+        for item_count in (1, 2):
+            with TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                primary, secondary, _, report = create_terminal_conflict_fixture(
+                    root, item_count=item_count
+                )
+                controls = [
+                    workspace / name
+                    for workspace in (primary, secondary)
+                    for name in (
+                        "queue.jsonl",
+                        "generated-audio/generation-state.sqlite3",
+                    )
+                ]
+                reads = []
+                acquire = path_safety.open_regular_candidate
+
+                def track(path, flags):
+                    candidate = Path(path)
+                    if candidate in controls or candidate == report:
+                        reads.append(candidate)
+                    return acquire(path, flags)
+
+                with patch.object(path_safety, "open_regular_candidate", track):
+                    created = publish_terminal_conflict_review(report, root / "review")
+                self.assertEqual(created.case_count, item_count)
+                self.assertEqual(reads.count(report), 2)
+                self.assertTrue(all(path in reads for path in controls))
+                counts.append([reads.count(path) for path in controls])
+        self.assertEqual(counts[0], counts[1])
 
     def test_publish_collapses_only_identical_authorities_and_records_neither(self):
         with TemporaryDirectory() as directory:
@@ -261,6 +295,57 @@ class TerminalConflictReviewTest(unittest.TestCase):
 
             with self.assertRaisesRegex(TerminalConflictReviewError, "WAV changed"):
                 load_terminal_conflict_review(output)
+
+    def create_source_review(self, root):
+        primary, _, queue_id, report = self.create_fixture(root)
+        published = publish_terminal_conflict_review(report, root / "conflict-review")
+        review = json.loads(published.review.read_text(encoding="utf-8"))
+        return primary, queue_id, review
+
+    def test_source_authorities_reject_redirected_paths_with_identical_data(self):
+        for name in ("queue.jsonl", "generated-audio"):
+            with self.subTest(name=name), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                primary, _, review = self.create_source_review(root)
+                path = primary / name
+                moved = path.rename(root / "relocated-source")
+                symlink_or_skip(path, moved, target_is_directory=moved.is_dir())
+
+                with self.assertRaises(TerminalConflictReviewError):
+                    assert_terminal_conflict_review_source_authorities(review)
+
+    def test_source_authorities_recheck_controls_after_reading_recordings(self):
+        for change in ("state", "queue"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                primary, queue_id, review = self.create_source_review(root)
+                database = primary / "generated-audio/generation-state.sqlite3"
+                state = generation_database.read_state(database)
+                item = state["items"][queue_id]
+                wav = database.parent / item["path"]
+                acquire = path_safety.open_regular_candidate
+                changed = False
+
+                def change_during_read(path, flags):
+                    nonlocal changed
+                    if Path(path) == wav and not changed:
+                        changed = True
+                        if change == "queue":
+                            queue = primary / "queue.jsonl"
+                            queue.write_bytes(queue.read_bytes() + b"\n")
+                        else:
+                            item["updated_at"] = "2026-08-27T12:00:00+00:00"
+                            replace_generation_state(database, state)
+                    return acquire(path, flags)
+
+                with (
+                    patch.object(
+                        path_safety, "open_regular_candidate", change_during_read
+                    ),
+                    self.assertRaises(TerminalConflictReviewError),
+                ):
+                    assert_terminal_conflict_review_source_authorities(review)
+                self.assertTrue(changed)
 
     def test_source_authority_change_blocks_decision(self):
         with TemporaryDirectory() as directory:

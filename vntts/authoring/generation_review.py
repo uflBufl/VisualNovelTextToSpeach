@@ -244,7 +244,7 @@ def _cohort_review_audio_snapshots(
     items = _state_items(state)
     for raw_queue_id, authority in authorities.items():
         queue_id = _generation_text(raw_queue_id, "Cohort review queue ID")
-        item = _review_snapshot_item(items, queue_id, authority)
+        item = review_snapshot_item(items, queue_id, authority)
         audio = _within(
             state_path.parent,
             _safe_relative(item.get("path"), f"State item {queue_id!r} path"),
@@ -255,7 +255,7 @@ def _cohort_review_audio_snapshots(
     return snapshots, paths
 
 
-def _review_snapshot_item(
+def review_snapshot_item(
     items: StateItems, queue_id: str, authority: ReviewAuthority
 ) -> JsonDocument:
     item = items.get(queue_id)
@@ -322,7 +322,7 @@ def _load_review_snapshot(
     state_path = generation_state_file(state_path)
     queue_path = None if queue_path is None else Path(queue_path).expanduser().resolve()
     state = _load_displayed_review_state(state_path, queue_path, expected_authority)
-    item = _review_snapshot_item(_state_items(state), queue_id, expected_authority)
+    item = review_snapshot_item(_state_items(state), queue_id, expected_authority)
     relative = _safe_relative(item.get("path"), f"State item {queue_id!r} path")
     audio = _within(state_path.parent, relative, "Generated WAV")
     audio_bytes = _review_snapshot_audio(audio, queue_id, expected_authority)

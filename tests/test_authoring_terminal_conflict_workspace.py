@@ -13,7 +13,7 @@ from tests.authoring_fixtures import tree_hashes
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
@@ -28,6 +28,7 @@ from vntts.authoring.cohort_review import _load_bound_review_workspace
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.reconciliation import build_authoring_reconciliation
 from vntts.authoring.terminal_conflict_resolution import (
+    load_terminal_conflict_resolution_document,
     publish_terminal_conflict_resolution,
 )
 from vntts.authoring.terminal_conflict_review import (
@@ -46,6 +47,30 @@ from vntts.authoring.workbench import (
     inspect_workspace,
     load_workspace_authority,
 )
+
+
+def _workspace_wav(workspace, queue_id):
+    output = workspace / "generated-audio"
+    state = generation_database.read_state(output / "generation-state.sqlite3")
+    return output / state["items"][queue_id]["path"]
+
+
+def _merge_wavs(root, primary, secondary, queue_id):
+    resolution = root / "resolution"
+    document = load_terminal_conflict_resolution_document(resolution)
+    return {
+        "resolution": resolution / document["resolutions"][0]["selected_audio"],
+        "primary": _workspace_wav(primary, queue_id),
+        "secondary": _workspace_wav(secondary, queue_id),
+    }
+
+
+def _is_staged_wav(path, destination):
+    return (
+        path.suffix == ".wav"
+        and path.is_relative_to(destination)
+        and "generated-audio" in path.relative_to(destination).parts
+    )
 
 
 class TerminalConflictWorkspaceTest(unittest.TestCase):
@@ -185,6 +210,183 @@ class TerminalConflictWorkspaceTest(unittest.TestCase):
                     created.directory, case_root / "review-bundles"
                 )
                 self.assertEqual(refreshed.document["terminal_conflicts"], [])
+
+    def test_merge_binds_both_copies_of_the_same_report(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            primary, _, _, report, _, _ = self.create_successor(root, "approved")
+            copy = root / "report-copy.json"
+            copy.write_bytes(report.read_bytes() + b"\n")
+            successor = root / "successor-copy"
+            publish_terminal_conflict_successor(copy, root / "resolution", successor)
+            result = merge_terminal_conflict_resolution(
+                primary, successor, root / "merged"
+            )
+            self.assertTrue(result.created)
+
+            validate = (
+                terminal_workspace_module.validate_workspace_provenance_extensions
+            )
+            for path in (report, copy):
+                with self.subTest(path=path):
+                    original = path.read_bytes()
+
+                    def replace_after_staging(*args):
+                        validate(*args)
+                        path.write_bytes(original + b"\n")
+
+                    with (
+                        patch.object(
+                            terminal_workspace_module,
+                            "validate_workspace_provenance_extensions",
+                            replace_after_staging,
+                        ),
+                        self.assertRaises(AuthoringWorkbenchError),
+                    ):
+                        merge_terminal_conflict_resolution(
+                            primary, successor, root / "late"
+                        )
+                    self.assertFalse(list((root / "late").iterdir()))
+                    path.write_bytes(original)
+
+    def test_merge_checks_each_wav_once_per_phase_and_writes_only_the_choice(self):
+        for authority in ("approved", "rejected"):
+            with self.subTest(authority=authority), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                primary, secondary, queue_id, _, _, successor = self.create_successor(
+                    root, authority
+                )
+                destination = root / "merged"
+                source = primary if authority == "approved" else secondary
+                expected = list(
+                    _merge_wavs(root, primary, secondary, queue_id).values()
+                )
+                for workspace in (primary, secondary):
+                    expected.extend(
+                        (
+                            workspace / "queue.jsonl",
+                            workspace / "generated-audio/generation-state.sqlite3",
+                        )
+                    )
+                lease = source / "generated-audio/.generation-lease.json"
+                acquire, write = path_safety.open_regular_candidate, Path.write_bytes
+                prepared, verified, staged, written = [], [], [], []
+
+                def track_read(path, flags):
+                    wav = Path(path)
+                    if wav in expected:
+                        (verified if lease.exists() else prepared).append(wav)
+                    elif _is_staged_wav(wav, destination):
+                        staged.append(wav)
+                    return acquire(path, flags)
+
+                def track_write(path, payload):
+                    if _is_staged_wav(path, destination):
+                        written.append(path)
+                    return write(path, payload)
+
+                with (
+                    patch.object(path_safety, "open_regular_candidate", track_read),
+                    patch.object(Path, "write_bytes", track_write),
+                ):
+                    result = merge_terminal_conflict_resolution(
+                        primary, successor, destination
+                    )
+
+                self.assertCountEqual(prepared, expected)
+                self.assertCountEqual(verified, expected)
+                self.assertEqual(len(written), 1)
+                self.assertEqual(staged, written)
+                self.assertEqual(
+                    _workspace_wav(result.directory, queue_id).read_bytes(),
+                    _workspace_wav(source, queue_id).read_bytes(),
+                )
+
+    def test_wav_change_under_source_leases_aborts_merge_and_cleans_up(self):
+        for choice, target in (
+            ("rejected", "resolution"),
+            ("rejected", "secondary"),
+            ("rejected", "primary"),
+            ("approved", "secondary"),
+        ):
+            with (
+                self.subTest(choice=choice, target=target),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory).resolve()
+                primary, secondary, queue_id, _, _, successor = self.create_successor(
+                    root, choice
+                )
+                destination = root / "merged"
+                wav = _merge_wavs(root, primary, secondary, queue_id)[target]
+                base_lease = primary / "generated-audio/.generation-lease.json"
+                other_lease = secondary / "generated-audio/.generation-lease.json"
+                acquire = path_safety.open_regular_candidate
+
+                def swap(path, flags):
+                    if Path(path) == wav and base_lease.exists():
+                        self.assertTrue(other_lease.exists())
+                        wav.write_bytes(b"changed")
+                    return acquire(path, flags)
+
+                with (
+                    patch.object(path_safety, "open_regular_candidate", swap),
+                    self.assertRaises(AuthoringWorkbenchError),
+                ):
+                    merge_terminal_conflict_resolution(primary, successor, destination)
+                self.assertEqual(wav.read_bytes(), b"changed")
+                self.assertFalse(base_lease.exists())
+                self.assertFalse(other_lease.exists())
+                self.assertFalse(list(destination.iterdir()))
+
+    def test_late_sqlite_sidecar_on_unselected_source_blocks_merge(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            primary, secondary, _, _, _, successor = self.create_successor(
+                root, "approved"
+            )
+            output = secondary / "generated-audio"
+            sidecar = output / "generation-state.sqlite3-wal"
+            acquire = path_safety.open_regular_candidate
+
+            def redirect_before_publish(path, flags):
+                if (
+                    Path(path).name == "resolution.json"
+                    and (output / ".generation-lease.json").exists()
+                    and not sidecar.is_symlink()
+                ):
+                    symlink_or_skip(sidecar, root / "external")
+                return acquire(path, flags)
+
+            with (
+                patch.object(
+                    path_safety, "open_regular_candidate", redirect_before_publish
+                ),
+                self.assertRaisesRegex(AuthoringWorkbenchError, "source changed"),
+            ):
+                merge_terminal_conflict_resolution(primary, successor, root / "merged")
+            self.assertTrue(sidecar.is_symlink())
+            self.assertFalse((output / ".generation-lease.json").exists())
+            self.assertFalse(list((root / "merged").iterdir()))
+
+    def test_staged_wav_corruption_aborts_merge(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            primary, _, _, _, _, successor = self.create_successor(root, "rejected")
+            destination = root / "merged"
+            write = Path.write_bytes
+
+            def corrupt(path, payload):
+                if _is_staged_wav(path, destination):
+                    payload = b"changed"
+                return write(path, payload)
+
+            with (
+                patch.object(Path, "write_bytes", corrupt),
+                self.assertRaisesRegex(AuthoringWorkbenchError, "checksum mismatch"),
+            ):
+                merge_terminal_conflict_resolution(primary, successor, destination)
+            self.assertFalse(list(destination.iterdir()))
 
     def test_neither_choice_cannot_create_a_publishable_workspace(self):
         with TemporaryDirectory() as directory:

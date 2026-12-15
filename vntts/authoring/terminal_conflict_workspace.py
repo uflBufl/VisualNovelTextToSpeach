@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import copy
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 from durable_file import atomic_write_json
 
@@ -14,12 +13,10 @@ from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
     assert_authority_snapshot,
-    canonical_document_sha256,
     capture_authority_file,
 )
 from vntts.authoring.bulk_generation import BulkGenerationError, process_is_alive
-from vntts.authoring.generation_review import ReviewAuthority, assert_review_authorities
-from vntts.authoring.generation_state import write_generation_state
+from vntts.authoring.generation_state import StateItems, write_generation_state
 from vntts.authoring.publication import (
     AtomicPublicationError,
     generation_publication_leases,
@@ -37,16 +34,16 @@ from vntts.authoring.terminal_conflict_records import (
 from vntts.authoring.terminal_conflict_resolution import (
     TerminalConflictResolutionDocument,
     TerminalConflictResolutionError,
-    TerminalConflictResolutionRecord,
-    assert_terminal_conflict_resolution_source_authorities,
-    validate_terminal_conflict_resolution_document,
+    TerminalResolutionEvidence,
+    load_terminal_resolution_evidence,
 )
 from vntts.authoring.terminal_conflict_review import (
     TerminalConflictReviewCandidate,
-    TerminalConflictReviewDocument,
     TerminalConflictReviewError,
     TerminalConflictReviewSourceAuthority,
-    validate_terminal_conflict_review_document,
+    TerminalReviewSource,
+    load_review_reconciliation,
+    terminal_review_sources,
 )
 from vntts.authoring.terminal_conflict_successor import (
     APPLY_APPROVED_OUTCOME,
@@ -59,23 +56,22 @@ from vntts.authoring.terminal_conflict_successor import (
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
-    contained_workspace_path,
     default_workspaces_root,
     load_workspace_authority,
     load_workspace_json,
-    read_workspace_file_bytes,
-    safe_workspace_relative_path,
     validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
+    workspace_queue_sha256,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import (
-    copy_generation_wavs,
-    copy_workspace_tree_snapshot,
+from vntts.authoring.workspace_foundation import StagedWavs
+from vntts.authoring.workspace_state import (
+    cached_workspace_generation_state,
+    shared_workspace_state_reads,
 )
-from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase
 from vntts.document_identity import sha256_file
 from vntts.path_safety import contained_no_replace_destination
 
@@ -86,62 +82,81 @@ def merge_terminal_conflict_resolution(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Create one immutable-config workspace from completed conflict choices."""
-    inputs = _load_terminal_conflict_merge_inputs(base_workspace, successor_directory)
-    selected = _select_terminal_conflict_sources(inputs)
+    root = Path(workspaces_root or default_workspaces_root()).expanduser().resolve()
+    try:
+        inputs = _load_terminal_conflict_merge_inputs(
+            base_workspace, successor_directory
+        )
+        root.mkdir(parents=True, exist_ok=True)
+        with staged_directory(root, prefix=".conflict-merge-staging-") as staging:
+            output = staging / "generated-audio"
+            output.mkdir()
+            selected = _stage_terminal_conflict_sources(inputs, output)
+            merge, workspace_id, config_fingerprint = _merge_identity(inputs, selected)
+            destination = contained_no_replace_destination(
+                root,
+                Path(workspace_id),
+                "Conflict merge destination",
+                error_type=AuthoringWorkbenchError,
+            )
+            with shared_workspace_state_reads(fresh=True):
+                _stage_terminal_conflict_workspace(
+                    staging, inputs, selected, merge, workspace_id, config_fingerprint
+                )
+                return _publish_staged_terminal_conflict_workspace(
+                    _TerminalConflictPublication(
+                        staging, destination, merge, selected, inputs
+                    )
+                )
+    except (
+        AuthoringAuthorityError,
+        BulkGenerationError,
+        TerminalConflictResolutionError,
+        TerminalConflictReviewError,
+        OSError,
+    ) as error:
+        raise AuthoringWorkbenchError(str(error)) from error
+
+
+def _merge_identity(
+    inputs: _TerminalConflictMergeInputs,
+    selected: _TerminalConflictSelection,
+) -> tuple[dict[str, object], str, str]:
     merge = {
         "schema": "vntts.authoring-terminal-conflict-workspace-merge",
         "schema_version": 1,
         "base_workspace_id": inputs.base_workspace_id,
-        "base_state_sha256": inputs.base_state_sha256,
+        "base_state_sha256": inputs.base.state_sha256,
         "source_report_id": inputs.report["report_id"],
         "source_reconciliation_sha256": inputs.report_snapshot.sha256,
-        "terminal_resolution_id": inputs.resolution["resolution_id"],
-        "terminal_resolution_sha256": inputs.resolution_snapshot.sha256,
+        "terminal_resolution_id": inputs.evidence.resolution["resolution_id"],
+        "terminal_resolution_sha256": inputs.evidence.resolution_snapshot.sha256,
         "terminal_successor_id": inputs.successor["successor_id"],
         "terminal_successor_sha256": inputs.successor_snapshot.sha256,
         "sources": selected.sources,
         "items": selected.ledgers,
     }
-    base_source = inputs.base_document.get("source")
+    base_source = inputs.base.document.get("source")
     if not isinstance(base_source, dict):
         raise AuthoringWorkbenchError("Terminal conflict base source is malformed")
     import_id = _record_text(base_source, "import_id")
     config_fingerprint = workspace_successor_config_fingerprint(
-        inputs.base_document,
+        inputs.base.document,
         import_id,
         overlays={"terminal_conflict_merge": merge},
     )
     workspace_id = workspace_id_for_config(import_id, config_fingerprint)
-    root = Path(workspaces_root or default_workspaces_root()).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    destination = contained_no_replace_destination(
-        root,
-        Path(workspace_id),
-        "Conflict merge destination",
-        error_type=AuthoringWorkbenchError,
-    )
-    try:
-        with staged_directory(root, prefix=".conflict-merge-staging-") as staging:
-            base_snapshots = _stage_terminal_conflict_workspace(
-                staging, inputs, selected, merge, workspace_id, config_fingerprint
-            )
-            return _publish_staged_terminal_conflict_workspace(
-                _TerminalConflictPublication(
-                    staging, destination, merge, selected, base_snapshots, inputs
-                )
-            )
-    except (AuthoringAuthorityError, OSError) as error:
-        raise AuthoringWorkbenchError(str(error)) from error
+    return merge, workspace_id, config_fingerprint
 
 
 @dataclass(frozen=True)
 class _TerminalConflictSelection:
-    """Validated source material owned by the merge operation."""
+    """Only final state rows and small identities survive the recording audit."""
 
-    items: dict[str, dict[str, object]]
-    audio: dict[str, AuthoritySnapshot]
-    snapshots: list[AuthoritySnapshot | tuple[Path, str]]
-    directories: set[Path]
+    state: dict[str, object]
+    base_snapshots: list[tuple[Path, str]]
+    snapshots: list[tuple[Path, str]]
+    controls: tuple[TerminalReviewSource, ...]
     sources: list[TerminalConflictWorkspaceSource]
     ledgers: list[TerminalConflictWorkspaceLedger]
 
@@ -152,20 +167,12 @@ class _TerminalConflictMergeInputs:
 
     successor_snapshot: AuthoritySnapshot
     successor: TerminalConflictSuccessorDocument
-    resolution_root: Path
-    resolution_snapshot: AuthoritySnapshot
-    resolution: TerminalConflictResolutionDocument
+    evidence: TerminalResolutionEvidence
     report_snapshot: AuthoritySnapshot
+    review_report_snapshot: AuthoritySnapshot
     report: dict[str, object]
-    review_snapshot: AuthoritySnapshot
-    review: TerminalConflictReviewDocument
-    base_directory: Path
-    base_document: dict[str, object]
-    base_workspace_sha256: str
+    base: SuccessorBase
     base_workspace_id: str
-    base_state: dict[str, object]
-    base_state_sha256: str
-    base_queue_sha256: str
     report_workspaces: dict[str, dict[str, object]]
 
 
@@ -177,7 +184,6 @@ class _TerminalConflictPublication:
     destination: Path
     merge: dict[str, object]
     selected: _TerminalConflictSelection
-    base_snapshots: list[tuple[Path, str]]
     inputs: _TerminalConflictMergeInputs
 
 
@@ -188,24 +194,73 @@ def _load_terminal_conflict_merge_inputs(
     successor_snapshot, successor = _load_terminal_conflict_successor(
         successor_directory
     )
-    resolution_root, resolution_snapshot, resolution = _load_terminal_resolution(
-        successor
+    resolution_path = Path(successor["terminal_resolution"]).resolve()
+    evidence = load_terminal_resolution_evidence(resolution_path.parent)
+    if (
+        evidence.resolution_snapshot.path != resolution_path
+        or evidence.resolution_snapshot.sha256
+        != successor["terminal_resolution_sha256"]
+        or evidence.resolution["resolution_id"] != successor["terminal_resolution_id"]
+    ):
+        raise AuthoringWorkbenchError("Terminal conflict successor resolution changed")
+    report_snapshot = capture_authority_file(
+        successor["source_reconciliation"], "terminal conflict source reconciliation"
     )
-    report_snapshot, report, review_snapshot, review = _load_terminal_review_chain(
-        successor, resolution
-    )
-    _assert_terminal_conflict_chain(successor, resolution, report)
-    return _load_terminal_conflict_base(
-        base_workspace,
+    if report_snapshot.sha256 != successor["source_reconciliation_sha256"]:
+        raise AuthoringWorkbenchError("Terminal conflict source reconciliation changed")
+    try:
+        report = validate_authoring_reconciliation_document(
+            report_snapshot.json_document("terminal conflict source reconciliation")
+        )
+    except AuthoringReconciliationSchemaError as error:
+        raise AuthoringWorkbenchError(str(error)) from error
+    _assert_terminal_conflict_chain(successor, evidence.resolution, report)
+    # The successor may reference a separately serialized copy of the
+    # review report. Each file has its own byte identity and the same report ID.
+    review_report = report_snapshot
+    if Path(evidence.review["source_reconciliation"]) != report_snapshot.path:
+        review_report, _ = load_review_reconciliation(evidence.review)
+    if (
+        evidence.review["source_reconciliation_sha256"] != review_report.sha256
+        or evidence.review["source_report_id"] != report["report_id"]
+    ):
+        raise AuthoringWorkbenchError("Terminal conflict review reconciliation changed")
+    base = SuccessorBase.load(base_workspace, "terminal conflict base")
+    workspace_id = _record_text(base.document, "workspace_id")
+    if workspace_id != report["primary_workspace_id"]:
+        raise AuthoringWorkbenchError(
+            "Terminal conflict merge must use the reconciled primary workspace"
+        )
+    workspaces = {
+        _record_text(item, "workspace_id"): item
+        for item in _object_records(report["workspaces"], "workspaces")
+    }
+    primary = workspaces.get(workspace_id)
+    if (
+        primary is None
+        or Path(_record_text(primary, "workspace")).resolve() != base.directory
+    ):
+        raise AuthoringWorkbenchError(
+            "Terminal conflict base workspace differs from its reconciliation"
+        )
+    if (
+        primary["state_sha256"] != base.state_sha256
+        or primary["queue_sha256"] != base.queue_sha256
+        or primary["config_fingerprint"] != base.document["config_fingerprint"]
+    ):
+        raise AuthoringWorkbenchError(
+            "Terminal conflict base authority changed after reconciliation"
+        )
+    return _TerminalConflictMergeInputs(
         successor_snapshot,
         successor,
-        resolution_root,
-        resolution_snapshot,
-        resolution,
+        evidence,
         report_snapshot,
+        review_report,
         report,
-        review_snapshot,
-        review,
+        base,
+        workspace_id,
+        workspaces,
     )
 
 
@@ -221,72 +276,6 @@ def _load_terminal_conflict_successor(
             snapshot.json_document("terminal conflict successor"), successor_root
         )
     except (AuthoringAuthorityError, TerminalConflictSuccessorError) as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-
-
-def _load_terminal_resolution(
-    successor: TerminalConflictSuccessorDocument,
-) -> tuple[Path, AuthoritySnapshot, TerminalConflictResolutionDocument]:
-    try:
-        resolution_path = Path(successor["terminal_resolution"]).resolve()
-        resolution_root = resolution_path.parent
-        snapshot = capture_authority_file(
-            resolution_path, "terminal conflict resolution"
-        )
-        if snapshot.sha256 != successor["terminal_resolution_sha256"]:
-            raise AuthoringWorkbenchError(
-                "Terminal conflict successor resolution changed"
-            )
-        resolution = validate_terminal_conflict_resolution_document(
-            snapshot.json_document("terminal conflict resolution"), resolution_root
-        )
-        if (
-            resolution["resolution_id"] != successor["terminal_resolution_id"]
-            or assert_terminal_conflict_resolution_source_authorities(resolution_root)
-            != resolution
-        ):
-            raise AuthoringWorkbenchError(
-                "Terminal conflict successor resolution identity changed"
-            )
-        return resolution_root, snapshot, resolution
-    except (AuthoringAuthorityError, TerminalConflictResolutionError) as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-
-
-def _load_terminal_review_chain(
-    successor: TerminalConflictSuccessorDocument,
-    resolution: TerminalConflictResolutionDocument,
-) -> tuple[
-    AuthoritySnapshot,
-    dict[str, object],
-    AuthoritySnapshot,
-    TerminalConflictReviewDocument,
-]:
-    try:
-        report_snapshot = capture_authority_file(
-            successor["source_reconciliation"],
-            "terminal conflict source reconciliation",
-        )
-        if report_snapshot.sha256 != successor["source_reconciliation_sha256"]:
-            raise AuthoringWorkbenchError(
-                "Terminal conflict source reconciliation changed"
-            )
-        report = validate_authoring_reconciliation_document(
-            report_snapshot.json_document("terminal conflict source reconciliation")
-        )
-        review_snapshot = capture_authority_file(
-            resolution["source_review"], "terminal conflict source review"
-        )
-        review = validate_terminal_conflict_review_document(
-            review_snapshot.json_document("terminal conflict source review"),
-            review_snapshot.path.parent,
-        )
-        return report_snapshot, report, review_snapshot, review
-    except (
-        AuthoringAuthorityError,
-        AuthoringReconciliationSchemaError,
-        TerminalConflictReviewError,
-    ) as error:
         raise AuthoringWorkbenchError(str(error)) from error
 
 
@@ -326,99 +315,20 @@ def _assert_terminal_conflict_chain(
         )
 
 
-def _load_terminal_conflict_base(
-    base_workspace: str | Path,
-    successor_snapshot: AuthoritySnapshot,
-    successor: TerminalConflictSuccessorDocument,
-    resolution_root: Path,
-    resolution_snapshot: AuthoritySnapshot,
-    resolution: TerminalConflictResolutionDocument,
-    report_snapshot: AuthoritySnapshot,
-    report: dict[str, object],
-    review_snapshot: AuthoritySnapshot,
-    review: TerminalConflictReviewDocument,
-) -> _TerminalConflictMergeInputs:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
-    base_workspace_id = _record_text(base_document, "workspace_id")
-    if base_workspace_id != report["primary_workspace_id"]:
-        raise AuthoringWorkbenchError(
-            "Terminal conflict merge must use the reconciled primary workspace"
-        )
-    report_workspaces = {
-        _record_text(item, "workspace_id"): item
-        for item in _object_records(report["workspaces"], "workspaces")
-    }
-    base_report = report_workspaces.get(base_workspace_id)
-    if (
-        base_report is None
-        or Path(_record_text(base_report, "workspace")).resolve() != base_directory
-    ):
-        raise AuthoringWorkbenchError(
-            "Terminal conflict base workspace differs from its reconciliation"
-        )
-    _base_queue, base_state, _base_payload, base_state_sha256 = (
-        load_stable_workspace_generation_state(
-            base_directory,
-            base_document,
-            "terminal conflict base",
-            error_type=AuthoringWorkbenchError,
-        )
-    )
-    base_queue_sha256 = sha256_file(base_directory / "queue.jsonl")
-    if (
-        base_report["state_sha256"] != base_state_sha256
-        or base_report["queue_sha256"] != base_queue_sha256
-    ):
-        raise AuthoringWorkbenchError(
-            "Terminal conflict base authority changed after reconciliation"
-        )
-    return _TerminalConflictMergeInputs(
-        successor_snapshot,
-        successor,
-        resolution_root,
-        resolution_snapshot,
-        resolution,
-        report_snapshot,
-        report,
-        review_snapshot,
-        review,
-        base_directory,
-        base_document,
-        base_workspace_sha256,
-        base_workspace_id,
-        base_state,
-        base_state_sha256,
-        base_queue_sha256,
-        report_workspaces,
-    )
-
-
 @dataclass(frozen=True)
 class _SelectedTerminalConflictCandidate:
     queue_id: str
     next_action: str
-    resolved: TerminalConflictResolutionRecord
     candidate: TerminalConflictReviewCandidate
     source: TerminalConflictReviewSourceAuthority
-
-
-@dataclass(frozen=True)
-class _SelectedWorkspaceSnapshot:
-    directory: Path
-    document: dict[str, object]
-    workspace_sha256: str
-    state: AuthoritySnapshot
-    items_and_audio: dict[str, tuple[dict[str, object], bytes]]
 
 
 def _selected_terminal_conflict_candidates(
     inputs: _TerminalConflictMergeInputs,
 ) -> list[_SelectedTerminalConflictCandidate]:
-    review_cases = {item["queue_id"]: item for item in inputs.review["cases"]}
+    review_cases = {item["queue_id"]: item for item in inputs.evidence.review["cases"]}
     resolution_records = {
-        item["queue_id"]: item for item in inputs.resolution["resolutions"]
+        item["queue_id"]: item for item in inputs.evidence.resolution["resolutions"]
     }
     selected: list[_SelectedTerminalConflictCandidate] = []
     for projected in inputs.successor["resolved_terminal_conflicts"]:
@@ -461,179 +371,141 @@ def _selected_terminal_conflict_candidates(
             )
         selected.append(
             _SelectedTerminalConflictCandidate(
-                queue_id, projected["next_action"], resolved, candidate, source
+                queue_id, projected["next_action"], candidate, source
             )
         )
     return selected
 
 
-def _select_terminal_conflict_sources(
-    inputs: _TerminalConflictMergeInputs,
+def _selected_ledger(
+    selection: _SelectedTerminalConflictCandidate,
+    item: dict[str, object],
+) -> TerminalConflictWorkspaceLedger:
+    queue_id = selection.queue_id
+    expected_status = (
+        ("approved", "approved")
+        if selection.next_action == APPLY_APPROVED_OUTCOME
+        else ("generated", "rejected")
+    )
+    if (
+        selection.next_action not in {APPLY_APPROVED_OUTCOME, RETAIN_EXPLICIT_REJECTION}
+        or (item.get("status"), item.get("review_status")) != expected_status
+        or selection.candidate["authority"] != expected_status[1]
+    ):
+        raise AuthoringWorkbenchError(
+            f"Terminal conflict selected authority changed: {queue_id}"
+        )
+    if "terminal_conflict_resolution" in item:
+        raise AuthoringWorkbenchError(
+            f"Terminal conflict source was already resolved: {queue_id}"
+        )
+    # The resolution WAV and the original source both match this candidate's
+    # digest. Neither payload needs to survive until ledger construction.
+    authority = selection.source["review_authority"]
+    return {
+        "queue_id": queue_id,
+        "source_workspace_id": selection.source["workspace_id"],
+        "source_state_sha256": authority["state_sha256"],
+        "source_item_sha256": authority["item_sha256"],
+        "audio_sha256": authority["audio_sha256"],
+        "status": expected_status[0],
+        "review_status": expected_status[1],
+        "selected_candidate_id": selection.candidate["candidate_id"],
+        "next_action": selection.next_action,
+    }
+
+
+def _stage_terminal_conflict_sources(
+    inputs: _TerminalConflictMergeInputs, output: Path
 ) -> _TerminalConflictSelection:
-    """Select and snapshot one unambiguous source for every resolved conflict."""
-    selections = _selected_terminal_conflict_candidates(inputs)
-    authorities_by_workspace: dict[str, dict[str, ReviewAuthority]] = {}
-    for selection in selections:
-        authorities_by_workspace.setdefault(selection.source["workspace_id"], {})[
-            selection.queue_id
-        ] = ReviewAuthority(**selection.source["review_authority"])
-    workspaces: dict[str, _SelectedWorkspaceSnapshot] = {}
-    items: dict[str, dict[str, object]] = {}
-    audio: dict[str, AuthoritySnapshot] = {}
-    snapshots: list[AuthoritySnapshot | tuple[Path, str]] = []
-    directories = {inputs.base_directory}
-    source_records: dict[str, TerminalConflictWorkspaceSource] = {}
-    source_counts: Counter[str] = Counter()
+    grouped: dict[str, list[_SelectedTerminalConflictCandidate]] = {}
+    for selection in _selected_terminal_conflict_candidates(inputs):
+        grouped.setdefault(selection.source["workspace_id"], []).append(selection)
+    sources = terminal_review_sources(inputs.evidence.review, inputs.report_workspaces)
+    base = inputs.base
+    snapshots: list[tuple[Path, str]] = []
+    base_snapshots = [(base.directory / "workspace.json", base.workspace_sha256)]
+    # The primary workspace can be absent from the conflicting alternatives.
+    sources.setdefault(
+        inputs.base_workspace_id,
+        TerminalReviewSource(base.directory, base.state_sha256, base.queue_sha256, {}),
+    )
+    staged = StagedWavs(output, base_snapshots, error_type=AuthoringWorkbenchError)
+    target = base.projected_state()
+    items = cast(StateItems, target["items"])
+    retained = dict.fromkeys(base.items, staged)
+    records: list[TerminalConflictWorkspaceSource] = []
     ledgers: list[TerminalConflictWorkspaceLedger] = []
-    for selection in selections:
-        queue_id = selection.queue_id
-        resolved = selection.resolved
-        candidate = selection.candidate
-        source = selection.source
-        source_record = inputs.report_workspaces.get(source["workspace_id"])
-        if source_record is None:
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict source workspace is unavailable: {queue_id}"
-            )
-        cached = workspaces.get(source["workspace_id"])
-        if cached is None:
-            source_directory, source_document, source_workspace_sha256 = (
-                load_workspace_authority(_record_text(source_record, "workspace"))
-            )
-        else:
-            source_directory = cached.directory
-            source_document = cached.document
-            source_workspace_sha256 = cached.workspace_sha256
-        source_workspace_id = _record_text(source_document, "workspace_id")
-        source_config_fingerprint = _record_text(source_document, "config_fingerprint")
-        directories.add(source_directory)
-        state_path = Path(source["state"]).resolve()
-        queue_path = Path(source["queue"]).resolve()
-        if (
-            source_directory / "generated-audio/generation-state.sqlite3" != state_path
-            or source_directory / "queue.jsonl" != queue_path
-            or source_document["source"] != inputs.base_document["source"]
-            or source_record["config_fingerprint"] != source_config_fingerprint
-            or source_record["state_sha256"]
-            != source["review_authority"]["state_sha256"]
-            or source_record["queue_sha256"] != inputs.base_queue_sha256
-        ):
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict source authority is inconsistent: {queue_id}"
-            )
-        authority = ReviewAuthority(**source["review_authority"])
-        if cached is None:
-            try:
-                _state, item_audio = assert_review_authorities(
-                    state_path,
-                    authorities_by_workspace[source["workspace_id"]],
-                    queue_path,
+    for workspace_id, source in sources.items():
+        choices = grouped.get(workspace_id, [])
+        record = inputs.report_workspaces[workspace_id]
+        checked = None
+        checked_queue = None
+        is_base = workspace_id == inputs.base_workspace_id
+        if is_base:
+            checked = (base.state, base.state_sha256)
+            checked_queue = base.queue_sha256
+        elif choices:
+            with shared_workspace_state_reads(fresh=True):
+                directory, document, digest = load_workspace_authority(source.directory)
+                cached = cached_workspace_generation_state(directory, document)
+                if cached is not None:
+                    checked = (cached[1], cached[3])
+            if (
+                document["workspace_id"] != workspace_id
+                or document["source"] != base.document["source"]
+                or document["config_fingerprint"] != record["config_fingerprint"]
+                or source.queue_sha256 != base.queue_sha256
+            ):
+                raise AuthoringWorkbenchError(
+                    f"Terminal conflict source authority is inconsistent: {workspace_id}"
                 )
-                state_snapshot = capture_authority_file(
-                    state_path, "terminal conflict source state"
-                )
-            except (AuthoringAuthorityError, BulkGenerationError) as error:
-                raise AuthoringWorkbenchError(str(error)) from error
-            cached = _SelectedWorkspaceSnapshot(
-                source_directory,
-                source_document,
-                source_workspace_sha256,
-                state_snapshot,
-                item_audio,
+            checked_queue = workspace_queue_sha256(
+                document, error_type=AuthoringWorkbenchError
             )
-            workspaces[source["workspace_id"]] = cached
-            snapshots.extend(
-                (
-                    state_snapshot,
-                    (source_directory / "workspace.json", source_workspace_sha256),
-                    (queue_path, inputs.base_queue_sha256),
-                )
-            )
-        state_snapshot = cached.state
-        if state_snapshot.sha256 != authority.state_sha256:
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict source state changed: {queue_id}"
-            )
-        source_item, audio_payload = cached.items_and_audio[queue_id]
-        if (
-            not isinstance(source_item, dict)
-            or canonical_document_sha256(source_item) != authority.item_sha256
-            or source_item.get("file_sha256") != candidate["audio_sha256"]
-        ):
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict source item changed: {queue_id}"
-            )
-        expected_status = (
-            ("approved", "approved")
-            if selection.next_action == APPLY_APPROVED_OUTCOME
-            else ("generated", "rejected")
+            snapshots.append((directory / "workspace.json", digest))
+
+        rows = source.review_items(
+            checked_state=checked, checked_queue_sha256=checked_queue
         )
-        if (
-            selection.next_action
-            not in {APPLY_APPROVED_OUTCOME, RETAIN_EXPLICIT_REJECTION}
-            or (source_item.get("status"), source_item.get("review_status"))
-            != expected_status
-        ):
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict selected authority changed: {queue_id}"
-            )
-        resolution_audio = contained_workspace_path(
-            inputs.resolution_root,
-            safe_workspace_relative_path(
-                resolved["selected_audio"], "Terminal conflict resolution WAV"
-            ),
-            "Terminal conflict resolution WAV",
+        if not is_base:
+            destinations = {entry.queue_id: staged for entry in choices}
+            snapshots.extend(source.audit_recordings(rows, destinations))
+            for queue_id in destinations:
+                retained.pop(queue_id, None)
+        if not choices:
+            continue
+        records.append(
+            {
+                "workspace_id": workspace_id,
+                "config_fingerprint": _record_text(record, "config_fingerprint"),
+                "state_sha256": source.state_sha256,
+                "terminal_item_count": len(choices),
+            }
         )
-        try:
-            resolution_audio_snapshot = capture_authority_file(
-                resolution_audio,
-                "terminal conflict resolution WAV",
-                root=inputs.resolution_root,
-            )
-        except AuthoringAuthorityError as error:
-            raise AuthoringWorkbenchError(str(error)) from error
-        if (
-            resolution_audio_snapshot.sha256 != candidate["audio_sha256"]
-            or resolution_audio_snapshot.payload != audio_payload
-        ):
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict selected WAV changed: {queue_id}"
-            )
-        if "terminal_conflict_resolution" in source_item:
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict source was already resolved: {queue_id}"
-            )
-        ledger: TerminalConflictWorkspaceLedger = {
-            "queue_id": queue_id,
-            "source_workspace_id": source_workspace_id,
-            "source_state_sha256": state_snapshot.sha256,
-            "source_item_sha256": canonical_document_sha256(source_item),
-            "audio_sha256": resolution_audio_snapshot.sha256,
-            "status": expected_status[0],
-            "review_status": expected_status[1],
-            "selected_candidate_id": candidate["candidate_id"],
-            "next_action": selection.next_action,
-        }
-        items[queue_id] = copy.deepcopy(source_item)
-        audio[queue_id] = resolution_audio_snapshot
-        ledgers.append(ledger)
-        source_counts[source_workspace_id] += 1
-        source_records[source_workspace_id] = {
-            "workspace_id": source_workspace_id,
-            "config_fingerprint": source_config_fingerprint,
-            "state_sha256": state_snapshot.sha256,
-            "terminal_item_count": 0,
-        }
-        snapshots.append(resolution_audio_snapshot)
-    for workspace_id, count in source_counts.items():
-        source_records[workspace_id]["terminal_item_count"] = count
+        for entry in choices:
+            row = rows[entry.queue_id]
+            ledger = _selected_ledger(entry, row)
+            ledgers.append(ledger)
+            items[entry.queue_id] = {
+                **row,
+                "terminal_conflict_resolution": {
+                    key: value for key, value in ledger.items() if key != "queue_id"
+                },
+            }
+
+    # Even superseded recordings bind the base and must be checked under
+    # its publication lease. Write only paths still owned by the result.
+    base.audit_recordings(
+        retained, "Conflict merge base WAV", discarded_snapshots=base_snapshots
+    )
     return _TerminalConflictSelection(
-        items,
-        audio,
+        target,
+        base_snapshots,
         snapshots,
-        directories,
-        sorted(source_records.values(), key=lambda item: item["workspace_id"]),
-        sorted(ledgers, key=lambda item: item["queue_id"]),
+        tuple(sources.values()),
+        sorted(records, key=lambda value: value["workspace_id"]),
+        sorted(ledgers, key=lambda value: value["queue_id"]),
     )
 
 
@@ -644,64 +516,12 @@ def _stage_terminal_conflict_workspace(
     merge: dict[str, object],
     workspace_id: str,
     config_fingerprint: str,
-) -> list[tuple[Path, str]]:
-    """Materialize the immutable workspace before any source lease is acquired."""
-    base_snapshots = [
-        (inputs.base_directory / "workspace.json", inputs.base_workspace_sha256),
-        (
-            inputs.base_directory / "generated-audio/generation-state.sqlite3",
-            inputs.base_state_sha256,
-        ),
-    ]
-    for tree_name in ("provenance", "inputs"):
-        copy_workspace_tree_snapshot(
-            inputs.base_directory / tree_name,
-            staging / tree_name,
-            base_snapshots,
-            error_type=AuthoringWorkbenchError,
-        )
-    queue_payload = read_workspace_file_bytes(
-        inputs.base_directory / "queue.jsonl", "terminal conflict base queue"
+) -> None:
+    inputs.base.stage_inputs(staging, selected.base_snapshots)
+    write_generation_state(
+        staging / "generated-audio/generation-state.sqlite3", selected.state
     )
-    (staging / "queue.jsonl").write_bytes(queue_payload)
-    base_snapshots.append(
-        (inputs.base_directory / "queue.jsonl", inputs.base_queue_sha256)
-    )
-    output = staging / "generated-audio"
-    output.mkdir()
-    target_state = copy.deepcopy(inputs.base_state)
-    _generation_state_items(inputs.base_state)
-    staged = copy_generation_wavs(
-        inputs.base_directory,
-        output,
-        inputs.base_state,
-        base_snapshots,
-        "Conflict merge base WAV",
-        AuthoringWorkbenchError,
-    )
-    target_items = _generation_state_items(target_state)
-    for ledger in selected.ledgers:
-        queue_id = ledger["queue_id"]
-        source_item = selected.items[queue_id]
-        relative = safe_workspace_relative_path(
-            source_item["path"], f"Conflict result {queue_id!r} path"
-        )
-        audio = selected.audio[queue_id]
-        staged.replace(
-            queue_id,
-            target_items.get(queue_id),
-            relative,
-            audio.payload,
-            audio.sha256,
-            label="Terminal conflict WAV",
-        )
-        copied = copy.deepcopy(source_item)
-        copied["terminal_conflict_resolution"] = {
-            key: value for key, value in ledger.items() if key != "queue_id"
-        }
-        target_items[queue_id] = copied
-    write_generation_state(output / "generation-state.sqlite3", target_state)
-    workspace = copy.deepcopy(inputs.base_document)
+    workspace = inputs.base.document.copy()
     workspace.update(
         {
             "workspace_id": workspace_id,
@@ -715,7 +535,6 @@ def _stage_terminal_conflict_workspace(
         staging / "provenance/import.json", "conflict merge import snapshot"
     )
     validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    return base_snapshots
 
 
 def _publish_staged_terminal_conflict_workspace(
@@ -723,59 +542,73 @@ def _publish_staged_terminal_conflict_workspace(
 ) -> WorkspaceCreationResult:
     """Revalidate immutable inputs under source leases and atomically publish staging."""
     try:
+        controls = publication.selected.controls
+        for source in controls:
+            source.assert_paths()
         source_lease_context = generation_publication_leases(
-            (
-                (
-                    source_directory / "generated-audio",
-                    publication.inputs.base_queue_sha256,
-                )
-                for source_directory in publication.selected.directories
-            ),
+            ((source.state_path.parent, source.queue_sha256) for source in controls),
             process_checker=process_is_alive,
         )
         with source_lease_context as held_leases:
-            for source_directory in sorted(publication.selected.directories):
-                source_output = source_directory / "generated-audio"
+            for source in controls:
+                source_output = source.state_path.parent
                 if any(source_output.rglob("*.partial.wav")):
                     raise AuthoringWorkbenchError(
                         "Terminal conflict source became active before publication"
                     )
-            for path, digest in publication.base_snapshots:
-                if not path.is_file() or sha256_file(path) != digest:
-                    raise AuthoringWorkbenchError(
-                        "Terminal conflict base changed before workspace publication"
-                    )
-            for snapshot in publication.selected.snapshots:
-                if isinstance(snapshot, AuthoritySnapshot):
-                    assert_authority_snapshot(snapshot, "terminal conflict source")
-                else:
-                    path, digest = snapshot
-                    if not path.is_file() or sha256_file(path) != digest:
+            for label, snapshots in (
+                ("base", publication.selected.base_snapshots),
+                ("source", publication.selected.snapshots),
+            ):
+                for path, digest in snapshots:
+                    if (
+                        path.resolve() != path
+                        or not path.is_file()
+                        or sha256_file(path) != digest
+                    ):
                         raise AuthoringWorkbenchError(
-                            "Terminal conflict source changed before workspace publication"
+                            f"Terminal conflict {label} changed before workspace publication"
                         )
-            assert_authority_snapshot(
-                publication.inputs.successor_snapshot, "terminal conflict successor"
-            )
-            assert_authority_snapshot(
-                publication.inputs.resolution_snapshot, "terminal conflict resolution"
-            )
-            assert_authority_snapshot(
-                publication.inputs.report_snapshot,
-                "terminal conflict source reconciliation",
-            )
-            assert_authority_snapshot(
-                publication.inputs.review_snapshot, "terminal conflict source review"
+            inputs = publication.inputs
+            previous = inputs.evidence
+            current = load_terminal_resolution_evidence(
+                previous.resolution_snapshot.path.parent
             )
             if (
-                assert_terminal_conflict_resolution_source_authorities(
-                    publication.inputs.resolution_root
-                )
-                != publication.inputs.resolution
+                current.resolution_snapshot.sha256
+                != previous.resolution_snapshot.sha256
             ):
                 raise AuthoringWorkbenchError(
-                    "Terminal conflict sources changed before workspace publication"
+                    "Terminal conflict resolution changed before workspace publication"
                 )
+            current.assert_current_documents()
+            assert_authority_snapshot(
+                inputs.successor_snapshot, "terminal conflict successor"
+            )
+            assert_authority_snapshot(
+                inputs.report_snapshot, "terminal conflict source reconciliation"
+            )
+            if inputs.review_report_snapshot is not inputs.report_snapshot:
+                assert_authority_snapshot(
+                    inputs.review_report_snapshot,
+                    "terminal conflict review reconciliation",
+                )
+            for source in controls:
+                try:
+                    source.assert_controls()
+                except (
+                    TerminalConflictReviewError,
+                    BulkGenerationError,
+                    OSError,
+                ) as error:
+                    label = (
+                        "base"
+                        if source.directory == inputs.base.directory
+                        else "source"
+                    )
+                    raise AuthoringWorkbenchError(
+                        f"Terminal conflict {label} changed before workspace publication: {error}"
+                    ) from error
             for lease in held_leases:
                 lease.assert_owned()
             if publication.destination.exists():
@@ -816,13 +649,6 @@ def _object_records(value: object, label: str) -> list[dict[str, object]]:
     if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
         raise AuthoringWorkbenchError(f"Terminal conflict {label} are malformed")
     return value
-
-
-def _generation_state_items(state: dict[str, object]) -> dict[str, object]:
-    items = state.get("items")
-    if not isinstance(items, dict):
-        raise AuthoringWorkbenchError("Generation state items are malformed")
-    return items
 
 
 def _record_text(record: dict[str, object], field: str) -> str:

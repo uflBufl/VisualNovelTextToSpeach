@@ -13,6 +13,7 @@ from tests.terminal_conflict_fixtures import (
     create_terminal_conflict_fixture,
     create_terminal_conflict_review,
 )
+from vntts import path_safety
 from vntts.authoring.authority import AuthoringAuthorityError
 from vntts.authoring.bulk_generation import load_generation_state
 from vntts.authoring.generation_manifest import approved_manifest_entries
@@ -186,23 +187,31 @@ class TerminalConflictSessionTest(unittest.TestCase):
                 workspace: tree_hashes(workspace) for workspace in (primary, secondary)
             }
 
-            with patch.object(
-                workspace_module,
-                "assert_review_authorities",
-                wraps=workspace_module.assert_review_authorities,
-            ) as validate_selected:
+            controls = {
+                source_state_path,
+                primary / "queue.jsonl",
+                secondary / "generated-audio/generation-state.sqlite3",
+                secondary / "queue.jsonl",
+            }
+            prepared, rechecked = [], []
+            acquire = path_safety.open_regular_candidate
+
+            def track(path, flags):
+                if Path(path) in controls:
+                    held = (
+                        source_state_path.parent / ".generation-lease.json"
+                    ).exists()
+                    (rechecked if held else prepared).append(Path(path))
+                return acquire(path, flags)
+
+            with patch.object(path_safety, "open_regular_candidate", track):
                 result = merge_terminal_conflict_resolution(
                     primary, successor, root / "workspaces"
                 )
             self.assertTrue(result.created)
-            validate_selected.assert_called_once()
-            state_path, authorities, queue_path = validate_selected.call_args.args
-            self.assertEqual(state_path, source_state_path)
-            self.assertEqual(queue_path, primary / "queue.jsonl")
-            self.assertEqual(set(authorities), queue_ids)
-            self.assertEqual(
-                len({value.item_sha256 for value in authorities.values()}), 2
-            )
+            self.assertCountEqual(prepared, controls)
+            self.assertCountEqual(rechecked, controls)
+            self.assertEqual(len(queue_ids), 2)
             self._assert_exact_approved_merge(
                 primary, result.directory, queue_ids, source_state
             )

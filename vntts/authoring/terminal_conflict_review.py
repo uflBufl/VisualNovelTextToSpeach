@@ -36,16 +36,25 @@ from vntts.authoring.bulk_generation import (
     process_started_at,
 )
 from vntts.authoring.generation_lease import is_process_id
-from vntts.authoring.generation_review import ReviewAuthority, load_review_audio_bytes
+from vntts.authoring.generation_review import (
+    ReviewAuthority,
+    review_snapshot_item,
+)
+from vntts.authoring.generation_state import (
+    StateItems,
+    generation_state_items,
+    generation_state_sha256,
+    generation_state_snapshot,
+)
 from vntts.authoring.publication import (
     AtomicPublicationError,
     no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.reconciliation import (
-    AuthoringReconciliationError,
-    load_authoring_reconciliation,
+from vntts.authoring.reconciliation_schema import (
+    AuthoringReconciliationSchemaError,
+    validate_authoring_reconciliation_document,
 )
 from vntts.authoring.terminal_conflict_records import (
     require_terminal_conflict_file,
@@ -55,11 +64,17 @@ from vntts.authoring.terminal_conflict_records import (
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     list_review_items,
-    prepare_review_audio,
 )
 from vntts.authoring.workbench_contracts import ReviewItem
+from vntts.authoring.workspace_foundation import StagedWavs
+from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
-from vntts.path_safety import read_regular_bytes, read_regular_text
+from vntts.path_safety import (
+    contained_regular_file,
+    read_regular_bytes,
+    read_regular_text,
+    safe_relative_path,
+)
 
 TERMINAL_CONFLICT_REVIEW_SCHEMA = "vntts.authoring-terminal-conflict-review"
 TERMINAL_CONFLICT_REVIEW_VERSION = 1
@@ -106,7 +121,7 @@ class _TerminalConflictCandidateDraft(TypedDict):
     audio_sha256: str
     workspace_ids: list[str]
     source_authorities: list[TerminalConflictReviewSourceAuthority]
-    audio_bytes: NotRequired[bytes]
+    audio_path: Path
 
 
 class TerminalConflictReviewCase(TypedDict):
@@ -279,18 +294,16 @@ def _review_publication_input(reconciliation_path: Path) -> _ReviewPublicationIn
         report_snapshot = capture_authority_file(
             reconciliation_path, "authoring reconciliation"
         )
-        report = load_authoring_reconciliation(report_snapshot.path).document
+        report = validate_authoring_reconciliation_document(
+            report_snapshot.json_document("authoring reconciliation")
+        )
     except (
         AuthoringAuthorityError,
-        AuthoringReconciliationError,
+        AuthoringReconciliationSchemaError,
         OSError,
         ValueError,
     ) as error:
         raise TerminalConflictReviewError(str(error)) from error
-    if read_regular_bytes(report_snapshot.path) != report_snapshot.payload:
-        raise TerminalConflictReviewError(
-            "Authoring reconciliation changed while it was loaded"
-        )
     conflicts = _objects(report.get("terminal_conflicts"), "terminal conflicts")
     if not conflicts:
         raise TerminalConflictReviewError(
@@ -383,6 +396,7 @@ def _review_candidate_drafts(
             or hashlib.sha256(row.text.encode("utf-8")).hexdigest()
             != occurrence["text_sha256"]
             or row.authority is None
+            or row.audio is None
             or row.state is None
             or row.queue is None
         ):
@@ -397,21 +411,15 @@ def _review_candidate_drafts(
             raise TerminalConflictReviewError(
                 f"Conflict source changed after reconciliation: {workspace_id}"
             )
-        try:
-            audio = prepare_review_audio(row)
-        except AuthoringWorkbenchError as error:
-            raise TerminalConflictReviewError(str(error)) from error
-        digest = hashlib.sha256(audio).hexdigest()
-        if digest != row.authority.audio_sha256:
-            raise TerminalConflictReviewError(
-                f"Conflict WAV changed: {workspace_id}/{queue_id}"
-            )
+        # The workspace projection already bound this row to its state and
+        # queue. Read one original per distinct candidate when staging it.
+        digest = row.authority.audio_sha256
         candidate = candidates.setdefault(
             (authority_name, digest),
             {
                 "authority": authority_name,
                 "audio_sha256": digest,
-                "audio_bytes": audio,
+                "audio_path": row.audio,
                 "workspace_ids": [],
                 "source_authorities": [],
             },
@@ -466,12 +474,13 @@ def _stable_review_candidates(
         )
         destination = staging / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        audio_bytes = candidate.pop("audio_bytes", None)
-        if audio_bytes is None:
-            raise TerminalConflictReviewError(
-                f"Conflict WAV changed while copied: {queue_id}"
-            )
-        destination.write_bytes(audio_bytes)
+        try:
+            recording = capture_authority_file(candidate["audio_path"], "conflict WAV")
+        except AuthoringAuthorityError as error:
+            raise TerminalConflictReviewError(str(error)) from error
+        if recording.sha256 != digest:
+            raise TerminalConflictReviewError(f"Conflict WAV changed: {queue_id}")
+        destination.write_bytes(recording.payload)
         copied_payload = read_regular_bytes(destination)
         if hashlib.sha256(copied_payload).hexdigest() != digest:
             raise TerminalConflictReviewError(
@@ -597,11 +606,7 @@ def publish_terminal_conflict_review(
             raise TerminalConflictReviewError(
                 "Terminal conflict review changed while loaded"
             )
-        try:
-            assert_authority_snapshot(inputs.snapshot, "authoring reconciliation")
-        except AuthoringAuthorityError as error:
-            raise TerminalConflictReviewError(str(error)) from error
-        _assert_source_authorities(review)
+        _assert_source_authorities(review, publication=inputs)
         review_id = review["review_id"]
         if output_exists:
             existing = load_terminal_conflict_review(output)
@@ -1327,15 +1332,17 @@ def assert_terminal_conflict_review_source_authorities(
     _assert_source_authorities(review)
 
 
-def _source_reconciliation(
+def load_review_reconciliation(
     review: TerminalConflictReviewDocument,
 ) -> tuple[AuthoritySnapshot, dict[str, JsonDocument]]:
     try:
         report_snapshot = capture_authority_file(
             review["source_reconciliation"], "source reconciliation"
         )
-        report = load_authoring_reconciliation(report_snapshot.path).document
-    except (AuthoringAuthorityError, AuthoringReconciliationError) as error:
+        report = validate_authoring_reconciliation_document(
+            report_snapshot.json_document("authoring reconciliation")
+        )
+    except (AuthoringAuthorityError, AuthoringReconciliationSchemaError) as error:
         raise TerminalConflictReviewError(str(error)) from error
     if (
         report_snapshot.sha256 != review["source_reconciliation_sha256"]
@@ -1351,61 +1358,185 @@ def _source_reconciliation(
     return report_snapshot, workspace_records
 
 
-def _assert_candidate_source_authority(
-    case: TerminalConflictReviewCase,
-    candidate: TerminalConflictReviewCandidate,
-    source: TerminalConflictReviewSourceAuthority,
-    workspace_records: dict[str, JsonDocument],
-) -> None:
-    workspace_id = source["workspace_id"]
-    workspace_record = workspace_records.get(workspace_id)
-    if workspace_record is None:
-        raise TerminalConflictReviewError(
-            "Terminal conflict workspace disappeared from reconciliation"
-        )
-    workspace = Path(
-        _text(workspace_record.get("workspace"), "Workspace path")
-    ).resolve()
-    expected_state = (
-        workspace / "generated-audio" / "generation-state.sqlite3"
-    ).resolve()
-    expected_queue = (workspace / "queue.jsonl").resolve()
-    state_path = Path(source["state"])
-    queue_path = Path(source["queue"])
-    if state_path != expected_state or queue_path != expected_queue:
-        raise TerminalConflictReviewError(
-            f"Terminal conflict source paths changed: {workspace_id}"
-        )
-    try:
-        authority = ReviewAuthority(**source["review_authority"])
+@dataclass(frozen=True)
+class TerminalReviewSource:
+    """All candidates attributed to one state and queue in a reconciliation."""
+
+    directory: Path
+    state_sha256: str
+    queue_sha256: str
+    authorities: dict[str, ReviewAuthority]
+
+    @property
+    def state_path(self) -> Path:
+        return self.directory / "generated-audio/generation-state.sqlite3"
+
+    @property
+    def queue_path(self) -> Path:
+        return self.directory / "queue.jsonl"
+
+    def assert_paths(self) -> None:
         if (
-            authority.state_sha256 != workspace_record["state_sha256"]
-            or authority.queue_sha256 != workspace_record["queue_sha256"]
+            self.state_path.resolve() != self.state_path
+            or self.queue_path.resolve() != self.queue_path
+        ):
+            raise TerminalConflictReviewError("Terminal conflict source paths changed")
+
+    def assert_controls(self) -> None:
+        self.assert_paths()
+        if (
+            generation_state_sha256(self.state_path) != self.state_sha256
+            or sha256_file(self.queue_path) != self.queue_sha256
         ):
             raise TerminalConflictReviewError(
-                f"Terminal conflict reconciliation authority changed: {workspace_id}"
+                "Terminal conflict authority changed during review"
             )
-        payload = load_review_audio_bytes(
-            state_path, queue_path, case["queue_id"], authority
-        )
-    except (BulkGenerationError, TypeError) as error:
-        raise TerminalConflictReviewError(
-            f"Terminal conflict authority changed: {workspace_id}"
-        ) from error
-    if hashlib.sha256(payload).hexdigest() != candidate["audio_sha256"]:
-        raise TerminalConflictReviewError(
-            f"Terminal conflict authority changed: {workspace_id}"
-        )
+
+    def review_items(
+        self,
+        *,
+        checked_state: tuple[JsonDocument, str] | None = None,
+        checked_queue_sha256: str | None = None,
+    ) -> StateItems:
+        """Check each item identity once. The caller must still check its WAV."""
+        if checked_state is None:
+            state, digest, _ = generation_state_snapshot(
+                self.state_path, selected_queue_ids=frozenset(self.authorities)
+            )
+        else:
+            state, digest = checked_state
+        if checked_queue_sha256 is None:
+            checked_queue_sha256 = sha256_file(self.queue_path)
+        if (
+            digest != self.state_sha256
+            or checked_queue_sha256 != self.queue_sha256
+            or state.get("queue_sha256") != self.queue_sha256
+        ):
+            raise TerminalConflictReviewError("Terminal conflict authority changed")
+        items = generation_state_items(state)
+        rows = {}
+        for queue_id, authority in self.authorities.items():
+            row = review_snapshot_item(items, queue_id, authority)
+            if row.get("file_sha256") != authority.audio_sha256:
+                raise TerminalConflictReviewError(
+                    f"Terminal conflict authority changed: {queue_id}"
+                )
+            rows[queue_id] = row
+        return rows
+
+    def audit_recordings(
+        self,
+        rows: StateItems,
+        destinations: dict[str, StagedWavs],
+    ) -> list[tuple[Path, str]]:
+        """Verify both alternatives, copying only the selected source recordings."""
+        owners: dict[Path, list[str]] = {}
+        for queue_id, row in rows.items():
+            relative = safe_relative_path(
+                row.get("path"),
+                "Terminal conflict source WAV",
+                error_type=TerminalConflictReviewError,
+            )
+            owners.setdefault(relative, []).append(queue_id)
+        snapshots = []
+        for relative, queue_ids in owners.items():
+            path = contained_regular_file(
+                self.state_path.parent,
+                relative,
+                "Terminal conflict source WAV",
+                error_type=TerminalConflictReviewError,
+            )
+            capture = capture_authority_file(path, "terminal conflict source WAV")
+            for queue_id in queue_ids:
+                if capture.sha256 != self.authorities[queue_id].audio_sha256:
+                    raise TerminalConflictReviewError(
+                        f"Terminal conflict authority changed: {queue_id}"
+                    )
+                if queue_id in destinations:
+                    destinations[queue_id].write_verified(
+                        queue_id,
+                        relative,
+                        capture.payload,
+                        capture.sha256,
+                        label="Terminal conflict WAV",
+                    )
+            snapshots.append((path, capture.sha256))
+        return snapshots
 
 
-def _assert_source_authorities(review: TerminalConflictReviewDocument) -> None:
-    report_snapshot, workspace_records = _source_reconciliation(review)
+def terminal_review_sources(
+    review: TerminalConflictReviewDocument,
+    workspace_records: dict[str, JsonDocument],
+) -> dict[str, TerminalReviewSource]:
+    """Bind all choices, including rejected and unselected ones, to their report."""
+    groups: dict[str, TerminalReviewSource] = {}
     for case in review["cases"]:
+        queue_id = case["queue_id"]
         for candidate in case["candidates"]:
             for source in candidate["source_authorities"]:
-                _assert_candidate_source_authority(
-                    case, candidate, source, workspace_records
-                )
+                workspace_id = source["workspace_id"]
+                group = groups.get(workspace_id)
+                if group is None:
+                    record = workspace_records.get(workspace_id)
+                    if record is None:
+                        raise TerminalConflictReviewError(
+                            "Terminal conflict workspace disappeared from reconciliation"
+                        )
+                    group = TerminalReviewSource(
+                        Path(
+                            _text(record.get("workspace"), "Workspace path")
+                        ).resolve(),
+                        _sha256(record["state_sha256"], "Workspace state digest"),
+                        _sha256(record["queue_sha256"], "Workspace queue digest"),
+                        {},
+                    )
+                    group.assert_paths()
+                    groups[workspace_id] = group
+                if (
+                    Path(source["state"]) != group.state_path
+                    or Path(source["queue"]) != group.queue_path
+                ):
+                    raise TerminalConflictReviewError(
+                        f"Terminal conflict source paths changed: {workspace_id}"
+                    )
+                authority = ReviewAuthority(**source["review_authority"])
+                if (
+                    authority.state_sha256 != group.state_sha256
+                    or authority.queue_sha256 != group.queue_sha256
+                    or authority.audio_sha256 != candidate["audio_sha256"]
+                    or queue_id in group.authorities
+                ):
+                    raise TerminalConflictReviewError(
+                        f"Terminal conflict reconciliation authority changed: {workspace_id}"
+                    )
+                group.authorities[queue_id] = authority
+    return groups
+
+
+def _assert_source_authorities(
+    review: TerminalConflictReviewDocument,
+    *,
+    publication: _ReviewPublicationInput | None = None,
+) -> None:
+    if publication is None:
+        report_snapshot, workspace_records = load_review_reconciliation(review)
+    else:
+        # The staged review was compared with the projection of this report.
+        report_snapshot, workspace_records = (
+            publication.snapshot,
+            publication.workspace_records,
+        )
+    groups = terminal_review_sources(review, workspace_records)
+    try:
+        for group in groups.values():
+            group.audit_recordings(group.review_items(), {})
+        # A writer may have committed while a different recording was read.
+        for group in groups.values():
+            group.assert_controls()
+    except (AuthoringAuthorityError, BulkGenerationError, OSError) as error:
+        raise TerminalConflictReviewError(
+            f"Terminal conflict authority changed: {error}"
+        ) from error
     try:
         assert_authority_snapshot(report_snapshot, "source reconciliation")
     except AuthoringAuthorityError as error:
@@ -1749,10 +1880,12 @@ __all__ = [
     "TerminalConflictReview",
     "TerminalConflictReviewError",
     "TerminalConflictReviewSession",
-    "assert_terminal_conflict_review_source_authorities",
+    "TerminalReviewSource",
     "assert_terminal_conflict_progress_carry_forward",
+    "assert_terminal_conflict_review_source_authorities",
     "carry_approved_cohort_terminal_conflict_decisions",
     "carry_terminal_conflict_decisions",
+    "load_review_reconciliation",
     "load_terminal_conflict_review",
     "load_terminal_conflict_candidate_audio",
     "load_terminal_conflict_review_document",
@@ -1760,6 +1893,7 @@ __all__ = [
     "load_terminal_conflict_review_session",
     "publish_terminal_conflict_review",
     "record_terminal_conflict_decision",
+    "terminal_review_sources",
     "validate_terminal_conflict_review_document",
     "validate_terminal_conflict_review_progress_document",
 ]

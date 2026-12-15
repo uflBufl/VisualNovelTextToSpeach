@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import vntts.authoring.terminal_conflict_successor as successor_module
 from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
+from vntts.authoring import authority
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.terminal_conflict_resolution import (
@@ -216,6 +217,48 @@ class TerminalConflictSuccessorTest(unittest.TestCase):
 
             self.assertFalse((root / "successor").exists())
             self.assertEqual(list(root.glob(".successor.staging-*")), [])
+
+    def test_each_phase_reads_selected_wav_once_and_rejects_late_changes(self):
+        for target, error in (("wav", "WAV changed"), ("json", "resolution changed")):
+            with self.subTest(target=target), TemporaryDirectory() as directory:
+                root = Path(directory)
+                _, report, resolution = self.create_resolution(root, "approved")
+                audio = next(resolution.rglob("*.wav")).resolve()
+                document = resolution / "resolution.json"
+                check_history = (
+                    successor_module.assert_terminal_conflict_review_source_authorities
+                )
+                read = authority.read_regular_bytes
+                events = []
+
+                def read_file(path):
+                    if path == audio:
+                        events.append("wav")
+                        if target == "json" and events.count("wav") == 2:
+                            document.write_bytes(document.read_bytes() + b"\n")
+                    return read(path)
+
+                def check_and_replace(review):
+                    check_history(review)
+                    events.append("history")
+                    if target == "wav" and events.count("history") == 2:
+                        audio.write_bytes(b"changed")
+
+                with (
+                    patch.object(authority, "read_regular_bytes", read_file),
+                    patch.object(
+                        successor_module,
+                        "assert_terminal_conflict_review_source_authorities",
+                        check_and_replace,
+                    ),
+                    self.assertRaisesRegex(TerminalConflictSuccessorError, error),
+                ):
+                    publish_terminal_conflict_successor(
+                        report, resolution, root / "successor"
+                    )
+
+                self.assertEqual(events, ["wav", "history", "history", "wav"])
+                self.assertFalse((root / "successor").exists())
 
     def test_successor_schema_and_exact_inventory_fail_closed(self):
         with TemporaryDirectory() as directory:

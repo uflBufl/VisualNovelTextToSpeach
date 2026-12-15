@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias, TypedDict, TypeGuard
@@ -45,7 +44,6 @@ from vntts.authoring.terminal_conflict_review import (
     validate_terminal_conflict_review_progress_document,
 )
 from vntts.json_types import has_schema_version, is_json_object
-from vntts.path_safety import read_regular_bytes
 
 TERMINAL_CONFLICT_RESOLUTION_SCHEMA = "vntts.authoring-terminal-conflict-resolution"
 TERMINAL_CONFLICT_RESOLUTION_VERSION = 1
@@ -116,17 +114,30 @@ class _ResolutionRecords:
     records: list[TerminalConflictResolutionRecord]
     selected_count: int
     neither_count: int
-    selected_snapshots: list[AuthoritySnapshot]
+    selected_sources: list[tuple[str, str]]
 
 
 @dataclass(frozen=True)
-class _ResolutionAuthorityInputs:
+class TerminalResolutionEvidence:
+    """Bound documents and verified copies, excluding historical workspace checks."""
+
     resolution_snapshot: AuthoritySnapshot
     resolution: TerminalConflictResolutionDocument
     review_snapshot: AuthoritySnapshot
     review: TerminalConflictReviewDocument
     progress_snapshot: AuthoritySnapshot
     progress: TerminalConflictReviewProgress
+
+    def assert_current_documents(self) -> None:
+        """Recheck the captured JSON bytes after verifying audio and sources."""
+        for snapshot, label in (
+            (self.resolution_snapshot, "terminal conflict resolution"),
+            (self.review_snapshot, "terminal conflict source review"),
+            (self.progress_snapshot, "terminal conflict source progress"),
+        ):
+            assert_authority_snapshot(
+                snapshot, label, error_type=TerminalConflictResolutionError
+            )
 
 
 def _contained_file(root: str | Path, value: object, label: str) -> Path:
@@ -219,7 +230,7 @@ def publish_terminal_conflict_resolution(
         atomic_write_json(staging / "resolution.json", document, sort_keys=True)
         load_terminal_conflict_resolution(staging)
 
-        _assert_resolution_publication_sources(inputs, built.selected_snapshots)
+        _assert_resolution_publication_sources(inputs, built.selected_sources)
         if output_exists:
             existing = load_terminal_conflict_resolution(output)
             if existing.resolution_id != resolution_id:
@@ -271,7 +282,7 @@ def _build_resolution_records(
     staging: Path,
 ) -> _ResolutionRecords:
     records: list[TerminalConflictResolutionRecord] = []
-    selected_snapshots: list[AuthoritySnapshot] = []
+    selected_sources: list[tuple[str, str]] = []
     selected_count = 0
     neither_count = 0
     for position, case in enumerate(review["cases"], start=1):
@@ -310,28 +321,15 @@ def _build_resolution_records(
             raise TerminalConflictResolutionError(
                 f"Terminal conflict decision is not a current candidate: {case['queue_id']}"
             )
-        source = _contained_file(
-            review_root, candidate["audio"], "selected candidate WAV"
-        )
-        try:
-            snapshot = capture_authority_file(
-                source,
-                "selected terminal conflict WAV",
-                root=review_root,
-            )
-        except AuthoringAuthorityError as error:
-            raise TerminalConflictResolutionError(str(error)) from error
-        if snapshot.sha256 != candidate["audio_sha256"]:
-            raise TerminalConflictResolutionError(
-                f"Selected terminal conflict WAV changed: {case['queue_id']}"
-            )
-        selected_snapshots.append(snapshot)
+        source = candidate["audio"], candidate["audio_sha256"]
+        payload = _selected_wav(review_root, *source)
+        selected_sources.append(source)
         relative = Path("audio") / f"{position:02d}.wav"
         destination = staging / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(snapshot.payload)
+        destination.write_bytes(payload)
         try:
-            info = pcm16_mono_layout(snapshot.payload)
+            info = pcm16_mono_layout(payload)
         except Pcm16MonoWavError as error:
             raise TerminalConflictResolutionError(str(error)) from error
         selected_count += 1
@@ -348,15 +346,13 @@ def _build_resolution_records(
                 "selected_candidate_id": candidate["candidate_id"],
                 "selected_authority": candidate["authority"],
                 "selected_audio": relative.as_posix(),
-                "selected_audio_sha256": snapshot.sha256,
+                "selected_audio_sha256": candidate["audio_sha256"],
                 "sample_rate": info.sample_rate,
                 "sample_count": info.sample_count,
             }
         )
     records.sort(key=lambda value: value["queue_id"])
-    return _ResolutionRecords(
-        records, selected_count, neither_count, selected_snapshots
-    )
+    return _ResolutionRecords(records, selected_count, neither_count, selected_sources)
 
 
 def _resolution_body(
@@ -384,16 +380,16 @@ def _resolution_body(
 
 
 def _assert_resolution_publication_sources(
-    inputs: _ResolutionInputs, selected_snapshots: list[AuthoritySnapshot]
+    inputs: _ResolutionInputs, selected_sources: list[tuple[str, str]]
 ) -> None:
     try:
+        assert_terminal_conflict_review_source_authorities(inputs.review)
         assert_authority_snapshot(inputs.review_snapshot, "terminal conflict review")
         assert_authority_snapshot(
             inputs.progress_snapshot, "terminal conflict progress"
         )
-        for snapshot in selected_snapshots:
-            assert_authority_snapshot(snapshot, "selected terminal conflict WAV")
-        assert_terminal_conflict_review_source_authorities(inputs.review)
+        for relative, digest in selected_sources:
+            _selected_wav(inputs.review_snapshot.path.parent, relative, digest)
     except (AuthoringAuthorityError, TerminalConflictReviewError) as error:
         raise TerminalConflictResolutionError(str(error)) from error
 
@@ -435,32 +431,31 @@ def assert_terminal_conflict_resolution_source_authorities(
     directory: str | Path,
 ) -> TerminalConflictResolutionDocument:
     """Recheck resolution, review, progress and every historical source CAS."""
-    root = _directory(directory, "terminal conflict resolution")
-    inputs = _load_resolution_authority_inputs(root)
-    decisions: dict[str, TerminalConflictReviewDecision] = {
-        item["case_id"]: item for item in inputs.progress["decisions"]
-    }
-    cases: dict[str, TerminalConflictReviewCase] = {
-        item["case_id"]: item for item in inputs.review["cases"]
-    }
+    inputs = load_terminal_resolution_evidence(directory)
     try:
-        selected_snapshots = [
-            snapshot
-            for record in inputs.resolution["resolutions"]
-            if (
-                snapshot := _assert_resolution_record_source(
-                    record, cases, decisions, root
-                )
-            )
-            is not None
-        ]
-        _assert_resolution_authority_inputs(inputs, selected_snapshots)
-    except (AuthoringAuthorityError, TerminalConflictReviewError) as error:
+        assert_terminal_conflict_review_source_authorities(inputs.review)
+    except TerminalConflictReviewError as error:
         raise TerminalConflictResolutionError(str(error)) from error
+    for record in inputs.resolution["resolutions"]:
+        if record["selected_audio"] is not None:
+            _selected_wav(
+                inputs.resolution_snapshot.path.parent,
+                record["selected_audio"],
+                record["selected_audio_sha256"],
+            )
+    inputs.assert_current_documents()
     return inputs.resolution
 
 
-def _load_resolution_authority_inputs(root: Path) -> _ResolutionAuthorityInputs:
+def load_terminal_resolution_evidence(
+    directory: str | Path,
+) -> TerminalResolutionEvidence:
+    """Verify one resolution and its review copies, progress and carried decisions.
+
+    Callers must check historical source authorities separately and recheck this
+    evidence at the publication boundary.
+    """
+    root = _directory(directory, "terminal conflict resolution")
     try:
         resolution_snapshot = capture_authority_file(
             root / "resolution.json", "terminal conflict resolution"
@@ -497,10 +492,17 @@ def _load_resolution_authority_inputs(root: Path) -> _ResolutionAuthorityInputs:
             raise TerminalConflictResolutionError(
                 "Terminal conflict resolution source identity changed"
             )
-        assert_terminal_conflict_review_source_authorities(review)
     except (AuthoringAuthorityError, TerminalConflictReviewError) as error:
         raise TerminalConflictResolutionError(str(error)) from error
-    return _ResolutionAuthorityInputs(
+    decisions = {item["case_id"]: item for item in progress["decisions"]}
+    cases = {item["case_id"]: item for item in review["cases"]}
+    if {record["case_id"] for record in resolution["resolutions"]} != cases.keys():
+        raise TerminalConflictResolutionError(
+            "Terminal conflict resolution does not cover the exact review cases"
+        )
+    for record in resolution["resolutions"]:
+        _assert_resolution_record_source(record, cases, decisions)
+    return TerminalResolutionEvidence(
         resolution_snapshot,
         resolution,
         review_snapshot,
@@ -514,13 +516,11 @@ def _assert_resolution_record_source(
     record: TerminalConflictResolutionRecord,
     cases: dict[str, TerminalConflictReviewCase],
     decisions: dict[str, TerminalConflictReviewDecision],
-    root: Path,
-) -> AuthoritySnapshot | None:
-    case = cases.get(record["case_id"])
+) -> None:
+    case = cases[record["case_id"]]
     decision = decisions.get(record["case_id"])
     if (
-        case is None
-        or decision is None
+        decision is None
         or case["queue_id"] != record["queue_id"]
         or case["line_id"] != record["line_id"]
         or case["queue_record_sha256"] != record["queue_record_sha256"]
@@ -540,7 +540,7 @@ def _assert_resolution_record_source(
             raise TerminalConflictResolutionError(
                 "Terminal conflict neither decision changed"
             )
-        return None
+        return
     candidate = next(
         (
             item
@@ -559,30 +559,19 @@ def _assert_resolution_record_source(
         raise TerminalConflictResolutionError(
             "Selected terminal conflict resolution changed"
         )
-    selected_snapshot = capture_authority_file(
-        _contained_file(root, record["selected_audio"], "selected resolution WAV"),
-        "selected resolution WAV",
-        root=root,
-    )
-    if selected_snapshot.sha256 != record["selected_audio_sha256"]:
-        raise TerminalConflictResolutionError(
-            "Selected terminal conflict resolution WAV changed"
+
+
+def _selected_wav(root: Path, relative: str, digest: str | None) -> bytes:
+    audio = _contained_file(root, relative, "selected WAV")
+    try:
+        snapshot = capture_authority_file(
+            audio, "selected terminal conflict WAV", root=root
         )
-    return selected_snapshot
-
-
-def _assert_resolution_authority_inputs(
-    inputs: _ResolutionAuthorityInputs, selected_snapshots: list[AuthoritySnapshot]
-) -> None:
-    assert_authority_snapshot(
-        inputs.resolution_snapshot, "terminal conflict resolution"
-    )
-    assert_authority_snapshot(inputs.review_snapshot, "terminal conflict source review")
-    assert_authority_snapshot(
-        inputs.progress_snapshot, "terminal conflict source progress"
-    )
-    for snapshot in selected_snapshots:
-        assert_authority_snapshot(snapshot, "selected resolution WAV")
+    except AuthoringAuthorityError as error:
+        raise TerminalConflictResolutionError(str(error)) from error
+    if snapshot.sha256 != digest:
+        raise TerminalConflictResolutionError("Selected terminal conflict WAV changed")
+    return snapshot.payload
 
 
 def validate_terminal_conflict_resolution_document(
@@ -807,10 +796,7 @@ def _validate_resolution_record_selection(
             "Selected terminal conflict identity changed"
         )
     selected_audio = _text(record["selected_audio"], "Selected resolution WAV")
-    audio = _contained_file(root, selected_audio, "selected WAV")
-    payload = read_regular_bytes(audio)
-    if hashlib.sha256(payload).hexdigest() != digest:
-        raise TerminalConflictResolutionError("Selected terminal conflict WAV changed")
+    payload = _selected_wav(root, selected_audio, digest)
     try:
         info = pcm16_mono_layout(payload)
     except Pcm16MonoWavError as error:
@@ -866,9 +852,11 @@ __all__ = [
     "TERMINAL_CONFLICT_RESOLUTION_VERSION",
     "TerminalConflictResolution",
     "TerminalConflictResolutionError",
+    "TerminalResolutionEvidence",
     "assert_terminal_conflict_resolution_source_authorities",
     "load_terminal_conflict_resolution",
     "load_terminal_conflict_resolution_document",
+    "load_terminal_resolution_evidence",
     "publish_terminal_conflict_resolution",
     "validate_terminal_conflict_resolution_document",
 ]

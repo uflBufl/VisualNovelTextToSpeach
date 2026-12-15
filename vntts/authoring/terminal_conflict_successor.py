@@ -37,11 +37,14 @@ from vntts.authoring.terminal_conflict_records import (
     require_terminal_conflict_timestamp,
 )
 from vntts.authoring.terminal_conflict_resolution import (
-    TerminalConflictResolutionDocument,
     TerminalConflictResolutionError,
     TerminalConflictResolutionRecord,
-    assert_terminal_conflict_resolution_source_authorities,
-    validate_terminal_conflict_resolution_document,
+    TerminalResolutionEvidence,
+    load_terminal_resolution_evidence,
+)
+from vntts.authoring.terminal_conflict_review import (
+    TerminalConflictReviewError,
+    assert_terminal_conflict_review_source_authorities,
 )
 from vntts.json_types import has_schema_version, is_json_object
 
@@ -112,8 +115,7 @@ class TerminalConflictSuccessorDocument(TypedDict):
 class _SuccessorInputs:
     report_snapshot: AuthoritySnapshot
     report: JsonDocument
-    resolution_snapshot: AuthoritySnapshot
-    resolution: TerminalConflictResolutionDocument
+    evidence: TerminalResolutionEvidence
 
 
 def _is_successor_document(
@@ -213,7 +215,7 @@ def publish_terminal_conflict_successor(
     resolution_root = _directory(resolution_directory, "terminal conflict resolution")
     output = no_replace_destination(output_directory)
     inputs = _load_successor_inputs(reconciliation_path, resolution_root)
-    if inputs.resolution["source_report_id"] != inputs.report["report_id"]:
+    if inputs.evidence.resolution["source_report_id"] != inputs.report["report_id"]:
         raise TerminalConflictSuccessorError(
             "Terminal conflict resolution belongs to another reconciliation"
         )
@@ -224,7 +226,9 @@ def publish_terminal_conflict_successor(
             inputs.report.get("terminal_conflicts"), "terminal conflicts"
         )
     }
-    resolutions = {item["queue_id"]: item for item in inputs.resolution["resolutions"]}
+    resolutions = {
+        item["queue_id"]: item for item in inputs.evidence.resolution["resolutions"]
+    }
     if not conflicts or set(conflicts) != set(resolutions):
         raise TerminalConflictSuccessorError(
             "Terminal conflict resolution does not cover the exact source conflicts"
@@ -272,27 +276,16 @@ def _load_successor_inputs(
         report = validate_authoring_reconciliation_document(
             report_snapshot.json_document("source authoring reconciliation")
         )
-        resolution_snapshot = capture_authority_file(
-            resolution_root / "resolution.json", "terminal conflict resolution"
-        )
-        resolution = validate_terminal_conflict_resolution_document(
-            resolution_snapshot.json_document("terminal conflict resolution"),
-            resolution_root,
-        )
-        checked_resolution = assert_terminal_conflict_resolution_source_authorities(
-            resolution_root
-        )
-        if checked_resolution != resolution:
-            raise TerminalConflictSuccessorError(
-                "Terminal conflict resolution changed while it was inspected"
-            )
+        evidence = load_terminal_resolution_evidence(resolution_root)
+        assert_terminal_conflict_review_source_authorities(evidence.review)
     except (
         AuthoringAuthorityError,
         AuthoringReconciliationSchemaError,
         TerminalConflictResolutionError,
+        TerminalConflictReviewError,
     ) as error:
         raise TerminalConflictSuccessorError(str(error)) from error
-    return _SuccessorInputs(report_snapshot, report, resolution_snapshot, resolution)
+    return _SuccessorInputs(report_snapshot, report, evidence)
 
 
 def _build_successor_records(
@@ -348,9 +341,9 @@ def _successor_body(
         "source_reconciliation": str(inputs.report_snapshot.path),
         "source_reconciliation_sha256": inputs.report_snapshot.sha256,
         "source_report_id": inputs.report["report_id"],
-        "terminal_resolution": str(inputs.resolution_snapshot.path),
-        "terminal_resolution_sha256": inputs.resolution_snapshot.sha256,
-        "terminal_resolution_id": inputs.resolution["resolution_id"],
+        "terminal_resolution": str(inputs.evidence.resolution_snapshot.path),
+        "terminal_resolution_sha256": inputs.evidence.resolution_snapshot.sha256,
+        "terminal_resolution_id": inputs.evidence.resolution["resolution_id"],
         "policy": {
             "historical_occurrences": "retained",
             "resolution_match": "exact queue, line, text and queue-record identity",
@@ -374,17 +367,18 @@ def _assert_successor_publication_sources(
         assert_authority_snapshot(
             inputs.report_snapshot, "source authoring reconciliation"
         )
-        assert_authority_snapshot(
-            inputs.resolution_snapshot, "terminal conflict resolution"
-        )
-        if (
-            assert_terminal_conflict_resolution_source_authorities(resolution_root)
-            != inputs.resolution
-        ):
+        assert_terminal_conflict_review_source_authorities(inputs.evidence.review)
+        current = load_terminal_resolution_evidence(resolution_root)
+        if current != inputs.evidence:
             raise TerminalConflictSuccessorError(
                 "Terminal conflict resolution changed before publication"
             )
-    except (AuthoringAuthorityError, TerminalConflictResolutionError) as error:
+        current.assert_current_documents()
+    except (
+        AuthoringAuthorityError,
+        TerminalConflictResolutionError,
+        TerminalConflictReviewError,
+    ) as error:
         raise TerminalConflictSuccessorError(str(error)) from error
 
 
