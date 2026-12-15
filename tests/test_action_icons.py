@@ -1,4 +1,7 @@
 import os
+import subprocess
+import sys
+import textwrap
 import unittest
 from importlib.resources import files
 from unittest.mock import patch
@@ -11,7 +14,7 @@ from PySide6.QtSvg import QSvgRenderer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
-from vntts.action_icons import action_icon, set_action_icon  # noqa: E402
+from vntts.action_icons import _icon_svg, action_icon, set_action_icon  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
     ControlDashboard,
@@ -28,13 +31,43 @@ class ActionIconsTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(flush_deferred_deletes)
 
+    def test_cold_button_callbacks_render_without_python_svg_bindings(self):
+        script = textwrap.dedent("""
+            import sys
+            from PySide6.QtGui import QColor, QPalette, QPixmapCache
+            from PySide6.QtWidgets import QApplication, QPushButton
+            from vntts.action_icons import set_action_icon
+
+            app = QApplication([])
+            button = QPushButton("Continue")
+            button.clicked.connect(lambda: set_action_icon(button, "clock"))
+            QPixmapCache.clear()
+            button.click()
+            assert not button.icon().pixmap(64).isNull()
+            original = button.icon().cacheKey()
+            palette = button.palette()
+            palette.setColor(QPalette.ColorRole.ButtonText, QColor("#2367ab"))
+            QPixmapCache.clear()
+            button.setPalette(palette)
+            assert button.icon().cacheKey() != original
+            assert not button.icon().pixmap(64).isNull()
+            assert "PySide6.QtSvg" not in sys.modules
+        """)
+        result = subprocess.run(
+            [sys.executable, "-X", "faulthandler", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reuses_rendered_modes_after_a_palette_change(self):
         QPixmapCache.clear()
         palette = QPalette(self.application.palette())
         role = QPalette.ColorRole.ButtonText
         palette.setColor(QPalette.ColorGroup.Active, role, QColor(53, 95, 162, 213))
         first = action_icon("play", palette)
-        with patch("vntts.action_icons.QSvgRenderer", wraps=QSvgRenderer) as render:
+        with patch("vntts.action_icons._icon_svg", wraps=_icon_svg) as render:
             repeated = action_icon("play", palette)
             render.assert_not_called()
             self.assertEqual(first.pixmap(64).toImage(), repeated.pixmap(64).toImage())

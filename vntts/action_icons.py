@@ -3,23 +3,26 @@
 from functools import lru_cache
 from importlib.resources import files
 
-from PySide6.QtCore import QEvent, QObject, Qt, Slot
+from PySide6.QtCore import QEvent, QObject, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
     QIcon,
-    QPainter,
     QPalette,
     QPixmap,
     QPixmapCache,
 )
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
 
 @lru_cache(maxsize=128)
 def _icon_svg(name: str) -> bytes:
-    return files("vntts").joinpath("icons", "lucide", f"{name}.svg").read_bytes()
+    svg = files("vntts").joinpath("icons", "lucide", f"{name}.svg").read_bytes()
+    # The SVG image plugin rasterizes at the intrinsic size. Keep the Lucide
+    # viewBox in its original coordinates and request a 64-pixel image.
+    return svg.replace(b'width="24"', b'width="64"', 1).replace(
+        b'height="24"', b'height="64"', 1
+    )
 
 
 def _icon_pixmap(name: str, color: QColor) -> QPixmap:
@@ -28,20 +31,14 @@ def _icon_pixmap(name: str, color: QColor) -> QPixmap:
     rgb = color.name()
     opacity = color.alphaF()
     key = f"vntts:lucide:64:{name}:{rgb}:{opacity}"
-    cached = QPixmap()
-    if QPixmapCache.find(key, cached):
-        return cached
-    renderer = QSvgRenderer(
-        _icon_svg(name).replace(b"currentColor", rgb.encode("ascii"))
-    )
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    try:
-        painter.setOpacity(opacity)
-        renderer.render(painter)
-    finally:
-        painter.end()
+    pixmap = QPixmap()
+    if QPixmapCache.find(key, pixmap):
+        return pixmap
+    # Decode inside Qt. Constructing a Python QSvgRenderer in a button or
+    # palette callback can crash PySide while it initializes the wrapper.
+    svg = _icon_svg(name).replace(b"currentColor", rgb.encode("ascii"))
+    svg = svg.replace(b"<svg", f'<svg opacity="{opacity}"'.encode("ascii"), 1)
+    pixmap.loadFromData(svg)
     QPixmapCache.insert(key, pixmap)
     return pixmap
 

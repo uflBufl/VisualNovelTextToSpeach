@@ -585,7 +585,7 @@ class FreshInstallGuiJourneyTest(unittest.TestCase):
             }
             for phase in ("first", "second"):
                 completed = subprocess.run(
-                    [sys.executable, "-m", "unittest", TEST_ID],
+                    [sys.executable, "-X", "faulthandler", "-m", "unittest", TEST_ID],
                     cwd=Path(__file__).parents[1],
                     env={**environment, PHASE_ENV: phase},
                     capture_output=True,

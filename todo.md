@@ -198,8 +198,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 For a new Darwin SIGSEGV, keep the full failure bundle and native report. On the failing revision run `uv run python -m scripts.reduce_unittest_crash <bundle>` to narrow the order. Reproduce the same native stack and establish a deterministic lifetime regression before changing runtime ownership.
 
-- [ ] Isolate the first-process SIGSEGV in `test_fresh_install_player_journey_survives_restart`. Run with `PYTHONFAULTHANDLER=1` to capture the button callback entering `QSvgRenderer`. Compare its `PySide::SignalManager::retrieveMetaObject` frame with the Stories menu crash and narrow the trigger before changing icon ownership. Verify the fix against the reproducer and the restart journey.
-
 - [ ] If the Stories menu SIGSEGV recurs with Qt-created actions, capture the order, native stack and wrapper type at the first failure. Bisect the audition retry, failed automatic update and index choice during discovery with worker-thread GC after each test. Distinguish the failing call from the former `Sbk_QAction_Init` stack before changing lifetime handling.
 
 - [ ] Isolate the intermittent macOS qt-app SIGSEGV at `test_backend_setting_reloads_speech_without_app_restart` while `player_session._replace_runtime` runs in a pooled thread. The historical five-test prefix and full4488 run passed, but their private logs are not a reproducible input. Record the full current discovery order and native stack on the next failure, then narrow that failing prefix. Establish a repeatable owner/lifetime sequence and deterministic regression before changing runtime ownership; passing reruns do not establish a cause or repair.
