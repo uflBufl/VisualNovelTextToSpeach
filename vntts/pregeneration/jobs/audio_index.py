@@ -18,10 +18,7 @@ from vntts.pregeneration.jobs.catalog import (
     StoryAudioRow,
     StoryJob,
 )
-from vntts.pregeneration.jobs.failures import (
-    ReviewSource,
-    accepted_preparation_line_ids,
-)
+from vntts.pregeneration.jobs.failures import ReviewSource
 from vntts.pregeneration.jobs.pack import (
     OfflinePackError,
     OfflinePackResult,
@@ -152,7 +149,8 @@ def reopen_saved_reviews(
                 item.line_id for item in source.checked_queue().items
             )
             # Keep the publishing job first even if all issues were inherited.
-            sources.append(ReviewSource(source, owned))
+            review = ReviewSource(source, owned)
+            sources.append(review)
             if owned:
                 try:
                     inputs.reuse_approved_recordings(
@@ -165,7 +163,7 @@ def reopen_saved_reviews(
                     logging.getLogger(__name__).warning(
                         "Unable to reuse saved recordings: %s", error
                     )
-                accepted.update(accepted_preparation_line_ids(source, line_ids=owned))
+                accepted.update(review.verified_lines(owned))
             remaining -= owned
             base = metadata.get("base_pack_identity")
             if not remaining or not isinstance(base, str) or base in seen:
@@ -199,6 +197,7 @@ def record_publication(
     result: OfflinePackResult,
     *,
     reviewed: frozenset[str] | None = None,
+    previous_live: dict[str, int] | None = None,
 ) -> None:
     """Reuse the routes computed at publication, including any earlier episodes."""
     if not result.line_routes:
@@ -212,7 +211,9 @@ def record_publication(
                 checksum, source, job_id, rows, published=True
             )
         else:
-            store.catalog.update_reviewed_audio(checksum, source, job_id, rows)
+            store.catalog.update_reviewed_audio(
+                checksum, source, job_id, rows, previous_live=previous_live
+            )
     except OSError, ValueError:
         # The pack is already durable. A missing receipt triggers recovery on reopen.
         logging.getLogger(__name__).exception(
@@ -293,6 +294,19 @@ class StoryAudioIndex:
             if not common:
                 return None
         return common[-1] if common else None
+
+    def review_counts(
+        self, manifest: Path, selected: tuple[str, ...]
+    ) -> dict[str, int]:
+        """Snapshot only the selected chapters of the pack being reopened."""
+        counts = {}
+        for key in selected:
+            saved, active, _ = self.entries[key]
+            for coverage in (saved, active):
+                if coverage is not None and coverage.manifest == manifest:
+                    counts[key] = coverage.live
+                    break
+        return counts
 
     def manifests_by_pack(self) -> dict[str, Path]:
         return {

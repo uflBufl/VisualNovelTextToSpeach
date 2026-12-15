@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from math import ceil
 
 from PySide6.QtCore import QSignalBlocker, QSizeF, Qt, QThreadPool, Signal
@@ -38,10 +39,16 @@ from vntts.pregeneration.jobs.queue import PregenerationInput
 from vntts.section_button import SectionButton
 
 
+@dataclass(frozen=True)
+class _Inspection:
+    rows: tuple[PreparationFailure, ...]
+    restored: frozenset[str] = frozenset()
+
+
 def _inspect_sources(
-    sources: tuple[ReviewSource, ...],
-) -> tuple[PreparationFailure, ...]:
-    return tuple(
+    sources: tuple[ReviewSource, ...], previous: frozenset[str]
+) -> _Inspection:
+    rows = tuple(
         row
         for source in sources
         if source.line_ids is None or source.line_ids
@@ -49,10 +56,21 @@ def _inspect_sources(
             source.generation_input, line_ids=source.line_ids
         )
     )
+    # Another review can resolve a line while this window is open. A vanished
+    # row alone does not prove that there is a usable replacement.
+    missing = previous.difference(row.line_id for row in rows)
+    restored = (
+        frozenset(line for source in sources for line in source.verified_lines(missing))
+        if missing
+        else frozenset()
+    )
+    return _Inspection(rows, restored)
 
 
 class PreparationFailuresPanel(QWidget):
+    acceptanceChanged = Signal(bool)
     recordingAccepted = Signal(str)
+    recordingsRestored = Signal(object)
     retakesRequested = Signal(object)
 
     def _create_failure_table(self, body: QVBoxLayout) -> None:
@@ -252,7 +270,10 @@ class PreparationFailuresPanel(QWidget):
             self._refresh_pending = True
             return
         self.reload.setEnabled(False)
-        self.inspector.start(_inspect_sources, self.review_sources)
+        previous = frozenset(
+            row.line_id for row in self.failures if self._can_retake(row)
+        )
+        self.inspector.start(_inspect_sources, self.review_sources, previous)
 
     def _inspected(self, result: object, error: Exception | None) -> None:
         refresh_pending = self._refresh_pending
@@ -271,14 +292,14 @@ class PreparationFailuresPanel(QWidget):
             )
             self.summary.setText("Could not load the affected lines.")
             self.show()
-        elif isinstance(result, tuple) and all(
-            isinstance(item, PreparationFailure) for item in result
-        ):
-            if result != self.failures:
-                self._set_rows(result)
-            if not result:
+        elif isinstance(result, _Inspection):
+            if result.restored:
+                self.recordingsRestored.emit(result.restored)
+            if result.rows != self.failures:
+                self._set_rows(result.rows)
+            if not result.rows:
                 self.toggle.setChecked(False)
-            self.setVisible(bool(result))
+            self.setVisible(bool(result.rows))
         if refresh_pending:
             self.refresh()
 
@@ -465,6 +486,7 @@ class PreparationFailuresPanel(QWidget):
         self.notice.show_message("")
         self._accepting = item
         self._update_buttons()
+        self.acceptanceChanged.emit(True)
         self.acceptor.start(accept_preparation_failure, self._source_for(item), item)
 
     def _accepted(self, _result: object, error: Exception | None) -> None:
@@ -480,17 +502,20 @@ class PreparationFailuresPanel(QWidget):
                 "Unable to use this recording.",
                 QStyle.StandardPixmap.SP_MessageBoxCritical,
             )
-            self.refresh()
-            return
-        self.recordingAccepted.emit(item.line_id)
-        self.remove_resolved(frozenset({item.line_id}))
+        else:
+            self.recordingAccepted.emit(item.line_id)
+            self.remove_resolved(frozenset({item.line_id}))
         self.refresh()
+        self.acceptanceChanged.emit(False)
 
     def remove_resolved(self, line_ids: frozenset[str]) -> None:
         self.inspector.cancel()
         self._refresh_pending = False
         self._inspected(
-            tuple(row for row in self.failures if row.line_id not in line_ids), None
+            _Inspection(
+                tuple(row for row in self.failures if row.line_id not in line_ids)
+            ),
+            None,
         )
 
     def _expanded(self, expanded: bool) -> None:

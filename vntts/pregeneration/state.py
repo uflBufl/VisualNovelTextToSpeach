@@ -18,6 +18,7 @@ class PreparationStage(Enum):
     RECOVERING = "automatic recovery"
     PUBLISHING_PACK = "final save"
     RETAKING = "new takes"
+    ACCEPTING_RECORDING = "saving recording"
 
 
 class StopDestination(Enum):
@@ -32,6 +33,7 @@ class StopAction(Enum):
     CANCEL_WORK = auto()
     CANCEL_SEQUENCE = auto()
     CANCEL_RETAKES = auto()
+    WAIT_FOR_RECORDING = auto()
 
 
 class _Confirmation(Enum):
@@ -153,6 +155,8 @@ class PreparationState:
         if self.stage is PreparationStage.LOADING_RESULTS:
             self.finish()
             return StopAction.CANCEL_LOAD
+        if self.stage is PreparationStage.ACCEPTING_RECORDING:
+            return StopAction.WAIT_FOR_RECORDING
         if not self.busy:
             if sequence_active and self.stop_destination is StopDestination.CLOSE:
                 return StopAction.CANCEL_SEQUENCE

@@ -41,6 +41,7 @@ from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.generated_audio import recorded_voice_identity
 from vntts.pregeneration.contract import PlannedLiveFallback
 from vntts.pregeneration.jobs.failures import (
+    ReviewSource,
     accept_preparation_failure,
     accepted_preparation_line_ids,
     inspect_preparation_failures,
@@ -429,6 +430,26 @@ class PreparationRecordingAcceptanceTest(unittest.TestCase):
             (inputs.output_directory / accepted["path"]).unlink()
             with self.assertRaises((ValueError, BulkGenerationError)):
                 accepted_preparation_line_ids(inputs)
+
+    def test_review_credits_the_intact_recording_beside_a_damaged_receipt(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        inputs, _ = _generated_pause_failure(root, extra=(queue_item("other"),))
+        first, second = inspect_preparation_failures(inputs)
+        accept_preparation_failure(inputs, first)
+        accept_preparation_failure(inputs, second)
+        path = generation_database.state_path(inputs.output_directory)
+        state = generation_database.read_state(path)
+        receipt = state["items"][first.queue_id]["accepted_failure"]
+        receipt["audio_sha256"] = "0" * 64
+        generation_database.write_state(path, state)
+
+        selected = frozenset({first.line_id, second.line_id})
+        with self.assertLogs("vntts.pregeneration.jobs.failures", "WARNING"):
+            self.assertEqual(
+                ReviewSource(inputs).verified_lines(selected), {second.line_id}
+            )
+        with self.assertRaisesRegex(ValueError, "receipt changed"):
+            accepted_preparation_line_ids(inputs)
 
     def test_acceptance_preserves_exact_audio_and_failure_and_survives_retry(self):
         with TemporaryDirectory() as directory:

@@ -27,6 +27,36 @@ from vntts.versioned_json import write_versioned_json
 
 
 class PreparationCatalogTest(unittest.TestCase):
+    def test_rechecking_damaged_takes_preserves_a_concurrent_approval(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content = inspect_story_index(write_story_index(root / "content"))
+        jobs = PregenerationJobStore(root / "jobs")
+        chapters = ("main-1", "rhiannon")
+        job = jobs.create_or_resume(content, chapters)
+        checksum = content.catalog_story_index_sha256
+        source = (checksum, "pack.json", job.job_id)
+        catalog = jobs.catalog
+        catalog.save_story_audio(
+            *source, [(key, 0, 1, 1, 0, 0, 0, False) for key in chapters]
+        )
+        observed = dict.fromkeys(chapters, 1)
+
+        # A second window approves the remaining line while the recheck runs.
+        catalog.update_reviewed_audio(*source, [("main-1", 0, 2, 0, 0, 0, 0, False)])
+        catalog.update_reviewed_audio(
+            *source,
+            [(key, 0, 0, 2, 0, 0, 0, False) for key in chapters],
+            previous_live=observed,
+        )
+        self.assertEqual(
+            {
+                row["story_id"]: (row["generated"], row["live"])
+                for row in catalog.story_audio(checksum)
+                if row["source"] == "pack.json"
+            },
+            {"main-1": (2, 0), "rhiannon": (0, 2)},
+        )
+
     def test_preview_cache_does_not_block_first_story_job(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

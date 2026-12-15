@@ -63,6 +63,7 @@ from vntts.current_voice import CurrentVoiceSnapshot  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.game_content_importer import GameContentImportError  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
+from vntts.pregeneration.jobs.generation import OfflineGenerationProgress  # noqa: E402
 from vntts.pregeneration.jobs.queue import PregenerationInputStore  # noqa: E402
 from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
@@ -204,7 +205,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             self._run_tasks(pool, len(pool.tasks))
             dialog.workflow.stage = PreparationStage.GENERATING
-            dialog._accepted_result_lines = frozenset({"second"})
+            dialog.progress.snapshot = OfflineGenerationProgress(
+                ready_line_ids=("second",)
+            )
 
             dialog.readingLineObserved.emit("second", "digest")
             dialog.readingLineObserved.emit("second", "updated-digest")
@@ -356,7 +359,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 SequenceUnavailableReason.NOT_READY,
             )
             dialog.workflow.finish()
-            dialog._show_generation_results(pack)
+            dialog.results.show(pack)
             self.assertFalse(dialog.progress_panel.resume_status.text())
             dialog.reject()
 
@@ -2444,7 +2447,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         )
         dialog.close()
 
-    def test_cumulative_pack_reviews_and_retakes_use_each_original_queue(self):
+    def _cumulative_review(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         with patch(
             "tests.pregeneration.job_fixtures.SyntheticRenderer",
@@ -2501,6 +2504,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(dialog.pack_result().manifest, combined.manifest)
             return dialog
 
+        return content, combined, reopen
+
+    def test_cumulative_pack_reviews_and_retakes_use_each_original_queue(self):
+        _, combined, reopen = self._cumulative_review()
         dialog = reopen()
         self.assertEqual(len(dialog.progress_panel.failures.review_sources), 2)
         retaken = self._run_retakes(dialog, SyntheticRenderer())
@@ -2515,6 +2522,102 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         )
         self.assertFalse(saved.progress_panel.failures.failures)
         saved.close()
+
+    def test_damaged_retake_does_not_hide_verified_takes_from_the_base_pack(self):
+        content, _, reopen = self._cumulative_review()
+        dialog = reopen()
+        self._run_retakes(dialog, SyntheticRenderer())
+        first, base = dialog.progress_panel.failures.review_sources
+        directory = first.generation_input.output_directory
+        rows = generation_database.read_state(
+            generation_database.state_path(directory)
+        )["items"]
+        (take,) = [row for row in rows.values() if "story_retake" in row]
+        dialog.close()
+        (directory / take["path"]).write_bytes(b"damaged")
+        saved = reopen()
+        self.assertEqual(
+            saved.results.ready_line_ids().intersection(first.line_ids), set()
+        )
+        self.assertTrue(base.line_ids.issubset(saved.results.ready_line_ids()))
+        for chapter in content.selections:
+            coverage = saved.story_selection.audio_index.entries[chapter.selection_id][
+                0
+            ]
+            self.assertEqual(
+                coverage.live, len(first.line_ids.intersection(chapter.line_ids))
+            )
+        self.assertEqual(
+            saved.progress_panel.results_summary.counts["Generated audio"], 1
+        )
+        saved.close()
+
+    def test_cancel_second_source_keeps_the_first_committed_retake(self):
+        content, _, reopen = self._cumulative_review()
+        dialog = reopen()
+        renderer = SyntheticRenderer()
+
+        def cancel_second(_request):
+            if len(renderer.requests) == 2:
+                dialog.cancel_button.click()
+
+        renderer.inspect_state = cancel_second
+        self._run_retakes(dialog, renderer)
+        self.assertIn("cancelled", dialog.progress_panel.phase.text())
+        self.assertIn("Saved 1 of 2", dialog.progress_panel.phase.text())
+
+        def check_partial(window):
+            panel = window.progress_panel
+            self.assertEqual(panel.results_summary.counts["Generated audio"], 1)
+            self.assertEqual(panel.results_summary.counts["Fallback to live TTS"], 1)
+            (remaining,) = panel.failures.failures
+            self.assertEqual(remaining.text, renderer.requests[-1].text)
+            for chapter in content.selections:
+                coverage = window.story_selection.audio_index.entries[
+                    chapter.selection_id
+                ][0]
+                self.assertEqual(
+                    coverage.live, int(remaining.line_id in chapter.line_ids)
+                )
+            self.assertIn("1 of 2 chapters ready", panel.story_readiness_label.text())
+
+        check_partial(dialog)
+        dialog.close()
+        saved = reopen()
+        check_partial(saved)
+        saved.close()
+
+    def test_stale_review_credits_only_verified_replacements_from_another_window(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content, jobs, first, _, _ = self._prepared_synthetic_live_fallback_pack(root)
+        pool = ManualThreadPool()
+        second = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=jobs,
+            thread_pool=pool,
+        )
+        second.continue_button.click()
+        panel, pool = self._open_retake_review(second)
+        self._run_retakes(first, SyntheticRenderer())
+        panel.retake.click()
+        while pool.tasks:
+            self._run_tasks(pool, 1)
+        self.assertFalse(panel.failures)
+        self.assertEqual(
+            second.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+        )
+        self.assertEqual(
+            second.progress_panel.results_summary.counts["Generated audio"], 2
+        )
+        self.assertTrue(
+            all(
+                not value[0].live
+                for value in second.story_selection.audio_index.entries.values()
+            )
+        )
+        second.close()
+        first.close()
 
     def _open_retake_review(self, dialog):
         self.addCleanup(dialog.deleteLater)
@@ -2713,7 +2816,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             panel.retake.click()
             dialog.close()
             self.assertTrue(dialog.has_pending_work())
-            self.assertTrue(dialog.voice_cancel_event.is_set())
+            self.assertTrue(dialog.results._retake_cancel.is_set())
+            self.assertFalse(dialog.voice_cancel_event.is_set())
             self.assertTrue(dialog.isVisible())
             with patch.object(dialog.generator, "render_retakes") as render:
                 while pool.tasks:
@@ -2775,7 +2879,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(generation_database.read_state(path), before)
             self.assertEqual(panel.failures, selected)
 
-    def test_used_recording_survives_reopening_and_is_discovered_by_reading(self):
+    def _prepare_long_pause_review(self, root):
         class LongPauseRenderer(SyntheticRenderer):
             def __init__(self, _outcomes):
                 super().__init__()
@@ -2793,14 +2897,57 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     self.pcm = None
                 return super().render(request)
 
-        with (
-            TemporaryDirectory() as directory,
-            patch(
-                "tests.pregeneration.job_fixtures.SyntheticRenderer", LongPauseRenderer
-            ),
+        with patch(
+            "tests.pregeneration.job_fixtures.SyntheticRenderer", LongPauseRenderer
         ):
-            content, jobs, dialog, _generator, _text = (
-                self._prepared_synthetic_live_fallback_pack(Path(directory))
+            return self._prepared_synthetic_live_fallback_pack(root)
+
+    def test_acceptance_updates_the_index_before_leaving_the_results(self):
+        for close in (False, True):
+            with self.subTest(close=close), TemporaryDirectory() as directory:
+                content, _, dialog, _, _ = self._prepare_long_pause_review(
+                    Path(directory)
+                )
+                host = QDialog()
+                self.addCleanup(host.deleteLater)
+                dialog.setParent(host, Qt.WindowType.Widget)
+                host.show()
+                dialog.show()
+                panel = dialog.progress_panel.failures
+                pool = panel.inspector.thread_pool
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                panel.toggle.click()
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                panel.use_recording.click()
+                self.assertTrue(dialog.has_pending_work())
+                self.assertFalse(dialog.play_ready_button.isEnabled())
+                if close:
+                    dialog.close()
+                else:
+                    dialog.cancel_button.click()
+                self.assertTrue(dialog.isVisible())
+                self.assertTrue(dialog.has_pending_work())
+                self.assertIsNotNone(dialog.pack_result())
+                while pool.tasks:
+                    self._run_tasks(pool, 1)
+                self.assertFalse(dialog.has_pending_work())
+                self.assertEqual(dialog.isVisible(), not close)
+                if not close:
+                    self.assertIsNone(dialog.pack_result())
+                    self.assertTrue(dialog.selection_panel.isVisible())
+                for chapter in content.selections:
+                    coverage = dialog.story_selection.audio_index.entries[
+                        chapter.selection_id
+                    ][0]
+                    self.assertEqual(coverage.live, 0)
+                host.close()
+
+    def test_used_recording_survives_reopening_and_is_discovered_by_reading(self):
+        with TemporaryDirectory() as directory:
+            content, jobs, dialog, _generator, _text = self._prepare_long_pause_review(
+                Path(directory)
             )
             self.addCleanup(dialog.deleteLater)
             pool = dialog.progress_panel.failures.inspector.thread_pool

@@ -3456,7 +3456,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.application.processEvents()
             self.assertEqual(parent.text(2), "1 from current line")
             parent.setExpanded(False)
-            dialog._pack_result = Mock(
+            dialog.results.pack = Mock(
                 spec=OfflinePackResult,
                 ready_line_ids=first.line_ids + second.line_ids,
             )
@@ -3565,7 +3565,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 )
                 reading = Mock()
                 dialog.readingRequested.connect(reading)
-                dialog._show_generation_results(pack)
+                dialog.results.show(pack)
 
                 parent = dialog.progress_panel.story_readiness.topLevelItem(0)
                 reading.assert_not_called()
@@ -5171,7 +5171,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             AppSettings(), discovery=lambda: ContentDiscovery(())
         )
         self.addCleanup(dialog.deleteLater)
-        dialog._show_generation_results(
+        dialog.results.show(
             OfflinePackResult(
                 "id",
                 Path("pack"),

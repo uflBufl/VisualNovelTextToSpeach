@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -39,6 +39,12 @@ from vntts.pregeneration.jobs.voices import (
 
 class StoryRetakeError(OfflineGenerationError):
     """The displayed story or the original synthesis settings changed."""
+
+
+@dataclass(frozen=True)
+class RetakeResult:
+    saved: frozenset[str]
+    cancelled: bool = False
 
 
 def _saved_plan(source: PregenerationInput, plans: VoicePlanStore) -> VoicePlan:
@@ -76,7 +82,7 @@ def generate_story_retakes(
     cancel: Event,
     *,
     progress: Callable[[str], None],
-) -> frozenset[str]:
+) -> RetakeResult:
     """Run each batch against its original queue and synthesis settings."""
     resolved: set[str] = set()
     for source in sources:
@@ -95,14 +101,16 @@ def generate_story_retakes(
                 )
             )
         except OfflineGenerationCancelled:
-            raise
+            # Each source commits independently. Cancelling a later source
+            # cannot roll back earlier replacements.
+            return RetakeResult(frozenset(resolved), cancelled=True)
         except OfflineGenerationError, ValueError, OSError:
             if not resolved:
                 raise
             # Earlier batches have already committed. Keep them visible.
             logging.getLogger(__name__).exception("Could not finish story retakes")
             break
-    return frozenset(resolved)
+    return RetakeResult(frozenset(resolved))
 
 
 def _retake_batch(

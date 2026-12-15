@@ -175,6 +175,7 @@ def load_saved_selection(
     manifest: Path,
     cancel: Event,
     manifests: dict[str, Path],
+    previous_live: dict[str, int] | None = None,
 ) -> SavedGenerationResults:
     result = load_saved_pack(manifest)
     inspector = StoryAudioInspector(
@@ -198,12 +199,21 @@ def load_saved_selection(
     sources, accepted = reopen_saved_reviews(
         result, selected_fallbacks, inputs, manifests, cancel
     )
-    if sources and accepted and not cancel.is_set():
+    if sources and previous_live and not cancel.is_set():
+        # Missing base jobs leave unknown routes. Never revoke an approval
+        # unless all selected fallbacks were located in their original queues.
+        unresolved = selected_fallbacks.difference(
+            *(source.line_ids or () for source in sources)
+        )
+        if unresolved or sum(previous_live.values()) >= len(selected_fallbacks):
+            previous_live = None
+    if sources and (accepted or previous_live) and not cancel.is_set():
         record_publication(
             store,
             content,
             sources[0].generation_input.directory.parent.name,
             result,
             reviewed=accepted,
+            previous_live=previous_live,
         )
     return SavedGenerationResults(result, sources, accepted)

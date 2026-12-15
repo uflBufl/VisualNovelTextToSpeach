@@ -3448,7 +3448,7 @@ def _render_stories(
         dialog.workflow.stage = PreparationStage.IDLE
         dialog.progress.stop()
         dialog.progress.render(OfflineGenerationProgress(generated=34))
-        dialog._show_generation_results(
+        dialog.results.show(
             OfflinePackResult(
                 "example",
                 root,

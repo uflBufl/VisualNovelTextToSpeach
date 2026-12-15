@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -56,7 +57,12 @@ from vntts.path_safety import (
     contained_regular_file,
     read_regular_bytes,
 )
-from vntts.pregeneration.jobs.queue import RECORDING_REVIEW_RECEIPTS, PregenerationInput
+from vntts.pregeneration.jobs.queue import (
+    RECORDING_REVIEW_RECEIPTS,
+    PregenerationInput,
+    PregenerationQueueError,
+)
+from vntts.pregeneration.jobs.setup import PregenerationSetupError
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,28 @@ class ReviewSource:
 
     def includes(self, row: PreparationFailure) -> bool:
         return self.line_ids is None or row.line_id in self.line_ids
+
+    def verified_lines(self, lines: frozenset[str]) -> frozenset[str]:
+        """Credit each usable replacement in this source independently."""
+        owned = lines if self.line_ids is None else lines & self.line_ids
+        if not owned:
+            return frozenset()
+        try:
+            return accepted_preparation_line_ids(
+                self.generation_input, line_ids=owned, skip_invalid_recordings=True
+            )
+        except (
+            OSError,
+            ValueError,
+            BulkGenerationError,
+            PregenerationSetupError,
+            PregenerationQueueError,
+        ) as error:
+            # A damaged queue cannot invalidate the independent base queues.
+            logging.getLogger(__name__).warning(
+                "Unable to verify reviewed recordings: %s", error
+            )
+            return frozenset()
 
 
 @dataclass(frozen=True)
@@ -467,6 +495,7 @@ def accepted_preparation_line_ids(
     generation_input: PregenerationInput,
     *,
     line_ids: frozenset[str] | None = None,
+    skip_invalid_recordings: bool = False,
 ) -> frozenset[str]:
     """Return verified approvals, retakes and reused recordings for this exact queue."""
     path = generation_database.state_path(generation_input.output_directory)
@@ -497,20 +526,28 @@ def accepted_preparation_line_ids(
         )
         if receipt is None:
             continue
-        if (
-            not isinstance(receipt, dict)
-            or type(receipt.get("schema_version")) is not int
-            or receipt.get("schema_version") != 1
-            or receipt.get("queue_sha256") != digest
-            or receipt.get("audio_sha256") != result.get("file_sha256")
-            or not isinstance(receipt.get("previous_result"), dict)
-            or receipt.get("result_sha256")
-            != canonical_document_sha256(receipt["previous_result"])
-        ):
-            raise ValueError("Accepted recording review receipt changed")
-        validate_success_item(
-            item.queue_id, result, generation_input.output_directory, item
-        )
+        try:
+            if (
+                not isinstance(receipt, dict)
+                or type(receipt.get("schema_version")) is not int
+                or receipt.get("schema_version") != 1
+                or receipt.get("queue_sha256") != digest
+                or receipt.get("audio_sha256") != result.get("file_sha256")
+                or not isinstance(receipt.get("previous_result"), dict)
+                or receipt.get("result_sha256")
+                != canonical_document_sha256(receipt["previous_result"])
+            ):
+                raise ValueError("Accepted recording review receipt changed")
+            validate_success_item(
+                item.queue_id, result, generation_input.output_directory, item
+            )
+        except (OSError, ValueError, BulkGenerationError) as error:
+            if not skip_invalid_recordings:
+                raise
+            logging.getLogger(__name__).warning(
+                "Unable to verify recording for %s: %s", item.line_id, error
+            )
+            continue
         accepted.add(item.line_id)
     return frozenset(accepted)
 

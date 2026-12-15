@@ -458,18 +458,37 @@ class PreparationCatalog:
             )
 
     def update_reviewed_audio(
-        self, checksum: str, source: str, job_id: str, rows: Sequence[StoryAudioRow]
+        self,
+        checksum: str,
+        source: str,
+        job_id: str,
+        rows: Sequence[StoryAudioRow],
+        *,
+        previous_live: dict[str, int] | None = None,
     ) -> None:
-        # Source IDs order publications. Reviewing a pack never moves it ahead
-        # of newer episodes or rolls back another chapter's approved takes.
+        # Approvals only reduce the live count. A full recheck can also find
+        # a damaged recording, but must not overwrite a concurrent approval.
+        observed = previous_live or {}
         with self._connection(write=True) as db:
             assert db is not None
             db.executemany(
                 "UPDATE story_audio SET generated=?, live=?, prepared_narrator=? "
                 "WHERE source_id=(SELECT id FROM story_audio_sources "
-                "WHERE checksum=? AND source=? AND job_id=?) AND story_id=? AND live>?",
+                "WHERE checksum=? AND source=? AND job_id=?) AND story_id=? "
+                "AND (live>? OR (live=? AND live<?))",
                 (
-                    (generated, live, narrator, checksum, source, job_id, key, live)
+                    (
+                        generated,
+                        live,
+                        narrator,
+                        checksum,
+                        source,
+                        job_id,
+                        key,
+                        live,
+                        observed.get(key),
+                        live,
+                    )
                     for key, _, generated, live, _, _, _, narrator in rows
                 ),
             )

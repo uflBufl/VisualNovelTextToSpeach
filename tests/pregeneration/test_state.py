@@ -106,6 +106,22 @@ class PreparationStateTest(unittest.TestCase):
         self.assertFalse(state.busy)
         self.assertIs(state.consume_stop(), StopDestination.CLOSE)
 
+    def test_acceptance_finishes_before_returning_to_stories_or_closing(self):
+        state = PreparationState(PreparationStage.ACCEPTING_RECORDING)
+        self.assertIs(
+            state.request_stop(sequence_active=False, from_button=True, embedded=True),
+            StopAction.WAIT_FOR_RECORDING,
+        )
+        self.assertIs(state.stop_destination, StopDestination.STORIES)
+        self.assertTrue(state.busy)
+        self.assertIs(
+            state.request_stop(sequence_active=False), StopAction.WAIT_FOR_RECORDING
+        )
+        self.assertFalse(state.ready_to_finish_stop)
+        state.finish()
+        self.assertTrue(state.ready_to_finish_stop)
+        self.assertIs(state.consume_stop(), StopDestination.CLOSE)
+
     def test_button_stops_retakes_in_place_but_window_close_waits(self):
         state = PreparationState(PreparationStage.RETAKING)
         self.assertIs(
