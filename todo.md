@@ -2,8 +2,7 @@
 
 ## Test selection and runtime
 
-- [ ] Distinguish sample IDs in `tests/test_ci_unittest_runner.py` from real test references in patches, imports and subprocess commands. Verify that changing a test named only in synthetic inventories no longer selects the runner tests.
-- [ ] Profile repeated tray and settings construction across `tests/test_app.py` before changing fixture ownership. Preserve the existing Qt cleanup checks and compare both application shards on the same revision.
+- [ ] Profile `ControlDashboard` construction and `SettingsDialog._build_settings_content` across both `qt-app` shards. Check for repeated work on immutable resources before considering widget reuse. Keep per-test state and GUI-thread disposal isolated, then compare both shards on the same revision.
 
 ## Windows native crash diagnostics
 

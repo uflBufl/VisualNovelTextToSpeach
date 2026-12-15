@@ -150,6 +150,29 @@ class ChangedUnittestsTest(unittest.TestCase):
             select_test_modules({"vntts/backend.py"}, modules), (consumers, None)
         )
 
+    def test_sample_inventory_does_not_depend_on_the_named_test_modules(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        runner = Path(__file__).with_name("test_ci_unittest_runner.py")
+        modules = {f"tests.{runner.stem}": runner}
+        for name in (
+            "test_app",
+            "test_asset_ui",
+            "ocr.test_review",
+            "test_settings",
+            "pregeneration.ui.test_journey",
+            "test_ui_catalog",
+            "test_ui_catalog_schema",
+        ):
+            path = root / f"{name}.py"
+            path.touch()
+            modules[f"tests.{name}"] = path
+        for name in sorted(modules):
+            with self.subTest(module=name):
+                changed = name.replace(".", "/") + ".py"
+                self.assertEqual(
+                    select_test_modules({changed}, modules), ([name], None)
+                )
+
     def test_child_package_walk_follows_descendants_but_not_sibling_packages(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         sources = {

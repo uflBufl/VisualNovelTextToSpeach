@@ -26,6 +26,21 @@ from scripts.run_ci_unittests import (
 )
 
 
+def _sample_id(name: str) -> str:
+    # Inventories exercise routing without importing the named test suites.
+    return f"tests.{name}"
+
+
+_SAMPLE_UI = (
+    _sample_id("test_app.AppTest.test_ui"),
+    _sample_id("test_asset_ui.AssetTest.test_ui"),
+    _sample_id("ocr.test_review.OcrTest.test_ui"),
+)
+_JOURNEY = _sample_id("pregeneration.ui.test_journey")
+_CATALOG = _sample_id("test_ui_catalog")
+_SETTINGS = _sample_id("test_settings")
+
+
 class CiUnitTestRunnerTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(
@@ -98,12 +113,10 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_partition_assigns_every_test_exactly_once(self):
         values = [
-            "tests.test_app.TrayApplicationTest.test_start",
-            "tests.test_alpha.AlphaTest.test_one",
-            "tests.test_zed.ZedTest.test_two",
+            *_SAMPLE_UI,
+            _sample_id("test_alpha.AlphaTest.test_one"),
+            _sample_id("test_zed.ZedTest.test_two"),
         ]
-        values.insert(1, "tests.test_asset_ui.AssetTest.test_dialog")
-        values.insert(2, "tests.ocr.test_review.OCRReviewDialogTest.test_dialog")
         app, assets, ocr, remainder = partition_ui_test_ids(values)
         self.assertEqual(app, (values[0],))
         self.assertEqual(assets, (values[1],))
@@ -113,14 +126,14 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_catalog_and_pregeneration_shards_preserve_every_exact_test_once(self):
         values = (
-            "tests.test_settings.SettingsTest.test_value",
-            "tests.pregeneration.ui.test_journey.JourneyTest.test_first",
-            "tests.pregeneration.ui.test_journey.JourneyTest.test_last",
-            "tests.test_ui_catalog.CatalogTest.test_render",
-            "tests.test_ui_catalog_schema.SchemaTest.test_field",
+            f"{_SETTINGS}.SettingsTest.test_value",
+            f"{_JOURNEY}.JourneyTest.test_first",
+            f"{_JOURNEY}.JourneyTest.test_last",
+            f"{_CATALOG}.CatalogTest.test_render",
+            _sample_id("test_ui_catalog_schema.SchemaTest.test_field"),
         )
-        prep, remaining = _isolate_module(values, "tests.pregeneration.ui.test_journey")
-        catalog, remaining = _isolate_module(remaining, "tests.test_ui_catalog")
+        prep, remaining = _isolate_module(values, _JOURNEY)
+        catalog, remaining = _isolate_module(remaining, _CATALOG)
         self.assertEqual(prep, values[1:3])
         self.assertEqual(catalog, values[3:4])
         self.assertEqual(remaining, (values[0], values[4]))
@@ -128,15 +141,13 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_remainder_keeps_modules_together_and_runs_both_after_failure(self):
         grouped = (
-            "tests.test_alpha.Alpha.test_a",
-            "tests.reading.test_beta.Beta.test_b",
-            "tests.reading.test_beta.Beta.test_c",
-            "tests.test_zed.Zed.test_d",
+            _sample_id("test_alpha.Alpha.test_a"),
+            _sample_id("reading.test_beta.Beta.test_b"),
+            _sample_id("reading.test_beta.Beta.test_c"),
+            _sample_id("test_zed.Zed.test_d"),
         )
         inventory = [
-            "tests.test_app.App.test_ui",
-            "tests.test_asset_ui.Assets.test_ui",
-            "tests.ocr.test_review.Review.test_ui",
+            *_SAMPLE_UI,
             *grouped,
         ]
         ran = {}
@@ -182,11 +193,9 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_selected_pregeneration_runs_only_its_isolated_shard(self):
         test_ids = (
-            "tests.test_app.AppTest.test_ui",
-            "tests.test_asset_ui.AssetTest.test_ui",
-            "tests.ocr.test_review.OcrTest.test_ui",
-            "tests.pregeneration.ui.test_journey.JourneyTest.test_ui",
-            "tests.test_settings.SettingsTest.test_value",
+            *_SAMPLE_UI,
+            f"{_JOURNEY}.JourneyTest.test_ui",
+            f"{_SETTINGS}.SettingsTest.test_value",
         )
         for system in ("Darwin", "Windows", "Linux"):
             with (
@@ -205,9 +214,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 ) as run,
             ):
                 self.assertEqual(
-                    _run_sharded_full_discovery(
-                        system, ["tests.pregeneration.ui.test_journey"]
-                    ),
+                    _run_sharded_full_discovery(system, [_JOURNEY]),
                     0,
                 )
                 run.assert_called_once()
@@ -217,9 +224,9 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_partition_rejects_duplicates_and_missing_app_shard(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
-            partition_ui_test_ids(["tests.test_app.X.test_a"] * 2)
+            partition_ui_test_ids([_SAMPLE_UI[0]] * 2)
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            partition_ui_test_ids(["tests.test_alpha.X.test_a"])
+            partition_ui_test_ids([_sample_id("test_alpha.X.test_a")])
 
     def test_failure_details_keep_both_ends(self):
         value = (
@@ -626,7 +633,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             )
 
     def test_selected_modules_are_forwarded_once_in_first_seen_order(self):
-        selected = ["tests.test_alpha", "tests.reading.test_beta"]
+        selected = [_sample_id("test_alpha"), _sample_id("reading.test_beta")]
         for system in ("Darwin", "Windows", "Linux", "FreeBSD"):
             with (
                 self.subTest(system=system),
@@ -655,10 +662,8 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_selected_modules_reject_unknown_names_before_running(self):
         test_ids = (
-            "tests.test_app.AppTest.test_ui",
-            "tests.test_asset_ui.AssetTest.test_ui",
-            "tests.ocr.test_review.OcrTest.test_ui",
-            "tests.test_settings.SettingsTest.test_value",
+            *_SAMPLE_UI,
+            f"{_SETTINGS}.SettingsTest.test_value",
         )
         for system in ("Darwin", "Windows", "Linux"):
             with (
@@ -677,7 +682,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             ):
                 self.assertEqual(
                     _run_sharded_full_discovery(
-                        system, ["tests.test_settings", "tests.test_typo_missing"]
+                        system, [_SETTINGS, "tests.test_typo_missing"]
                     ),
                     2,
                 )
