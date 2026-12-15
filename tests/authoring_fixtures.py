@@ -671,6 +671,67 @@ def create_carry_source_workspace(
     return fixture, imported, source
 
 
+def create_outcome_merge_repair(root: Path):
+    from tests.bulk_generation_fixtures import SyntheticRenderer
+    from vntts.authoring.bulk_generation import (
+        run_bulk_generation,
+    )
+    from vntts.authoring.failure_repair import FailureRepairPolicy
+    from vntts.speech.synthesis import SynthesisCompletion
+
+    text = "The first sentence is complete. The second sentence is also complete."
+    fixture, imported, source = create_carry_source_workspace(root, text=text)
+    queue_path = source.directory / "queue.jsonl"
+    source_state_path = source.directory / "generated-audio/generation-state.sqlite3"
+    failed_renderer = SyntheticRenderer(
+        [SynthesisCompletion.LIMITED], diagnostics_backend="moss-tts"
+    )
+    failed_renderer.name = "moss-tts"
+    failed_renderer.model_name = "model with spaces"
+    run_bulk_generation(
+        queue_path,
+        source.directory / "generated-audio",
+        failed_renderer,
+        provider="moss-tts",
+        model="model with spaces",
+        generation_profile="stable",
+        retries=0,
+        seed=0,
+        include_queue_ids=(fixture["queue_id"],),
+        regenerate_existing=True,
+    )
+    source_state_before = source_state_path.read_bytes()
+    policy = FailureRepairPolicy(sentence_segment_queue_ids=(fixture["queue_id"],))
+    repaired = create_resume_workspace(
+        imported,
+        root / "repairs",
+        story_index=fixture["job"]["story_index"],
+        voice_manifest=fixture["job"]["voice_manifest"],
+        backend="moss-tts",
+        model="model with spaces",
+        generation_profile="stable",
+        narrator_character="Rhiannon",
+        failure_repair_policy=policy,
+        carry_forward_from=source.directory,
+    )
+    success_renderer = SyntheticRenderer(diagnostics_backend="moss-tts")
+    success_renderer.name = "moss-tts"
+    success_renderer.model_name = "model with spaces"
+    run_bulk_generation(
+        repaired.directory / "queue.jsonl",
+        repaired.directory / "generated-audio",
+        success_renderer,
+        provider="moss-tts",
+        model="model with spaces",
+        generation_profile="stable",
+        retries=0,
+        seed=0,
+        include_queue_ids=(fixture["queue_id"],),
+        failure_repair_policy=policy,
+    )
+    return fixture, source, repaired, source_state_before
+
+
 def write_carry_target_manifest(
     root: Path, *, rhiannon_payloads: Sequence[bytes] | None = None
 ) -> Path:

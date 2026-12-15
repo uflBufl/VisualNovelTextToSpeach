@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tests.symlink_support import symlink_or_skip
 from vntts.authoring.generation_lease import BulkGenerationError, GenerationLease
 from vntts.authoring.publication import publish_single_base_successor, staged_directory
 
@@ -79,6 +80,41 @@ class StagedDirectoryTest(unittest.TestCase):
                 )
             self.assertTrue(staging.exists())
             self.assertFalse((root / "published").exists())
+
+    def test_single_base_accepts_aliased_root_but_rejects_redirected_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspaces = root / "workspaces"
+            (workspaces / "base/generated-audio").mkdir(parents=True)
+            symlink_or_skip(root / "alias", workspaces, target_is_directory=True)
+            base = root / "alias/base"
+            source = base / "generated-audio/line.wav"
+            source.write_bytes(b"original")
+            digest = sha256(source.read_bytes()).hexdigest()
+            destination = root / "published"
+
+            def publish(staging):
+                publish_single_base_successor(
+                    staging,
+                    destination,
+                    base,
+                    "0" * 64,
+                    [(source, digest)],
+                    label="Test",
+                    publish_label="test",
+                    error_type=ValueError,
+                )
+
+            with staged_directory(root, prefix=".staging-") as staging:
+                other = source.rename(root / "other.wav")
+                symlink_or_skip(source, other)
+                with self.assertRaisesRegex(ValueError, "authority changed"):
+                    publish(staging)
+                self.assertFalse(destination.exists())
+                source.unlink()
+                other.rename(source)
+                publish(staging)
+            self.assertTrue(destination.is_dir())
 
     def test_single_base_active_lease_keeps_source_and_uses_caller_error(self):
         with TemporaryDirectory() as directory:

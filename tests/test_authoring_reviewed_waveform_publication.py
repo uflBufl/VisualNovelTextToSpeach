@@ -204,6 +204,7 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
             ("lease", "generation lease"),
             ("partial", "partial generation artifact"),
             ("database", "state changed"),
+            ("queue", "queue.jsonl changed"),
         ):
             with self.subTest(change=change), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
@@ -220,6 +221,8 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
                         if change == "database":
                             state["items"].pop(next(iter(state["items"])))
                             replace_generation_state(database, state)
+                        elif change == "queue":
+                            (base / "queue.jsonl").write_bytes(b"changed")
                         elif change == "lease":
                             (database.parent / ".generation-lease.json").write_text(
                                 "{}"

@@ -34,6 +34,7 @@ import vntts.authoring.workspace_state as workspace_state_module
 from tests.authoring_fixtures import (
     create_carry_source_workspace,
     create_failed_reference_workspace,
+    create_outcome_merge_repair,
     create_test_workspace,
     current_carry_fields,
     tree_hashes,
@@ -2443,71 +2444,10 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             ["sentence_boundary_segmentation"],
         )
 
-    def _create_outcome_merge_repair(self, root):
-        from tests.bulk_generation_fixtures import SyntheticRenderer
-        from vntts.authoring.bulk_generation import (
-            run_bulk_generation,
-        )
-        from vntts.speech.synthesis import SynthesisCompletion
-
-        text = "The first sentence is complete. The second sentence is also complete."
-        fixture, imported, source = create_carry_source_workspace(root, text=text)
-        queue_path = source.directory / "queue.jsonl"
-        source_state_path = (
-            source.directory / "generated-audio/generation-state.sqlite3"
-        )
-        failed_renderer = SyntheticRenderer(
-            [SynthesisCompletion.LIMITED], diagnostics_backend="moss-tts"
-        )
-        failed_renderer.name = "moss-tts"
-        failed_renderer.model_name = "model with spaces"
-        run_bulk_generation(
-            queue_path,
-            source.directory / "generated-audio",
-            failed_renderer,
-            provider="moss-tts",
-            model="model with spaces",
-            generation_profile="stable",
-            retries=0,
-            seed=0,
-            include_queue_ids=(fixture["queue_id"],),
-            regenerate_existing=True,
-        )
-        source_state_before = source_state_path.read_bytes()
-        policy = FailureRepairPolicy(sentence_segment_queue_ids=(fixture["queue_id"],))
-        repaired = create_resume_workspace(
-            imported,
-            root / "repairs",
-            story_index=fixture["job"]["story_index"],
-            voice_manifest=fixture["job"]["voice_manifest"],
-            backend="moss-tts",
-            model="model with spaces",
-            generation_profile="stable",
-            narrator_character="Rhiannon",
-            failure_repair_policy=policy,
-            carry_forward_from=source.directory,
-        )
-        success_renderer = SyntheticRenderer(diagnostics_backend="moss-tts")
-        success_renderer.name = "moss-tts"
-        success_renderer.model_name = "model with spaces"
-        run_bulk_generation(
-            repaired.directory / "queue.jsonl",
-            repaired.directory / "generated-audio",
-            success_renderer,
-            provider="moss-tts",
-            model="model with spaces",
-            generation_profile="stable",
-            retries=0,
-            seed=0,
-            include_queue_ids=(fixture["queue_id"],),
-            failure_repair_policy=policy,
-        )
-        return fixture, source, repaired, source_state_before
-
     def test_outcome_merge_final_read_error_preserves_sources_and_cleans_up(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            fixture, source, repaired, _ = self._create_outcome_merge_repair(root)
+            fixture, source, repaired, _ = create_outcome_merge_repair(root)
             review_workspace_item(repaired.directory, fixture["queue_id"], "approved")
             sources_before = (
                 tree_hashes(source.directory),
@@ -2549,7 +2489,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             fixture, source, repaired, source_state_before = (
-                self._create_outcome_merge_repair(root)
+                create_outcome_merge_repair(root)
             )
             source_state_path = (
                 source.directory / "generated-audio/generation-state.sqlite3"

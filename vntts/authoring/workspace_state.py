@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, MutableSequence, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -10,11 +10,13 @@ from typing import cast
 
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
+from vntts.authoring.authority import AuthoritySnapshot
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import capture_generated_wav
 from vntts.authoring.generation_state import (
     StateItems,
     generation_state_sha256,
+    load_generation_queue_snapshot,
     load_generation_state_object_snapshot,
     load_stable_generation_queue,
     validate_generation_state_document,
@@ -76,34 +78,6 @@ def load_stable_workspace_generation_state(
     cached = cached_workspace_generation_state(directory, workspace)
     if cached is not None:
         return cached
-    result = _load_stable_workspace_generation_state(
-        directory, workspace, label, error_type
-    )
-    share_workspace_generation_state(directory, workspace, result)
-    return result
-
-
-def load_workspace_transfer_state(
-    directory: Path,
-    workspace: Mapping[str, object],
-    label: str,
-    *,
-    error_type: type[Exception],
-) -> WorkspaceState:
-    """Defer file checks to the transfer. Never publish this result to UI readers."""
-    return _load_stable_workspace_generation_state(
-        directory, workspace, label, error_type, defer_recordings=True
-    )
-
-
-def _load_stable_workspace_generation_state(
-    directory: Path,
-    workspace: Mapping[str, object],
-    label: str,
-    error_type: type[Exception],
-    *,
-    defer_recordings: bool = False,
-) -> WorkspaceState:
     expected_queue_sha256 = workspace_queue_sha256(workspace, error_type=error_type)
     queue_path = directory / "queue.jsonl"
     if queue_path.is_symlink() or not queue_path.is_file():
@@ -117,6 +91,39 @@ def _load_stable_workspace_generation_state(
     if queue_sha256 != expected_queue_sha256:
         raise error_type("Workspace queue was modified")
 
+    result = _load_stable_workspace_generation_state(
+        directory, queue, queue_sha256, label, error_type
+    )
+    share_workspace_generation_state(directory, workspace, result)
+    return result
+
+
+def load_workspace_transfer_state(
+    directory: Path,
+    snapshot: AuthoritySnapshot,
+    label: str,
+    *,
+    error_type: type[Exception],
+) -> WorkspaceState:
+    """Parse the bound queue once. Defer file checks to the transfer."""
+    try:
+        queue = load_generation_queue_snapshot(snapshot.path, snapshot.payload)
+    except BulkGenerationError as error:
+        raise error_type(str(error)) from error
+    return _load_stable_workspace_generation_state(
+        directory, queue, snapshot.sha256, label, error_type, defer_recordings=True
+    )
+
+
+def _load_stable_workspace_generation_state(
+    directory: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    label: str,
+    error_type: type[Exception],
+    *,
+    defer_recordings: bool = False,
+) -> WorkspaceState:
     output = directory / "generated-audio"
     state_path = output / "generation-state.sqlite3"
     try:
@@ -180,6 +187,7 @@ def audit_workspace_recordings(
     destinations: Mapping[str, StagedWavs],
     *,
     label: str = "Generated WAV",
+    discarded_snapshots: MutableSequence[tuple[Path, str]] | None = None,
 ) -> None:
     """Check all recording owners and stage selected rows from those same bytes."""
     # Group only within one input tree. Equal paths in two workspaces must
@@ -189,13 +197,17 @@ def audit_workspace_recordings(
         path = item.get("path")
         if not isinstance(path, str):
             continue
-        if item["status"] in ("approved", "generated"):
+        if (
+            item["status"] in ("approved", "generated")
+            or queue_id in destinations
+            or discarded_snapshots is not None
+        ):
             owners.setdefault(path, []).append((queue_id, item))
-        elif queue_id in destinations:
-            destinations[queue_id].copy(source, queue_id, item, label=label)
 
     for path, rows in owners.items():
-        _audit_workspace_wav(source, path, rows, destinations, label)
+        _audit_workspace_wav(
+            source, path, rows, destinations, label, discarded_snapshots
+        )
 
 
 def _audit_workspace_wav(
@@ -204,22 +216,31 @@ def _audit_workspace_wav(
     rows: Sequence[tuple[str, dict[str, object]]],
     destinations: Mapping[str, StagedWavs],
     label: str,
+    discarded_snapshots: MutableSequence[tuple[Path, str]] | None,
 ) -> None:
-    audio = contained_path(source, Path(path), label, error_type=BulkGenerationError)
+    relative = safe_relative_path(path, label, error_type=BulkGenerationError)
+    audio = contained_path(source, relative, label, error_type=BulkGenerationError)
     capture = capture_generated_wav(rows[0][0], audio)
-    relative = None
+    if (
+        discarded_snapshots is not None
+        and len(rows) > 1
+        and not StagedWavs.shareable(relative, capture.sha256)
+    ):
+        raise BulkGenerationError(f"{label} path collides with {rows[0][0]!r}")
+    snapshots = discarded_snapshots
     for queue_id, item in rows:
-        # Even discarded rows and distinct reviews of the same recording
-        # have their own quality evidence.
-        validate_recording_quality(item, queue_id, capture)
+        if item["status"] in ("approved", "generated"):
+            # Each owner has its own quality evidence, even when replaced.
+            validate_recording_quality(item, queue_id, capture)
+        elif item.get("file_sha256") != capture.sha256:
+            # Failed attempts can retain an earlier recording without
+            # claiming a successful review or current quality metrics.
+            raise BulkGenerationError(f"{label} changed for {queue_id!r}")
         destination = destinations.get(queue_id)
         if destination is None:
             continue
-        if relative is None:
-            relative = safe_relative_path(
-                path, label, error_type=destination.error_type
-            )
-            destination.snapshots.append((audio, capture.sha256))
+        if snapshots is None:
+            snapshots = destination.snapshots
         destination.write_verified(
             queue_id,
             relative,
@@ -227,6 +248,10 @@ def _audit_workspace_wav(
             capture.sha256,
             label=label,
         )
+    if snapshots is not None:
+        # A merge still binds the original base even when its last owner
+        # is replaced. Keep the publication check without writing the WAV.
+        snapshots.append((source / relative, capture.sha256))
 
 
 def _state_cache_key(

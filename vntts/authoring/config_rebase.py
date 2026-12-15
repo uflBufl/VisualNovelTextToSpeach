@@ -847,7 +847,7 @@ def _validate_staged_rebase(
 @publication_errors(AuthoringWorkbenchError)
 def _assert_rebase_snapshots(snapshots: Sequence[tuple[Path, str]]) -> None:
     for path, digest in snapshots:
-        if not path.is_file() or sha256_file(path) != digest:
+        if path.resolve() != path or not path.is_file() or sha256_file(path) != digest:
             raise AuthoringWorkbenchError(
                 f"Config rebase source changed during publication: {path}"
             )

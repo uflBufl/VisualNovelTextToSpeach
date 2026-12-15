@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import stat
+from collections.abc import MutableSequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -33,7 +35,6 @@ from vntts.authoring.workspace_state import (
     shared_workspace_state_reads,
 )
 from vntts.document_identity import file_sha256
-from vntts.path_safety import read_regular_bytes
 
 
 @dataclass(frozen=True)
@@ -53,20 +54,18 @@ class SuccessorBase:
     @classmethod
     def load(cls, workspace: str | Path, label: str) -> SuccessorBase:
         directory = Path(workspace).expanduser().resolve()
-        document, digest, payload = load_workspace_transfer_inputs(directory)
+        document, digest, payload, queue = load_workspace_transfer_inputs(directory)
         state = load_workspace_transfer_state(
-            directory, document, label, error_type=AuthoringWorkbenchError
+            directory, queue, label, error_type=AuthoringWorkbenchError
         )
-        # Capture the queue for copying before creating any output. The
-        # destination must bind it to the validated state's queue digest.
-        queue_path = directory / "queue.jsonl"
-        if queue_path.is_symlink():
-            raise AuthoringWorkbenchError("Workspace queue is unsafe")
+        # Fail before creating output if the queue disappeared during state
+        # validation. Publication rechecks its contents against the snapshot.
         try:
-            queue_payload = read_regular_bytes(queue_path)
+            if not stat.S_ISREG(queue.path.lstat().st_mode):
+                raise AuthoringWorkbenchError("Workspace queue is unsafe")
         except OSError as error:
             raise AuthoringWorkbenchError(str(error)) from error
-        return cls(directory, document, digest, payload, queue_payload, *state)
+        return cls(directory, document, digest, payload, queue.payload, *state)
 
     @property
     def queue_sha256(self) -> str:
@@ -80,9 +79,19 @@ class SuccessorBase:
         """Successors replace whole rows. Only the two edited maps need copies."""
         return {**self.state, "items": self.items.copy()}
 
-    def _audit(self, destinations: dict[str, StagedWavs], label: str) -> None:
+    def audit_recordings(
+        self,
+        destinations: dict[str, StagedWavs],
+        label: str,
+        *,
+        discarded_snapshots: MutableSequence[tuple[Path, str]] | None = None,
+    ) -> None:
         audit_workspace_recordings(
-            self.directory / "generated-audio", self.items, destinations, label=label
+            self.directory / "generated-audio",
+            self.items,
+            destinations,
+            label=label,
+            discarded_snapshots=discarded_snapshots,
         )
         # Nested extension checks may only see the fully audited state, and
         # only within this publication. Never inherit a UI reader's snapshot.
@@ -108,7 +117,7 @@ class SuccessorBase:
         # No copy will run, so audit the base here. Reopen the destination
         # independently, even if a UI reader previously opened this workspace.
         try:
-            self._audit({}, f"{label} WAV")
+            self.audit_recordings({}, f"{label} WAV")
         except (BulkGenerationError, OSError, ValueError) as error:
             raise AuthoringWorkbenchError(str(error)) from error
         with shared_workspace_state_reads(fresh=True):
@@ -133,17 +142,19 @@ class SuccessorBase:
         )
         return WorkspaceCreationResult(destination, False)
 
-    def stage(
-        self, staging: Path, input_name: str, label: str
-    ) -> tuple[Path, list[tuple[Path, str]]]:
-        source = self.directory / "generated-audio"
-        workspace_path = self.directory / "workspace.json"
-        queue_path = self.directory / "queue.jsonl"
-        snapshots = [
-            (workspace_path, self.workspace_sha256),
-            (source / "generation-state.sqlite3", self.state_sha256),
-            (queue_path, self.queue_sha256),
+    def control_snapshots(self) -> list[tuple[Path, str]]:
+        return [
+            (self.directory / "workspace.json", self.workspace_sha256),
+            (
+                self.directory / "generated-audio/generation-state.sqlite3",
+                self.state_sha256,
+            ),
+            (self.directory / "queue.jsonl", self.queue_sha256),
         ]
+
+    def stage_inputs(
+        self, staging: Path, snapshots: MutableSequence[tuple[Path, str]]
+    ) -> None:
         for tree_name in ("provenance", "inputs"):
             copy_workspace_tree_snapshot(
                 self.directory / tree_name,
@@ -151,15 +162,21 @@ class SuccessorBase:
                 snapshots,
                 error_type=AuthoringWorkbenchError,
             )
+        (staging / "queue.jsonl").write_bytes(self.queue_payload)
+
+    def stage(
+        self, staging: Path, input_name: str, label: str
+    ) -> tuple[Path, list[tuple[Path, str]]]:
+        snapshots = self.control_snapshots()
+        self.stage_inputs(staging, snapshots)
         inputs = staging / "inputs" / input_name
         inputs.mkdir(parents=True)
         (inputs / "base-workspace.json").write_bytes(self.workspace_payload)
         (inputs / "base-generation-state.sqlite3").write_bytes(self.state_payload)
-        (staging / "queue.jsonl").write_bytes(self.queue_payload)
         output = staging / "generated-audio"
         output.mkdir()
         staged = StagedWavs(output, snapshots, error_type=AuthoringWorkbenchError)
-        self._audit(dict.fromkeys(self.items, staged), f"{label} WAV")
+        self.audit_recordings(dict.fromkeys(self.items, staged), f"{label} WAV")
         return output, snapshots
 
 

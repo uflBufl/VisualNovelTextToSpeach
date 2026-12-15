@@ -23,7 +23,7 @@ from vntts.authoring.audio_event_workspace import (
     AudioEventWorkspaceError,
     validate_audio_event_composition_workspace,
 )
-from vntts.authoring.authority import canonical_document_sha256
+from vntts.authoring.authority import AuthoritySnapshot, canonical_document_sha256
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     JsonDocument,
@@ -99,7 +99,6 @@ from vntts.json_types import (
 from vntts.json_types import (
     is_json_object as _is_json_document,
 )
-from vntts.path_safety import read_regular_bytes
 from vntts.voices import load_voice_manifest
 
 WorkspaceDocument: TypeAlias = JsonDocument
@@ -159,9 +158,11 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     workspace, match, snapshot, expected_import_id, expected_seed = (
         _load_workspace_identity(directory)
     )
-    narrator, run_config = _validate_workspace_layout(
+    narrator, run_config, queue_digest = _validate_workspace_layout(
         directory, workspace, snapshot, expected_import_id, expected_seed
     )
+    if sha256_file(directory / "queue.jsonl") != queue_digest:
+        raise AuthoringWorkbenchError("Workspace immutable queue was modified")
     state, state_sha256 = _load_workspace_validation_state(directory, workspace)
     _validate_workspace_input_config(directory, workspace, snapshot)
     validate_workspace_state_extensions(directory, workspace, state)
@@ -183,7 +184,7 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
 @publication_errors(AuthoringWorkbenchError)
 def load_workspace_transfer_inputs(
     directory: Path,
-) -> tuple[WorkspaceDocument, str, bytes]:
+) -> tuple[WorkspaceDocument, str, bytes, AuthoritySnapshot]:
     """Bind the base inputs. State extensions require the later recording audit."""
     document, digest, payload = _load_json_snapshot(
         directory / "workspace.json", "authoring workspace"
@@ -191,12 +192,18 @@ def load_workspace_transfer_inputs(
     workspace, match, snapshot, import_id, seed = _load_workspace_identity(
         directory, document
     )
-    narrator, config = _validate_workspace_layout(
+    narrator, config, queue_digest = _validate_workspace_layout(
         directory, workspace, snapshot, import_id, seed
+    )
+    queue_path = directory / "queue.jsonl"
+    queue = AuthoritySnapshot(
+        queue_path,
+        _read_bound_bytes(queue_path, queue_digest, "Workspace immutable queue"),
+        queue_digest,
     )
     _validate_workspace_input_config(directory, workspace, snapshot)
     _validate_workspace_config_identity(workspace, match, import_id, narrator, config)
-    return workspace, digest, payload
+    return workspace, digest, payload, queue
 
 
 def _load_workspace_identity(
@@ -307,7 +314,8 @@ def _validate_workspace_layout(
     snapshot: ImportSnapshot,
     expected_import_id: str,
     expected_seed: Sequence[JsonDocument],
-) -> tuple[str, object]:
+) -> tuple[str, object, str]:
+    """Return the digest for streaming verification or a bound transfer capture."""
     _validate_workspace_carry_forward(directory, workspace)
     imported_queue_digest_value = next(
         (value["sha256"] for value in expected_seed if value["path"] == "queue.jsonl"),
@@ -327,7 +335,6 @@ def _validate_workspace_layout(
         queue_path.is_symlink()
         or not queue_path.is_file()
         or queue_path.resolve().parent != directory
-        or sha256_file(queue_path) != queue_digest
     ):
         raise AuthoringWorkbenchError("Workspace immutable queue was modified")
     output_path = directory / "generated-audio"
@@ -348,7 +355,7 @@ def _validate_workspace_layout(
     )
     run_config = workspace.get("run_config")
     _workspace_run_config_with_policy(run_config)
-    return narrator, run_config
+    return narrator, run_config, queue_digest
 
 
 def _load_workspace_validation_state(
@@ -643,6 +650,8 @@ def _validate_workspace_queue_extension(
         _safe_relative(config["queue_path"], "Extended queue snapshot"),
         "Extended queue snapshot",
     )
+    # The workspace queue and this snapshot are independently checked
+    # against the same extension digest.
     if (
         not base_path.is_file()
         or base_path.is_symlink()
@@ -651,8 +660,6 @@ def _validate_workspace_queue_extension(
         or target_path.is_symlink()
         or sha256_file(target_path)
         != _require_sha256(config["queue_sha256"], "Extended queue SHA-256")
-        or read_regular_bytes(directory / "queue.jsonl")
-        != read_regular_bytes(target_path)
     ):
         raise AuthoringWorkbenchError("Workspace queue extension snapshot changed")
     try:
@@ -1601,14 +1608,16 @@ def _validate_workspace_outcome_merge(
         directory / "generated-audio/generation-state.sqlite3",
         directory / "queue.jsonl",
     )
+    state_items = _json_document(
+        state.get("items"), "Workspace generation state items are malformed"
+    )
     queue_ids = []
     counts: Counter[str] = Counter()
     for item in items:
         queue_id, source_workspace_id = _validate_outcome_merge_item(
-            directory,
             item,
             source_by_id,
-            state,
+            state_items,
             terminal_queue_ids,
             audio_event_queue_id,
             rejection_queue_ids,
@@ -1735,10 +1744,9 @@ def _outcome_merge_extension_queue_ids(
 
 
 def _validate_outcome_merge_item(
-    directory: Path,
     item: object,
     source_by_id: Mapping[str, JsonDocument],
-    state: GenerationState,
+    state_items: JsonDocument,
     terminal_queue_ids: set[str],
     audio_event_queue_id: object,
     rejection_queue_ids: set[str],
@@ -1774,11 +1782,7 @@ def _validate_outcome_merge_item(
         item.get("audio_sha256"), "Outcome merge WAV SHA-256"
     )
     if queue_id != audio_event_queue_id:
-        state_items = _json_document(
-            state.get("items"), "Workspace generation state items are malformed"
-        )
         _validate_outcome_merge_result(
-            directory,
             state_items.get(queue_id),
             item,
             queue_id,
@@ -1791,7 +1795,6 @@ def _validate_outcome_merge_item(
 
 
 def _validate_outcome_merge_result(
-    directory: Path,
     result: object,
     item: JsonDocument,
     queue_id: str,
@@ -1809,7 +1812,7 @@ def _validate_outcome_merge_result(
         raise AuthoringWorkbenchError(
             f"Workspace outcome merge result changed for {queue_id!r}"
         )
-    source_result = copy.deepcopy(result)
+    source_result = result.copy()
     source_result.pop("outcome_merge", None)
     if queue_id in terminal_queue_ids:
         source_result.pop("terminal_conflict_resolution", None)
@@ -1819,12 +1822,9 @@ def _validate_outcome_merge_result(
         raise AuthoringWorkbenchError(
             f"Workspace merged source item changed for {queue_id!r}"
         )
-    audio_path = _within(
-        directory / "generated-audio",
-        _safe_relative(result.get("path"), "Outcome merge WAV path"),
-        "Outcome merge WAV",
-    )
-    if not audio_path.is_file() or sha256_file(audio_path) != audio_sha256:
+    # The state audit already verified the recording itself. Bind that
+    # exact digest to the independent ledger entry.
+    if result.get("file_sha256") != audio_sha256:
         raise AuthoringWorkbenchError(
             f"Workspace outcome merge WAV changed for {queue_id!r}"
         )
@@ -1836,7 +1836,7 @@ def _validate_merged_fallback_base(
     fallback = source_result.pop("live_fallback", None)
     evidence = fallback.get("evidence") if isinstance(fallback, dict) else None
     base_result = (
-        copy.deepcopy(evidence.get("base_result"))
+        evidence["base_result"].copy()
         if isinstance(evidence, dict) and isinstance(evidence.get("base_result"), dict)
         else None
     )
@@ -1898,11 +1898,14 @@ def _validate_workspace_terminal_conflict_merge(
         directory / "generated-audio/generation-state.sqlite3",
         directory / "queue.jsonl",
     )
+    state_items = _json_document(
+        state.get("items"), "Workspace generation state items are malformed"
+    )
     queue_ids = []
     counts: Counter[str] = Counter()
     for item in items:
         queue_id, source_workspace_id = _validate_terminal_conflict_merge_item(
-            directory, item, source_by_id, state
+            item, source_by_id, state_items
         )
         queue_ids.append(queue_id)
         counts[source_workspace_id] += 1
@@ -2017,10 +2020,9 @@ def _validate_terminal_conflict_merge_source(
 
 
 def _validate_terminal_conflict_merge_item(
-    directory: Path,
     item: object,
     source_by_id: Mapping[str, JsonDocument],
-    state: GenerationState,
+    state_items: JsonDocument,
 ) -> tuple[str, str]:
     item_fields = {
         "queue_id",
@@ -2052,12 +2054,7 @@ def _validate_terminal_conflict_merge_item(
             "Workspace terminal conflict item provenance is inconsistent"
         )
     _validate_terminal_conflict_item_identity(item)
-    state_items = _json_document(
-        state.get("items"), "Workspace generation state items are malformed"
-    )
-    _validate_terminal_conflict_result(
-        directory, state_items.get(queue_id), item, queue_id
-    )
+    _validate_terminal_conflict_result(state_items.get(queue_id), item, queue_id)
     return queue_id, source_workspace_id
 
 
@@ -2081,7 +2078,7 @@ def _validate_terminal_conflict_item_identity(item: JsonDocument) -> None:
 
 
 def _validate_terminal_conflict_result(
-    directory: Path, result: object, item: JsonDocument, queue_id: str
+    result: object, item: JsonDocument, queue_id: str
 ) -> None:
     if not isinstance(result, dict) or not _terminal_review_outcome(result):
         raise AuthoringWorkbenchError(
@@ -2092,18 +2089,15 @@ def _validate_terminal_conflict_result(
         raise AuthoringWorkbenchError(
             f"Workspace terminal conflict result changed for {queue_id!r}"
         )
-    source_result = copy.deepcopy(result)
+    source_result = result.copy()
     source_result.pop("terminal_conflict_resolution", None)
     if canonical_document_sha256(source_result) != item["source_item_sha256"]:
         raise AuthoringWorkbenchError(
             f"Workspace terminal conflict source item changed for {queue_id!r}"
         )
-    audio_path = _within(
-        directory / "generated-audio",
-        _safe_relative(result.get("path"), "Terminal conflict WAV path"),
-        "Terminal conflict WAV",
-    )
-    if not audio_path.is_file() or sha256_file(audio_path) != item["audio_sha256"]:
+    # The state audit already verified the recording itself. Bind that
+    # exact digest to the independent ledger entry.
+    if result.get("file_sha256") != item["audio_sha256"]:
         raise AuthoringWorkbenchError(
             f"Workspace terminal conflict WAV changed for {queue_id!r}"
         )

@@ -161,17 +161,19 @@ class StagedWavs:
         self._copied: set[tuple[Path, str]] = set()
         self._seeded: set[Path] = set()
 
+    @staticmethod
+    def shareable(relative: Path, digest: str) -> bool:
+        return (
+            is_lowercase_sha256(digest) and relative.as_posix() == f"audio/{digest}.wav"
+        )
+
     def _claim(self, relative: Path, queue_id: str, digest: str, label: str) -> bool:
         """Return whether this path needs writing. Only the store's digest paths are shared."""
         previous = self._owners.get(relative)
         if previous is not None:
             saved_digest, owners = previous
             if saved_digest == digest and (
-                queue_id in owners
-                or (
-                    is_lowercase_sha256(digest)
-                    and relative.as_posix() == f"audio/{digest}.wav"
-                )
+                queue_id in owners or self.shareable(relative, digest)
             ):
                 owners.add(queue_id)
                 return False

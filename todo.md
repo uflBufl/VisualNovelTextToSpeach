@@ -11,9 +11,9 @@
 ## Stories generation performance
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] In outcome merges, replace `_OutcomeMergeSources.audio` payloads with source identities. Stream selected recordings during staging and skip writing base WAVs whose last owner is replaced. Compare peak memory, ledger, source opens and output hashes on saved Fish and MOSS runs with all approved lines selected against a pending copy. Test conflicting owners, changed inputs and shared paths across workspaces.
-- [ ] Apply the same approach to terminal conflict merges. Check `items_and_audio`, selected resolution snapshots and `copy_generation_wavs` for repeated bytes. Keep independent verification of conflict evidence, each source and the staged result.
-- [ ] In `SuccessorBase.load`, share the bound queue bytes between layout checks, state validation and copying. Keep missing-file errors before output creation and a fresh check when publishing or reusing an existing result. Measure the state validation deep copy separately on saved stories.
+- [ ] Stream selected WAVs in terminal conflict merges. Replace `items_and_audio` and retained resolution payloads with identities, and skip copying superseded base WAVs. Verify conflict evidence, each source and the staged result independently. Compare peak memory, file opens, result hashes and the ledger on approved and rejected selections.
+- [ ] In `_load_stable_workspace_generation_state`, avoid copying the entire parsed state when validation owns the input. Check mutation and normalization paths first. Preserve the non-mutating public validator, malformed-state errors and fresh publication checks. Compare preparation on saved Fish and MOSS runs.
+- [ ] In `_load_workspace_scoped`, share the checked queue with `_load_workspace_validation_state` when an extension needs it. Keep streaming checks for metadata-only reads. Test queue replacement and extended queues.
 - [ ] Trace `_validate_voice_input` and the subsequent workbench read together. Reuse the authority's typed catalog where input identity is unchanged, retaining independent checks at publication and generation. Test a file swap between validation and display.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
 - [ ] Avoid sending the full unchanged voice registry with each worker command. Compare frame sizes and preparation cost on a live library. Reuse only a snapshot accepted by the same worker, resend on restart or any change, and test failed requests, cancellation, Fish handoff and newly recognized transcripts.
@@ -201,6 +201,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       unsupported effects remain explicit omissions.
 
 ## Investigate intermittent macOS Qt test crash
+
+- [ ] Isolate the intermittent Stories menu SIGSEGV in `test_failed_automatic_update_keeps_catalog_and_enables_retry` during initial discovery. Replay the saved Darwin remainder order with faulthandler and compare the Qt wrapper and type metadata at `QAction` construction in `GameSourceMenu.set_sources`. Narrow the preceding sequence to a repeatable case before changing lifetime handling. Require a regression test covering that sequence.
 
 - [ ] Isolate the intermittent macOS qt-app SIGSEGV at `test_backend_setting_reloads_speech_without_app_restart` while `player_session._replace_runtime` runs in a pooled thread. The historical five-test prefix and full4488 run passed, but their private logs are not a reproducible input. Record the full current discovery order and native stack on the next failure, then narrow that failing prefix. Establish a repeatable owner/lifetime sequence and deterministic regression before changing runtime ownership; passing reruns do not establish a cause or repair.
 

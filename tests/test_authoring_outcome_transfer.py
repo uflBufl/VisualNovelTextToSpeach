@@ -1,0 +1,367 @@
+import json
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from tests.authoring_fixtures import (
+    create_carry_source_workspace,
+    create_outcome_merge_repair,
+)
+from tests.generation_state_fixtures import replace_generation_state
+from tests.symlink_support import symlink_or_skip
+from vntts import generation_database, path_safety
+from vntts.authoring import workspace_authority
+from vntts.authoring.workbench import (
+    AuthoringWorkbenchError,
+    create_resume_workspace,
+    merge_reconciled_workspace_outcomes,
+    merge_workspace_outcomes,
+    review_workspace_item,
+)
+from vntts.authoring.workspace_foundation import StagedWavs
+from vntts.document_identity import canonical_document_sha256, sha256_file
+
+
+def _database(directory):
+    return directory / "generated-audio/generation-state.sqlite3"
+
+
+def _reconciliation(root, *, bad_row=None):
+    _, imported, created = create_carry_source_workspace(root, item_count=4)
+    base = created.directory
+    sources = {}
+    selection = {"report_id": "a" * 64, "sources": sources}
+    # The first three rows switch owners. Two sources supply the same recording.
+    for role, selected in (("base", ()), ("first", (0, 1)), ("second", (2,))):
+        directory = (
+            base
+            if role == "base"
+            else create_resume_workspace(
+                imported, root / "workspaces", generation_profile=role
+            ).directory
+        )
+        database = _database(directory)
+        state = generation_database.read_state(database)
+        rows = list(state["items"].items())
+        first = rows[0][1]
+        shared = f"audio/{first['file_sha256']}.wav"
+        (database.parent / shared).write_bytes(
+            (database.parent / first["path"]).read_bytes()
+        )
+        for index, (_, row) in enumerate(rows):
+            if index < (2 if role == "base" else 3):
+                row["path"] = shared
+            if index in selected:
+                row.update(status="approved", review_status="approved")
+            if bad_row == (role, index):
+                row["quality"]["sample_count"] += 1
+        replace_generation_state(database, state)
+        document = json.loads((directory / "workspace.json").read_text("utf-8"))
+        record = {
+            "workspace": str(directory),
+            "workspace_id": directory.name,
+            "config_fingerprint": document["config_fingerprint"],
+            "queue_sha256": state["queue_sha256"],
+            "state_sha256": sha256_file(database),
+        }
+        if role == "base":
+            selection["base"] = record
+            continue
+        sources[directory] = {}
+        for index in selected:
+            queue_id, row = rows[index]
+            sources[directory][queue_id] = {
+                "workspace": record,
+                "action": {
+                    "line_id": row["line_id"],
+                    "text_sha256": row["text_sha256"],
+                },
+                "source": {
+                    "workspace_id": directory.name,
+                    "authority": "approved",
+                    "state_item_sha256": canonical_document_sha256(row),
+                },
+            }
+    return base, tuple(sources), selection
+
+
+class OutcomeTransferTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.destination = self.root / "merged"
+
+    @contextmanager
+    def assert_transfer(self, base, sources, selected):
+        expected = {}
+        transferred = {}
+        for directory in (base, *sources):
+            database = _database(directory)
+            expected[directory / "queue.jsonl"] = (
+                database.parent / ".generation-lease.json"
+            )
+            items = generation_database.read_state(database)["items"]
+            for queue_id, row in items.items():
+                if "path" not in row:
+                    continue
+                relative = Path(row["path"])
+                wav = database.parent / relative
+                expected[wav] = database.parent / ".generation-lease.json"
+                if selected.get(queue_id, base) == directory:
+                    transferred[wav] = relative
+
+        acquire = path_safety.open_regular_candidate
+        prepared, verified, staged = [], [], []
+
+        def track(path, flags):
+            wav = Path(path)
+            if wav in expected:
+                (verified if expected[wav].exists() else prepared).append(wav)
+            elif wav.is_relative_to(self.destination) and wav.suffix == ".wav":
+                relative = wav.relative_to(self.destination)
+                if relative.parts[1] == "generated-audio":
+                    staged.append(Path(*relative.parts[2:]))
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", track),
+            patch.object(
+                StagedWavs, "_write", autospec=True, side_effect=StagedWavs._write
+            ) as write,
+        ):
+            yield
+        self.assertCountEqual(prepared, expected.keys())
+        self.assertCountEqual(staged, set(transferred.values()))
+        # Publication binds the whole base, including superseded recordings.
+        self.assertCountEqual(
+            verified,
+            set(transferred)
+            | {
+                path
+                for path in expected
+                if path.is_relative_to(base) or path.name == "queue.jsonl"
+            },
+        )
+        self.assertCountEqual(
+            [call.args[1] for call in write.call_args_list], set(transferred.values())
+        )
+
+    def test_selected_repairs_are_checked_once_before_publication(self):
+        fixture, base, repair, _ = create_outcome_merge_repair(self.root)
+        queue_id = fixture["queue_id"]
+        review_workspace_item(repair.directory, queue_id, "approved")
+        with self.assert_transfer(
+            base.directory, (repair.directory,), {queue_id: repair.directory}
+        ):
+            merge_workspace_outcomes(
+                base.directory, (repair.directory,), self.destination
+            )
+
+    def test_reconciled_owners_share_writes_but_each_source_is_checked(self):
+        base, sources, selection = _reconciliation(self.root)
+        selected = {
+            key: source for source, rows in selection["sources"].items() for key in rows
+        }
+        with self.assert_transfer(base, sources, selected):
+            result = merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        items = generation_database.read_state(_database(result.directory))["items"]
+        self.assertEqual(
+            {
+                key: row["outcome_merge"]["source_workspace_id"]
+                for key, row in items.items()
+                if "outcome_merge" in row
+            },
+            {key: source.name for key, source in selected.items()},
+        )
+
+    def test_replaced_and_unselected_owners_of_shared_wav_still_need_valid_metrics(
+        self,
+    ):
+        for bad_row in (("base", 1), ("first", 2)):
+            with self.subTest(bad_row=bad_row):
+                inputs = _reconciliation(self.root / bad_row[0], bad_row=bad_row)
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "quality sample_count mismatch"
+                ):
+                    merge_reconciled_workspace_outcomes(*inputs, self.destination)
+                self.assertFalse(list(self.destination.glob("*")))
+
+    def test_staged_wav_is_audited_independently_of_source(self):
+        inputs = _reconciliation(self.root)
+        write = StagedWavs._write
+
+        def corrupt(staged, relative, payload, label):
+            write(staged, relative, b"changed", label)
+
+        with (
+            patch.object(StagedWavs, "_write", corrupt),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "checksum mismatch"),
+        ):
+            merge_reconciled_workspace_outcomes(*inputs, self.destination)
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_ledger_digest_must_match_the_audited_recording(self):
+        inputs = _reconciliation(self.root)
+        merged = merge_reconciled_workspace_outcomes(
+            *inputs, self.destination
+        ).directory
+        doc = json.loads((merged / "workspace.json").read_text("utf-8"))
+        state = generation_database.read_state(_database(merged))
+        item = doc["outcome_merge"]["items"][0]
+        row = state["items"][item["queue_id"]]
+        item["audio_sha256"] = row["outcome_merge"]["audio_sha256"] = "0" * 64
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "outcome merge WAV changed"
+        ):
+            workspace_authority._validate_workspace_outcome_merge(
+                merged, doc, state=state
+            )
+
+    def test_invalid_selection_cannot_silently_drop_a_nonterminal_row(self):
+        base, sources, selection = _reconciliation(self.root)
+        first = selection["sources"][sources[0]]
+        pending = list(generation_database.read_state(_database(sources[0]))["items"])[
+            -1
+        ]
+        first[pending] = next(iter(first.values()))
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "terminal source is stale"
+        ):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_replacing_every_owner_does_not_hide_a_base_path_collision(self):
+        base, sources, selection = _reconciliation(self.root)
+        db = _database(base)
+        state = generation_database.read_state(db)
+        first, second, *_ = state["items"].values()
+        (db.parent / first["path"]).rename(db.parent / "shared.wav")
+        first["path"] = second["path"] = "shared.wav"
+        replace_generation_state(db, state)
+        selection["base"]["state_sha256"] = sha256_file(db)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "path collides"):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_failed_base_recording_is_bound_even_if_replaced(self):
+        base, sources, selection = _reconciliation(self.root)
+        db = _database(base)
+        state = generation_database.read_state(db)
+        queue_id = next(iter(selection["sources"][sources[1]]))
+        row = state["items"][queue_id]
+        row.update(status="failed")
+        row.pop("review_status")
+        row.pop("quality")
+        row.pop("speech_quality")
+        replace_generation_state(db, state)
+        selection["base"]["state_sha256"] = sha256_file(db)
+        wav = db.parent / row["path"]
+        original = wav.read_bytes()
+        wav.write_bytes(b"bad")
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "changed"):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        wav.write_bytes(original)
+        acquire = path_safety.open_regular_candidate
+
+        def swap(path, flags):
+            if Path(path) == wav and (db.parent / ".generation-lease.json").exists():
+                wav.write_bytes(b"bad")
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", swap),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "changed before"),
+        ):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_source_queue_change_after_capture_aborts_publication(self):
+        base, sources, selection = _reconciliation(self.root)
+        queue = sources[1] / "queue.jsonl"
+        payload = queue.read_bytes()
+        acquire = path_safety.open_regular_candidate
+
+        def swap(path, flags):
+            if Path(path) == _database(sources[1]):
+                queue.write_bytes(b" " + payload)
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", swap),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "changed before"),
+        ):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_source_link_cannot_be_redirected_after_capture(self):
+        base, sources, selection = _reconciliation(self.root)
+        source = sources[1]
+        db = _database(source)
+        queue_id = next(iter(selection["sources"][source]))
+        wav = db.parent / generation_database.read_state(db)["items"][queue_id]["path"]
+        original = wav.rename(db.parent / "original.wav")
+        other = db.parent / "other.wav"
+        other.write_bytes(b"bad")
+        symlink_or_skip(wav, original)
+        acquire = path_safety.open_regular_candidate
+
+        def redirect(path, flags):
+            if (
+                Path(path) == base / "workspace.json"
+                and (db.parent / ".generation-lease.json").exists()
+            ):
+                wav.unlink()
+                symlink_or_skip(wav, other)
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", redirect),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "changed before"),
+        ):
+            merge_reconciled_workspace_outcomes(
+                base, sources, selection, self.destination
+            )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_second_source_swap_aborts_publication_even_for_a_shared_output(self):
+        inputs = _reconciliation(self.root)
+        _, (_, second), selection = inputs
+        output = _database(second).parent
+        queue_id = next(iter(selection["sources"][second]))
+        row = generation_database.read_state(_database(second))["items"][queue_id]
+        wav = output / row["path"]
+        original = wav.read_bytes()
+        acquire = path_safety.open_regular_candidate
+
+        def swap(path, flags):
+            if Path(path) == wav and (output / ".generation-lease.json").exists():
+                wav.write_bytes(b"changed")
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", swap),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "changed before"),
+        ):
+            merge_reconciled_workspace_outcomes(*inputs, self.destination)
+        self.assertFalse(list(self.destination.glob("*")))
+        self.assertFalse(list(self.root.rglob(".generation-lease.json")))
+
+        wav.write_bytes(original)
+        published = merge_reconciled_workspace_outcomes(*inputs, self.destination)
+        wav.write_bytes(b"changed")
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "checksum mismatch"):
+            merge_reconciled_workspace_outcomes(*inputs, self.destination)
+        self.assertEqual(list(self.destination.iterdir()), [published.directory])
