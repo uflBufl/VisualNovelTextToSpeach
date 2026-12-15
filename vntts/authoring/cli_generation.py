@@ -998,7 +998,20 @@ def create_generation_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return _generate(create_generation_parser().parse_args(argv))
+    parser = create_generation_parser()
+    arguments = parser.parse_args(argv)
+    if arguments.workspace is None:
+        return _generate(arguments)
+    try:
+        return _generate(arguments)
+    except Exception as error:
+        # Workspace commands use the authoring CLI error contract. Keep its
+        # other workflows out of player startup and successful generation.
+        from vntts.authoring.cli_errors import USER_ERRORS
+
+        if isinstance(error, USER_ERRORS):
+            parser.error(str(error))
+        raise
 
 
 if __name__ == "__main__":

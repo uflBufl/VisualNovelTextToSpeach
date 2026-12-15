@@ -194,7 +194,7 @@ class PendingResolutionPlanTest(unittest.TestCase):
         argv = (
             "python",
             "-m",
-            "vntts.authoring.cli",
+            "vntts.authoring.cli_generation",
             "generate",
             "--regenerate-existing",
             "--queue-id",

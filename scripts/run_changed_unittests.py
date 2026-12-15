@@ -146,6 +146,20 @@ def _runtime_statements(tree: ast.Module) -> Iterable[ast.stmt]:
             yield node
 
 
+def _script_only(statement: ast.stmt) -> bool:
+    match statement:
+        case ast.If(
+            test=ast.Compare(
+                left=ast.Name(id="__name__"),
+                ops=[ast.Eq()],
+                comparators=[ast.Constant(value="__main__")],
+            ),
+            orelse=[],
+        ):
+            return True
+    return False
+
+
 def _import_edges(
     node: ast.Import | ast.ImportFrom, package: str, module: str, known: set[str]
 ) -> Iterable[tuple[str, str]]:
@@ -248,7 +262,11 @@ def _imports(
     for statement in statements:
         name = getattr(statement, "name", None)
         target = f"{module}:{name}" if name in definitions else module
-        if target != module:
+        if not is_test and _script_only(statement):
+            # -m and whole-module consumers follow :*. Importing a named
+            # library API never runs the script entry point.
+            target = f"{module}:*"
+        elif target != module:
             yield target, f"{module}:*"
         for node in ast.walk(statement):
             if isinstance(node, (ast.Import, ast.ImportFrom)):

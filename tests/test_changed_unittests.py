@@ -150,6 +150,48 @@ class ChangedUnittestsTest(unittest.TestCase):
             select_test_modules({"vntts/backend.py"}, modules), (consumers, None)
         )
 
+    def test_script_dependencies_reach_commands_and_main_but_not_library_imports(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sources = {
+            "vntts": "",
+            "vntts.ui": "def launch(): pass",
+            "vntts.api": (
+                "def read(): pass\n"
+                "def main():\n"
+                "    from .ui import launch\n"
+                "    launch()\n"
+                "if __name__ == '__main__': main()"
+            ),
+            "tests.test_library": "from vntts.api import read",
+            "tests.test_main": "from vntts.api import main",
+            "tests.test_module": "import vntts.api",
+            "tests.test_command": "cmd = ['python', '-m', 'vntts.api']",
+            "tests.test_dynamic": "import runpy; runpy.run_module('vntts.api')",
+        }
+        modules = {}
+        for module, source in sources.items():
+            path = root / f"{module}.py"
+            path.write_text(source, encoding="utf-8")
+            modules[module] = path
+
+        self.assertEqual(
+            select_test_modules({"vntts/ui.py"}, modules),
+            (
+                [
+                    "tests.test_command",
+                    "tests.test_dynamic",
+                    "tests.test_main",
+                    "tests.test_module",
+                ],
+                None,
+            ),
+        )
+        modules["vntts.api"].write_text(
+            sources["vntts.api"] + "\nelse: main()", encoding="utf-8"
+        )
+        selected, _ = select_test_modules({"vntts/ui.py"}, modules)
+        self.assertIn("tests.test_library", selected)
+
     def test_sample_inventory_does_not_depend_on_the_named_test_modules(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         runner = Path(__file__).with_name("test_ci_unittest_runner.py")

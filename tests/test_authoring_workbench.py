@@ -5095,7 +5095,9 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 authoring_main(list(command[3:]))
 
             create_backend.assert_not_called()
-            self.assertNotEqual(completed.returncode, 0)
+            self.assertEqual(command[2], "vntts.authoring.cli_generation")
+            self.assertEqual(completed.returncode, 2, completed.stderr)
+            self.assertNotIn("Traceback", completed.stderr)
             self.assertIn("voice control inventory", completed.stderr)
 
     def test_child_rejects_queue_and_output_symlink_escape(self):

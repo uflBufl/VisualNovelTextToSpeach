@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import itertools
 import json
 import os
@@ -15,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Literal, NotRequired, Protocol, TypedDict, TypeGuard
+from typing import BinaryIO, Literal, NotRequired, TypedDict, TypeGuard
 
 from durable_file import atomic_write_json
 from vntts_artifacts.atomic_io import atomic_output_path
@@ -249,10 +248,6 @@ class ListeningReportModel(TypedDict):
 class ListeningReport(TypedDict):
     models: list[ListeningReportModel]
     evaluation_goal: NotRequired[EvaluationGoal | None]
-
-
-class _ListeningCli(Protocol):
-    def main(self, argv: Sequence[str] | None = None) -> int: ...
 
 
 class ModelListeningError(RuntimeError):
@@ -1719,10 +1714,6 @@ def _is_listening_key(value: dict[str, object]) -> TypeGuard[ListeningKey]:
     )
 
 
-def _is_listening_cli(value: object) -> TypeGuard[_ListeningCli]:
-    return callable(getattr(value, "main", None))
-
-
 def _is_public_trial(value: object) -> TypeGuard[ListeningTrial]:
     return (
         _is_json_object(value)
@@ -1785,10 +1776,9 @@ def _public_report(value: object) -> ListeningReport:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Compatibility bridge for already-installed legacy entry points."""
-    cli: object = importlib.import_module("vntts.authoring.listening_cli")
-    if not _is_listening_cli(cli):
-        raise ModelListeningError("Listening CLI is unavailable")
-    return cli.main(argv)
+    from vntts.authoring.listening_cli import main as listening_main
+
+    return listening_main(argv)
 
 
 if __name__ == "__main__":

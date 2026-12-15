@@ -1453,7 +1453,7 @@ def _base_generation_command(
     return [
         sys.executable,
         "-m",
-        "vntts.authoring.cli",
+        "vntts.authoring.cli_generation",
         "generate",
         "--workspace",
         str(read.directory),
