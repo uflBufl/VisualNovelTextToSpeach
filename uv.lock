@@ -3607,7 +3607,7 @@ wheels = [
 [[package]]
 name = "reverse1999-extractor"
 version = "0.1.0"
-source = { git = "https://github.com/AlexRedby/r1999-extractor.git?rev=c7f63d57b5a0f037e8482aba424a33182715d0e3#c7f63d57b5a0f037e8482aba424a33182715d0e3" }
+source = { git = "https://github.com/AlexRedby/r1999-extractor.git?rev=e2eb75b1728cd9b3fbed3d7837662d1eab7c5922#e2eb75b1728cd9b3fbed3d7837662d1eab7c5922" }
 dependencies = [
     { name = "cryptography" },
     { name = "numpy" },
@@ -4731,7 +4731,7 @@ requires-dist = [
     { name = "python-xlib", marker = "sys_platform == 'linux'", specifier = ">=0.33" },
     { name = "rapidfuzz", specifier = ">=3.14,<4" },
     { name = "rapidocr", specifier = ">=3.9.2,<4" },
-    { name = "reverse1999-extractor", git = "https://github.com/AlexRedby/r1999-extractor.git?rev=c7f63d57b5a0f037e8482aba424a33182715d0e3" },
+    { name = "reverse1999-extractor", git = "https://github.com/AlexRedby/r1999-extractor.git?rev=e2eb75b1728cd9b3fbed3d7837662d1eab7c5922" },
     { name = "sounddevice", specifier = ">=0.5.6,<0.6" },
     { name = "soundfile", specifier = ">=0.14,<0.15" },
     { name = "soxr", specifier = ">=1.1,<2" },
