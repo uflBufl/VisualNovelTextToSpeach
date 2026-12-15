@@ -441,6 +441,7 @@ def load_generated_audio_source(path: str | Path) -> GeneratedAudioDocument:
                 },
                 "source_queue_sha256": state["queue_sha256"],
                 "vntts.runtime.progress": True,
+                "vntts.speaker_announcements": state.get("speaker_announcements", {}),
                 "vntts.authoring.live_fallback": {
                     "schema_version": 1,
                     "mode": "explicit",
@@ -459,6 +460,35 @@ def load_generated_audio_source(path: str | Path) -> GeneratedAudioDocument:
         raise GeneratedAudioManifestError(
             f"Unable to load generation playback state {path}: {error}"
         ) from error
+
+
+def speaker_recordings(
+    manifest_path: Path, names: object, *, warn: Callable[[str], object] | None = None
+) -> dict[str, GeneratedAudioRecord]:
+    # Names have no story line IDs. Keep this optional index out of the
+    # dialogue matcher, progress counts and story coverage checks.
+    if not isinstance(names, dict) or not names:
+        return {}
+    try:
+        announcements = parse_generated_audio_document(
+            manifest_path,
+            {
+                "schema": "vntts.generated-audio",
+                "schema_version": 1,
+                "entry_count": len(names),
+                "entries": list(names.values()),
+            },
+        )
+    except GeneratedAudioManifestError as error:
+        if warn:
+            warn(f"Unable to read speaker announcements: {error}")
+        return {}
+    return {
+        entry.line_id: entry
+        for entry in announcements.records
+        if entry.voice_character == "Narrator"
+        and entry.document.get("speaker") == "Narrator"
+    }
 
 
 class GeneratedAudioLibrary:
@@ -506,6 +536,11 @@ class GeneratedAudioLibrary:
             _narrator_fallback_role(entry)
         self.index = index
         self._entries_by_identity = entries_by_identity
+        self.speaker_announcements = speaker_recordings(
+            self.manifest_path,
+            index.metadata.get("vntts.speaker_announcements"),
+            warn=self.warn,
+        )
         self.runtime_progress = index.metadata.get("vntts.runtime.progress") is True
         self.live_fallbacks = live_fallbacks
         self.audio_event_omissions = audio_event_omissions
@@ -591,6 +626,36 @@ class GeneratedAudioLibrary:
     def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
         prepared, _state = self.find_with_preflight(line_id, text_sha256)
         return prepared
+
+    def _speaker_recordings(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]:
+        self._reload_if_changed()
+        with self.reload_lock:
+            entry = self.speaker_announcements.get(label)
+            if entry is None or self._entry(line_id, text_sha256) is None:
+                return []
+            return [(entry, self)]
+
+    def has_speaker_announcement(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> bool:
+        return bool(self._speaker_recordings(line_id, text_sha256, label))
+
+    def find_speaker_announcement(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> PreparedGeneratedAudio | None:
+        for entry, library in self._speaker_recordings(line_id, text_sha256, label):
+            prepared, _ = _prepare_generated_audio(
+                entry,
+                library.manifest_path.parent,
+                cache=library.cache,
+                warn=library._warn_once,
+                verify_digest=True,
+            )
+            if prepared is not None:
+                return prepared
+        return None
 
     def find_with_preflight(
         self, line_id: str, text_sha256: str
@@ -680,6 +745,7 @@ def _prepare_generated_audio(
     cache: BoundedCache[tuple[str, str, str], tuple[NDArray[np.float32], int]]
     | None = None,
     warn: Callable[[GeneratedAudioEntryLike, str], object] | None = None,
+    verify_digest: bool = False,
 ) -> tuple[PreparedGeneratedAudio | None, str]:
     warn = warn or _warn_generated_audio
     narrator_fallback_role = _narrator_fallback_role(entry)
@@ -693,6 +759,12 @@ def _prepare_generated_audio(
         try:
             _validate_generated_audio_path(entry.audio, manifest_root)
             payload = read_regular_bytes(entry.audio)
+            if (
+                verify_digest
+                and hashlib.sha256(payload).hexdigest() != entry.audio_sha256
+            ):
+                warn(entry, f"Speaker announcement changed: {entry.audio}")
+                return None, "speaker-announcement-changed"
         except GeneratedAudioManifestError, OSError:
             warn(entry, f"Generated audio is missing or unreadable: {entry.audio}")
             return None, "generated-audio-entry-missing"

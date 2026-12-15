@@ -49,6 +49,7 @@ from vntts.dialog_capture import (
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
+    GeneratedAudioLibrary,
     LiveSpeechRequired,
     PendingGeneratedAudioRoute,
     RouteDecision,
@@ -77,6 +78,7 @@ from vntts.runtime_config import (
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 from vntts.sparse_ocr import cached_sparse_ocr_model
+from vntts.speaker_announcements import announcement_label
 from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 from vntts.speech_worker import clear_voice_memory_caches
@@ -659,21 +661,31 @@ class RuntimeLifecycleComponent:
     ) -> bool:
         controller = self.controller
         mode = controller.settings.effective_speaker_announcement_mode
-        if mode == "off" or routed.library is None:
+        library = routed.library
+        if mode == "off" or library is None:
             return False
-        for entry in routed.library.index.entries:
+        for entry in library.index.entries:
+            fallback_role = None
+            if mode == "narrator-fallback-roles":
+                fallback_role = _narrator_fallback_role(entry)
+                if fallback_role is None:
+                    continue
+            # A covered role needs neither an audio read nor another story lookup.
+            speaker = fallback_role or getattr(entry, "document", {}).get("speaker")
             if (
-                mode == "narrator-fallback-roles"
-                and _narrator_fallback_role(entry) is None
+                isinstance(speaker, str)
+                and isinstance(library, GeneratedAudioLibrary)
+                and library.has_speaker_announcement(
+                    entry.line_id, entry.text_sha256, announcement_label(speaker)
+                )
             ):
                 continue
             line = controller.chapter_voice_preloader.line_for_id(entry.line_id)
-            if line is not None and (
-                line.has_original_speech
-                or (
-                    mode == "narrator-fallback-roles"
-                    and controller._has_manual_voice_override(line.speaker)
-                )
+            if line is None:
+                return True
+            if line.has_original_speech or (
+                fallback_role is not None
+                and controller._has_manual_voice_override(line.speaker)
             ):
                 continue
             return True

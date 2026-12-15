@@ -73,7 +73,7 @@ from vntts.document_identity import (
     sha256_file,
 )
 from vntts.game_pack import GamePackImport, import_game_pack
-from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.generated_audio import GeneratedAudioLibrary, speaker_recordings
 from vntts.generation_database import (
     read_audio_paths,
     require_registered_output,
@@ -1024,20 +1024,22 @@ class OfflinePackPublisher:
                 )
                 _raise_if_cancelled(cancel_event)
                 phase_started, cpu_started = perf_counter(), process_time()
-                generated_records, live_fallbacks, omissions = _write_cumulative_routes(
-                    base,
-                    story,
-                    state,
-                    generation_result,
-                    generated_copy,
-                    current_omissions,
-                    cancel_event=cancel_event,
-                    audio_store_directory=(
-                        generation_input.directory.parent.parent
-                        if generation_input.directory.parent.name == job.job_id
-                        else generation_input.directory.parent
+                generated_records, live_fallbacks, omissions, names = (
+                    _write_cumulative_routes(
+                        base,
+                        story,
+                        state,
+                        generation_result,
+                        generated_copy,
+                        current_omissions,
+                        cancel_event=cancel_event,
+                        audio_store_directory=(
+                            generation_input.directory.parent.parent
+                            if generation_input.directory.parent.name == job.job_id
+                            else generation_input.directory.parent
+                        )
+                        / "audio-store",
                     )
-                    / "audio-store",
                 )
                 _raise_if_cancelled(cancel_event)
                 _write_route_manifest(
@@ -1048,6 +1050,7 @@ class OfflinePackPublisher:
                     generated_records,
                     live_fallbacks,
                     omissions,
+                    names,
                 )
                 _record_publication_phase(
                     "audio-routes",
@@ -1792,6 +1795,7 @@ def _write_route_manifest(
     generated: JsonRecords,
     fallback: JsonRecords,
     omissions: JsonRecords,
+    names: JsonObject,
 ) -> None:
     write_generated_audio_manifest(
         manifest,
@@ -1799,6 +1803,7 @@ def _write_route_manifest(
             "game": story.game,
             "language": story.language,
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            **({"vntts.speaker_announcements": names} if names else {}),
             "vntts.self-service.incremental": {
                 "schema_version": 1,
                 "base_pack_identity": base_identity,
@@ -1829,11 +1834,14 @@ def _write_cumulative_routes(
     *,
     cancel_event: Cancellation | None,
     audio_store_directory: Path | None = None,
-) -> tuple[JsonRecords, JsonRecords, JsonRecords]:
+) -> tuple[JsonRecords, JsonRecords, JsonRecords, JsonObject]:
     current_line_ids = {record.line_id for record in current_story.records}
     records: JsonRecords = []
     live_fallbacks: JsonRecords = []
     omissions: JsonRecords = []
+    announcements = speaker_recordings(
+        generation_result.state, state.get("speaker_announcements")
+    )
     audio_store = SharedAudioStore(
         audio_store_directory or generation_result.output.parent / "audio-store"
     )
@@ -1841,6 +1849,11 @@ def _write_cumulative_routes(
         if base.generated_audio_manifest is None:
             raise OfflinePackError("Active self-service pack has no audio routes")
         base_generated = load_generated_audio_document(base.generated_audio_manifest)
+        previous = speaker_recordings(
+            base.generated_audio_manifest,
+            base_generated.metadata.get("vntts.speaker_announcements"),
+        )
+        announcements = previous | announcements
         for record in base_generated.records:
             _raise_if_cancelled(cancel_event)
             if sha256_file(record.audio) != record.audio_sha256:
@@ -1894,7 +1907,19 @@ def _write_cumulative_routes(
     records.sort(key=lambda value: (value["line_id"], value["text_sha256"]))
     live_fallbacks.sort(key=lambda value: (value["line_id"], value["text_sha256"]))
     omissions.sort(key=lambda value: (value["line_id"], value["text_sha256"]))
-    return records, live_fallbacks, omissions
+    # These are optional assets of the manifest extension. They never enter
+    # the pack's dialogue bindings or change its story coverage.
+    names: JsonObject = {}
+    for label, announcement in announcements.items():
+        _raise_if_cancelled(cancel_event)
+        try:
+            names[label] = _portable_generated_record(
+                announcement.to_record(), announcement.audio, generated_copy
+            )
+        except OfflinePackError:
+            # A missing optional name falls back to live narration on playback.
+            continue
+    return records, live_fallbacks, omissions, names
 
 
 def _portable_generated_record(

@@ -30,6 +30,7 @@ from vntts.authoring.bulk_generation import (
     GenerationProgressEvent,
     GenerationProgressItem,
     capture_generation_cancellation,
+    missing_speaker_announcements,
     reconcile_generation_cancellation,
     recover_unavailable_generation_audio,
 )
@@ -559,7 +560,18 @@ class OfflineGenerationWorker:
             with suppress(OfflineGenerationError):
                 current = self.inspect(generation_input)
                 if current.total == generation_input.progress_items:
-                    return current
+                    if voice_plan.speaker_announcement_mode == "off":
+                        return current
+                    state = self._inspect_state(generation_input)
+                    missing = missing_speaker_announcements(
+                        generation_input.checked_queue().items,
+                        generation_state_items(state),
+                        state,
+                        voice_plan.speaker_announcement_mode,
+                    )
+                    if not missing:
+                        return current
+                    queue_ids = tuple(missing.values())
         self._check_space(generation_input)
         output = _generation_output(generation_input)
         selected = None if queue_ids is None else _queue_ids(queue_ids)
@@ -632,8 +644,13 @@ class OfflineGenerationWorker:
                         progress(
                             f"Generating takes {completed + 1}-{completed + len(batch)} of {len(selected)}"
                         )
+                    # The temporary take only replaces dialogue. Its random
+                    # seed must not create another copy of a speaker name.
                     arguments = self._base_arguments(
-                        staged, voice_plan, output, retries=0
+                        staged,
+                        replace(voice_plan, speaker_announcement_mode="off"),
+                        output,
+                        retries=0,
                     )
                     if supports_generation_seed(voice_plan.synthesis_backend):
                         arguments.extend(("--seed", str(secrets.randbelow(2**30) + 1)))
@@ -745,21 +762,26 @@ class OfflineGenerationWorker:
 
     def inspect(self, generation_input: PregenerationInput) -> OfflineGenerationResult:
         """Admit saved state before returning its transactional progress summary."""
+        self._inspect_state(generation_input)
+        return _load_result(generation_input.output_directory, generation_input)
+
+    @staticmethod
+    def _inspect_state(generation_input: PregenerationInput) -> dict[str, object]:
         output = _generation_output(generation_input)
         try:
-            generation_input.load_state(
+            return generation_input.load_state(
                 generation_state_path(output), validate_files=False
             )
         except (BulkGenerationError, OSError, ValueError) as error:
             raise OfflineGenerationError(
                 f"Offline generation result is invalid: {error}"
             ) from error
-        return _load_result(output, generation_input)
 
     def recover_unavailable_audio(
         self,
         generation_input: PregenerationInput,
         cancel_event: _Cancellation | None = None,
+        voice_plan: VoicePlan | None = None,
     ) -> dict[str, object] | None:
         """Share the saved audio audit with session scheduling and the disk check."""
 
@@ -794,6 +816,22 @@ class OfflineGenerationWorker:
                 generation_input.audio_event_omission_queue_ids,
             )
             requirements[generation_input.identity] = estimate.remaining_disk_bytes
+        if voice_plan is not None and voice_plan.speaker_announcement_mode != "off":
+            missing = missing_speaker_announcements(
+                queue.items,
+                generation_state_items(state),
+                state,
+                voice_plan.speaker_announcement_mode,
+            )
+            if missing:
+                # The normal scheduler skips committed lines. Passing only their
+                # representative IDs lets bulk generation fill names without retakes.
+                self.generate(
+                    generation_input,
+                    voice_plan,
+                    cancel_event,
+                    queue_ids=tuple(missing.values()),
+                )
         return state
 
     def inspect_progress(
@@ -961,6 +999,10 @@ class OfflineGenerationWorker:
             arguments.append("--accept-xtts-terms")
         for role in generation_input.narrator_fallback_roles:
             arguments.extend(("--narrator-fallback-role", role))
+        if voice_plan.speaker_announcement_mode != "off":
+            arguments.extend(
+                ("--speaker-announcements", voice_plan.speaker_announcement_mode)
+            )
         return arguments
 
     def _execute(

@@ -23,7 +23,7 @@ from typing import TypeAlias, TypedDict, TypeGuard
 
 import numpy as np
 from numpy.typing import NDArray
-from vntts_artifacts.audio import write_pcm16_wav
+from vntts_artifacts.audio import PCM16_MONO_WAV_FORMAT, write_pcm16_wav
 from vntts_artifacts.text_utils import slugify
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
@@ -310,6 +310,7 @@ from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
 from vntts.pcm_samples import pcm16_to_float32
+from vntts.playback import announcement_pcm
 from vntts.pregeneration_contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS as AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
 )
@@ -318,6 +319,7 @@ from vntts.pregeneration_contract import (
 )
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.services.tts_engine import TTSError, TTSInputError
+from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech_content_advice import (
     is_unrelated_speech_transcript,
     normalize_speech_text,
@@ -338,7 +340,7 @@ from vntts.synthesis import (
 from vntts.synthesis import (
     normalize_short_trailing_ellipsis as normalize_short_trailing_ellipsis,
 )
-from vntts.voices import synthesis_character_for_line
+from vntts.voices import is_unattributed_speaker, synthesis_character_for_line
 
 NO_PROMPT_SHA256 = hashlib.sha256(b"").hexdigest()
 PURE_SOUND_EFFECT_PATTERN = re.compile(r'^\s*["“”]?\*[^*]+\*["“”]?[.!?]?\s*$')
@@ -1996,10 +1998,8 @@ def _begin_generation_attempt(
     )
 
 
-def _final_audio_key(
-    run: _GenerationExecutionContext,
-    request: SynthesisRequest,
-    repair: JsonDocument | None = None,
+def _synthesis_key(
+    run: _GenerationExecutionContext, request: SynthesisRequest
 ) -> str | None:
     identity = getattr(run.backend, "synthesis_key", None)
     if not callable(identity):
@@ -2009,6 +2009,17 @@ def _final_audio_key(
         return None
     if not isinstance(synthesis_key, str) or not synthesis_key:
         raise BulkGenerationProvenanceError("Invalid synthesis identity")
+    return synthesis_key
+
+
+def _final_audio_key(
+    run: _GenerationExecutionContext,
+    request: SynthesisRequest,
+    repair: JsonDocument | None = None,
+) -> str | None:
+    synthesis_key = _synthesis_key(run, request)
+    if synthesis_key is None:
+        return None
     return _canonical_sha256(
         {
             "final_wav_version": 1,
@@ -2526,9 +2537,153 @@ def _execute_generation_item(
     )
 
 
+def _speaker_recording(
+    run: _GenerationExecutionContext, label: str, narrator: RecordedVoice
+) -> tuple[Path, JsonDocument] | None:
+    from vntts.fish_model import fish_gguf_requested
+    from vntts.moss_cpp_installation import moss_cpp_requested
+
+    native = (run.provider == "moss-tts" and moss_cpp_requested(run.model)) or (
+        run.provider == "fish-s2-pro" and fish_gguf_requested(run.model)
+    )
+    cue = announcement_cue(run.provider, label, native=native)
+    request = SynthesisRequest(
+        voice="Narrator",
+        text=cue.text,
+        instruction=cue.instruction,
+        generation_profile=cue.generation_profile or run.generation_profile,
+        seed=run.seed if supports_generation_seed(run.provider) else None,
+        cancellation=run.cancellation,
+    )
+    if request.cancellation_requested():
+        return None
+    # Keep names separate from untrimmed dialogue and independent of the
+    # chapter, cast and scene prompts. Some native engines have no cache key.
+    provenance = _canonical_sha256(
+        {
+            "speaker_announcement": 1,
+            "provider": run.provider,
+            "model": run.model,
+            "language": run.state.get("language"),
+            "narrator": narrator,
+            "text": request.text,
+            "instruction": request.instruction,
+            "profile": request.generation_profile,
+            "seed": request.seed,
+            "synthesis_key": _synthesis_key(run, request),
+        }
+    )
+    saved = run.audio_store.get(provenance)
+    if saved is None:
+        rendered = run.render(request).collect()
+        if (
+            request.cancellation_requested()
+            or rendered.completion is SynthesisCompletion.CANCELLED
+        ):
+            return None
+        _validate_render_result(rendered, request, run.provider)
+        pcm = announcement_pcm(generated_mono_pcm(rendered.pcm), rendered.sample_rate)
+        with TemporaryDirectory(dir=run.output_directory) as directory:
+            partial = Path(directory) / "name.wav"
+            write_pcm16_wav(partial, pcm, rendered.sample_rate)
+            quality = inspect_generated_wav(partial)
+            saved = run.audio_store.put(provenance, partial)
+    else:
+        quality = inspect_generated_wav(saved)
+    if request.cancellation_requested():
+        return None
+    digest = saved.stem
+    identity = {
+        "provider": run.provider,
+        "model": run.model,
+        "voice_character": "Narrator",
+        "audio_sha256": digest,
+        "synthesis_provenance_sha256": provenance,
+    }
+    return saved, {
+        **identity,
+        "line_id": label,
+        "text_sha256": hashlib.sha256(label.encode()).hexdigest(),
+        "speaker": "Narrator",
+        "audio": f"announcement-{digest}.wav",
+        "audio_format": PCM16_MONO_WAV_FORMAT,
+        "sample_rate": quality.sample_rate,
+        "sample_count": quality.sample_count,
+        "updated_at": _now(),
+        "vntts.recorded_voice": {"schema_version": 1, **narrator, **identity},
+    }
+
+
+def missing_speaker_announcements(
+    candidates: Sequence[VoiceGenerationQueueItem],
+    items: Mapping[str, JsonDocument],
+    state: JsonDocument,
+    mode: str,
+) -> dict[str, str]:
+    """Select one committed dialogue per missing name, including reused takes."""
+    if mode == "off":
+        return {}
+    recordings = state.get("speaker_announcements", {})
+    assert isinstance(recordings, dict)
+    labels: dict[str, str] = {}
+    for item in candidates:
+        result = items.get(item.queue_id)
+        if not result or result.get("status") not in {"approved", "generated"}:
+            continue
+        speaker = item.speaker or "Narrator"
+        if mode == "narrator-fallback-roles" and not is_unattributed_speaker(speaker):
+            fallback = result.get("synthesis_fallback")
+            if not isinstance(fallback, dict):
+                continue
+            speaker = str(fallback["source_voice_character"])
+        label = announcement_label(speaker)
+        if (
+            label not in recordings
+            and label not in labels
+            and spoken_text_for_tts(item.text)
+        ):
+            labels[label] = item.queue_id
+    return labels
+
+
+def _prepare_speaker_announcements(run: _GenerationExecutionContext, mode: str) -> None:
+    """Render optional names after the dialogue lanes have released the worker."""
+    narrator = run.recorded_voices.get("narrator")
+    if narrator is None:
+        return
+    labels = missing_speaker_announcements(run.candidates, run.items, run.state, mode)
+    for label in labels:
+        try:
+            recording = _speaker_recording(run, label, narrator)
+        except Exception as error:
+            # A failed optional name must never turn approved dialogue into
+            # a failed take. Reading can announce missing names live.
+            record_diagnostic_event(
+                "generation", "speaker-announcement-failed", error=str(error)
+            )
+            continue
+        if recording is None:
+            break
+        saved, entry = recording
+        run.lease.assert_owned()
+        run.snapshot.assert_current()
+        if run.workspace_output_identity is not None:
+            _assert_workspace_output_identity(
+                run.output_argument, run.workspace_output_identity
+            )
+        link_shared_audio(saved, run.output_directory / str(entry["audio"]), saved.stem)
+        recordings = run.state.setdefault("speaker_announcements", {})
+        assert isinstance(recordings, dict)
+        recordings[label] = entry
+        write_generation_state(
+            run.state_path, run.state, changed_items=(), controls_unchanged=True
+        )
+
+
 def _execute_generation_candidates(
     run: _GenerationExecutionContext,
     *,
+    speaker_announcement_mode: str,
     batch_render: bool,
     fish_prefetch: FishBatchPrefetch | None,
     upcoming: Sequence[VoiceGenerationQueueItem],
@@ -2581,6 +2736,8 @@ def _execute_generation_candidates(
 
     if fish_batch is not None:
         fish_batch.finish_prefetch()
+    if not cancelled and speaker_announcement_mode != "off":
+        _prepare_speaker_announcements(run, speaker_announcement_mode)
     return _GenerationExecutionResult(
         generated=generated,
         skipped_existing=skipped_existing,
@@ -2952,6 +3109,7 @@ def run_bulk_generation(
     synthesis_cache_policy: object = SynthesisCachePolicy.BYPASS,
     audio_store_directory: str | Path | None = None,
     approve_validated_audio: bool = False,
+    speaker_announcement_mode: str = "off",
     progress_callback: Callable[[JsonDocument], None] | None = None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None = None,
     batch_render: bool = False,
@@ -3094,6 +3252,7 @@ def run_bulk_generation(
         recorded_voices=recorded_voices,
         evidence_directory=evidence_directory,
         approve_validated_audio=approve_validated_audio,
+        speaker_announcement_mode=speaker_announcement_mode,
         progress_callback=progress_callback,
         progress_observer=progress_observer,
         batch_render=batch_render,
@@ -3140,6 +3299,7 @@ def _run_generation_execution(
     recorded_voices: dict[str, RecordedVoice],
     evidence_directory: Path | None,
     approve_validated_audio: bool,
+    speaker_announcement_mode: str,
     progress_callback: Callable[[JsonDocument], None] | None,
     progress_observer: Callable[[GenerationProgressEvent], None] | None,
     batch_render: bool,
@@ -3250,6 +3410,7 @@ def _run_generation_execution(
                 progress_observer=progress_observer,
             ),
             batch_render=batch_render,
+            speaker_announcement_mode=speaker_announcement_mode,
             fish_prefetch=fish_prefetch,
             upcoming=upcoming,
         )
@@ -3629,8 +3790,17 @@ def recover_unavailable_generation_audio(
                 items[item.queue_id] = recovered
                 changed.append(item.queue_id)
         check_cancelled()
+        recordings = state.get("speaker_announcements", {})
+        assert isinstance(recordings, dict)
+        unavailable = [
+            label
+            for label, name in recordings.items()
+            if not (output / name["audio"]).is_file()
+        ]
+        for label in unavailable:
+            del recordings[label]
         _record_interrupted_generation_job(state, state_path, lease.interrupted_process)
-        if changed:
+        if changed or unavailable:
             lease.assert_owned()
             write_generation_state(state_path, state, changed_items=tuple(changed))
         return state

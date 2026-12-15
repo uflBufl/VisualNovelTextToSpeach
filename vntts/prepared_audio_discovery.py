@@ -242,6 +242,9 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         self.routes: defaultdict[
             tuple[str, str], list[tuple[PreparedAudioSource, GeneratedAudioEntryLike]]
         ] = defaultdict(list)
+        self._names_by_game: defaultdict[
+            tuple[str, str], list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]
+        ] = defaultdict(list)
         self.omission_routes: defaultdict[
             tuple[str, str],
             list[tuple[PreparedAudioSource, AudioEventOmissionDecision]],
@@ -249,8 +252,15 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         for source in sources:
             for entry in source.library.index.entries:
                 self.routes[entry.line_id, entry.text_sha256].append((source, entry))
+            for label, name in source.library.speaker_announcements.items():
+                if self._matches_recording(name, source, "Narrator"):
+                    self._names_by_game[source.game_id, label].append(
+                        (name, source.library)
+                    )
             for identity, decision in source.library.audio_event_omissions.items():
                 self.omission_routes[identity].append((source, decision))
+        for names in self._names_by_game.values():
+            names.sort(key=self._recording_priority)
         self.index = GeneratedAudioIndex(
             sources[0].library.manifest_path if sources else Path.cwd(),
             {},
@@ -348,6 +358,17 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         source: PreparedAudioSource,
         line: ChapterDialogue,
     ) -> bool:
+        voice_role = source.voice_roles.get(entry.line_id)
+        if voice_role is None:
+            voice_role = source.preloader.store.voice_role_for_id(entry.line_id)
+        if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
+            voice_role = None
+        role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
+        return self._matches_recording(entry, source, role)
+
+    def _matches_recording(
+        self, entry: GeneratedAudioEntryLike, source: PreparedAudioSource, role: str
+    ) -> bool:
         if not isinstance(self.entry_filter, CurrentVoiceSnapshot):
             return self.entry_filter(entry)
         if source.voice_manifest in self.invalid_reference_manifests:
@@ -357,12 +378,6 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             if source.voice_manifest is not None
             else None
         )
-        voice_role = source.voice_roles.get(entry.line_id)
-        if voice_role is None:
-            voice_role = source.preloader.store.voice_role_for_id(entry.line_id)
-        if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
-            voice_role = None
-        role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
         return self.entry_filter.matches(
             entry,
             role=role,
@@ -370,6 +385,15 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             if references
             else None,
         )
+
+    def _speaker_recordings(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]:
+        # _candidates has already excluded ambiguous game/line identities.
+        routes = self.routes.get((line_id, text_sha256))
+        if not routes:
+            return []
+        return self._names_by_game.get((routes[0][0].game_id, label), [])
 
     def has_entry(self, line_id: str, text_sha256: str) -> bool:
         return bool(self._candidates(line_id, text_sha256))

@@ -2431,6 +2431,10 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         previous = resolve_pregeneration_settings(self.settings)
         selected = resolve_pregeneration_settings(settings)
+        voice_changed = voice_changed or (
+            previous.effective_speaker_announcement_mode
+            != selected.effective_speaker_announcement_mode
+        )
         same_engine = (
             previous.speech_backend == selected.speech_backend
             and previous.tts_model == selected.tts_model
@@ -3216,13 +3220,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self._refresh_voice_confirmation(library=library)
 
     def _needs_narrator(self) -> bool:
-        return bool(
-            self._voice_plan
-            and isinstance(self._voice_plan.groups, (tuple, list))
-            and any(
-                group.route in {"narrator", "needs-audition"}
-                for group in self._voice_plan.groups
-            )
+        plan = self._voice_plan
+        if not plan or not isinstance(plan.groups, (tuple, list)) or not plan.groups:
+            return False
+        # These engines require a narrator reference even for a dedicated cast.
+        return plan.synthesis_backend in {"moss-tts", "fish-s2-pro", "qwen-tts"} or any(
+            group.route in {"narrator", "needs-audition"} for group in plan.groups
         )
 
     def _refresh_voice_confirmation(

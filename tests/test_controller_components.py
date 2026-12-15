@@ -15,7 +15,7 @@ from vntts.controller_components import (
     RuntimeLifecycleComponent,
 )
 from vntts.game_audio_decoder import DecoderSetupCancelled
-from vntts.generated_audio import GeneratedAudioFallbackBackend
+from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.live_game_voice import LiveGameVoiceReferences
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr_corrections import OCRCorrectionStore
@@ -434,8 +434,12 @@ class ControllerComponentsTest(unittest.TestCase):
         routed.library = (
             None
             if source_only
-            else SimpleNamespace(index=SimpleNamespace(entries=[entry]))
+            else Mock(
+                spec=GeneratedAudioLibrary, index=SimpleNamespace(entries=[entry])
+            )
         )
+        if routed.library is not None:
+            routed.library.has_speaker_announcement.return_value = False
         routed.has_generated_line.side_effect = AssertionError("Recording read")
         routed.will_use_source_audio.return_value = original
         controller = SimpleNamespace(
@@ -483,6 +487,27 @@ class ControllerComponentsTest(unittest.TestCase):
                     backend.load_in_background.assert_called_once_with(
                         warm_up=False, progress=controller._warmup_progress
                     )
+
+    def test_prepared_start_uses_stored_name_metadata_without_loading_recordings(self):
+        for mode, options, label in (
+            ("all-speakers", {}, "Poacher I"),
+            ("narrator-fallback-roles", {"fallback": True}, "Poacher I"),
+            ("narrator-fallback-roles", {"unknown": True}, "Unknown"),
+        ):
+            with self.subTest(mode=mode, options=options):
+                controller, backend = self._prepared_announcement_startup(
+                    mode, **options
+                )
+                library = controller.speech_backend.library
+                library.has_speaker_announcement.return_value = True
+                lifecycle = RuntimeLifecycleComponent(controller)
+                self.assertTrue(lifecycle._start_prepared_audio_fallback())
+                library.has_speaker_announcement.assert_called_once_with(
+                    "game:1", "a" * 64, label
+                )
+                library.find_speaker_announcement.assert_not_called()
+                backend.load.assert_not_called()
+                backend.load_in_background.assert_called_once()
 
     def test_prepared_announcement_metadata_respects_manual_voice_override(self):
         for mode, needed in (

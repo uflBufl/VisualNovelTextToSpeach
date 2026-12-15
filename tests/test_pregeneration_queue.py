@@ -4124,6 +4124,116 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(second.queue.stat().st_mtime_ns, timestamp)
 
+    def test_all_speaker_names_use_current_narrator_outside_the_cast(self):
+        from vntts.authoring.cli_generation import (
+            create_generation_parser,
+            run_generation,
+        )
+        from vntts.pregeneration_generation import OfflineGenerationWorker
+        from vntts.pregeneration_pack import OfflinePackPublisher
+        from vntts.pregeneration_recovery import OfflineRecoveryWorker
+        from vntts.prepared_audio_discovery import discover_prepared_audio
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        jobs = PregenerationJobStore(root / "jobs")
+        job = jobs.create_or_resume(
+            inspect_story_index(write_content(root / "content")), ("later",)
+        )
+        library = VoiceLibrary(root / "library")
+        library.select("Rhiannon", route="voice", source_id="preset:jean")
+        plans = VoicePlanStore(jobs, voice_library=library)
+        store = PregenerationInputStore(jobs)
+        settings = AppSettings(speaker_announcement_mode="all-speakers")
+        plan = plans.create(job, settings)
+        self.assertEqual([group.character for group in plan.groups], ["Rhiannon"])
+        self.assertEqual(plan.speaker_announcement_mode, "all-speakers")
+        self.assertNotIn("speaker_announcement_mode", plan.to_document())
+
+        def narrator(prepared):
+            registry = CharacterVoiceRegistry.from_file(prepared.voice_manifest)
+            return registry.resolve("Narrator")
+
+        original = store.materialize(job, plan)
+        self.assertEqual(original.narrator_fallback_roles, ())
+        self.assertEqual(narrator(original).speaker, "alba")
+        worker = OfflineGenerationWorker()
+        renderer = PocketRenderer()
+
+        def generate(command, *_args, **_kwargs):
+            args = create_generation_parser().parse_args(
+                command[len(worker.command()) :]
+            )
+            run_generation(args, backend_factory=lambda *_args, **_kwargs: renderer)
+
+        self.enterContext(patch.object(worker, "_run_subprocess", side_effect=generate))
+        recovery = OfflineRecoveryWorker(worker)
+        recovery.generate_and_recover(original, plan)
+        self.assertEqual(renderer.requests[-1].voice, "Narrator")
+        self.assertEqual(renderer.requests[-1].text, "Rhiannon...")
+        library.select("Narrator", route="voice", source_id="preset:marius")
+        changed = plans.create(job, settings)
+        current = store.materialize(job, changed)
+        self.assertNotEqual(original.identity, current.identity)
+        self.assertEqual(narrator(current).speaker, "marius")
+        self.assertEqual(narrator(original).speaker, "alba")
+        state = load_generation_state(
+            generation_state_path(current.output_directory), current.queue
+        )
+        self.assertEqual(
+            [item["line_id"] for item in state["items"].values()], ["not-selected"]
+        )
+        renderer.requests.clear()
+        resumed = recovery.generate_and_recover(current, changed)
+        self.assertEqual([r.text for r in renderer.requests], ["Rhiannon..."])
+        renderer.requests.clear()
+        recovery.generate_and_recover(current, changed)
+        self.assertEqual(renderer.requests, [])
+        stored = next(current.output_directory.glob("announcement-*.wav"))
+        stored.unlink()
+        recovery.generate_and_recover(current, changed)
+        self.assertTrue(stored.is_file())
+        self.assertEqual(renderer.requests, [])
+        pack = OfflinePackPublisher().publish(job, current, resumed.generation)
+        standalone = discover_prepared_audio(game_pack=pack.manifest)
+        packed = standalone.sources[0].library
+        self.assertEqual(len(packed.index.entries), 1)
+        entry = packed.index.entries[0]
+        name = packed.find_speaker_announcement(
+            entry.line_id, entry.text_sha256, "Rhiannon"
+        )
+        self.assertTrue(name.audio_path.is_relative_to(pack.directory.resolve()))
+        self.assertEqual(name.recorded_voice["speaker"], "marius")
+        disabled = store.materialize(
+            job, plans.create(job, settings.updated(speaker_announcement_mode="off"))
+        )
+        self.assertIsNone(narrator(disabled))
+        self.assertEqual(
+            disabled, store.materialize(job, plans.create(job, AppSettings()))
+        )
+
+    def test_dedicated_cast_keeps_the_narrator_required_by_the_backend(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        job, jobs, plan, _ = self.fixture(root, selected=("later",), backend="moss-tts")
+        store = PregenerationInputStore(jobs)
+        self.assertEqual([group.route for group in plan.groups], ["voice"])
+        prepared = store.materialize(
+            job, replace(plan, speaker_announcement_mode="off")
+        )
+        narrator = CharacterVoiceRegistry.from_file(prepared.voice_manifest).resolve(
+            "Narrator"
+        )
+        self.assertEqual(narrator.source_character, "Centurion")
+        self.assertEqual(
+            tuple(sha256_file(path) for path in narrator.references),
+            plan.groups[0].narrator_candidate.reference_sha256s,
+        )
+        self.assertEqual(
+            prepared,
+            store.materialize(
+                job, replace(plan, speaker_announcement_mode="all-speakers")
+            ),
+        )
+
     def test_missing_narrator_voice_is_one_actionable_blocker(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

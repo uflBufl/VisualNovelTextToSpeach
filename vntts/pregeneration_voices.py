@@ -680,6 +680,7 @@ class VoicePlan:
     catalog: VoiceCatalog | None = dataclass_field(
         default=None, repr=False, compare=False
     )
+    speaker_announcement_mode: str = dataclass_field(default="off", compare=False)
 
     def prepared_catalog(self) -> VoiceCatalog | None:
         catalog = self.catalog
@@ -1404,6 +1405,7 @@ class VoicePlanStore:
             pocket_voice_cloning=bool(controls["pocket_voice_cloning"]),
             xtts_terms_accepted=bool(controls["xtts_terms_accepted"]),
             synthesis_controls_sha256=controls_sha256,
+            speaker_announcement_mode=settings.effective_speaker_announcement_mode,
             groups=tuple(groups),
             person_link_suggestions=suggest_person_links(
                 dialogue.selected, person_aliases

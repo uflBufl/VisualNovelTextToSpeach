@@ -7,13 +7,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from tests.audio_output_fixtures import FakeAudioOutput
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController, PreparedLiveChunkRoutes
 from vntts.generated_audio import (
+    AudioRouteTrace,
     GeneratedAudioFallbackBackend,
+    GeneratedAudioLibrary,
+    GeneratedAudioRoute,
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
+    PreparedGeneratedAudio,
 )
 from vntts.live import SpeechChunk
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
@@ -236,6 +242,92 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         self.assertFalse(dialogue.speaker_announcement)
         self.assertFalse(
             controller.speech_backend.live_backend.prepare_playback.return_value.speaker_announcement
+        )
+
+    def test_stored_announcement_plays_with_live_narrator_unavailable(self):
+        controller = self.announcement_controller()
+        controller.settings = AppSettings(
+            speaker_announcement_mode="narrator-fallback-roles"
+        )
+        controller.unavailable_speaker_announcement_configuration = (
+            controller._speaker_announcement_configuration()
+        )
+        backend = controller.speech_backend
+        backend.library = Mock(spec=GeneratedAudioLibrary)
+        name = PreparedGeneratedAudio(
+            "name",
+            "name-digest",
+            np.ones(240, dtype=np.float32),
+            24_000,
+            voice_character="Narrator",
+        )
+        backend.library.find_speaker_announcement.return_value = name
+        dialogue = GeneratedAudioRoute(
+            replace(
+                name,
+                line_id="recording",
+                text_sha256="digest",
+                narrator_fallback_role="Ada!",
+            ),
+            AudioRouteTrace(None, "generated", "exact", None, None, "line", "verified"),
+        )
+        backend.prepare_route = Mock(return_value=dialogue)
+        chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1, line_id="line")
+        routes = controller._prepare_live_chunk(chunk)
+        self.assertIs(routes.dialogue, dialogue)
+        backend.library.find_speaker_announcement.assert_called_once_with(
+            "recording", "digest", "Ada"
+        )
+        route = routes.speaker_announcement
+        self.assertIsInstance(route, GeneratedAudioRoute)
+        self.assertIs(route.prepared, name)
+        self.assertEqual(
+            route.trace.effective_source, "generated-accessibility-announcement"
+        )
+        self.assertEqual(route.trace.audio_line_id, "name")
+        self.assertEqual(route.trace.chunk_ordinal, 0)
+        backend.live_backend.prepare_playback.assert_not_called()
+        controller.live_reader = Mock()
+        controller.live_reader.is_playback_current.return_value = False
+        interrupted = controller._play_speaker_announcement(
+            chunk, route, routes.announced_speaker
+        )
+        self.assertIs(interrupted.status, PlaybackStatus.INTERRUPTED)
+        self.assertFalse(backend.audio_output.plays)
+        controller.live_reader.is_playback_current.return_value = True
+        outcome = controller._play_speaker_announcement(
+            chunk, route, routes.announced_speaker
+        )
+        self.assertIs(outcome.status, PlaybackStatus.COMPLETED)
+        self.assertEqual(outcome.audio_source, route.trace.effective_source)
+        np.testing.assert_array_equal(backend.audio_output.plays[0][0], name.samples)
+        self.assertEqual(controller.history.snapshot(), [])
+        self.assertEqual(
+            controller._prepare_speaker_announcement(chunk, dialogue), (None, None)
+        )
+        self.assertEqual(self.errors, [])
+
+    def test_missing_stored_announcement_uses_live_narrator(self):
+        controller = self.announcement_controller()
+        backend = controller.speech_backend
+        backend.library = Mock(spec=GeneratedAudioLibrary)
+        backend.library.find_speaker_announcement.return_value = None
+        dialogue = GeneratedAudioRoute(
+            PreparedGeneratedAudio(
+                "line", "digest", np.ones(240, dtype=np.float32), 24_000
+            ),
+            AudioRouteTrace(None, "generated", "exact", None, None, "line", "verified"),
+        )
+        route, speaker = controller._prepare_speaker_announcement(
+            SpeechChunk(1, "???", "Hello.", ordinal=1), dialogue
+        )
+        self.assertIsInstance(route, LiveTTSRoute)
+        self.assertEqual(speaker, "Unknown")
+        backend.library.find_speaker_announcement.assert_called_once_with(
+            "line", "digest", "Unknown"
+        )
+        backend.live_backend.prepare_playback.assert_called_once_with(
+            "Narrator", "Unknown:"
         )
 
     def test_configuration_failure_preserves_dialogue_and_does_not_mark_spoken(self):

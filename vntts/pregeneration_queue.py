@@ -112,7 +112,12 @@ from vntts.pregeneration_setup import (
     PregenerationSetupError,
     _PreparationDialogue,
 )
-from vntts.pregeneration_voices import PregenerationVoiceError, VoiceGroup, VoicePlan
+from vntts.pregeneration_voices import (
+    PregenerationVoiceError,
+    VoiceCandidate,
+    VoiceGroup,
+    VoicePlan,
+)
 from vntts.preparation_catalog import PreparationCatalog
 from vntts.prepared_sequence import (
     PreparedSequenceCancelled,
@@ -161,6 +166,7 @@ class EffectiveVoiceRoutes(TypedDict):
     routes: dict[str, VoiceChoice]
     narrator_roles: tuple[str, ...]
     line_voice_characters: dict[str, str]
+    extra_narrator_sha256: str | None
 
 
 class _Cancellation(Protocol):
@@ -674,7 +680,10 @@ class PregenerationInputStore:
             return result
 
         identity = _generation_input_identity(
-            job, plan, fish_context_sha256=context.sha256 if context else None
+            job,
+            plan,
+            fish_context_sha256=context.sha256 if context else None,
+            extra_narrator_sha256=effective["extra_narrator_sha256"],
         )
         _record_input_phase("identity", phase_started, cpu_started)
         transcripts = {
@@ -855,6 +864,11 @@ class PregenerationInputStore:
                     "source_story_index_sha256": job.story_index_sha256,
                     "voice_plan_controls_sha256": plan.synthesis_controls_sha256,
                     "voice_groups": voice_groups(plan),
+                    **(
+                        {"extra_narrator_sha256": effective["extra_narrator_sha256"]}
+                        if effective["extra_narrator_sha256"] is not None
+                        else {}
+                    ),
                     "story_index_sha256": story_digest,
                     "voice_manifest_sha256": voice_digest,
                     "queue_sha256": queue_digest,
@@ -2429,6 +2443,7 @@ def _generation_input_identity(
     plan: VoicePlan,
     *,
     fish_context_sha256: str | None = None,
+    extra_narrator_sha256: str | None = None,
 ) -> str:
     return voice_input_identity(
         job,
@@ -2437,6 +2452,7 @@ def _generation_input_identity(
             FISH_CONTEXT_VERSION if plan.synthesis_backend == "fish-s2-pro" else None
         ),
         fish_context_sha256=fish_context_sha256,
+        extra_narrator_sha256=extra_narrator_sha256,
     )
 
 
@@ -2457,65 +2473,105 @@ def _effective_voice_routes(
             previous_role = narrator_roles.get(key)
             if previous_role is None or len(group.character) < len(previous_role):
                 narrator_roles[key] = group.character
-        selections.append((group, target, _voice_choice(group, plan, registry)))
+        selected = (
+            group.narrator_candidate
+            if group.route == "narrator" and group.narrator_candidate is not None
+            else group
+        )
+        selections.append(
+            (group, target, _voice_choice(target, selected, plan, registry))
+        )
 
     routes, line_voice_characters = _collect_effective_routes(selections)
+    # A cast with only dedicated voices has no narrator group. The backend
+    # can still need that voice for its setup or to announce speaker names.
+    extra_narrator_sha256 = None
+    narrator = plan.groups[0].narrator_candidate if plan.groups else None
+    if (
+        "Narrator" not in routes
+        and plan.groups
+        and (
+            (
+                plan.speaker_announcement_mode == "all-speakers"
+                and (
+                    narrator is not None
+                    or plan.synthesis_backend in {"pocket-tts", "zonos3-mini"}
+                )
+            )
+            or (
+                narrator is not None
+                and plan.synthesis_backend in {"moss-tts", "fish-s2-pro", "qwen-tts"}
+            )
+        )
+    ):
+        choice = _voice_choice("Narrator", narrator, plan, registry)
+        routes["Narrator"] = choice
+        voice, hashes, speaker = choice
+        extra_narrator_sha256 = canonical_document_sha256(
+            {
+                "source_id": narrator.source_id if narrator else None,
+                "speaker": speaker,
+                "references": hashes,
+                "reference_transcript": voice.reference_transcript if voice else None,
+            }
+        )
     return {
         "routes": routes,
         "narrator_roles": tuple(sorted(narrator_roles.values(), key=str.casefold)),
         "line_voice_characters": line_voice_characters,
+        "extra_narrator_sha256": extra_narrator_sha256,
     }
 
 
 def _voice_choice(
-    group: VoiceGroup, plan: VoicePlan, registry: CharacterVoiceRegistry
+    character: str,
+    selected: VoiceGroup | VoiceCandidate | None,
+    plan: VoicePlan,
+    registry: CharacterVoiceRegistry,
 ) -> VoiceChoice:
-    if not group.source_character:
-        if group.route == "narrator" and plan.synthesis_backend == "pocket-tts":
+    if selected is None or not selected.source_character:
+        if character == "Narrator" and plan.synthesis_backend == "pocket-tts":
             return (None, (), "alba")
-        if group.route == "narrator" and plan.synthesis_backend == "zonos3-mini":
+        if character == "Narrator" and plan.synthesis_backend == "zonos3-mini":
             return (None, (), ZONOS_AUTO_SPEAKER)
-        if group.route == "narrator":
+        if character == "Narrator":
             raise PregenerationQueueError(
                 "Choose a narrator voice before generating offline audio"
             )
         raise PregenerationQueueError(
-            f"Choose a voice for {group.character} before generating offline audio"
+            f"Choose a voice for {character} before generating offline audio"
         )
-    source_id = (
-        group.narrator_candidate.source_id
-        if group.route == "narrator" and group.narrator_candidate is not None
-        else group.source_id
-    )
     try:
-        voice = registry.resolve_source(source_id)
+        voice = registry.resolve_source(selected.source_id)
     except VoiceManifestError as error:
         raise PregenerationQueueError(
-            f"The selected voice for {group.character} is no longer available"
+            f"The selected voice for {character} is no longer available"
         ) from error
     if voice is None or not voice.references:
-        embedded = _embedded_voice(group, plan)
+        embedded = _embedded_voice(selected, plan)
         if embedded is None:
             raise PregenerationQueueError(
-                f"The selected voice for {group.character} has no usable reference"
+                f"The selected voice for {character} has no usable reference"
             )
         return (voice, (), embedded)
-    if len(voice.references) != len(group.reference_sha256s):
+    if len(voice.references) != len(selected.reference_sha256s):
         raise PregenerationQueueError(
-            f"The selected voice reference changed for {group.character}"
+            f"The selected voice reference changed for {character}"
         )
-    selected = (
-        group.narrator_candidate
-        if group.route in {"narrator", "needs-audition"}
-        else group.candidates_by_source.get(source_id)
-    )
-    if selected is not None and selected.reference_transcript is not None:
+    candidate: VoiceCandidate | None
+    if isinstance(selected, VoiceCandidate):
+        candidate = selected
+    elif selected.route in {"narrator", "needs-audition"}:
+        candidate = selected.narrator_candidate
+    else:
+        candidate = selected.candidates_by_source.get(selected.source_id)
+    if candidate is not None and candidate.reference_transcript is not None:
         voice = replace(
             voice,
-            reference_transcript=selected.reference_transcript or None,
+            reference_transcript=candidate.reference_transcript or None,
             pending_subtitles=None,
         )
-    return (voice, group.reference_sha256s, voice.speaker)
+    return (voice, selected.reference_sha256s, voice.speaker)
 
 
 def _read_reference(
@@ -2632,17 +2688,15 @@ def _write_effective_voices(
     return entries
 
 
-def _embedded_voice(group: VoiceGroup, plan: VoicePlan) -> str | None:
+def _embedded_voice(
+    selected: VoiceGroup | VoiceCandidate, plan: VoicePlan
+) -> str | None:
     speakers = built_in_speakers(plan.synthesis_backend, plan.synthesis_model)
-    source_id = (
-        group.narrator_candidate.source_id
-        if group.route == "narrator" and group.narrator_candidate is not None
-        else group.source_id
-    )
+    source_id = selected.source_id
     if source_id.startswith("preset:"):
         speaker = source_id.removeprefix("preset:")
         return speaker if speaker in speakers else None
-    return group.source_speaker if group.source_speaker in speakers else None
+    return selected.source_speaker if selected.source_speaker in speakers else None
 
 
 def _generation_queue_routes(

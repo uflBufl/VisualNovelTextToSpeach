@@ -449,7 +449,7 @@ class OfflineRecoveryWorker:
             )
             return OfflineRecoveryResult(generation, 0, 0, generation.failed, ())
         current, statuses = _resume_generation(
-            self.generator, generation_input, cancel_event
+            self.generator, generation_input, cancel_event, voice_plan
         )
         attempted = recovered = live_fallbacks = 0
         remaining: Counter[str] = Counter()
@@ -786,10 +786,11 @@ def _resume_generation(
     generator: _RecoveryGenerator,
     source: PregenerationInput,
     cancel_event: Event | None,
+    voice_plan: VoicePlan,
 ) -> tuple[OfflineGenerationResult | None, dict[str, str]]:
     recover_audio = getattr(type(generator), "recover_unavailable_audio", None)
     if callable(recover_audio):
-        audited = recover_audio(generator, source, cancel_event)
+        audited = recover_audio(generator, source, cancel_event, voice_plan)
         if audited is not None:
             return _resume_from_state(source, audited)
     try:

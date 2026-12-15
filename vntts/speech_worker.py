@@ -76,8 +76,8 @@ from vntts.services.tts_engine import (
     TTSInputError,
     is_fatal_cuda_message,
 )
+from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION, announcement_cue
 from vntts.speech_backend import (
-    MOSS_ANNOUNCEMENT_INSTRUCTION,
     ChatterboxNanoVoiceRouterBackend,
     MossTTSVoiceRouterBackend,
     PocketTTSVoiceRouterBackend,
@@ -126,11 +126,7 @@ from vntts.voices import (
     normalize_character_name,
     synthesis_character,
 )
-from vntts.zonos_backend import (
-    ZONOS_ANNOUNCEMENT_PROFILE,
-    ZONOS_MODEL_IDENTITY,
-    ZonosTTSVoiceRouterBackend,
-)
+from vntts.zonos_backend import ZONOS_MODEL_IDENTITY, ZonosTTSVoiceRouterBackend
 
 if TYPE_CHECKING:
     from vntts import chatterbox_mlx_host
@@ -304,13 +300,6 @@ def _required_text(document: Mapping[str, object], field: str) -> str:
     if not isinstance(value, str):
         raise TTSConfigurationError(f"Speech worker {field} must be text")
     return value
-
-
-_FISH_ANNOUNCEMENT_INSTRUCTION = (
-    "Read only the speaker's name once, in the calm, natural voice of an audiobook "
-    "narrator. Let the name lead gently into the dialogue that follows, with a "
-    "slight pause and an open, continuing intonation."
-)
 
 
 def _speech_instruction(backend: str, value: object) -> str | None:
@@ -2507,24 +2496,13 @@ class IsolatedSpeechBackend:
         )
 
     def prepare_speaker_announcement(self, label: str) -> PreparedPlayback:
-        # Keep directions out of the spoken text. With short names, MOSS can
-        # repeat the name or read a longer instruction after a trailing colon.
-        if self.name == "moss-tts":
-            return self._prepare_playback(
-                "Narrator", f"{label}.", instruction=MOSS_ANNOUNCEMENT_INSTRUCTION
-            )
-        if self.name == "fish-s2-pro":
-            return self._prepare_playback(
-                "Narrator", f"{label}:", instruction=_FISH_ANNOUNCEMENT_INSTRUCTION
-            )
-        if self.name == "zonos3-mini":
-            return self._prepare_playback(
-                "Narrator", f"{label}:", generation_profile=ZONOS_ANNOUNCEMENT_PROFILE
-            )
-        # Pocket converts a trailing colon to a period but keeps its
-        # three-dot continuation token.
-        ending = "..." if self.name == "pocket-tts" else ":"
-        return self._prepare_playback("Narrator", label + ending)
+        cue = announcement_cue(self.name, label)
+        return self._prepare_playback(
+            "Narrator",
+            cue.text,
+            instruction=cue.instruction,
+            generation_profile=cue.generation_profile,
+        )
 
     def prepare_playback_with_voice(
         self, character: str, text: str, voice: CharacterVoice

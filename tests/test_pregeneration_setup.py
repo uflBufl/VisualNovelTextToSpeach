@@ -4682,6 +4682,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
     def test_voice_generation_changes_invalidate_completed_preparation(self):
         changes = (
+            {"speaker_announcement_mode": "all-speakers"},
             {"offline_speech_backend": "moss-tts"},
             {"offline_tts_model": "another-model"},
             {"offline_tts_profile": "natural"},

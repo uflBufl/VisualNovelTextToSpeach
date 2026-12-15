@@ -142,6 +142,12 @@ def _configure_generate_parser(
         help="Manifest character whose first reference voices queue Narrator lines",
     )
     generate.add_argument("--generation-profile")
+    generate.add_argument(
+        "--speaker-announcements",
+        choices=("off", "all-speakers", "narrator-fallback-roles"),
+        default="off",
+        help=argparse.SUPPRESS,
+    )
     add_missing_voice_policy_arguments(generate)
     add_failure_repair_arguments(generate)
     generate.add_argument("--limit", type=int)
@@ -688,6 +694,7 @@ def _run_bulk_generation(
                 ),
                 cancellation=cancellation,
                 approve_validated_audio=arguments.approve_validated_audio,
+                speaker_announcement_mode=arguments.speaker_announcements,
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
                 batch_render=batch_render,

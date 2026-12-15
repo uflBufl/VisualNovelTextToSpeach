@@ -46,6 +46,7 @@ from vntts.services.tts_engine import (
     TTSSynthesisError,
     get_tts_profile,
 )
+from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
 from vntts.speech_backend_contract import SpeechBackend, SpeechBackendCapabilities
 from vntts.speech_backend_runtime import (
     SpeechCacheKeyFactory,
@@ -86,8 +87,6 @@ ProgressCallback = Callable[[int, int, str], object]
 Clock = Callable[[], float]
 AudioArray: TypeAlias = NDArray[np.float32]
 _CacheKey = TypeVar("_CacheKey")
-
-MOSS_ANNOUNCEMENT_INSTRUCTION = "Calm audiobook narration."
 
 
 def _read_cached_audio(

@@ -28,6 +28,7 @@ from vntts.authoring.generation_lease import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
 )
+from vntts.authoring.missing_voice_policy import generation_voice_configured
 from vntts.authoring.speech_quality import (
     LEGACY_SPEECH_QUALITY_ANALYSIS_VERSION,
     SPEECH_QUALITY_ANALYSIS_VERSION,
@@ -37,7 +38,7 @@ from vntts.authoring.speech_quality import (
 from vntts.document_identity import canonical_document_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
-from vntts.voices import built_in_speakers, validate_voice_reference_paths
+from vntts.voices import validate_voice_reference_paths
 
 
 class GeneratedAudioUnavailableError(BulkGenerationError):
@@ -213,8 +214,8 @@ def snapshot_recorded_voices(
             digest = references.get(reference) if reference is not None else None
             if reference is not None and digest is None:
                 continue
-            if reference is None and voice.speaker not in built_in_speakers(
-                backend, model_name
+            if not generation_voice_configured(
+                backend, voice.speaker, voice.references, model_name=model_name
             ):
                 continue
             source = raw.get("vntts.source_character", voice.character)

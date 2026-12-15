@@ -182,6 +182,7 @@ from vntts.settings import (
     AppSettings,
     is_live_sequence_audio_mode,
 )
+from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech_backend import (
     ChatterboxNanoVoiceRouterBackend,
     MossTTSPreparedSpeech,
@@ -618,10 +619,13 @@ def _materialize_live_audio(
     return materialize(prepared, cancellation=cancellation)
 
 
+SpeakerAnnouncementRoute = LiveTTSRoute | GeneratedAudioRoute
+
+
 @dataclass(frozen=True)
 class PreparedLiveChunkRoutes:
     dialogue: object
-    speaker_announcement: LiveTTSRoute | None = None
+    speaker_announcement: SpeakerAnnouncementRoute | None = None
     announced_speaker: str | None = None
 
 
@@ -5918,7 +5922,7 @@ class AppController:
                 announcement, announced_speaker = self._prepare_speaker_announcement(
                     chunk, prepared
                 )
-                if announcement is not None:
+                if isinstance(announcement, LiveTTSRoute):
                     materialized_announcement = self._materialize_live_route(
                         announcement,
                         chunk,
@@ -6364,7 +6368,7 @@ class AppController:
 
     def _prepare_speaker_announcement(
         self, chunk: SpeechChunk, dialogue_route: object
-    ) -> tuple[LiveTTSRoute | None, str | None]:
+    ) -> tuple[SpeakerAnnouncementRoute | None, str | None]:
         mode = self.settings.effective_speaker_announcement_mode
         if (
             mode == "off"
@@ -6380,11 +6384,6 @@ class AppController:
             announcement_speaker or visible_speaker
         ) or ("unknown" if is_unattributed_speaker(visible_speaker) else "narrator")
         with self.speaker_announcement_lock:
-            if (
-                self.unavailable_speaker_announcement_configuration
-                == self._speaker_announcement_configuration()
-            ):
-                return None, None
             if speaker_key == self.last_visible_speaker_key:
                 return None, None
             if announcement_speaker is None:
@@ -6400,33 +6399,43 @@ class AppController:
             ):
                 self.last_visible_speaker_key = speaker_key
                 return None, None
-            backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
-            label = announcement_speaker.rstrip(" .,:;!?…") or announcement_speaker
-            prepare_name = getattr(backend, "prepare_speaker_announcement", None)
-            if callable(prepare_name):
-                prepared = prepare_name(label)
+            label = announcement_label(announcement_speaker)
+            recording = None
+            if (
+                isinstance(dialogue_route, GeneratedAudioRoute)
+                and isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
+                and isinstance(self.speech_backend.library, GeneratedAudioLibrary)
+            ):
+                dialogue = dialogue_route.prepared
+                recording = self.speech_backend.library.find_speaker_announcement(
+                    dialogue.line_id, dialogue.text_sha256, label
+                )
+            if recording is None:
+                if (
+                    self.unavailable_speaker_announcement_configuration
+                    == self._speaker_announcement_configuration()
+                ):
+                    return None, None
+                prepared = self._prepare_live_speaker_announcement(label)
+                source = "live-accessibility-announcement"
+                reference = self._voice_reference_identifier(
+                    "Narrator", prepared.payload
+                )
             else:
-                prepare = getattr(backend, "prepare_playback", None)
-                if not callable(prepare):
-                    raise TypeError(
-                        "Live backend does not implement typed speaker announcements"
-                    )
-                prepared = prepare("Narrator", f"{label}:")
-            if not isinstance(prepared, PreparedPlayback):
-                raise TypeError("Live backend returned an untyped speaker announcement")
-            prepared = replace(prepared, speaker_announcement=True)
-        payload = prepared.payload
+                source = "generated-accessibility-announcement"
+                reference = None
         trace = AudioRouteTrace(
             chunk.generation,
-            "live-accessibility-announcement",
+            source,
             "speaker-change",
             "setting-enabled",
-            self._voice_reference_identifier("Narrator", payload),
-            None,
+            reference,
+            chunk.line_id if recording is not None else None,
             "speaker-announcement-v2",
             chunk_id=f"{chunk.chunk_id or chunk.generation}:speaker-announcement",
             chunk_ordinal=0,
             chunk_characters=len(label),
+            audio_line_id=recording.line_id if recording is not None else None,
         )
         try:
             self.route_trace_handler(trace)
@@ -6438,6 +6447,8 @@ class AppController:
             )
         except Exception as error:
             self.error_handler(error)
+        if recording is not None:
+            return GeneratedAudioRoute(recording, trace), announcement_speaker
         return (
             LiveTTSRoute(
                 prepared,
@@ -6448,6 +6459,23 @@ class AppController:
             ),
             announcement_speaker,
         )
+
+    def _prepare_live_speaker_announcement(self, label: str) -> PreparedPlayback:
+        backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
+        prepare_name = getattr(backend, "prepare_speaker_announcement", None)
+        if callable(prepare_name):
+            prepared = prepare_name(label)
+        else:
+            prepare = getattr(backend, "prepare_playback", None)
+            if not callable(prepare):
+                raise TypeError(
+                    "Live backend does not implement typed speaker announcements"
+                )
+            cue = announcement_cue(getattr(backend, "name", ""), label, native=True)
+            prepared = prepare("Narrator", cue.text)
+        if not isinstance(prepared, PreparedPlayback):
+            raise TypeError("Live backend returned an untyped speaker announcement")
+        return replace(prepared, speaker_announcement=True)
 
     def _speaker_announcement_configuration(self) -> tuple[object, ...]:
         backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
@@ -6520,24 +6548,22 @@ class AppController:
         )
 
     def _play_speaker_announcement(
-        self, chunk: SpeechChunk, route: LiveTTSRoute, announced_speaker: str
+        self,
+        chunk: SpeechChunk,
+        route: SpeakerAnnouncementRoute,
+        announced_speaker: str,
     ) -> PlaybackOutcome:
         speaker_key = normalize_character_name(announced_speaker) or "unknown"
         with self.speaker_announcement_lock:
-            if (
-                self.unavailable_speaker_announcement_configuration
+            if speaker_key == self.last_visible_speaker_key or (
+                isinstance(route, LiveTTSRoute)
+                and self.unavailable_speaker_announcement_configuration
                 == self._speaker_announcement_configuration()
             ):
                 return PlaybackOutcome(
                     PlaybackStatus.PASSTHROUGH_UNOBSERVED,
                     0.0,
-                    audio_source="live-accessibility-announcement",
-                )
-            if speaker_key == self.last_visible_speaker_key:
-                return PlaybackOutcome(
-                    PlaybackStatus.PASSTHROUGH_UNOBSERVED,
-                    0.0,
-                    audio_source="live-accessibility-announcement",
+                    audio_source=route.trace.effective_source,
                 )
         outcome = self._dispatch_speaker_announcement(chunk, route, announced_speaker)
         self._report_speaker_announcement(chunk, route, announced_speaker, outcome)
@@ -6553,14 +6579,19 @@ class AppController:
         return outcome
 
     def _dispatch_speaker_announcement(
-        self, chunk: SpeechChunk, route: LiveTTSRoute, announced_speaker: str
+        self,
+        chunk: SpeechChunk,
+        route: SpeakerAnnouncementRoute,
+        announced_speaker: str,
     ) -> PlaybackOutcome:
         backend = self.speech_backend
         play_route = getattr(backend, "play_route", None)
         live_backend = getattr(backend, "live_backend", backend)
         play_prepared = getattr(live_backend, "play_prepared", None)
-        if not callable(play_route) and not callable(play_prepared):
-            raise TypeError("Live backend cannot play a typed speaker announcement")
+        if not callable(play_route) and (
+            isinstance(route, GeneratedAudioRoute) or not callable(play_prepared)
+        ):
+            raise TypeError("Backend cannot play a typed speaker announcement")
         reader = self.live_reader
         if reader is None:
             raise RuntimeError("The speech engine is not ready")
@@ -6578,9 +6609,12 @@ class AppController:
             ):
                 self.status_handler(f"Announcing speaker: {announced_speaker}")
 
-        reader.set_playback_audio(
-            chunk, "Speaker announcement", route.prepared.voice_label or ""
+        voice_label = (
+            route.prepared.voice_character
+            if isinstance(route, GeneratedAudioRoute)
+            else route.prepared.voice_label
         )
+        reader.set_playback_audio(chunk, "Speaker announcement", voice_label or "")
         try:
             with observe_playback_start(announcement_started):
                 if callable(play_route):
@@ -6608,16 +6642,12 @@ class AppController:
             outcome = replace(
                 outcome, status=PlaybackStatus.INTERRUPTED, error=None, error_type=None
             )
-        outcome = replace(
-            outcome,
-            audio_source="live-accessibility-announcement",
-        )
-        return outcome
+        return replace(outcome, audio_source=route.trace.effective_source)
 
     def _report_speaker_announcement(
         self,
         chunk: SpeechChunk,
-        route: LiveTTSRoute,
+        route: SpeakerAnnouncementRoute,
         announced_speaker: str,
         outcome: PlaybackOutcome,
     ) -> None:

@@ -365,11 +365,13 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
         self,
     ):
         with TemporaryDirectory() as directory:
-            prepared, plan, legacy = legacy_worker_output(Path(directory))
-            state = json.loads(legacy.state.read_text())
-            sql = prepared.output_directory / "generation-state.sqlite3"
-            write_generation_state(sql, state)
-            legacy.state.write_bytes(b"obsolete corrupt JSON must not be read")
+            prepared, plan, _job = prepared_input(Path(directory))
+            worker = OfflineGenerationWorker(
+                backend_factory=lambda *args, **kwargs: _MossRenderer()
+            )
+            sql = worker.generate(prepared, plan).state
+            legacy = sql.with_suffix(".json")
+            legacy.write_bytes(b"obsolete corrupt JSON must not be read")
             original = sql.read_bytes()
             backend = Mock(side_effect=AssertionError("model was started"))
             result = OfflineGenerationWorker(backend_factory=backend).generate(
@@ -378,7 +380,7 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             self.assertEqual(result.state, sql)
             self.assertEqual(sql.read_bytes(), original)
             self.assertEqual(
-                legacy.state.read_bytes(), b"obsolete corrupt JSON must not be read"
+                legacy.read_bytes(), b"obsolete corrupt JSON must not be read"
             )
             backend.assert_not_called()
 
@@ -387,12 +389,15 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             prepared, plan, job = prepared_input(Path(directory))
             queue = VoiceGenerationQueue.load(prepared.queue)
             selected = tuple(item.queue_id for item in queue.items[:2])
+            dialogue = [item.text for item in queue.items]
             backends = []
             observations = []
             worker = None
 
             def factory(name, registry, cache, **options):
-                def inspect(_request):
+                def inspect(request):
+                    if request.text not in dialogue:
+                        return
                     progress = worker.inspect_progress(prepared)
                     observations.append(progress)
                     durable = read_state(state_path(prepared.output_directory))
@@ -406,6 +411,7 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             worker = OfflineGenerationWorker(backend_factory=factory)
             partial = worker.generate(prepared, plan, queue_ids=selected)
             self.assertEqual(partial.generated, 2)
+            self.assertCountEqual([r.text for r in backends[0].requests], dialogue[:2])
             self.assertEqual(partial.state.name, "generation-state.sqlite3")
             saved = load_generation_state(partial.state, prepared.queue)
             old_files = {
@@ -419,10 +425,15 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             worker = OfflineGenerationWorker(backend_factory=factory)
             resumed = worker.generate(prepared, plan)
             self.assertEqual(resumed.generated, prepared.ready_items)
-            self.assertEqual(
-                sum(len(backend.requests) for backend in backends), prepared.ready_items
+            self.assertEqual(len(backends), 2)
+            self.assertCountEqual(
+                [r.text for r in backends[-1].requests],
+                [*dialogue[2:], "Hotelier.", "Unknown."],
             )
-            self.assertEqual(len(backends[-1].requests), prepared.ready_items - 2)
+            state = load_generation_state(resumed.state, prepared.queue)
+            self.assertEqual(
+                set(state["speaker_announcements"]), {"Hotelier", "Unknown"}
+            )
             self.assertFalse(
                 (prepared.output_directory / "generation-state.json").exists()
             )
@@ -444,9 +455,7 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             )
             original_by_line = {
                 value["line_id"]: prepared.output_directory / value["path"]
-                for value in load_generation_state(resumed.state, prepared.queue)[
-                    "items"
-                ].values()
+                for value in state["items"].values()
             }
             for record in packed.records:
                 self.assertTrue(record.audio.samefile(original_by_line[record.line_id]))

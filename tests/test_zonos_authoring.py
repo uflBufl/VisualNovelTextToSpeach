@@ -150,6 +150,10 @@ class ZonosAuthoringTest(unittest.TestCase):
         service.warmup.assert_called_once()
 
     def test_automatic_narrator_materializes_without_recordings_and_reaches_cli(self):
+        from vntts.current_voice import CurrentVoiceSnapshot
+        from vntts.generated_audio import GeneratedAudioLibrary
+        from vntts.zonos_backend import ZONOS_ANNOUNCEMENT_PROFILE
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             content = inspect_story_index(write_content(root / "content"))
@@ -179,7 +183,13 @@ class ZonosAuthoringTest(unittest.TestCase):
                     str(prepared.voice_manifest),
                     "--backend",
                     "zonos3-mini",
-                    "--narrator-fallback-all",
+                    *(
+                        arg
+                        for role in prepared.narrator_fallback_roles
+                        for arg in ("--narrator-fallback-role", role)
+                    ),
+                    "--speaker-announcements",
+                    "all-speakers",
                     "--retries",
                     "0",
                 ]
@@ -188,11 +198,26 @@ class ZonosAuthoringTest(unittest.TestCase):
             backend.name = "zonos3-mini"
             backend.model_identity = ZONOS_MODEL_IDENTITY
             factory = Mock(return_value=backend)
-            run_generation(arguments, backend_factory=factory)
+            result = run_generation(arguments, backend_factory=factory)
             self.assertIsNone(factory.call_args.kwargs["narrator_reference"])
             self.assertTrue(backend.requests)
             self.assertTrue(
                 all(request.voice == "Narrator" for request in backend.requests)
+            )
+            library = GeneratedAudioLibrary(result.state)
+            self.assertTrue(library.speaker_announcements)
+            self.assertEqual(
+                backend.requests[-1].generation_profile, ZONOS_ANNOUNCEMENT_PROFILE
+            )
+            announcement = next(iter(library.speaker_announcements.values()))
+            voices = VoiceLibrary(root / "library")
+            settings = AppSettings(offline_speech_backend="zonos3-mini")
+            self.assertTrue(
+                CurrentVoiceSnapshot.capture(voices, settings).matches(announcement)
+            )
+            voices.select("Narrator", route="voice", source_id="preset:marius")
+            self.assertFalse(
+                CurrentVoiceSnapshot.capture(voices, settings).matches(announcement)
             )
 
     def test_saved_cloned_narrator_keeps_its_recording_in_generation_inputs(self):

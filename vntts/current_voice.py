@@ -19,6 +19,7 @@ from vntts.path_safety import read_regular_bytes
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary, VoiceLibraryReadSnapshot
 from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
     built_in_speakers,
     synthesis_character_for_line,
     voice_binding_original_references,
@@ -179,6 +180,19 @@ class CurrentVoiceSnapshot:
             if not isinstance(requested, str):
                 requested = speaker or (voice if isinstance(voice, str) else None)
             role = synthesis_character_for_line(speaker, requested)
+        if (
+            document.get("provider") == "zonos3-mini"
+            and recorded["speaker"] == ZONOS_AUTO_SPEAKER
+        ):
+            # The automatic voice is a model default, not a selectable preset.
+            # Do not let a different live engine's default hide a Stories take.
+            binding = self.library.binding(role, variant_key=variant_key)
+            return (
+                document.get("voice_character") == "Narrator"
+                and not recorded["reference_sha256s"]
+                and (binding is None or binding.route == "narrator")
+                and self.library.binding("Narrator") is None
+            )
         current = self.identity(role, variant_key=variant_key)
         if current is None:
             return False
