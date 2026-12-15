@@ -7306,6 +7306,26 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.result(), SettingsDialog.DialogCode.Accepted)
             delete_dialog(dialog)
 
+    def test_settings_defer_model_cards_until_needed_and_preserve_consent(self):
+        from vntts.model_download_ui import ModelCatalogPanel
+
+        dialog = SettingsDialog(AppSettings(xtts_terms_accepted=True))
+        self.addCleanup(delete_dialog, dialog)
+        dialog.select_section("Speech")
+        dialog.model_setup.models_changed.emit()
+        self.assertTrue(dialog.settings().xtts_terms_accepted)
+        self.assertIsNone(dialog.findChild(ModelCatalogPanel))
+        dialog.select_section("Models")
+        panel = dialog.findChild(ModelCatalogPanel)
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel.xtts_terms.isChecked())
+        panel.xtts_terms.setChecked(False)
+        dialog.select_section("Speech")
+        self.assertFalse(dialog.settings().xtts_terms_accepted)
+        dialog.select_section("Models")
+        self.assertIs(dialog.model_catalog, panel)
+        self.assertEqual(panel.sort_choice.toolTip(), panel.sort_choice.currentText())
+
     def test_settings_xtts_consent_is_saved_and_validated_in_models(self):
         dialog = SettingsDialog(AppSettings(offline_speech_backend="coqui-xtts"))
         consent = dialog.model_catalog.xtts_terms

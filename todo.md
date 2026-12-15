@@ -1,9 +1,5 @@
 # TODO
 
-## Test selection and runtime
-
-- [ ] Profile `ControlDashboard` construction and `SettingsDialog._build_settings_content` across both `qt-app` shards. Check for repeated work on immutable resources before considering widget reuse. Keep per-test state and GUI-thread disposal isolated, then compare both shards on the same revision.
-
 ## Windows native crash diagnostics
 
 - [ ] Verify the Windows portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.

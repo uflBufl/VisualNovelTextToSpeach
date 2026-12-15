@@ -508,6 +508,7 @@ class UiCatalogTest(unittest.TestCase):
             from PySide6.QtWidgets import QApplication, QCheckBox, QLabel
             from scripts.render_ui_catalog import (
                 _settings_story, _prepare_settings_screenshot, _close_catalog_widget,
+                _configure_catalog_application,
             )
 
             app = QApplication([])
@@ -583,6 +584,19 @@ class UiCatalogTest(unittest.TestCase):
                         bar = dialog.settings_scroll.verticalScrollBar()
                         assert bar.maximum() > 0 and bar.value() == bar.maximum()
                     _close_catalog_widget(dialog)
+
+            _configure_catalog_application()
+            with ExitStack() as resources:
+                dialog = _settings_story(resources, "models")
+                dialog.show()
+                app.processEvents()
+                _prepare_settings_screenshot(dialog, "settings.models", app)
+                panel = dialog.model_catalog
+                assert panel.height() >= panel.minimumSizeHint().height()
+                for card in panel.cards.values():
+                    if card.isVisible():
+                        assert card.height() >= card.minimumSizeHint().height()
+                _close_catalog_widget(dialog)
         """)
         result = subprocess.run(
             [sys.executable, "-c", script],

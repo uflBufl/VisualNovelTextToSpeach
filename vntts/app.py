@@ -534,7 +534,8 @@ class SettingsDialog(QDialog):
         if hasattr(self, "speech_form"):
             self.update_speech_backend_controls()
             self.update_validation_summary()
-            self._sync_catalog_selection()
+            if self._model_catalog is not None:
+                self._sync_catalog_selection()
 
     def _sync_catalog_selection(self) -> None:
         self.model_catalog.set_selection(
@@ -974,18 +975,13 @@ class SettingsDialog(QDialog):
         shortcuts_form: QFormLayout,
         application_form: QFormLayout,
     ) -> None:
-        self.model_catalog = ModelCatalogPanel(
-            self.model_setup, self, settings=self.original_settings
-        )
-        self.model_catalog.model_selected.connect(self._select_catalog_model)
-        self.model_catalog.model_installed.connect(self._reveal_setting)
-        models_form = QFormLayout()
-        models_form.addRow(self.model_catalog)
+        self._model_catalog: ModelCatalogPanel | None = None
+        self._models_form = QFormLayout()
         pages = (
             ("Capture and OCR", "Capture", "scan", capture_form),
             ("Speech", "Speech", "audio-lines", speech_form),
             ("Playback and automation", "Playback", "volume-2", playback_form),
-            ("Models", "Models", "download", models_form),
+            ("Models", "Models", "download", self._models_form),
             ("Keyboard shortcuts", "Shortcuts", "key-round", shortcuts_form),
             ("Application behavior", "General", "settings", application_form),
         )
@@ -1000,6 +996,9 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self.settings_content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
+        # Propagate section size changes to the scroll area when cards are
+        # added or reordered, before scrolling to a newly visible control.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         for region in self.settings_regions.values():
             layout.addWidget(region)
         layout.addStretch()
@@ -1014,6 +1013,28 @@ class SettingsDialog(QDialog):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.settings_scroll.setWidget(self.settings_content)
+
+    @property
+    def model_catalog(self) -> ModelCatalogPanel:
+        if self._model_catalog is None:
+            panel = ModelCatalogPanel(
+                self.model_setup,
+                self.settings_regions["Models"],
+                settings=self.original_settings,
+            )
+            self._models_form.addRow(panel)
+            self._configure_settings_choices(panel)
+            make_text_copyable(panel)
+            panel.model_selected.connect(self._select_catalog_model)
+            panel.model_installed.connect(self._reveal_setting)
+            panel.xtts_terms.toggled.connect(self.update_validation_summary)
+            self._model_catalog = panel
+        return self._model_catalog
+
+    def _xtts_terms_accepted(self) -> bool:
+        if self._model_catalog is None:
+            return self.original_settings.xtts_terms_accepted
+        return self._model_catalog.xtts_terms.isChecked()
 
     def _build_dialog_layout(self) -> None:
         self.validation_summary = QPlainTextEdit(readOnly=True, tabChangesFocus=True)
@@ -1085,7 +1106,6 @@ class SettingsDialog(QDialog):
         self._connect_validation_updates()
         self.update_capture_controls()
         self.update_speech_backend_controls()
-        self.update_auto_advance_controls()
         self.update_validation_summary()
         self.show_settings_section(self.navigation.current_section)
         self.settings_scroll.viewport().installEventFilter(self)
@@ -1214,6 +1234,10 @@ class SettingsDialog(QDialog):
         region = QWidget()
         region.setAccessibleName(title)
         region.setLayout(layout)
+        self._configure_settings_choices(region)
+        return region
+
+    def _configure_settings_choices(self, region: QWidget) -> None:
         for choice in region.findChildren(QComboBox):
             if isinstance(choice, InstalledModelPicker):
                 # Its size hint already fits the longest installed model name.
@@ -1227,7 +1251,6 @@ class SettingsDialog(QDialog):
                     choice.setMinimumContentsLength(16)
             choice.setToolTip(choice.currentText())
             choice.currentTextChanged.connect(choice.setToolTip)
-        return region
 
     def _path_selector(
         self,
@@ -1287,14 +1310,14 @@ class SettingsDialog(QDialog):
         return selected
 
     def show_settings_section(self, title: str) -> None:
-        for name, region in self.settings_regions.items():
-            region.setVisible(name == title)
         note = ""
         if title == "Models":
             self._sync_catalog_selection()
             note = "Save to apply your choices. Downloads and removals take effect immediately."
         elif title == "Keyboard shortcuts" and sys.platform != "darwin":
             note = "Hotkey changes take effect when saved."
+        for name, region in self.settings_regions.items():
+            region.setVisible(name == title)
         self.section_note.setText(note)
         self.section_note.setVisible(bool(note))
         self.settings_scroll.verticalScrollBar().setValue(0)
@@ -1328,7 +1351,6 @@ class SettingsDialog(QDialog):
             combo_box.currentIndexChanged.connect(self.update_validation_summary)
         self.game_window.selection_changed.connect(self.update_validation_summary)
         self.retain_uncertain_frames.toggled.connect(self.update_validation_summary)
-        self.model_catalog.xtts_terms.toggled.connect(self.update_validation_summary)
 
     @staticmethod
     def _file_validation_error(label: str, value: str) -> str | None:
@@ -1402,7 +1424,7 @@ class SettingsDialog(QDialog):
         if (
             self.speech_backend.currentData() == "coqui-xtts"
             or self.offline_speech_backend.currentData() == "coqui-xtts"
-        ) and not self.model_catalog.xtts_terms.isChecked():
+        ) and not self._xtts_terms_accepted():
             add(self.model_catalog.xtts_terms, "XTTS license: accept the CPML terms.")
         errors.extend(
             (getattr(self, name), message)
@@ -1755,7 +1777,7 @@ class SettingsDialog(QDialog):
                 "warm_up_voices": self.warm_up_voices.isChecked(),
                 "launch_at_login": self.launch_at_login.isChecked(),
                 "keep_running_on_close": self.keep_running_on_close.isChecked(),
-                "xtts_terms_accepted": self.model_catalog.xtts_terms.isChecked(),
+                "xtts_terms_accepted": self._xtts_terms_accepted(),
             }
         )
 
