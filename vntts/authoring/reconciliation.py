@@ -36,7 +36,7 @@ from vntts.authoring.cohort_bundle import (
 )
 from vntts.authoring.generation_state import (
     StateObject,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
 )
 from vntts.authoring.reconciliation_schema import (
     AUTHORING_RECONCILIATION_SCHEMA,
@@ -382,7 +382,7 @@ def _load_workspace_snapshot(
         _remember_snapshot(snapshots, summary.state, state_snapshot.sha256)
         state_sha256 = state_snapshot.sha256
         try:
-            state = validate_generation_state_document(
+            state = validate_generation_state_snapshot(
                 state_document,
                 summary.output,
                 queue,

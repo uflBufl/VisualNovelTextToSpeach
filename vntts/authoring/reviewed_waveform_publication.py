@@ -273,7 +273,7 @@ def validate_reviewed_waveform_publication_workspace(
         "reviewed-waveform publication workspace",
         error_type=AuthoringWorkbenchError,
     )
-    _validate_reviewed_waveform_state(root, batch, queue, state, base_state)
+    _validate_reviewed_waveform_state(batch, queue, state, base_state)
 
 
 def _reviewed_waveform_base_state(
@@ -304,7 +304,6 @@ def _reviewed_waveform_base_state(
 
 
 def _validate_reviewed_waveform_state(
-    root: Path,
     batch: Mapping[str, object],
     queue: VoiceGenerationQueue,
     state: dict[str, object],
@@ -312,7 +311,7 @@ def _validate_reviewed_waveform_state(
 ) -> None:
     if state.get("reviewed_waveform_publication") != batch:
         raise AuthoringWorkbenchError("Reviewed-waveform state authority changed")
-    if _file_sha256(root / "queue.jsonl") != batch.get("queue_sha256"):
+    if state["queue_sha256"] != batch.get("queue_sha256"):
         raise AuthoringWorkbenchError("Reviewed-waveform queue changed")
     queue_ids = {item.queue_id for item in queue.items}
     base_items = _state_items(base_state)

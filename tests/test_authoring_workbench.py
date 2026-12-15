@@ -274,7 +274,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 patch.object(
                     workspace_authority_module,
                     "_load_workspace_validation_state",
-                    return_value=({}, "a" * 64),
+                    return_value=({}, "a" * 64, None),
                 ),
                 patch.object(
                     generation_database, "snapshot_sha256", side_effect=failure
@@ -342,10 +342,10 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             replace_generation_state(state_path, state)
             for partial in state_path.parent.rglob("*.partial.wav"):
                 partial.unlink()
-            validate = workspace_state_module.validate_generation_state_document
+            validate = workspace_state_module.validate_generation_state_snapshot
             with patch.object(
                 workspace_state_module,
-                "validate_generation_state_document",
+                "validate_generation_state_snapshot",
                 wraps=validate,
             ) as validation:
                 with workspace_state_module.shared_workspace_state_reads():
@@ -1125,6 +1125,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
     def test_direct_extension_state_uses_one_snapshot(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "queue.jsonl").write_bytes(b"queue")
             state_path = root / "generated-audio" / "generation-state.sqlite3"
             state_path.parent.mkdir()
             replace_generation_state(

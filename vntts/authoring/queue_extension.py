@@ -142,16 +142,19 @@ def publish_additive_generation_queue(
 
 
 def validate_additive_generation_queue(
-    queue_path: str | PathLike[str],
+    queue_path: str | PathLike[str] | VoiceGenerationQueue,
     *,
     base_queue: str | PathLike[str] | None = None,
 ) -> tuple[VoiceGenerationQueue, QueueExtensionLedger]:
     """Validate the embedded extension ledger and optional exact base queue."""
-    path = Path(queue_path).expanduser().resolve()
-    try:
-        queue = VoiceGenerationQueue.load(path)
-    except VoiceGenerationQueueError as error:
-        raise QueueExtensionError(str(error)) from error
+    if isinstance(queue_path, VoiceGenerationQueue):
+        queue = queue_path
+    else:
+        path = Path(queue_path).expanduser().resolve()
+        try:
+            queue = VoiceGenerationQueue.load(path)
+        except VoiceGenerationQueueError as error:
+            raise QueueExtensionError(str(error)) from error
     return queue, _validated_queue_ledger(queue, base_queue=base_queue)
 
 
@@ -226,14 +229,15 @@ def _validate_extension_ledger(
     if base_queue is not None:
         base_path = Path(base_queue).expanduser().resolve()
         try:
-            _assert_queue_source(base_path, base_sha256, "base")
-            base, observed_base_sha256 = load_stable_generation_queue(base_path)
+            base, _ = load_stable_generation_queue(
+                base_path, expected_sha256=base_sha256
+            )
         except BulkGenerationError as error:
-            raise QueueExtensionError(str(error)) from (error.__cause__ or error)
+            raise QueueExtensionError(
+                f"Generation queue extension base changed or is invalid: {error}"
+            ) from (error.__cause__ or error)
         expected = {item.queue_id: item.document for item in base.items}
-        if observed_base_sha256 != base_sha256 or expected != {
-            queue_id: observed[queue_id] for queue_id in base_ids
-        }:
+        if expected != {queue_id: observed[queue_id] for queue_id in base_ids}:
             raise QueueExtensionError("Generation queue changed or removed base items")
     return True
 

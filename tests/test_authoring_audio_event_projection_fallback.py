@@ -31,6 +31,7 @@ from vntts.authoring.game_pack import _decision_records
 from vntts.authoring.workbench import AuthoringWorkbenchError
 from vntts.authoring.workspace_state import shared_workspace_state_reads
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.document_identity import sha256_file
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
@@ -158,7 +159,7 @@ class AudioEventProjectionFallbackTests(unittest.TestCase):
                     document = generation_database.read_snapshot(payload)
                     document[field] = value
                     replace_generation_state(target, document)
-                    batch["base_state_sha256"] = successor_module.sha256_file(target)
+                    batch["base_state_sha256"] = sha256_file(target)
                     self._rebind_batch(created.directory, workspace, item.queue_id)
                     try:
                         with self.assertRaisesRegex(

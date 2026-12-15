@@ -65,7 +65,10 @@ from vntts.authoring.workspace_config import (
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import StagedWavs, load_generation_state_proof
-from vntts.authoring.workspace_state import audit_workspace_recordings
+from vntts.authoring.workspace_state import (
+    audit_workspace_recordings,
+    checked_workspace_queue,
+)
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
@@ -1018,7 +1021,13 @@ def _rebase_validation_context(
     recordings_audited: bool,
 ) -> _RebaseValidationContext:
     queue_path = directory / "queue.jsonl"
-    if sha256_file(queue_path) != ledger.target_queue_sha256:
+    checked_queue = checked_workspace_queue(directory, workspace, state)
+    digest = (
+        state["queue_sha256"]
+        if recordings_audited or checked_queue is not None
+        else sha256_file(queue_path)
+    )
+    if digest != ledger.target_queue_sha256:
         raise AuthoringWorkbenchError("Config rebase queue was modified")
     source_root = directory / "provenance" / "config-rebase" / "source-root"
     target_root = directory / "provenance" / "config-rebase" / "target-root"
@@ -1044,7 +1053,7 @@ def _rebase_validation_context(
     _validate_rebase_workspace_identity(
         ledger.document, source_document, target_document
     )
-    _validate_rebase_additive_queue(ledger, queue_path, source_queue)
+    _validate_rebase_additive_queue(ledger, checked_queue or queue_path, source_queue)
     references, retired_variants, known_role_reuse = _validate_rebase_voice_authority(
         directory, workspace, source_root, source_document, ledger.document
     )
@@ -1125,7 +1134,9 @@ def _validate_rebase_workspace_identity(
 
 
 def _validate_rebase_additive_queue(
-    ledger: _ValidatedRebaseLedger, queue_path: Path, source_queue: Path
+    ledger: _ValidatedRebaseLedger,
+    queue_path: Path | VoiceGenerationQueue,
+    source_queue: Path,
 ) -> None:
     if ledger.version != 4 or ledger.source_queue_sha256 == ledger.target_queue_sha256:
         return

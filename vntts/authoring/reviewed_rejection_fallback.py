@@ -356,7 +356,7 @@ def validate_reviewed_rejection_fallback_workspace(
         "reviewed-rejection fallback workspace",
         error_type=AuthoringWorkbenchError,
     )
-    if sha256_file(root / "queue.jsonl") != batch["queue_sha256"]:
+    if state["queue_sha256"] != batch["queue_sha256"]:
         raise AuthoringWorkbenchError("Reviewed-rejection queue changed")
     manifest_path = selected_voice_manifest_path(
         root, workspace, error_type=AuthoringWorkbenchError

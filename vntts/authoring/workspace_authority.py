@@ -12,10 +12,7 @@ from pathlib import Path
 from re import Match
 from typing import Protocol, TypeAlias
 
-from vntts_artifacts.voice_generation_queue import (
-    VoiceGenerationQueue,
-    VoiceGenerationQueueError,
-)
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
 import vntts.authoring.legacy_import as legacy_import
@@ -45,6 +42,7 @@ from vntts.authoring.failure_repair import (
 )
 from vntts.authoring.generation_state import (
     generation_state_sha256,
+    load_generation_queue_snapshot,
     load_generation_state_from_snapshot,
     load_generation_state_object_snapshot,
 )
@@ -87,11 +85,12 @@ from vntts.authoring.workspace_foundation import (
     safe_relative_path,
 )
 from vntts.authoring.workspace_state import (
+    cached_workspace_generation_state,
     load_stable_workspace_generation_state,
     share_workspace_generation_state,
     shared_workspace_state_reads,
 )
-from vntts.cleanup import temporary_directory
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.json_types import (
     has_schema_version as _has_exact_schema_version,
@@ -122,18 +121,12 @@ def _load_bound_workspace_queue(
     directory: Path, workspace: WorkspaceDocument
 ) -> VoiceGenerationQueue:
     queue_digest = workspace_queue_sha256(workspace, error_type=AuthoringWorkbenchError)
-    payload = _read_bound_bytes(
-        directory / "queue.jsonl",
-        queue_digest,
-        "Workspace queue",
-    )
-    with temporary_directory(prefix="vntts-queue-snapshot-") as temporary:
-        snapshot = Path(temporary) / "queue.jsonl"
-        snapshot.write_bytes(payload)
-        try:
-            return VoiceGenerationQueue.load(snapshot)
-        except VoiceGenerationQueueError as error:
-            raise AuthoringWorkbenchError(str(error)) from error
+    path = directory / "queue.jsonl"
+    payload = _read_bound_bytes(path, queue_digest, "Workspace queue")
+    try:
+        return load_generation_queue_snapshot(path, payload)
+    except BulkGenerationError as error:
+        raise AuthoringWorkbenchError(str(error)) from error
 
 
 def _parse_history_timestamp(value: object) -> datetime | None:
@@ -153,6 +146,7 @@ def _load_workspace(workspace_directory: str | Path) -> WorkspaceLoad:
         return _load_workspace_scoped(workspace_directory)
 
 
+@publication_errors(AuthoringWorkbenchError)
 def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     directory = Path(workspace_directory).expanduser().resolve()
     workspace, match, snapshot, expected_import_id, expected_seed = (
@@ -161,14 +155,23 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     narrator, run_config, queue_digest = _validate_workspace_layout(
         directory, workspace, snapshot, expected_import_id, expected_seed
     )
-    if sha256_file(directory / "queue.jsonl") != queue_digest:
-        raise AuthoringWorkbenchError("Workspace immutable queue was modified")
-    state, state_sha256 = _load_workspace_validation_state(directory, workspace)
+    state, state_sha256, queue_signature = _load_workspace_validation_state(
+        directory, workspace
+    )
     _validate_workspace_input_config(directory, workspace, snapshot)
     validate_workspace_state_extensions(directory, workspace, state)
     _validate_workspace_config_identity(
         workspace, match, expected_import_id, narrator, run_config
     )
+    # Only a fresh state load has checked the live queue bytes. Stream the
+    # digest for metadata, cached states and files without a reusable identity.
+    queue_path = directory / "queue.jsonl"
+    if (
+        queue_signature is None
+        or reusable_file_signature(queue_path) != queue_signature
+    ):
+        if queue_path.is_symlink() or sha256_file(queue_path) != queue_digest:
+            raise AuthoringWorkbenchError("Workspace immutable queue was modified")
     if (
         state_sha256 is not None
         and generation_state_sha256(
@@ -360,7 +363,7 @@ def _validate_workspace_layout(
 
 def _load_workspace_validation_state(
     directory: Path, workspace: WorkspaceDocument
-) -> tuple[GenerationState | None, str | None]:
+) -> tuple[GenerationState | None, str | None, SourceSignature | None]:
     stable_extensions = (
         "known_role_live_fallback",
         "audio_event_omission",
@@ -376,10 +379,14 @@ def _load_workspace_validation_state(
     )
     carry = workspace.get("carry_forward")
     if any(workspace.get(field) is not None for field in stable_extensions):
+        cached = cached_workspace_generation_state(directory, workspace)
+        if cached is not None:
+            return cached[1], cached[3], None
+        signature = reusable_file_signature(directory / "queue.jsonl")
         _queue, state, _payload, state_sha256 = _stable_workspace_state(
             directory, workspace, "workspace validation"
         )
-        return state, state_sha256
+        return state, state_sha256, signature
     if any(workspace.get(field) is not None for field in direct_extensions) or (
         isinstance(carry, dict)
         and type(carry.get("schema_version")) is int
@@ -392,6 +399,7 @@ def _load_workspace_validation_state(
             error_type=AuthoringWorkbenchError,
         )
         try:
+            signature = reusable_file_signature(directory / "queue.jsonl")
             queue = _load_bound_workspace_queue(directory, workspace)
             state = load_generation_state_from_snapshot(
                 state_path,
@@ -416,8 +424,8 @@ def _load_workspace_validation_state(
         share_workspace_generation_state(
             directory, workspace, (queue, state, payload, state_sha256)
         )
-        return state, state_sha256
-    return None, None
+        return state, state_sha256, signature
+    return None, None, None
 
 
 def _validate_optional_workspace_extension(
@@ -650,24 +658,22 @@ def _validate_workspace_queue_extension(
         _safe_relative(config["queue_path"], "Extended queue snapshot"),
         "Extended queue snapshot",
     )
-    # The workspace queue and this snapshot are independently checked
-    # against the same extension digest.
-    if (
-        not base_path.is_file()
-        or base_path.is_symlink()
-        or sha256_file(base_path) != imported_queue_digest
-        or not target_path.is_file()
-        or target_path.is_symlink()
-        or sha256_file(target_path)
-        != _require_sha256(config["queue_sha256"], "Extended queue SHA-256")
-    ):
+    # The archived extension and the live queue must each match the digest.
+    # Parse the same archived bytes we verified, including for the base ledger.
+    if not base_path.is_file() or base_path.is_symlink():
         raise AuthoringWorkbenchError("Workspace queue extension snapshot changed")
+    payload = _read_bound_bytes(
+        target_path,
+        _require_sha256(config["queue_sha256"], "Extended queue SHA-256"),
+        "Workspace queue extension snapshot",
+    )
     try:
-        _queue, ledger = validate_additive_generation_queue(
-            target_path, base_queue=base_path
-        )
-    except (OSError, QueueExtensionError) as error:
+        queue = load_generation_queue_snapshot(target_path, payload)
+        _queue, ledger = validate_additive_generation_queue(queue, base_queue=base_path)
+    except (OSError, BulkGenerationError, QueueExtensionError) as error:
         raise AuthoringWorkbenchError(str(error)) from error
+    if ledger["base_queue_sha256"] != imported_queue_digest:
+        raise AuthoringWorkbenchError("Workspace queue extension snapshot changed")
     expected_ids = sorted(record["queue_id"] for record in ledger["added_items"])
     if (
         config.get("extension_queue_sha256") != ledger["extension_queue_sha256"]

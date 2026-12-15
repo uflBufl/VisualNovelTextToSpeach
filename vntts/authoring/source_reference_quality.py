@@ -23,7 +23,7 @@ from vntts.authoring.bulk_generation import (
 from vntts.authoring.generation_state import (
     decode_generation_state_snapshot,
     read_generation_state_payload,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
 )
 from vntts.authoring.publication import (
     no_replace_destination,
@@ -199,7 +199,7 @@ def _load_quality_review_generation(
             queue_snapshot = Path(directory) / "queue.jsonl"
             queue_snapshot.write_bytes(evaluation.queue_payload)
             queue = VoiceGenerationQueue.load(queue_snapshot)
-        validate_generation_state_document(
+        validate_generation_state_snapshot(
             state, state_path.parent, queue, evaluation.queue_sha256
         )
     except (VoiceGenerationQueueError, BulkGenerationError) as error:

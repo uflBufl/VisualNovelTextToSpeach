@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TypeAlias, TypeGuard
+from typing import TypeAlias, TypeGuard, cast
 
 from vntts.authoring.authority import canonical_document_sha256 as _canonical_sha256
 from vntts.authoring.generation_lease import (
@@ -29,7 +29,7 @@ from vntts.authoring.generation_state import (
     load_generation_state,
     read_generation_state_document,
     read_generation_state_payload,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
     write_generation_state,
 )
 from vntts.authoring.generation_state import contained_state_path as _within
@@ -108,7 +108,7 @@ def generation_review_authorities(
     if not selected_queue_ids:
         return {}
     document, state_sha256, _payload = generation_state_snapshot(state_path)
-    state = validate_generation_state_document(document, state_path.parent, None, None)
+    state = validate_generation_state_snapshot(document, state_path.parent, None, None)
     items = _state_items(state)
     authorities: dict[str, ReviewAuthority] = {}
     for queue_id in selected_queue_ids:
@@ -120,14 +120,13 @@ def generation_review_authorities(
             raise BulkGenerationError(
                 f"Generated queue item does not exist: {queue_id}"
             )
-        relative = _safe_relative(item.get("path"), f"State item {queue_id!r} path")
-        audio = _within(state_path.parent, relative, "Generated WAV")
-        _validate_success_file(queue_id, item, audio)
+        # Snapshot validation already verified this row against the WAV.
+        # The decision will independently recheck the selected recording.
         authorities[queue_id] = ReviewAuthority(
             queue_sha256=_generation_text(state.get("queue_sha256"), "Queue SHA-256"),
             state_sha256=state_sha256,
             item_sha256=_canonical_sha256(item),
-            audio_sha256=sha256_file(audio),
+            audio_sha256=cast(str, item["file_sha256"]),
         )
     if generation_state_sha256(state_path) != state_sha256:
         raise BulkGenerationSourceChangedError(
@@ -541,28 +540,35 @@ def _assert_cohort_items_pending(
             )
 
 
+def _reviewed_item(item: JsonDocument, decision: str, updated_at: str) -> JsonDocument:
+    return {
+        **item,
+        "review_status": decision,
+        "status": "approved" if decision == "approved" else "generated",
+        "updated_at": updated_at,
+    }
+
+
 def _cohort_review_proposed_state(
     state: JsonDocument,
     authorities: Mapping[str, ReviewAuthority],
     decisions: Mapping[str, str],
     provenance: JsonDocument,
 ) -> tuple[JsonDocument, str]:
-    proposed, updated_at = copy.deepcopy(state), datetime.now(timezone.utc).isoformat()
-    proposed_items = _state_items(proposed)
+    updated_at = datetime.now(timezone.utc).isoformat()
+    proposed_items = _state_items(state).copy()
     for queue_id, authority in authorities.items():
         decision = decisions[queue_id]
         if decision == "pending_review":
             continue
-        item = proposed_items[queue_id]
-        item["review_status"] = decision
-        item["status"] = "approved" if decision == "approved" else "generated"
-        item["updated_at"] = updated_at
+        item = _reviewed_item(proposed_items[queue_id], decision, updated_at)
         item["cohort_review"] = {
             **copy.deepcopy(provenance),
             "projection_review_status": decision,
             "target_audio_sha256": authority.audio_sha256,
         }
-    return proposed, updated_at
+        proposed_items[queue_id] = item
+    return {**state, "items": proposed_items}, updated_at
 
 
 @publication_errors(BulkGenerationError)
@@ -609,14 +615,22 @@ def _review_generation_item_locked(
         expected_authority, ReviewAuthority
     ):
         raise BulkGenerationError("Review authority snapshot is invalid")
-    item, audio = _review_locked_item(state, state_path, queue_id)
+    items = _state_items(state)
+    item, audio = _review_locked_item(items, state_path, queue_id)
     _validate_review_locked_authority(
         state_path, queue_id, expected_authority, queue_path, item, audio
     )
     if lease is not None:
         lease.assert_owned()
     return _commit_review_item_decision(
-        state_path, state, queue_id, decision, expected_authority, queue_path, lease
+        state_path,
+        state,
+        items,
+        queue_id,
+        decision,
+        expected_authority,
+        queue_path,
+        lease,
     )
 
 
@@ -632,9 +646,9 @@ def _review_locked_state(
 
 
 def _review_locked_item(
-    state: JsonDocument, state_path: Path, queue_id: str
+    items: StateItems, state_path: Path, queue_id: str
 ) -> tuple[JsonDocument, Path]:
-    item = _state_items(state).get(queue_id)
+    item = items.get(queue_id)
     if item is None or item.get("status") not in {"generated", "approved"}:
         raise BulkGenerationError(f"Generated queue item does not exist: {queue_id}")
     relative = _safe_relative(item.get("path"), f"State item {queue_id!r} path")
@@ -659,18 +673,18 @@ def _validate_review_locked_authority(
 def _commit_review_item_decision(
     state_path: Path,
     state: JsonDocument,
+    items: StateItems,
     queue_id: str,
     decision: str,
     expected_authority: ReviewAuthority | None,
     queue_path: str | Path | None,
     lease: GenerationLease | None,
 ) -> ReviewCommit | JsonDocument:
-    proposed = copy.deepcopy(state)
-    proposed_item = _state_items(proposed)[queue_id]
-    proposed_item["review_status"] = decision
-    proposed_item["status"] = "approved" if decision == "approved" else "generated"
-    proposed_item["updated_at"] = datetime.now(timezone.utc).isoformat()
-    item, audio = _review_locked_item(state, state_path, queue_id)
+    item, audio = _review_locked_item(items, state_path, queue_id)
+    proposed_item = _reviewed_item(
+        item, decision, datetime.now(timezone.utc).isoformat()
+    )
+    proposed = {**state, "items": {**items, queue_id: proposed_item}}
     _validate_review_locked_authority(
         state_path, queue_id, expected_authority, queue_path, item, audio
     )

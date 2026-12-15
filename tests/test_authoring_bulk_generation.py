@@ -1408,6 +1408,34 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertFalse(list(result.state.parent.glob("*.tmp")))
             self.assertFalse((result.state.parent / ".generation-lease.json").exists())
 
+    def test_snapshot_validation_preserves_rows_and_public_results_are_isolated(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item()
+            queue = write_queue(root / "queue.jsonl", [item])
+            result = self.run_generation(queue, root / "output", SyntheticRenderer())
+            state, _, payload = state_module.generation_state_snapshot(result.state)
+            row = state["items"][item["queue_id"]]
+            row["speech_quality"]["analysis_version"] = True
+            with self.assertRaisesRegex(BulkGenerationError, "speech quality version"):
+                state_module.validate_generation_state_snapshot(
+                    state, result.state.parent, None, None
+                )
+            self.assertIs(row["speech_quality"]["analysis_version"], True)
+            state = generation_database.read_snapshot(payload)
+            row = state["items"][item["queue_id"]]
+            checked = state_module.validate_generation_state_snapshot(
+                state, result.state.parent, None, None
+            )
+            self.assertIs(checked, state)
+            self.assertIs(checked["items"][item["queue_id"]], row)
+            self.assertEqual(state, generation_database.read_snapshot(payload))
+            detached = bulk_module.validate_generation_state_document(
+                state, result.state.parent, None, None
+            )
+            detached["items"][item["queue_id"]]["quality"].clear()
+            self.assertEqual(state, generation_database.read_snapshot(payload))
+
     def test_batch_review_authorities_share_one_state_snapshot(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1419,10 +1447,48 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 SyntheticRenderer(),
             )
 
-            authorities = generation_review_authorities(
-                result.state,
-                (items[1]["queue_id"], items[0]["queue_id"]),
+            with (
+                patch.object(
+                    manifest_module,
+                    "capture_generated_wav",
+                    wraps=manifest_module.capture_generated_wav,
+                ) as captures,
+                patch.object(
+                    review_module, "sha256_file", wraps=review_module.sha256_file
+                ) as rehash,
+            ):
+                authorities = generation_review_authorities(
+                    result.state,
+                    (items[1]["queue_id"], items[0]["queue_id"]),
+                )
+            self.assertEqual(captures.call_count, len(items))
+            rehash.assert_not_called()
+            state = generation_database.read_state(result.state)
+            selected = items[0]["queue_id"]
+            unchanged = items[1]["queue_id"]
+            proposed, _ = review_module._cohort_review_proposed_state(
+                state,
+                authorities,
+                {selected: "approved", unchanged: "pending_review"},
+                {},
             )
+            self.assertIs(proposed["items"][unchanged], state["items"][unchanged])
+            self.assertEqual(
+                state["items"][selected]["review_status"], "pending_review"
+            )
+            self.assertEqual(proposed["items"][selected]["review_status"], "approved")
+            audio = result.state.parent / state["items"][selected]["path"]
+            self.assertEqual(authorities[selected].audio_sha256, sha256_file(audio))
+            audio.write_bytes(b"replaced")
+            with self.assertRaisesRegex(BulkGenerationError, "authority changed"):
+                review_generation_item(
+                    result.state,
+                    selected,
+                    "approved",
+                    expected_authority=authorities[selected],
+                    queue_path=queue,
+                )
+            self.assertEqual(generation_database.read_state(result.state), state)
 
         self.assertEqual(set(authorities), {item["queue_id"] for item in items})
         self.assertEqual(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -24,7 +23,7 @@ from vntts.authoring.generation_state import (
     live_fallback_decision,
     load_generation_state_object_snapshot,
     load_stable_generation_queue,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_reuse import (
@@ -107,7 +106,7 @@ def authorize_missing_voice_live_fallback(
     state, state_sha256, _ = load_generation_state_object_snapshot(
         state_path, "generation state", error_type=MissingVoiceLiveFallbackError
     )
-    validate_generation_state_document(state, state_path.parent, queue, queue_sha256)
+    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
     if state.get("active") is not None or any(state_path.parent.rglob("*.partial.wav")):
         raise MissingVoiceLiveFallbackError(
             "Missing-voice fallback requires an inactive workspace"
@@ -216,7 +215,6 @@ def authorize_missing_voice_live_fallback(
         )
 
     decided_at = datetime.now(timezone.utc).isoformat()
-    proposed = copy.deepcopy(state)
     for target in targets:
         queue_id = _text_field(target, "queue_id", "Fallback target queue ID")
         queue_item = queue_by_id[queue_id]
@@ -255,8 +253,7 @@ def authorize_missing_voice_live_fallback(
             decided_at=decided_at,
             evidence=evidence,
         )
-        proposed_items = _object_field(proposed, "items", "Generation state items")
-        proposed_items[queue_id] = {
+        state_items[queue_id] = {
             "status": "live_fallback",
             "review_status": "live_fallback",
             "attempts": 0,
@@ -268,7 +265,7 @@ def authorize_missing_voice_live_fallback(
             "live_fallback": decision,
             "updated_at": decided_at,
         }
-    validate_generation_state_document(proposed, state_path.parent, queue, queue_sha256)
+    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
     try:
         with GenerationLease(
             state_path.parent,
@@ -293,7 +290,7 @@ def authorize_missing_voice_live_fallback(
                     "Workspace changed before missing-voice fallback commit"
                 )
             lease.assert_owned()
-            write_generation_state(state_path, proposed)
+            write_generation_state(state_path, state)
             try:
                 lease.assert_owned()
             except BulkGenerationError as error:

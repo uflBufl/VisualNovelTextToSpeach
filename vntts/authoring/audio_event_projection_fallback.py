@@ -43,7 +43,6 @@ from vntts.authoring.workspace_config import (
 )
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
-from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
 
@@ -337,7 +336,7 @@ def validate_audio_event_projection_fallback_workspace(
         "audio-event projection workspace",
         error_type=AuthoringWorkbenchError,
     )
-    if sha256_file(root / "queue.jsonl") != batch["queue_sha256"]:
+    if state["queue_sha256"] != batch["queue_sha256"]:
         raise AuthoringWorkbenchError("Audio-event projection queue changed")
     state_items = _generation_state_items(state)
     queue_by_id = {item.queue_id: item for item in queue.items}

@@ -144,8 +144,8 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                 ) as plain,
                 patch.object(
                     workspace_state_module,
-                    "validate_generation_state_document",
-                    wraps=workspace_state_module.validate_generation_state_document,
+                    "validate_generation_state_snapshot",
+                    wraps=workspace_state_module.validate_generation_state_snapshot,
                 ) as validation,
             ):
                 fallback_module.validate_known_role_live_fallback_workspace(

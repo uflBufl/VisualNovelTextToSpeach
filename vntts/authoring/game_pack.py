@@ -56,7 +56,7 @@ from vntts.authoring.generation_state import (
     decode_generation_state_snapshot,
     load_stable_generation_queue,
     reviewed_waveform_publication_queue_ids,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
 )
 from vntts.authoring.publication import (
     AtomicPublicationError,
@@ -1517,7 +1517,7 @@ def _load_stable_state(
     if not isinstance(state, dict):
         raise FinalGamePackError("Generation state must be a JSON object")
     try:
-        validate_generation_state_document(
+        validate_generation_state_snapshot(
             state, state_path.parent, queue, queue_sha256
         )
     except BulkGenerationError as error:

@@ -25,7 +25,7 @@ from vntts.authoring.bulk_generation import (
 from vntts.authoring.generation_state import (
     load_generation_state_object_snapshot,
     load_stable_generation_queue,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
 )
 from vntts.authoring.missing_voice_live_fallback import (
     JsonObject,
@@ -256,7 +256,7 @@ def _load_workspace_snapshot(workspace: Path) -> WorkspaceSnapshot:
     state, state_sha256, _ = load_generation_state_object_snapshot(
         state_path, "generation state", error_type=KnownRoleReuseError
     )
-    validate_generation_state_document(state, state_path.parent, queue, queue_sha256)
+    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
     if state.get("active") is not None or any(state_path.parent.rglob("*.partial.wav")):
         raise KnownRoleReuseError("Known-role reuse requires an inactive workspace")
     return WorkspaceSnapshot(

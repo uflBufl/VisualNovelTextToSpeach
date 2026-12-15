@@ -216,7 +216,7 @@ class AuthoringReconciliationTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             _, workspace, _, _, bundles, _, publication = self.create_fixture(root)
-            validate_state = reconciliation_module.validate_generation_state_document
+            validate_state = reconciliation_module.validate_generation_state_snapshot
             for decision in (None, "accepted"):
                 with self.subTest(decision=decision):
                     if decision is not None:
@@ -236,7 +236,7 @@ class AuthoringReconciliationTest(unittest.TestCase):
 
                     with patch.object(
                         reconciliation_module,
-                        "validate_generation_state_document",
+                        "validate_generation_state_snapshot",
                         side_effect=capture_items,
                     ):
                         actual = build_authoring_reconciliation(workspace, bundles)

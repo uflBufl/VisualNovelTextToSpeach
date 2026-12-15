@@ -19,7 +19,7 @@ from vntts.authoring.generation_state import (
     load_generation_queue_snapshot,
     load_generation_state_object_snapshot,
     load_stable_generation_queue,
-    validate_generation_state_document,
+    validate_generation_state_snapshot,
     validate_recording_quality,
 )
 from vntts.authoring.workspace_config import workspace_queue_sha256
@@ -56,6 +56,14 @@ def cached_workspace_generation_state(
     return cache.get(_state_cache_key(directory, workspace))
 
 
+def checked_workspace_queue(
+    directory: str | Path, workspace: Mapping[str, object], state: Mapping[str, object]
+) -> VoiceGenerationQueue | None:
+    """Only the state admitted in this scope is bound to the checked queue."""
+    cached = cached_workspace_generation_state(directory, workspace)
+    return cached[0] if cached is not None and cached[1] is state else None
+
+
 def share_workspace_generation_state(
     directory: str | Path,
     workspace: Mapping[str, object],
@@ -85,11 +93,11 @@ def load_stable_workspace_generation_state(
     try:
         queue: VoiceGenerationQueue
         queue_sha256: str
-        queue, queue_sha256 = load_stable_generation_queue(queue_path)
+        queue, queue_sha256 = load_stable_generation_queue(
+            queue_path, expected_sha256=expected_queue_sha256
+        )
     except BulkGenerationError as error:
         raise error_type(str(error)) from error
-    if queue_sha256 != expected_queue_sha256:
-        raise error_type("Workspace queue was modified")
 
     result = _load_stable_workspace_generation_state(
         directory, queue, queue_sha256, label, error_type
@@ -130,7 +138,7 @@ def _load_stable_workspace_generation_state(
         parsed, digest, payload = load_generation_state_object_snapshot(
             state_path, f"{label} generation state"
         )
-        validated = validate_generation_state_document(
+        validate_generation_state_snapshot(
             parsed,
             output,
             queue,
@@ -138,11 +146,9 @@ def _load_stable_workspace_generation_state(
             validate_files=False,
         )
         if not defer_recordings:
-            audit_workspace_recordings(output, cast(StateItems, validated["items"]), {})
+            audit_workspace_recordings(output, cast(StateItems, parsed["items"]), {})
     except (UnicodeDecodeError, ValueError, BulkGenerationError) as error:
         raise error_type(f"Outcome merge {label} state is invalid: {error}") from error
-    if parsed != validated:
-        raise error_type(f"Outcome merge {label} state changed while it was loaded")
     if defer_recordings:
         # New outputs recheck the database under the publication lease.
         # Existing outputs call the same stability gate after the WAV audit.
@@ -267,6 +273,7 @@ __all__ = [
     "assert_workspace_state_current",
     "audit_workspace_recordings",
     "cached_workspace_generation_state",
+    "checked_workspace_queue",
     "load_stable_workspace_generation_state",
     "load_workspace_transfer_state",
     "share_workspace_generation_state",

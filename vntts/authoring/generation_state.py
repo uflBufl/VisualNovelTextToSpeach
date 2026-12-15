@@ -3025,10 +3025,27 @@ def validate_generation_state_document(
     *,
     validate_files: bool = True,
 ) -> StateObject:
-    """Validate captured state semantics without reopening its JSON path."""
+    """Return a validated, independent copy of a caller-owned document."""
     if not isinstance(document, dict):
         raise BulkGenerationError("Generation state must be a JSON object")
-    state = copy.deepcopy(document)
+    return validate_generation_state_snapshot(
+        copy.deepcopy(document),
+        output_directory,
+        queue,
+        queue_sha256,
+        validate_files=validate_files,
+    )
+
+
+def validate_generation_state_snapshot(
+    state: StateObject,
+    output_directory: str | Path,
+    queue: VoiceGenerationQueue | None,
+    queue_sha256: str | None,
+    *,
+    validate_files: bool = True,
+) -> StateObject:
+    """Check a privately decoded snapshot without copying or normalizing its rows."""
     _validate_state_document(
         state,
         Path(output_directory).expanduser().resolve(),
@@ -3086,6 +3103,7 @@ __all__ = [
     "validate_failure_record",
     "validate_failure_repair_record",
     "validate_generation_state_document",
+    "validate_generation_state_snapshot",
     "validate_live_fallback_evidence",
     "validate_recording_locations",
     "validate_recording_quality",

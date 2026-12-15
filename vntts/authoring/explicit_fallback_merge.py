@@ -52,7 +52,10 @@ from vntts.authoring.workspace_foundation import (
     copy_generation_wavs,
     copy_workspace_tree_snapshot,
 )
-from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_state import (
+    checked_workspace_queue,
+    load_stable_workspace_generation_state,
+)
 from vntts.document_identity import file_sha256
 from vntts.path_safety import contained_no_replace_destination
 
@@ -492,12 +495,25 @@ def validate_explicit_fallback_merge_workspace(
         return
     merge, version = _validated_explicit_fallback_merge(value)
     expected_queue_sha256 = _validate_explicit_fallback_merge_digests(merge, version)
-    if _file_sha256(Path(directory) / "queue.jsonl") != expected_queue_sha256:
+    if state is None:
+        try:
+            state = load_generation_state(
+                Path(directory) / "generated-audio/generation-state.sqlite3",
+                Path(directory) / "queue.jsonl",
+            )
+        except BulkGenerationError as error:
+            raise AuthoringWorkbenchError(str(error)) from error
+        digest = state["queue_sha256"]
+    elif checked_workspace_queue(directory, workspace, state) is not None:
+        digest = state["queue_sha256"]
+    else:
+        digest = _file_sha256(Path(directory) / "queue.jsonl")
+    if digest != expected_queue_sha256:
         raise AuthoringWorkbenchError("Explicit fallback base queue changed")
     items = merge.get("items")
     if not isinstance(items, list) or not items:
         raise AuthoringWorkbenchError("Explicit fallback merge item ledger is empty")
-    state_items = _explicit_fallback_state_items(directory, state)
+    state_items = _state_items(state)
     queue_ids = [
         _validate_explicit_fallback_ledger(ledger, version, state_items)
         for ledger in items
@@ -563,20 +579,6 @@ def _validate_explicit_fallback_merge_digests(
         str,
         merge["queue_sha256"] if version == 1 else merge["base_queue_sha256"],
     )
-
-
-def _explicit_fallback_state_items(
-    directory: str | Path, state: JsonDocument | None
-) -> dict[str, JsonDocument]:
-    if state is None:
-        try:
-            state = load_generation_state(
-                Path(directory) / "generated-audio/generation-state.sqlite3",
-                Path(directory) / "queue.jsonl",
-            )
-        except BulkGenerationError as error:
-            raise AuthoringWorkbenchError(str(error)) from error
-    return _state_items(state)
 
 
 def _validate_explicit_fallback_ledger(
