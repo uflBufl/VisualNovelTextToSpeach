@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts.bounded_cache import BoundedCache
+from vntts.content_revision import source_signature
+from vntts.document_identity import file_sha256
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.speech.runtime import (
@@ -213,6 +215,32 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
 
         self.assertEqual(first_identity, second_identity)
         self.assertNotEqual(first_identity, changed_identity)
+
+    def test_voice_identity_rechecks_same_size_rewrite_with_restored_mtime(self):
+        for reliable in (True, False):
+            with self.subTest(reliable=reliable), TemporaryDirectory() as directory:
+                source = Path(directory) / "voice.wav"
+                source.write_bytes(b"first")
+                info = source.stat()
+                before = source_signature(source)
+                after = (*before[:-1], before[-1] + 1)
+                signatures = [before, before, after] if reliable else [None] * 3
+                with (
+                    patch(
+                        "vntts.content_revision.reusable_file_signature",
+                        side_effect=signatures,
+                    ),
+                    patch(
+                        "vntts.speech.runtime.file_sha256", wraps=file_sha256
+                    ) as hash_file,
+                ):
+                    first = voice_source_identity("voice", source)
+                    self.assertEqual(voice_source_identity("voice", source), first)
+                    self.assertEqual(hash_file.call_count, 1 if reliable else 2)
+
+                    source.write_bytes(b"other")
+                    os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    self.assertNotEqual(voice_source_identity("voice", source), first)
 
 
 if __name__ == "__main__":

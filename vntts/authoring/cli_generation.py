@@ -44,7 +44,10 @@ from vntts.authoring.generation_fallback import (
     authorize_live_fallback,
 )
 from vntts.authoring.generation_lease import BulkGenerationError
-from vntts.authoring.generation_manifest import GenerationVoiceManifest
+from vntts.authoring.generation_manifest import (
+    GenerationVoiceManifest,
+    RetainedVoiceReferences,
+)
 from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.generation_state import LIVE_FALLBACK_REASONS
@@ -407,6 +410,7 @@ def _add_voice_reference_controls(
     control_files: dict[str, tuple[Path, str]],
     registry: CharacterVoiceRegistry,
     expected_workspace_controls: dict[Path, str] | None,
+    retained_references: RetainedVoiceReferences | None,
 ) -> dict[Path, str]:
     references = {
         path: path.resolve()
@@ -423,7 +427,11 @@ def _add_voice_reference_controls(
                 reference.lstat()
             except FileNotFoundError:
                 continue
-        reference_sha256 = file_sha256(reference, error_type=BulkGenerationError)
+        reference_sha256 = (
+            retained_references.digest(reference)
+            if retained_references is not None
+            else file_sha256(reference, error_type=BulkGenerationError)
+        )
         if (
             expected_workspace_controls is not None
             and expected_workspace_controls.get(reference) != reference_sha256
@@ -431,6 +439,8 @@ def _add_voice_reference_controls(
             raise BulkGenerationError(f"Workspace voice reference changed: {reference}")
         control_files[f"voice_reference:{index:04d}"] = (reference, reference_sha256)
         checksums[reference] = reference_sha256
+    if retained_references is not None:
+        retained_references.bind(checksums)
     return {
         path: checksums[resolved]
         for path, resolved in references.items()
@@ -467,6 +477,7 @@ def _generation_control_files(
     runtime_binding: FailureReferenceRuntimeBinding | None,
     expected_workspace_controls: dict[Path, str] | None,
     manifest: GenerationVoiceManifest,
+    retained_references: RetainedVoiceReferences | None,
 ) -> tuple[dict[str, tuple[Path, str]], dict[Path, str]]:
     if (
         expected_workspace_controls is not None
@@ -477,7 +488,7 @@ def _generation_control_files(
         )
     control_files = {"voice_manifest": (manifest.path, manifest.sha256)}
     reference_checksums = _add_voice_reference_controls(
-        control_files, registry, expected_workspace_controls
+        control_files, registry, expected_workspace_controls, retained_references
     )
     _add_runtime_binding_controls(control_files, runtime_binding)
     if expected_workspace_controls is not None:
@@ -596,6 +607,7 @@ def _run_bulk_generation(
     snapshot: GenerationQueueSnapshot,
     manifest: GenerationVoiceManifest,
     fresh_output: bool,
+    retained_references: RetainedVoiceReferences | None = None,
 ) -> BulkGenerationResult:
     ready = partial(
         _ready_spoken_item,
@@ -673,6 +685,7 @@ def _run_bulk_generation(
                 seed=arguments.seed,
                 control_files=control_files,
                 voice_manifest=manifest,
+                retained_references=retained_references,
                 text_transform=text_transform,
                 text_transform_id=text_transform_id,
                 workspace_output_identity=workspace_output_identity,
@@ -725,6 +738,7 @@ def run_generation(
     *,
     checked_queue: Callable[[], VoiceGenerationQueue | GenerationQueueIndex]
     | None = None,
+    retained_references: RetainedVoiceReferences | None = None,
     backend_factory: Callable[..., object] | None = None,
     cancellation: SynthesisCancellation = None,
     startup_progress: object = None,
@@ -760,6 +774,7 @@ def run_generation(
         runtime_binding,
         expected_controls,
         manifest,
+        retained_references,
     )
     narrator_reference = _narrator_reference(
         arguments, registry, control_files, reference_checksums
@@ -796,6 +811,7 @@ def run_generation(
         snapshot=snapshot,
         manifest=manifest,
         fresh_output=saved_sha256 is None,
+        retained_references=retained_references,
     )
 
 

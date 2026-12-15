@@ -35,7 +35,8 @@ from vntts.authoring.speech_quality import (
     measure_generated_speech_samples,
 )
 from vntts.bounded_cache import BoundedCache
-from vntts.document_identity import canonical_document_sha256
+from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 from vntts.voices import validate_voice_reference_paths
@@ -105,6 +106,46 @@ def _generation_items(state: _GenerationState) -> dict[str, _GenerationResult]:
     return items
 
 
+class RetainedVoiceReferences:
+    """Pin one worker session to its reference WAVs, without retaining audio."""
+
+    def __init__(self) -> None:
+        self._admitted: dict[Path, str] | None = None
+        self._verified: dict[Path, tuple[SourceSignature, str]] = {}
+
+    def bind(self, checksums: dict[Path, str]) -> None:
+        if self._admitted is None:
+            self._admitted = checksums
+        elif checksums != self._admitted:
+            raise BulkGenerationSourceChangedError(
+                "Voice references changed during generation"
+            )
+
+    def backend_started(self) -> None:
+        # A new worker or a handoff can run external code. Read the files
+        # independently after startup, even on a reliable filesystem.
+        self._verified.clear()
+
+    def digest(self, path: Path) -> str:
+        try:
+            before = reusable_file_signature(path)
+            cached = self._verified.get(path)
+            if cached is not None and cached[0] == before:
+                return cached[1]
+            digest = sha256_file(path)
+            if before is not None:
+                if reusable_file_signature(path) != before:
+                    raise BulkGenerationSourceChangedError(
+                        f"Voice reference changed while reading: {path}"
+                    )
+                self._verified[path] = before, digest
+            return digest
+        except OSError as error:
+            raise BulkGenerationError(
+                f"Unable to read voice reference {path}: {error}"
+            ) from error
+
+
 @dataclass(frozen=True)
 class GenerationVoiceManifest:
     """A single parse of the bytes identified by a generation control."""
@@ -161,6 +202,7 @@ def generation_voice_manifest(
                 "Narrator fallback requires a bound voice_manifest control"
             )
         return None
+    check_paths = require_fallback or isinstance(captured, GenerationVoiceManifest)
     try:
         if isinstance(captured, bytes):
             captured = GenerationVoiceManifest.from_snapshot(
@@ -173,12 +215,12 @@ def generation_voice_manifest(
             raise BulkGenerationSourceChangedError(
                 "Voice manifest changed before the run started"
             )
-        if require_fallback:
+        if check_paths:
             # Paths can become links during backend startup even with identical bytes.
             validate_voice_reference_paths(captured.entries, captured.path)
         return captured
     except (OSError, ValueError) as error:
-        if require_fallback:
+        if check_paths:
             raise BulkGenerationError(str(error)) from error
         # Legacy/custom producers may bind a different control format.
         return None

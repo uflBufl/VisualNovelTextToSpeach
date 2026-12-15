@@ -17,6 +17,7 @@ from vntts.runtime_paths import resolve_speech_runtime_root
 from vntts.speech.errors import TTSConfigurationError
 
 if TYPE_CHECKING:
+    from vntts.content_revision import SourceSignature
     from vntts.runtime_ownership import RuntimeUse
 
 PathInput: TypeAlias = str | Path
@@ -100,22 +101,26 @@ def activate_backend_runtime(
     return site_packages
 
 
-@lru_cache(maxsize=1024)
-def _file_content_identity(path: str, size: int, _modified_ns: int) -> str:
+def _hash_file_identity(path: Path, size: int) -> str:
     return f"sha256:{file_sha256(path, error_type=OSError)}:{size}"
+
+
+@lru_cache(maxsize=1024)
+def _file_content_identity(path: Path, signature: SourceSignature) -> str:
+    return _hash_file_identity(path, signature[3])
 
 
 def _source_identity(source: object) -> str:
     source_path = Path(str(source)).expanduser()
     try:
         if source_path.is_file():
+            from vntts.content_revision import reusable_file_signature
+
             resolved = source_path.resolve()
-            stat = resolved.stat()
-            return _file_content_identity(
-                str(resolved),
-                stat.st_size,
-                stat.st_mtime_ns,
-            )
+            signature = reusable_file_signature(resolved)
+            if signature is None:
+                return _hash_file_identity(resolved, resolved.stat().st_size)
+            return _file_content_identity(resolved, signature)
         stat = source_path.stat()
         return f"{source_path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
     except OSError:

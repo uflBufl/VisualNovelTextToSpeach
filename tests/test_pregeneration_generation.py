@@ -25,6 +25,7 @@ from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
 from tests.voice_manifest_fixtures import write_manifest
 from vntts import generation_database, path_safety
+from vntts.authoring import generation_manifest
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     GenerationProgressEvent,
@@ -38,6 +39,7 @@ from vntts.authoring.cli_generation import (
     run_generation,
 )
 from vntts.authoring.generation_state import STATE_SCHEMA, STATE_VERSION
+from vntts.content_revision import source_signature
 from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
@@ -245,6 +247,157 @@ class OfflineGenerationSessionTest(unittest.TestCase):
     def test_per_line_generate_and_repair_share_worker_until_session_exit(self):
         self._check_worker_reuse_during_generation(self.plan)
 
+    def retained_generation(self, root, backend):
+        source, plan = generation_inputs(root, backend=backend, model="model-id")
+        items = [
+            queue_item(name, character="Narrator") for name in ("one", "two", "three")
+        ]
+        write_queue(source.queue, items)
+        manifest = write_manifest(source.directory)
+        manifest.write_text(manifest.read_text().replace("Rhiannon", "Narrator"))
+        source = replace(
+            source,
+            voice_manifest=manifest,
+            voice_manifest_sha256=sha256_file(manifest),
+            queue_sha256=sha256_file(source.queue),
+            queue_items=len(items),
+            ready_items=len(items),
+            narrator_fallback_roles=(),
+        )
+        renderer = SyntheticRenderer(diagnostics_backend=backend)
+        renderer.name = backend
+        renderer.model_name = plan.synthesis_model
+        renderer.process = RunningProcess()
+        renderer.shutdown = Mock()
+        factory = Mock(return_value=renderer)
+        worker = OfflineGenerationWorker(
+            backend_factory=factory, retain_isolated_backend=True
+        )
+        return source, plan, items, renderer, factory, worker
+
+    def test_reference_reads_follow_worker_lifetime_and_file_reliability(self):
+        for backend in ("moss-tts", "fish-s2-pro"):
+            for reliable in (True, False):
+                with (
+                    self.subTest(backend=backend, reliable=reliable),
+                    TemporaryDirectory() as directory,
+                ):
+                    source, plan, items, renderer, factory, worker = (
+                        self.retained_generation(Path(directory), backend)
+                    )
+                    paths = list(
+                        (source.directory / "references").resolve().glob("*.wav")
+                    )
+                    with (
+                        patch.object(
+                            generation_manifest,
+                            "reusable_file_signature",
+                            side_effect=source_signature if reliable else None,
+                            return_value=None,
+                        ),
+                        patch.object(
+                            generation_manifest,
+                            "sha256_file",
+                            wraps=generation_manifest.sha256_file,
+                        ) as reads,
+                        patch(
+                            "vntts.pregeneration_generation._load_whisper",
+                            return_value=lambda _: "Exact text",
+                        ),
+                        worker.generation_session(source, plan),
+                    ):
+
+                        def generate(item):
+                            reads.reset_mock()
+                            worker.generate(source, plan, queue_ids=(item["queue_id"],))
+                            return [call.args[0] for call in reads.call_args_list]
+
+                        self.assertCountEqual(generate(items[0]), paths * 2)
+                        self.assertCountEqual(
+                            generate(items[1]), [] if reliable else paths * 2
+                        )
+                        # A dead process forces a fresh post-startup check.
+                        renderer.process.terminate()
+                        self.assertCountEqual(
+                            generate(items[2]), paths if reliable else paths * 2
+                        )
+                        self.assertEqual(factory.call_count, 2)
+
+    def test_retained_generation_refuses_changed_references_before_synthesis(self):
+        for change in ("rewrite", "replace", "missing", "link"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                source, plan, items, renderer, factory, worker = (
+                    self.retained_generation(Path(directory), "moss-tts")
+                )
+                path = source.directory / "references" / "centurion.wav"
+                with worker.generation_session(source, plan):
+                    first = worker.generate(
+                        source, plan, queue_ids=(items[0]["queue_id"],)
+                    )
+                    original = first.state.read_bytes()
+                    info = path.stat()
+                    if change == "missing":
+                        path.unlink()
+                    elif change == "link":
+                        other = path.rename(path.with_suffix(".other"))
+                        symlink_or_skip(path, other)
+                    else:
+                        changed = (
+                            path if change == "rewrite" else path.with_suffix(".other")
+                        )
+                        changed.write_bytes(b"x" * info.st_size)
+                        os.utime(changed, ns=(info.st_atime_ns, info.st_mtime_ns))
+                        if changed != path:
+                            changed.replace(path)
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "references changed|symlinks"
+                    ):
+                        worker.generate(source, plan, queue_ids=(items[1]["queue_id"],))
+                    self.assertEqual(first.state.read_bytes(), original)
+                    self.assertEqual(len(renderer.requests), 1)
+                    factory.assert_called_once()
+
+    def test_warm_worker_rechecks_references_after_acquiring_the_backend(self):
+        for change in ("rewrite", "directory-link"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                source, plan, items, renderer, factory, worker = (
+                    self.retained_generation(Path(directory), "moss-tts")
+                )
+                path = source.directory / "references" / "centurion.wav"
+                with worker.generation_session(source, plan):
+                    first = worker.generate(
+                        source, plan, queue_ids=(items[0]["queue_id"],)
+                    )
+                    original = first.state.read_bytes()
+                    session = worker._backend_session
+                    acquire = session.factory
+
+                    def acquire_then_change(*args, **kwargs):
+                        backend = acquire(*args, **kwargs)
+                        if change == "directory-link":
+                            other = path.parent.rename(path.parent.with_name("moved"))
+                            symlink_or_skip(
+                                path.parent, other, target_is_directory=True
+                            )
+                        else:
+                            info = path.stat()
+                            path.write_bytes(b"x" * info.st_size)
+                            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                        return backend
+
+                    with (
+                        patch.object(
+                            session, "factory", side_effect=acquire_then_change
+                        ),
+                        self.assertRaisesRegex(
+                            OfflineGenerationError, "changed before|symlinks"
+                        ),
+                    ):
+                        worker.generate(source, plan, queue_ids=(items[1]["queue_id"],))
+                    self.assertEqual(first.state.read_bytes(), original)
+                    self.assertEqual(len(renderer.requests), 1)
+                    factory.assert_called_once()
+
     def test_retained_generation_reuses_checked_queue_and_refuses_a_replacement(self):
         class CountingItems(tuple):
             passes = 0
@@ -256,35 +409,8 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         for backend in ("moss-tts", "fish-s2-pro"):
             with self.subTest(backend=backend), TemporaryDirectory() as directory:
                 root = Path(directory)
-                source, plan = generation_inputs(
-                    root, backend=backend, model="model-id"
-                )
-                items = [
-                    queue_item(name, character="Narrator")
-                    for name in ("one", "two", "three")
-                ]
-                write_queue(source.queue, items)
-                manifest = write_manifest(source.directory)
-                manifest.write_text(
-                    manifest.read_text().replace("Rhiannon", "Narrator")
-                )
-                source = replace(
-                    source,
-                    voice_manifest=manifest,
-                    voice_manifest_sha256=sha256_file(manifest),
-                    queue_sha256=sha256_file(source.queue),
-                    queue_items=len(items),
-                    ready_items=len(items),
-                    narrator_fallback_roles=(),
-                )
-                renderer = SyntheticRenderer(diagnostics_backend=backend)
-                renderer.name = backend
-                renderer.model_name = plan.synthesis_model
-                renderer.process = RunningProcess()
-                renderer.shutdown = Mock()
-                factory = Mock(return_value=renderer)
-                worker = OfflineGenerationWorker(
-                    backend_factory=factory, retain_isolated_backend=True
+                source, plan, items, renderer, factory, worker = (
+                    self.retained_generation(root, backend)
                 )
                 queue = source.checked_queue()
                 rows = CountingItems(queue.items)

@@ -265,7 +265,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
             self.assertEqual(check.call_count, len(items))
 
     def test_backend_startup_cannot_change_the_manifest_or_redirect_fallback(self):
-        for change in ("manifest", "reference", "link"):
+        for change in ("manifest", "reference", "link", "link-without-fallback"):
             with self.subTest(change=change), TemporaryDirectory() as directory:
                 root = Path(directory)
                 queue = write_queue(
@@ -298,7 +298,11 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                         str(root / "output"),
                         "--voice-manifest",
                         str(manifest),
-                        "--narrator-fallback-all",
+                        *(
+                            ["--narrator-fallback-all"]
+                            if change != "link-without-fallback"
+                            else []
+                        ),
                     ]
                 )
                 renderer = SyntheticRenderer(diagnostics_backend="moss-tts")
@@ -318,7 +322,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
 
                 with self.assertRaisesRegex(
                     BulkGenerationError,
-                    "symlinks" if change == "link" else "changed before",
+                    "symlinks" if change.startswith("link") else "changed before",
                 ):
                     run_generation(args, backend_factory=start)
                 self.assertFalse(renderer.requests)

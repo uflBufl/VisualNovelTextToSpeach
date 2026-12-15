@@ -116,6 +116,7 @@ from vntts.authoring.generation_manifest import AudioQuality as AudioQuality
 from vntts.authoring.generation_manifest import (
     GeneratedAudioUnavailableError,
     GenerationVoiceManifest,
+    RetainedVoiceReferences,
     approved_manifest_entries,
     generation_voice_manifest,
     inspect_generated_wav_with_samples,
@@ -3110,6 +3111,7 @@ def run_bulk_generation(
     cancellation: SynthesisCancellation = None,
     control_files: Mapping[str, str | Path | tuple[str | Path, str]] | None = None,
     voice_manifest: GenerationVoiceManifest | None = None,
+    retained_references: RetainedVoiceReferences | None = None,
     text_transform: Callable[[str], str] | None = None,
     text_transform_id: object = None,
     process_checker: Callable[[object], bool] | None = None,
@@ -3183,7 +3185,9 @@ def run_bulk_generation(
     selected_queue_ids = inputs.selected_queue_ids
     evidence_directory = inputs.evidence_directory
     controls, payload = _snapshot_control_files(
-        control_files or {}, capture_manifest=voice_manifest is None
+        control_files or {},
+        capture_manifest=voice_manifest is None,
+        retained_references=retained_references,
     )
     manifest = generation_voice_manifest(
         controls,
@@ -4247,6 +4251,7 @@ def _snapshot_control_files(
     control_files: Mapping[str, str | Path | tuple[str | Path, str]],
     *,
     capture_manifest: bool,
+    retained_references: RetainedVoiceReferences | None = None,
 ) -> tuple[list[_GenerationControl], bytes | None]:
     """Retain the hashed bytes only when a direct caller still needs to parse them."""
     if not isinstance(control_files, dict):
@@ -4262,7 +4267,17 @@ def _snapshot_control_files(
         path = configured
         if isinstance(configured, tuple) and len(configured) == 2:
             path, expected = configured
-        path = Path(path).expanduser().resolve()
+        configured_path = Path(path).expanduser()
+        path = configured_path.resolve()
+        reference = (
+            retained_references
+            if role.startswith(("voice_reference:", "narrator_selection:"))
+            else None
+        )
+        if reference is not None and path != configured_path:
+            raise BulkGenerationSourceChangedError(
+                f"Voice reference must not use symlinks: {configured_path}"
+            )
         digest = file_digests.get(path)
         is_directory = False
         if capture_manifest and role == "voice_manifest" and path.is_file():
@@ -4278,6 +4293,9 @@ def _snapshot_control_files(
                     "Voice manifest changed during capture"
                 )
             digest = captured_digest
+            file_digests[path] = digest
+        elif digest is None and reference is not None:
+            digest = reference.digest(path)
             file_digests[path] = digest
         elif digest is None:
             try:

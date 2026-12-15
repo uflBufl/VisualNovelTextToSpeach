@@ -39,6 +39,7 @@ from vntts.authoring.generation_failures import SpeechCheckIncomplete
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
 )
+from vntts.authoring.generation_manifest import RetainedVoiceReferences
 from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_state import (
     StateItems,
@@ -210,6 +211,12 @@ class _GenerationBackendSession:
         self.original_factory = factory
         self.handoff = handoff
         self.reference_paths: frozenset[Path] | None = None
+        self.references = (
+            None
+            if voice_plan.synthesis_backend == "moss-tts"
+            and moss_cpp_requested(voice_plan.synthesis_model)
+            else RetainedVoiceReferences()
+        )
         self._transcribe: Callable[[bytes], str] | None = None
         self._loading_whisper: Future[Callable[[bytes], str]] | None = None
         self._transcription_unavailable = False
@@ -299,6 +306,8 @@ class _GenerationBackendSession:
     def _create_backend(
         self, registry: CharacterVoiceRegistry, **options: object
     ) -> _RetainedBackend:
+        if self.references is not None:
+            self.references.backend_started()
         started = monotonic()
         worker: _RetainedBackend | None = (
             self.handoff.claim(registry, self.cache_root, options)
@@ -1176,6 +1185,9 @@ class OfflineGenerationWorker:
                     run_generation(
                         parsed,
                         checked_queue=generation_input.checked_queue_index,
+                        retained_references=session.references
+                        if session is not None
+                        else None,
                         backend_factory=backend_factory,
                         cancellation=cancel_event,
                         startup_progress=self._set_startup_status,
