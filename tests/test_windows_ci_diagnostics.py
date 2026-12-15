@@ -196,6 +196,30 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
             ],
         )
 
+    def test_cleanup_error_names_failed_test_instead_of_final_passing_test(self):
+        module = "tests.test_windows_ci_diagnostics"
+        failed = "test_primary_preserves_native_status_and_both_streams"
+        passed = "test_primary_only_replays_fixed_success_timing_notice"
+        self.log.write_bytes(
+            (
+                "Running Windows unittest shard remainder-1: 2 tests\r\n"
+                f"{failed} ({module}.WindowsCiDiagnosticsTest.{failed}) ... ERROR\r\n"
+                f"{passed} ({module}.WindowsCiDiagnosticsTest.{passed}) ... ok\r\n"
+                f"{'=' * 70}\r\n"
+                f"ERROR: {failed} ({module}.WindowsCiDiagnosticsTest.{failed})\r\n"
+                f"PermissionError: {CANARY}\r\n"
+                f"{'-' * 70}\r\nRan 2 tests in 0.1s\r\n"
+                "Running Windows unittest shard remainder: 4000 tests\r\n"
+            ).encode("utf-8")
+        )
+        report = self._run(self.collector)
+        self.assertEqual(report.returncode, 0)
+        self.assertEqual(
+            self._active_annotation(report.stdout),
+            "::error title=Windows unit tests failed::"
+            f"failed-test={module}.{failed}; PermissionError",
+        )
+
     def test_crlf_failure_section_retains_only_actual_traceback(self):
         public = ROOT / "scripts/run_ci_unittests.py"
         self.log.write_bytes(

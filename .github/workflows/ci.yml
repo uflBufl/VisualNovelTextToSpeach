@@ -231,31 +231,35 @@ jobs:
               $states = [regex]::Matches($testOutput, $pattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
               if ($states.Count) { $terminalContext.Add($states[-1].Value.TrimEnd([char]13)) }
             }
-            $testPattern = '^(?<method>test_[A-Za-z0-9_]+) \((?<module>tests\.[A-Za-z0-9_.]+)\.[A-Za-z0-9_]+\.\k<method>\) \.\.\.'
-            $testMatches = [regex]::Matches($testOutput, $testPattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
-            $lookupTimer = [Diagnostics.Stopwatch]::StartNew()
-            for ($index = $testMatches.Count - 1; $index -ge 0 -and $lookupTimer.Elapsed.TotalSeconds -lt 2; $index--) {
-              $testMatch = $testMatches[$index]
-              $module = $testMatch.Groups['module'].Value
-              $method = $testMatch.Groups['method'].Value
-              $testPath = $module.Replace('.', '/') + '.py'
-              if ($repoPythonFiles -ccontains $testPath) {
-                $source = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $testPath) -Raw
-                if ($source -cmatch ('(?m)^\s+(?:async )?def ' + [regex]::Escape($method) + '\(')) {
-                  $terminalContext.Add("last-test=${module}.${method}")
-                  break
-                }
-              }
-            }
+            $testName = '(?<method>test_[A-Za-z0-9_]+) \((?<module>tests\.[A-Za-z0-9_.]+)\.[A-Za-z0-9_]+\.\k<method>\)'
             $failureSections = [regex]::Matches($testOutput, '(?ms)^={70}\r?\n(?:FAIL|ERROR): .*?(?=^={70}\r?$|^-{70}\r?\nRan [0-9]+ tests?\b|\z)')
             $contextOutputs = if ($failureSections.Count) {
+              $testPattern = '\A={70}\r?\n(?:FAIL|ERROR): ' + $testName
+              $testLabel = 'failed-test'
               @($failureSections | ForEach-Object { $_.Value })
             } else {
+              $testPattern = '^' + $testName + ' \.\.\.'
+              $testLabel = 'last-test'
               @($testOutput)
             }
             foreach ($contextOutput in $contextOutputs) {
               $context = [Collections.Generic.List[string]]::new()
-              $context.AddRange($terminalContext)
+              if (-not $failureSections.Count) { $context.AddRange($terminalContext) }
+              $testMatches = [regex]::Matches($contextOutput, $testPattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
+              $lookupTimer = [Diagnostics.Stopwatch]::StartNew()
+              for ($index = $testMatches.Count - 1; $index -ge 0 -and $lookupTimer.Elapsed.TotalSeconds -lt 2; $index--) {
+                $testMatch = $testMatches[$index]
+                $module = $testMatch.Groups['module'].Value
+                $method = $testMatch.Groups['method'].Value
+                $testPath = $module.Replace('.', '/') + '.py'
+                if ($repoPythonFiles -ccontains $testPath) {
+                  $source = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $testPath) -Raw
+                  if ($source -cmatch ('(?m)^\s+(?:async )?def ' + [regex]::Escape($method) + '\(')) {
+                    $context.Add("${testLabel}=${module}.${method}")
+                    break
+                  }
+                }
+              }
               foreach ($line in ($contextOutput -split '\r?\n')) {
                 if ($line -match $framePattern) {
                   $repoPath = $Matches[1].Replace('\', '/')
