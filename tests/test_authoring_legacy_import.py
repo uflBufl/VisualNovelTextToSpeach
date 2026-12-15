@@ -13,10 +13,14 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
 )
 
-from tests.authoring_fixtures import tree_hashes, write_legacy_fixture
+from tests.authoring_fixtures import (
+    create_carry_source_workspace,
+    tree_hashes,
+    write_legacy_fixture,
+)
 from tests.generation_state_fixtures import replace_generation_state
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.authoring import legacy_import as legacy_module
 from vntts.authoring.cli import main
 from vntts.authoring.legacy_import import (
@@ -31,6 +35,186 @@ from vntts.authoring.publication import AtomicPublicationError
 
 
 class LegacyAuthoringImportTest(unittest.TestCase):
+    def test_recording_is_checked_once_before_copy_and_once_at_publication(self):
+        for documents in ("both", "state", "manifest"):
+            with self.subTest(documents=documents), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                fixture = write_legacy_fixture(root)
+                if documents != "both":
+                    fixture["manifest" if documents == "state" else "state"].unlink()
+                audio = fixture["wav"]
+                queue, output = fixture["queue"], fixture["state"].parent
+                acquire = path_safety.open_regular_candidate
+                direct = io.open
+                reads = []
+
+                def track(path, flags):
+                    if Path(path).suffix == ".wav":
+                        reads.append(Path(path))
+                    return acquire(path, flags)
+
+                def track_direct(path, mode="r", *args, **kwargs):
+                    if path == audio and "r" in mode:
+                        self.fail("WAV read bypassed regular-file admission")
+                    return direct(path, mode, *args, **kwargs)
+
+                with (
+                    patch.object(path_safety, "open_regular_candidate", track),
+                    patch.object(io, "open", track_direct),
+                ):
+                    with patch.object(
+                        legacy_module,
+                        "_load_json_optional",
+                        wraps=legacy_module._load_json_optional,
+                    ) as fallback:
+                        discover_legacy_jobs(fixture["jobs"])
+                    self.assertNotIn(
+                        (fixture["job_directory"] / "job.json",),
+                        [call.args for call in fallback.call_args_list],
+                    )
+                    self.assertEqual(reads, [audio, audio])
+                    reads.clear()
+                    inspect_standalone_generation(queue, output)
+                    self.assertEqual(reads, [audio, audio])
+                    for importer, args in (
+                        (import_legacy_job, (fixture["job_directory"],)),
+                        (import_standalone_generation, (queue, output)),
+                    ):
+                        destination = root / importer.__name__
+                        reads.clear()
+                        first = importer(*args, destination)
+                        # Source audit, copy, check of staged bytes, final source check.
+                        self.assertEqual(reads[:2], [audio, audio])
+                        self.assertTrue(reads[2].is_relative_to(destination))
+                        self.assertEqual(reads[3:], [audio])
+                        reads.clear()
+                        repeated = importer(*args, destination)
+                        copied = (
+                            first.destination
+                            / "generated-audio"
+                            / audio.relative_to(output)
+                        )
+                        self.assertFalse(repeated.created)
+                        self.assertEqual(reads, [audio, copied, audio])
+                self.assertEqual(copied.read_bytes(), audio.read_bytes())
+
+    def test_shared_recording_audits_each_owners_quality_from_one_capture(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fixture, _, _ = create_carry_source_workspace(root, item_count=2)
+            state = generation_database.read_state(fixture["state"])
+            first, second = state["items"].values()
+            second["path"] = first["path"]
+            replace_generation_state(fixture["state"], state)
+            with patch.object(
+                legacy_module,
+                "capture_generated_wav",
+                wraps=legacy_module.capture_generated_wav,
+            ) as capture:
+                result = import_legacy_job(fixture["job_directory"], root / "new")
+            capture.assert_called_once()
+            copied = result.destination / "generated-audio"
+            self.assertEqual(
+                generation_database.read_state(copied / "generation-state.sqlite3"),
+                state,
+            )
+            self.assertEqual(
+                (copied / first["path"]).read_bytes(), fixture["wav"].read_bytes()
+            )
+            second["quality"]["sample_count"] += 1
+            replace_generation_state(fixture["state"], state)
+            with self.assertRaisesRegex(LegacyAuthoringImportError, "quality"):
+                inspect_standalone_generation(fixture["queue"], fixture["state"].parent)
+
+    def test_manifest_must_match_each_path_even_if_state_has_the_same_digest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = write_legacy_fixture(root)
+            manifest = fixture["manifest"]
+            document = json.loads(manifest.read_text())
+            entry = document["entries"][0]
+            digest = entry["audio_sha256"]
+            entry["audio_sha256"] = "0" * 64
+            manifest.write_text(json.dumps(document))
+            with self.assertRaisesRegex(
+                LegacyAuthoringImportError, "missing or modified"
+            ):
+                import_legacy_job(fixture["job_directory"], root / "new")
+            entry.update(audio_sha256=digest, audio="audio/other.wav")
+            manifest.write_text(json.dumps(document))
+            other = manifest.parent / entry["audio"]
+            other.write_bytes(b"modified")
+            with self.assertRaisesRegex(
+                LegacyAuthoringImportError, "missing or modified"
+            ):
+                inspect_standalone_generation(fixture["queue"], manifest.parent)
+            other.write_bytes(fixture["wav"].read_bytes())
+            result = import_standalone_generation(
+                fixture["queue"], manifest.parent, root / "new"
+            )
+            self.assertEqual(
+                result.manifest["summary"]["generated_manifest_state"], "stale"
+            )
+            self.assertEqual(
+                (result.destination / "generated-audio/audio/other.wav").read_bytes(),
+                other.read_bytes(),
+            )
+
+    def test_changed_wav_copy_is_rejected_even_when_original_stays_intact(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fixture = write_legacy_fixture(root)
+            original = legacy_module.copy_regular_file
+
+            def damage_copy(source, destination, **kwargs):
+                original(source, destination, **kwargs)
+                if source == fixture["wav"]:
+                    destination.write_bytes(b"wrong copy")
+
+            with (
+                patch.object(legacy_module, "copy_regular_file", damage_copy),
+                self.assertRaisesRegex(
+                    LegacyAuthoringImportError, "Copied artifact changed"
+                ),
+            ):
+                import_standalone_generation(
+                    fixture["queue"], fixture["state"].parent, root / "imports"
+                )
+            self.assertEqual(list((root / "imports").iterdir()), [])
+
+    def test_existing_import_and_inspection_recheck_source_after_manifest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fixture = write_legacy_fixture(root)
+            job = fixture["job_directory"]
+            imported = import_legacy_job(job, root / "imports").destination
+            before = tree_hashes(imported)
+            source = fixture["wav"]
+            original = source.read_bytes()
+            validate = legacy_module._validate_generated_manifest
+
+            def replace_after_manifest(*args, **kwargs):
+                result = validate(*args, **kwargs)
+                source.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                return result
+
+            with patch.object(
+                legacy_module, "_validate_generated_manifest", replace_after_manifest
+            ):
+                for operation, args in (
+                    (import_legacy_job, (job, root / "imports")),
+                    (
+                        inspect_standalone_generation,
+                        (fixture["queue"], fixture["state"].parent),
+                    ),
+                ):
+                    source.write_bytes(original)
+                    with self.assertRaisesRegex(
+                        LegacyAuthoringImportError, "retry when idle"
+                    ):
+                        operation(*args)
+            self.assertEqual(tree_hashes(imported), before)
+
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )

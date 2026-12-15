@@ -7,7 +7,7 @@ import json
 import os
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias
@@ -25,8 +25,16 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueueItem,
 )
 
-from vntts.authoring.generation_lease import inspect_process_status
-from vntts.authoring.generation_state import load_generation_state_from_snapshot
+from vntts.authoring.generation_lease import BulkGenerationError, inspect_process_status
+from vntts.authoring.generation_manifest import (
+    GeneratedAudioUnavailableError,
+    RecordingPaths,
+    capture_generated_wav,
+)
+from vntts.authoring.generation_state import (
+    load_generation_state_from_snapshot,
+    validate_recording_quality,
+)
 from vntts.authoring.import_paths import default_import_root
 from vntts.authoring.publication import (
     AtomicPublicationError,
@@ -106,7 +114,6 @@ class _CopyArtifact:
 
 
 ArtifactMap: TypeAlias = dict[Path, _CopyArtifact]
-GeneratedFiles: TypeAlias = dict[Path, tuple[Path, Path, str]]
 JsonDocument: TypeAlias = dict[str, object]
 StateItems: TypeAlias = dict[str, JsonDocument]
 
@@ -117,14 +124,13 @@ class _ImportPlan:
     job: dict[str, object]
     queue: VoiceGenerationQueue
     state: dict[str, object] | None
-    generated_index: GeneratedAudioIndex | None
     artifacts: tuple[_CopyArtifact, ...]
     source_fingerprint: str
     summary: dict[str, object]
     external_inputs: tuple[dict[str, object], ...]
     logical_identity: str
     manifest_diagnostics: tuple[str, ...]
-    source_kind: str = "reverse1999-extractor-pregeneration-job"
+    source_kind: str
     source_diagnostics: tuple[str, ...] = ()
     runtime_status: str = "snapshot"
 
@@ -152,16 +158,10 @@ def discover_legacy_jobs(
     referenced_outputs: set[Path] = set()
     for job_path in sorted(root.glob("*/job.json"), reverse=True):
         job_directory = job_path.parent
-        raw_job = _load_json_optional(job_path)
-        for field, destinations in (
-            ("queue", referenced_queues),
-            ("output", referenced_outputs),
-        ):
-            value = raw_job.get(field)
-            if isinstance(value, str) and value.strip():
-                destinations.add(_resolve_path(job_directory, value))
         try:
             plan = _build_import_plan(job_directory)
+            _verify_source_controls_unchanged(plan)
+            raw_job = plan.job
             generated_items = plan.summary.get("generated_items")
             if isinstance(generated_items, bool) or not isinstance(
                 generated_items, int
@@ -180,6 +180,7 @@ def discover_legacy_jobs(
                 )
             )
         except LegacyAuthoringImportError as error:
+            raw_job = _load_json_optional(job_path)
             candidates.append(
                 LegacyImportCandidate(
                     job_directory=job_directory,
@@ -190,6 +191,13 @@ def discover_legacy_jobs(
                     compatibility_error=str(error),
                 )
             )
+        for field, destinations in (
+            ("queue", referenced_queues),
+            ("output", referenced_outputs),
+        ):
+            value = raw_job.get(field)
+            if isinstance(value, str) and value.strip():
+                destinations.add(_resolve_path(job_directory, value))
     candidates.extend(
         _discover_unsupported_legacy_artifacts(
             root.parent,
@@ -215,6 +223,7 @@ def inspect_standalone_generation(
 ) -> StandaloneImportInspection:
     """Validate one explicit queue/output pairing without copying it."""
     plan = _build_standalone_import_plan(queue_path, output_directory)
+    _verify_source_controls_unchanged(plan)
     queue_artifact = next(
         artifact for artifact in plan.artifacts if artifact.role == "generation_queue"
     )
@@ -242,6 +251,9 @@ def import_standalone_generation(
 def _publish_import_plan(
     plan: _ImportPlan, destination_root: str | Path | None
 ) -> LegacyImportResult:
+    # Check the small control snapshots before creating a destination. WAVs
+    # were just audited and will be checked against the copy and at publication.
+    _verify_source_controls_unchanged(plan, controls_only=True)
     destination_root = (
         Path(destination_root or default_import_root()).expanduser().resolve()
     )
@@ -284,116 +296,7 @@ def _build_standalone_import_plan(
             f"Standalone generation output is not a directory: {output}"
         )
     queue, queue_sha256 = _load_queue_snapshot(queue_path)
-    state_path = output / "generation-state.sqlite3"
-    manifest_path = output / "manifest.json"
-    if not state_path.is_file() and not manifest_path.is_file():
-        raise LegacyAuthoringImportError(
-            "Standalone output must contain generation-state.sqlite3 or manifest.json"
-        )
-
-    artifacts: ArtifactMap = {}
-    _add_artifact(
-        artifacts,
-        "generation_queue",
-        queue_path,
-        Path("queue.jsonl"),
-        expected_sha256=queue_sha256,
-    )
-    state = None
-    state_items: StateItems = {}
-    generated_files: GeneratedFiles = {}
-    if state_path.is_file():
-        state, state_sha256 = _load_sqlite_state_snapshot(state_path)
-        if state.get("queue_sha256") != queue_sha256:
-            raise LegacyAuthoringImportError(
-                "Explicit standalone pairing failed: generation-state.sqlite3 does not "
-                "contain the selected queue's full SHA-256"
-            )
-        state_items, generated_files = _validate_state(
-            state, state_path, output, queue, queue_sha256
-        )
-        _add_artifact(
-            artifacts,
-            "generation_state",
-            state_path,
-            Path("generated-audio/generation-state.sqlite3"),
-            expected_sha256=state_sha256,
-        )
-        for source, relative, digest in generated_files.values():
-            _add_artifact(
-                artifacts,
-                "generated_wav",
-                source,
-                Path("generated-audio") / relative,
-                expected_sha256=digest,
-            )
-
-    generated_index = None
-    diagnostics: tuple[str, ...] = ()
-    if manifest_path.is_file():
-        generated_index, raw_manifest, manifest_sha256 = _load_generated_index_snapshot(
-            manifest_path
-        )
-        manifest_queue_sha256 = raw_manifest.get("source_queue_sha256")
-        if state is None and manifest_queue_sha256 != queue_sha256:
-            raise LegacyAuthoringImportError(
-                "Explicit standalone pairing failed: manifest.json does not contain "
-                "the selected queue's full SHA-256"
-            )
-        generated_index, manifest_files, diagnostics = _validate_generated_manifest(
-            manifest_path,
-            output,
-            queue,
-            queue_sha256,
-            state_items,
-            generated_index,
-            raw_manifest,
-            state_exists=state is not None,
-        )
-        current = not diagnostics
-        _add_artifact(
-            artifacts,
-            "generated_audio_manifest" if current else "stale_generated_audio_manifest",
-            manifest_path,
-            (
-                Path("generated-audio/manifest.json")
-                if current
-                else Path("legacy/stale-generated-audio-manifest.json")
-            ),
-            expected_sha256=manifest_sha256,
-        )
-        for source, relative, digest in manifest_files.values():
-            _add_artifact(
-                artifacts,
-                "generated_wav",
-                source,
-                Path("generated-audio") / relative,
-                expected_sha256=digest,
-            )
-
-    summary = _generation_summary(queue, state_items, generated_index, diagnostics)
-    ordered_artifacts = tuple(
-        sorted(artifacts.values(), key=lambda item: item.destination.as_posix())
-    )
-    logical_identity = hashlib.sha256(
-        f"{queue_sha256}\n{output}".encode("utf-8")
-    ).hexdigest()
-    plan = _ImportPlan(
-        job_directory=output,
-        job={},
-        queue=queue,
-        state=state,
-        generated_index=generated_index,
-        artifacts=ordered_artifacts,
-        source_fingerprint=_control_fingerprint(ordered_artifacts),
-        summary=summary,
-        external_inputs=(),
-        logical_identity=logical_identity,
-        manifest_diagnostics=diagnostics,
-        source_kind="reverse1999-extractor-standalone-generation",
-    )
-    _verify_source_controls_unchanged(plan)
-    return plan
+    return _generation_import_plan(output, queue, queue_sha256)
 
 
 @publication_errors(LegacyAuthoringImportError)
@@ -418,122 +321,120 @@ def _build_import_plan(job_directory: str | Path) -> _ImportPlan:
         raise LegacyAuthoringImportError(
             f"Pregeneration output path is not a directory: {output}"
         )
+    job_artifact = _CopyArtifact(
+        "legacy_job", job_path.resolve(), Path("legacy/job.json"), job_sha256
+    )
+    plan = _generation_import_plan(output, queue, queue_sha256, job_artifact)
+    return replace(
+        plan,
+        job_directory=job_directory,
+        job=job,
+        source_kind="reverse1999-extractor-pregeneration-job",
+        external_inputs=_external_inputs(job_directory, job),
+        source_diagnostics=source_diagnostics,
+        runtime_status=runtime_status,
+    )
+
+
+def _generation_import_plan(
+    output: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    job_artifact: _CopyArtifact | None = None,
+) -> _ImportPlan:
+    standalone = job_artifact is None
+    artifacts: ArtifactMap = {}
+    if job_artifact is not None:
+        artifacts[job_artifact.destination] = job_artifact
     state_path = output / "generation-state.sqlite3"
     manifest_path = output / "manifest.json"
+    if standalone and not state_path.is_file() and not manifest_path.is_file():
+        raise LegacyAuthoringImportError(
+            "Standalone output must contain generation-state.sqlite3 or manifest.json"
+        )
 
-    artifacts: ArtifactMap = {}
-    _add_artifact(
-        artifacts,
-        "legacy_job",
-        job_path,
-        Path("legacy/job.json"),
-        expected_sha256=job_sha256,
-    )
     _add_artifact(
         artifacts,
         "generation_queue",
-        queue_path,
+        queue.path,
         Path("queue.jsonl"),
-        expected_sha256=queue_sha256,
+        digest=queue_sha256,
     )
-
     state = None
     state_items: StateItems = {}
-    generated_files: GeneratedFiles = {}
     if state_path.is_file():
         state, state_sha256 = _load_sqlite_state_snapshot(state_path)
-        state_items, generated_files = _validate_state(
-            state,
-            state_path,
-            output,
-            queue,
-            queue_sha256,
-        )
+        if standalone and state.get("queue_sha256") != queue_sha256:
+            raise LegacyAuthoringImportError(
+                "Explicit standalone pairing failed: generation-state.sqlite3 does not "
+                "contain the selected queue's full SHA-256"
+            )
+        state_items = _validate_state(state, state_path, queue, queue_sha256)
+        _add_state_recordings(artifacts, output, state_items)
         _add_artifact(
             artifacts,
             "generation_state",
-            state_path,
+            state_path.resolve(),
             Path("generated-audio/generation-state.sqlite3"),
-            expected_sha256=state_sha256,
+            digest=state_sha256,
         )
-        for source, relative, digest in generated_files.values():
-            _add_artifact(
-                artifacts,
-                "generated_wav",
-                source,
-                Path("generated-audio") / relative,
-                expected_sha256=digest,
-            )
 
     generated_index = None
-    manifest_diagnostics: tuple[str, ...] = ()
+    diagnostics: tuple[str, ...] = ()
     if manifest_path.is_file():
         generated_index, raw_manifest, manifest_sha256 = _load_generated_index_snapshot(
             manifest_path
         )
-        generated_index, manifest_files, manifest_diagnostics = (
-            _validate_generated_manifest(
-                manifest_path,
-                output,
-                queue,
-                queue_sha256,
-                state_items,
-                generated_index,
-                raw_manifest,
-                state_exists=state is not None,
+        manifest_queue_sha256 = raw_manifest.get("source_queue_sha256")
+        if standalone and state is None and manifest_queue_sha256 != queue_sha256:
+            raise LegacyAuthoringImportError(
+                "Explicit standalone pairing failed: manifest.json does not contain "
+                "the selected queue's full SHA-256"
             )
+        diagnostics = _validate_generated_manifest(
+            artifacts,
+            manifest_path,
+            output,
+            queue,
+            queue_sha256,
+            state_items,
+            generated_index,
+            raw_manifest,
+            state_exists=state is not None,
         )
-        manifest_current = not manifest_diagnostics
+        current = not diagnostics
         _add_artifact(
             artifacts,
-            (
-                "generated_audio_manifest"
-                if manifest_current
-                else "stale_generated_audio_manifest"
-            ),
-            manifest_path,
+            "generated_audio_manifest" if current else "stale_generated_audio_manifest",
+            manifest_path.resolve(),
             (
                 Path("generated-audio/manifest.json")
-                if manifest_current
+                if current
                 else Path("legacy/stale-generated-audio-manifest.json")
             ),
-            expected_sha256=manifest_sha256,
+            digest=manifest_sha256,
         )
-        for source, relative, digest in manifest_files.values():
-            _add_artifact(
-                artifacts,
-                "generated_wav",
-                source,
-                Path("generated-audio") / relative,
-                expected_sha256=digest,
-            )
 
-    summary = _generation_summary(
-        queue, state_items, generated_index, manifest_diagnostics
-    )
+    summary = _generation_summary(queue, state_items, generated_index, diagnostics)
     ordered_artifacts = tuple(
         sorted(artifacts.values(), key=lambda item: item.destination.as_posix())
     )
     logical_identity = hashlib.sha256(
         f"{queue_sha256}\n{output}".encode("utf-8")
     ).hexdigest()
-    plan = _ImportPlan(
-        job_directory=job_directory,
-        job=job,
+    return _ImportPlan(
+        job_directory=output,
+        job={},
         queue=queue,
         state=state,
-        generated_index=generated_index,
         artifacts=ordered_artifacts,
         source_fingerprint=_control_fingerprint(ordered_artifacts),
         summary=summary,
-        external_inputs=_external_inputs(job_directory, job),
+        external_inputs=(),
         logical_identity=logical_identity,
-        manifest_diagnostics=manifest_diagnostics,
-        source_diagnostics=source_diagnostics,
-        runtime_status=runtime_status,
+        manifest_diagnostics=diagnostics,
+        source_kind="reverse1999-extractor-standalone-generation",
     )
-    _verify_source_controls_unchanged(plan)
-    return plan
 
 
 def _generation_summary(
@@ -766,28 +667,53 @@ def _control_fingerprint(artifacts: tuple[_CopyArtifact, ...]) -> str:
 def _validate_state(
     state: JsonDocument,
     state_path: Path,
-    output: Path,
     queue: VoiceGenerationQueue,
     queue_sha256: str,
-) -> tuple[StateItems, GeneratedFiles]:
+) -> StateItems:
     try:
         load_generation_state_from_snapshot(
-            state_path, queue, queue_sha256, state_document=state
+            state_path, queue, queue_sha256, state_document=state, validate_files=False
         )
     except (OSError, ValueError, RuntimeError) as error:
         raise LegacyAuthoringImportError(str(error)) from error
     items = state["items"]
     assert isinstance(items, dict)
-    files: GeneratedFiles = {}
-    for value in items.values():
-        if isinstance(value, dict) and value.get("status") in {"generated", "approved"}:
-            relative = _safe_relative(value["path"], "Generated WAV path")
-            source = _within(output, relative, "Generated WAV")
-            files[source] = source, relative, str(value["file_sha256"])
-    return items, files
+    return items
+
+
+def _add_state_recordings(
+    artifacts: ArtifactMap, output: Path, items: StateItems
+) -> None:
+    """Check all owners of one recording while its bytes are in memory."""
+    paths = RecordingPaths(output)
+    owners: dict[Path, list[tuple[str, JsonDocument, Path]]] = {}
+    try:
+        for queue_id, item in items.items():
+            if item["status"] in {"generated", "approved"}:
+                relative = _safe_relative(item["path"], "Generated WAV path")
+                source = paths.resolve(relative, "Generated WAV")
+                owners.setdefault(source, []).append((queue_id, item, relative))
+        for source, rows in owners.items():
+            capture = capture_generated_wav(rows[0][0], source)
+            for queue_id, item, relative in rows:
+                validate_recording_quality(item, queue_id, capture)
+                _add_artifact(
+                    artifacts,
+                    "generated_wav",
+                    source,
+                    Path("generated-audio") / relative,
+                    digest=capture.sha256,
+                )
+    except GeneratedAudioUnavailableError as error:
+        raise LegacyAuthoringImportError(
+            f"Legacy recording changed or unavailable: {error}"
+        ) from error
+    except BulkGenerationError as error:
+        raise LegacyAuthoringImportError(str(error)) from error
 
 
 def _validate_generated_manifest(
+    artifacts: ArtifactMap,
     manifest_path: Path,
     output: Path,
     queue: VoiceGenerationQueue,
@@ -797,7 +723,7 @@ def _validate_generated_manifest(
     raw: JsonDocument,
     *,
     state_exists: bool,
-) -> tuple[GeneratedAudioIndex, GeneratedFiles, tuple[str, ...]]:
+) -> tuple[str, ...]:
     diagnostics: list[str] = []
     if index.metadata.get("source_queue_sha256") != queue_sha256:
         diagnostics.append("source_queue_sha256 does not match the imported queue")
@@ -813,7 +739,6 @@ def _validate_generated_manifest(
         raise LegacyAuthoringImportError(
             f"Generated audio manifest entries must be objects: {manifest_path}"
         )
-    files: GeneratedFiles = {}
     published_queue_ids: set[str] = set()
     for entry, raw_entry in zip(index.entries, raw_entries, strict=True):
         queue_item = _manifest_queue_item(
@@ -821,19 +746,14 @@ def _validate_generated_manifest(
         )
         if queue_item is not None:
             published_queue_ids.add(queue_item.queue_id)
-        if index.find(entry.line_id, entry.text_sha256) is None:
-            raise LegacyAuthoringImportError(
-                f"Generated WAV is missing or modified for line {entry.line_id!r}"
-            )
-        relative = _relative_within(output, entry.audio, "generated WAV")
-        files[entry.audio] = (entry.audio, relative, entry.audio_sha256)
+        _add_manifest_recording(artifacts, output, entry)
         if state_exists and queue_item is not None:
             _append_manifest_state_diagnostics(
                 entry,
                 raw_entry,
                 queue_item,
                 state_items,
-                output,
+                artifacts,
                 diagnostics,
             )
     if state_exists:
@@ -847,7 +767,36 @@ def _validate_generated_manifest(
         missing = approved_queue_ids.difference(published_queue_ids)
         if missing:
             diagnostics.append(f"manifest omits {len(missing)} approved state item(s)")
-    return index, files, tuple(dict.fromkeys(diagnostics))
+    return tuple(dict.fromkeys(diagnostics))
+
+
+def _add_manifest_recording(
+    artifacts: ArtifactMap, output: Path, entry: GeneratedAudioEntry
+) -> None:
+    # A linked manifest can resolve outside the output tree.
+    try:
+        relative = entry.audio.relative_to(output)
+    except ValueError as error:
+        raise LegacyAuthoringImportError(
+            "Generated WAV leaves the generation output"
+        ) from error
+    destination = Path("generated-audio") / relative
+    existing = artifacts.get(destination)
+    if existing is not None:
+        if existing.source == entry.audio and existing.sha256 == entry.audio_sha256:
+            return
+    elif entry.audio.is_file() and sha256_file(entry.audio) == entry.audio_sha256:
+        _add_artifact(
+            artifacts,
+            "generated_wav",
+            entry.audio,
+            destination,
+            digest=entry.audio_sha256,
+        )
+        return
+    raise LegacyAuthoringImportError(
+        f"Generated WAV is missing or modified for line {entry.line_id!r}"
+    )
 
 
 def _manifest_queue_item(
@@ -871,7 +820,7 @@ def _append_manifest_state_diagnostics(
     raw_entry: JsonDocument,
     queue_item: VoiceGenerationQueueItem,
     state_items: StateItems,
-    output: Path,
+    artifacts: ArtifactMap,
     diagnostics: list[str],
 ) -> None:
     state_item = state_items.get(queue_item.queue_id)
@@ -886,7 +835,7 @@ def _append_manifest_state_diagnostics(
     state_path = _safe_relative(
         state_item.get("path"), f"state item {queue_item.queue_id!r} path"
     )
-    if entry.audio != _within(output, state_path, "generated WAV path"):
+    if entry.audio != artifacts[Path("generated-audio") / state_path].source:
         diagnostics.append(
             f"audio path does not match state item {queue_item.queue_id!r}"
         )
@@ -1191,8 +1140,12 @@ def _validate_existing_artifacts(
 
 
 @publication_errors(LegacyAuthoringImportError)
-def _verify_source_controls_unchanged(plan: _ImportPlan) -> None:
+def _verify_source_controls_unchanged(
+    plan: _ImportPlan, *, controls_only: bool = False
+) -> None:
     for artifact in plan.artifacts:
+        if controls_only and artifact.role not in CONTROL_ARTIFACT_ROLES:
+            continue
         if (
             not artifact.source.is_file()
             or sha256_file(artifact.source) != artifact.sha256
@@ -1240,18 +1193,12 @@ def _pid_status(value: object) -> str:
 def _add_artifact(
     artifacts: ArtifactMap,
     role: str,
-    source: str | Path,
-    destination: str | Path,
+    source: Path,
+    destination: Path,
     *,
-    expected_sha256: str | None = None,
+    digest: str,
 ) -> None:
-    source = Path(source).resolve()
-    destination = Path(destination)
-    digest = sha256_file(source)
-    if expected_sha256 is not None and digest != expected_sha256:
-        raise LegacyAuthoringImportError(
-            "Legacy source changed while it was being validated; retry when idle"
-        )
+    """Register a digest obtained from the same bytes as the parsed artifact."""
     existing = artifacts.get(destination)
     if existing is not None:
         if existing.source != source or existing.sha256 != digest:
@@ -1305,16 +1252,6 @@ def _within(root: str | Path, relative: Path, label: str) -> Path:
             f"{label} leaves its owning directory"
         ) from error
     return path
-
-
-def _relative_within(root: str | Path, path: str | Path, label: str) -> Path:
-    root = Path(root).resolve()
-    try:
-        return Path(path).resolve().relative_to(root)
-    except ValueError as error:
-        raise LegacyAuthoringImportError(
-            f"{label} leaves the generation output"
-        ) from error
 
 
 def _load_json(path: str | Path, description: str) -> JsonDocument:
@@ -1386,19 +1323,14 @@ def _load_generated_index_snapshot(
         )
     raw_entries = raw.get("entries", [])
     entries = []
+    paths = RecordingPaths(path.parent)
     for entry, record in zip(parsed.entries, raw_entries, strict=True):
         relative = _safe_relative(record.get("audio"), "generated WAV path")
-        entries.append(
-            type(entry)(
-                line_id=entry.line_id,
-                text_sha256=entry.text_sha256,
-                audio=_within(path.parent, relative, "generated WAV path"),
-                audio_format=entry.audio_format,
-                audio_sha256=entry.audio_sha256,
-                sample_rate=entry.sample_rate,
-                sample_count=entry.sample_count,
-            )
-        )
+        try:
+            audio = paths.resolve(relative, "Generated WAV")
+        except BulkGenerationError as error:
+            raise LegacyAuthoringImportError(str(error)) from error
+        entries.append(replace(entry, audio=audio))
     return GeneratedAudioIndex(path, parsed.metadata, entries), raw, digest
 
 
