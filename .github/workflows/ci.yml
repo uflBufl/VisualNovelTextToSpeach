@@ -29,20 +29,22 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: 3
+      # Limit simultaneous requests for hosted Apple Silicon runners and
+      # stagger them with Windows and Linux while macOS quality starts.
+      max-parallel: 2
       matrix:
         include:
-          - {backend: pocket-tts, os: macos-15}
           - {backend: pocket-tts, os: windows-latest}
           - {backend: pocket-tts, os: ubuntu-latest}
-          - {backend: moss-tts, os: macos-15}
-          - {backend: fish-s2-pro, os: macos-15}
-          - {backend: zonos3-mini, os: macos-15}
-          - {backend: chatterbox-nano, project: chatterbox-nano-mlx, python: "3.12", os: macos-15}
+          - {backend: pocket-tts, os: macos-15}
           - {backend: chatterbox-nano, os: windows-latest}
+          - {backend: moss-tts, os: macos-15}
           - {backend: chatterbox-nano, os: ubuntu-latest}
+          - {backend: fish-s2-pro, os: macos-15}
           - {backend: moss-tts-delay, os: windows-latest}
+          - {backend: zonos3-mini, os: macos-15}
           - {backend: moss-tts-delay, os: ubuntu-latest}
+          - {backend: chatterbox-nano, project: chatterbox-nano-mlx, python: "3.12", os: macos-15}
           - {backend: qwen-tts, os: windows-latest}
           - {backend: moss-soundeffect-v2, os: ubuntu-latest}
     steps:
