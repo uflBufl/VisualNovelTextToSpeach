@@ -2278,9 +2278,7 @@ class TrayApplicationTest(unittest.TestCase):
         plan, _group, _manifest = ambiguous_fixture(
             tray._settings_path.parent / "story-voice-context"
         )
-        preparation._show_voice_confirmation(
-            replace(plan, synthesis_backend="coqui-xtts")
-        )
+        preparation.voices.show(replace(plan, synthesis_backend="coqui-xtts"))
         try:
             tray.open_voice_previews(character="Sonetto")
             live_editor = tray.narrator_dialog

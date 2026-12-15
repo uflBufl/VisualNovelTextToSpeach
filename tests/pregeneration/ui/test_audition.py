@@ -3314,7 +3314,6 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.selection_panel.stories.item(0).setCheckState(
                 0, Qt.CheckState.Checked
             )
-            dialog._voice_plan = plan
             dialog.voice_planner.cached = PreparedCandidates(
                 "prepared-job", root / "prepared-voices.json"
             )
@@ -3322,7 +3321,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.voice_library.select(
                 "Narrator", route="voice", source_id="preset:marius"
             )
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             dialog.voice_confirmation.narrator_choice.setCurrentIndex(1)
             self.assertNotIn(
                 "Marius", dialog.voice_confirmation.confirmed_narrator.text()
@@ -3354,8 +3353,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 Path(temporary_directory)
             )
             self.addCleanup(dialog.deleteLater)
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             dialog.game_narrator_chooser = Mock(return_value=None)
             dialog.apply_narrator_settings = Mock()
             bindings = dialog.voice_library.bindings()
@@ -3377,8 +3375,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 Path(temporary_directory)
             )
             self.addCleanup(dialog.deleteLater)
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             item = dialog.voice_confirmation.routes.item(0)
             card = dialog.voice_confirmation.routes.itemWidget(item)
             assert card is not None
@@ -3424,8 +3421,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             plan, _second = with_second_group(plan, group)
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             dialog.resize(1000, 760)
             dialog.show()
             self.application.processEvents()
@@ -3473,9 +3469,8 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 line_ids=("line:aderyn",),
             )
             plan = replace(plan, groups=(aderyn,))
-            dialog._voice_plan = plan
             dialog._job = Mock(job_id="job", selected_story_ids=("story",))
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             first_item = dialog.voice_confirmation.routes.item(0)
             original_role = first_item.data(Qt.ItemDataRole.UserRole)
             first_item.setData(Qt.ItemDataRole.UserRole, "Narrator")
@@ -3534,13 +3529,12 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 groups=(aderyn, rhiannon),
                 person_link_suggestions=(suggestion,),
             )
-            dialog._voice_plan = plan
             dialog._job = Mock(
                 job_id=plan.job_id,
                 story_index_sha256=plan.story_index_sha256,
                 selected_story_ids=(),
             )
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             self.assertEqual(dialog.voice_confirmation.routes.count(), 2)
             self.assertTrue(dialog.voice_confirmation.route_summary.isHidden())
             self.assertIn(
@@ -3588,7 +3582,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Aderyn")
 
             second = replace(suggestion, right_role="Gwyndolyn")
-            dialog._voice_plan = replace(
+            dialog.voices.plan = replace(
                 plan, person_link_suggestions=(suggestion, second)
             )
             dialog.character_voices.update_actions()
@@ -3628,7 +3622,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 portrait_image_sha256=sha256_file(portrait),
             )
             plan = replace(plan, groups=(group,))
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             self.assertFalse(dialog.voice_confirmation.routes.item(0).icon().isNull())
 
             other = replace(
@@ -3639,7 +3633,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 portrait_image=None,
                 portrait_image_sha256=None,
             )
-            dialog._show_voice_confirmation(replace(plan, groups=(group, other)))
+            dialog.voices.show(replace(plan, groups=(group, other)))
             self.assertTrue(
                 all(
                     not dialog.voice_confirmation.routes.item(row).icon().isNull()
@@ -3664,7 +3658,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 self.application.processEvents()
                 pool.tasks.clear()
                 dialog.workflow.finish()
-                dialog._show_voice_confirmation(plan)
+                dialog.voices.show(plan)
                 dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
                 store.create.side_effect = OSError("voice reference changed")
                 dialog.voice_confirmation.inspect_character_voice.click()
@@ -3701,7 +3695,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertIs(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             pool.tasks.clear()
             dialog.workflow.finish()
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
             dialog.voice_confirmation.inspect_character_voice.click()
             self.assertTrue(dialog.workflow.matching_voices)

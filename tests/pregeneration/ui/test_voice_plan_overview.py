@@ -90,8 +90,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
     def show_plan(self, groups=None):
         plan = replace(self.plan, groups=tuple(groups)) if groups else self.plan
-        self.dialog._voice_plan = plan
-        self.dialog._show_voice_confirmation(plan)
+        self.dialog.voices.show(plan)
         return plan
 
     def row_values(self, row=0):
@@ -179,13 +178,12 @@ class VoicePlanOverviewTest(unittest.TestCase):
             job, AppSettings(speech_backend="pocket-tts"), manifest_path=manifest
         )
         self.dialog._job = job
-        self.dialog._voice_plan = plan
         source = "character:rhiannon"
         with (
             patch.object(CharacterVoiceRegistry, "from_file") as load,
             patch.object(self.dialog, "_replan_voice_choices") as replan,
         ):
-            self.dialog._show_voice_confirmation(plan)
+            self.dialog.voices.show(plan)
             combo = self.dialog.voice_confirmation.narrator_choice
             combo.setCurrentIndex(combo.findData(source))
             preview, group, _ = self.dialog.previews.narrator_request(
@@ -218,7 +216,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         manifest = Path(plan.voice_manifest)
         manifest.write_bytes(manifest.read_bytes() + b"\n")
         with patch.object(self.dialog.previews.summary, "play") as play:
-            self.dialog._prepare_summary_previews()
+            self.dialog.voices.prepare_previews()
             with self.assertLogs(
                 "vntts.pregeneration.ui.confirmation_preview", level="ERROR"
             ):
@@ -233,7 +231,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.show_plan()
         choice = self.dialog.voice_confirmation.narrator_choice
         choice.setCurrentIndex(choice.findData("preset:marius"))
-        with patch.object(self.dialog, "_queue_voice_plan") as queue:
+        with patch.object(self.dialog.voices, "queue") as queue:
             self.dialog.continue_button.click()
             queue.assert_called_once()
         self.assertEqual(self.library.binding("Narrator").source_id, "preset:marius")
@@ -292,7 +290,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             synthesis_profile="stable",
             groups=(group,),
         )
-        self.dialog._show_voice_confirmation(plan)
+        self.dialog.voices.show(plan)
         self.assertEqual(
             self.dialog.voice_confirmation.narrator_choice.currentData(),
             default_voice_choice_id,
@@ -308,12 +306,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertFalse(
             self.dialog.voice_confirmation.play_narrator_reference.isEnabled()
         )
-        with (
-            patch.object(
-                self.dialog, "_voice_plan_completion_error", return_value=None
-            ),
-            patch.object(self.dialog, "_start_generation_input") as start,
-        ):
+        with patch.object(self.dialog, "_start_generation_input") as start:
             self.dialog._voice_plan_finished(plan, None)
         start.assert_called_once_with(plan)
 
@@ -484,8 +477,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
     def test_narrator_only_plan_explains_absent_character_rows(self):
         plan = replace(self.plan, groups=(replace(self.group, character="Narrator"),))
-        self.dialog._voice_plan = plan
-        self.dialog._show_voice_confirmation(plan)
+        self.dialog.voices.show(plan)
         self.assertEqual(self.dialog.voice_confirmation.routes.count(), 0)
         self.assertIn(
             "No character voices", self.dialog.voice_confirmation.routes_empty.text()
@@ -937,7 +929,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self,
     ):
         dialog = self.dialog
-        dialog._preparation_changes = OfflinePreparationChanges(3, 10, 0, 0, 0, 0, 0, 0)
+        dialog.voices.changes = OfflinePreparationChanges(3, 10, 0, 0, 0, 0, 0, 0)
         plan = self._show_searchable_plan()
         routes = dialog.voice_confirmation.routes
         self.assertIn(
@@ -1029,7 +1021,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertEqual(
             dialog.voice_confirmation.route_filter.currentData(), "narrator"
         )
-        dialog._voice_plan = replace(plan, job_id="new-job")
+        dialog.voices.plan = replace(plan, job_id="new-job")
         dialog.character_voices.render_routes()
         self.assertEqual(dialog.voice_confirmation.route_filter.currentData(), "all")
         self.assertEqual(dialog.voice_confirmation.search.text(), "")
@@ -1058,7 +1050,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 wraps=dialog.character_voices.selection_labels,
             ) as labels,
         ):
-            dialog._show_voice_confirmation(updated)
+            dialog.voices.show(updated)
             labels.assert_called_once()
             build.assert_called_once()
             self.assertIsNot(routes.currentItem(), selected)
@@ -1074,7 +1066,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertIsNot(
                 dialog.voice_confirmation.preview_buttons["visitor"], buttons["visitor"]
             )
-            dialog._show_voice_confirmation(updated)
+            dialog.voices.show(updated)
             build.assert_called_once()
         dialog.voice_confirmation.search.clear()
         with patch.object(dialog.previews, "play") as play:
@@ -1230,7 +1222,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assert_voice_columns_aligned()
 
     def test_compact_confirmation_keeps_list_and_actions_reachable(self):
-        self.dialog._preparation_changes = OfflinePreparationChanges(
+        self.dialog.voices.changes = OfflinePreparationChanges(
             85,
             118,
             2,
@@ -1323,7 +1315,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertTrue(self.dialog.voice_confirmation.isHidden())
 
     def test_estimate_separates_work_counts_from_contextual_warnings(self):
-        self.dialog._preparation_changes = OfflinePreparationChanges(
+        self.dialog.voices.changes = OfflinePreparationChanges(
             reused=85,
             new=118,
             failed=2,
@@ -1343,7 +1335,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 remaining_disk_bytes=6_000_000,
             ),
         )
-        self.dialog._voice_change_rows = (
+        self.dialog.voices.change_rows = (
             ("Voice changes", "Two voices require review"),
         )
         self.show_plan((self.saved_group(),))
@@ -1370,7 +1362,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertIn(expected, estimate)
 
     def test_reused_audio_does_not_claim_additional_wav_storage(self):
-        self.dialog._preparation_changes = OfflinePreparationChanges(
+        self.dialog.voices.changes = OfflinePreparationChanges(
             reused=85,
             new=0,
             failed=0,
@@ -1556,7 +1548,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.assertIn("required", self.row_values()[1].casefold())
 
     def test_technical_and_advanced_actions_are_available_on_disclosure(self):
-        self.dialog._preparation_changes = OfflinePreparationChanges(
+        self.dialog.voices.changes = OfflinePreparationChanges(
             0, len(self.group.line_ids), 0, 0, 0, 0, 0, 0
         )
         self.show_plan()

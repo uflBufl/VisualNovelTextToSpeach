@@ -113,8 +113,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         )
         self.addCleanup(self.dialog.deleteLater)
         self.addCleanup(self.dialog.previews.summary.close)
-        self.dialog._voice_plan = self.plan
-        self.dialog._show_voice_confirmation(self.plan)
+        self.dialog.voices.show(self.plan)
         self.pool.tasks.clear()
 
     def select(self, group):
@@ -472,12 +471,12 @@ class StoryVoicePreviewTest(unittest.TestCase):
             method="automatic",
         )
         self.plan = replace(self.plan, groups=(manual, fresh, saved_auto, self.other))
-        self.dialog._voice_plan = self.plan
+        self.dialog.voices.plan = self.plan
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
 
-        self.dialog._prepare_summary_previews()
+        self.dialog.voices.prepare_previews()
         self.run_tasks()
 
         calls = session.generate.call_args_list
@@ -496,7 +495,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews()
+        self.dialog.voices.prepare_previews()
         self.pool.run_next()
         current = self.dialog.previews.summary.preparation_cancellation
         self.dialog.set_voice_editor_open(True)
@@ -518,14 +517,14 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.dialog.voice_library.select(
             "Narrator", route="voice", source_id="preset:alba"
         )
-        self.dialog._show_voice_confirmation(updated)
+        self.dialog.voices.show(updated)
         self.dialog.set_voice_editor_open(False)
         self.run_tasks()
         self.assertEqual(
             [call.args[2] for call in session.generate.call_args_list],
             [self.group.source_id, "preset:marius", "preset:alba", "preset:alba"],
         )
-        self.dialog._show_voice_confirmation(updated)
+        self.dialog.voices.show(updated)
         self.assertFalse(self.pool.tasks)
         self.player.play_bytes.assert_not_called()
 
@@ -583,7 +582,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.supports_prefetch = True
         self.service.peek.return_value = None
         self.service.new_session.return_value = preparing
-        self.dialog._prepare_summary_previews()
+        self.dialog.voices.prepare_previews()
         self.run_tasks()
         preparing.generate.reset_mock()
         self.select(self.group)
@@ -658,7 +657,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews()
+        self.dialog.voices.prepare_previews()
         cancellation = self.dialog.previews.summary.preparation_cancellation
 
         self.application.sendEvent(
@@ -787,7 +786,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         ]
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews()
+        self.dialog.voices.prepare_previews()
         cancellation = self.dialog.previews.summary.preparation_cancellation
 
         self.select(self.other)
@@ -941,9 +940,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         cancellation = self.dialog.previews.summary.cancellation
         updated_group = replace(self.group, source_id="preset:alba")
         updated_plan = replace(self.plan, groups=(updated_group, self.other))
-        self.dialog._voice_plan = updated_plan
-
-        self.dialog._show_voice_confirmation(updated_plan)
+        self.dialog.voices.show(updated_plan)
         self.run_tasks()
 
         self.assertTrue(cancellation.is_set())
@@ -1000,7 +997,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
     def test_dirty_plan_blocks_row_and_narrator_preview(self):
         self.enterContext(pocket_model_readiness(not self.plan.pocket_voice_cloning))
-        self.dialog._narrator_choice_changed()
+        self.dialog.voices.narrator_changed()
 
         self.assertTrue(
             self.dialog._voice_review().needs_update(self.dialog.voice_library)
@@ -1144,7 +1141,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_confirmation_has_its_own_optional_scroll_from_story_selection(self):
         self.dialog.content_scroll.hide()
 
-        self.dialog._show_voice_confirmation(self.plan)
+        self.dialog.voices.show(self.plan)
 
         self.assertTrue(self.dialog.content_scroll.isHidden())
         self.assertTrue(self.dialog.voice_confirmation.options_scroll.isHidden())
@@ -1162,18 +1159,16 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self, _native
     ):
         model = "/models/huggingface/openmoss/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
-        self.dialog._voice_plan = replace(
-            self.plan, synthesis_backend="moss-tts", synthesis_model=model
+        self.dialog.voices.show(
+            replace(self.plan, synthesis_backend="moss-tts", synthesis_model=model)
         )
-
-        self.dialog._show_voice_confirmation(self.dialog._voice_plan)
 
         self.assertFalse(hasattr(self.dialog, "voice_engine_details"))
         self.assertNotIn(
             model, self.dialog.voice_confirmation.confirmed_narrator.text()
         )
         self.assertIn(model, self.dialog.narrator.configuration_label())
-        self.dialog._narrator_choice_changed()
+        self.dialog.voices.narrator_changed()
         self.assertIn(model, self.dialog.narrator.configuration_label())
 
 

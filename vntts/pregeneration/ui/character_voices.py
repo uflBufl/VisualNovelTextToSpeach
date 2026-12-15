@@ -80,7 +80,7 @@ class CharacterVoiceController(QObject):
         available = review.editable and not changed
         can_change = role is not None and available
         panel.rematch_voices.setEnabled(
-            review.editable
+            available
             and review.job is not None
             and review.plan is not None
             and any(not is_narrator(group.character) for group in review.plan.groups)
@@ -235,7 +235,11 @@ class CharacterVoiceController(QObject):
 
     def _confirm_rematch(self) -> None:
         review = self._current_review()
-        if review.job is None or not review.editable:
+        if (
+            review.job is None
+            or not review.editable
+            or review.needs_update(self._library)
+        ):
             return
         confirmation = QMessageBox.question(
             self._owner,

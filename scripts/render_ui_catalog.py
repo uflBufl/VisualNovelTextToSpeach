@@ -685,7 +685,7 @@ def _voice_overview_story(
 ) -> OfflineAudioPreparationDialog:
     compact = state.startswith(("compact-", "many-compact"))
     state = state.removeprefix("compact-").removesuffix("-actions")
-    plan = dialog._voice_plan
+    plan = dialog.voices.plan
     assert plan is not None
     first = plan.groups[0]
     if state.startswith("many"):
@@ -727,8 +727,7 @@ def _voice_overview_story(
                 *plan.groups[1:],
             ),
         )
-    dialog._voice_plan = plan
-    dialog._show_voice_confirmation(plan)
+    dialog.voices.show(plan)
     if state in {"draft", "missing"}:
         dialog.voice_confirmation.narrator_choice.setCurrentIndex(
             dialog.voice_confirmation.narrator_choice.findData("preset:marius")
@@ -776,9 +775,9 @@ def _catalog_selected_speech_lines(
 def _narrator_only_overview_story(
     dialog: OfflineAudioPreparationDialog,
 ) -> OfflineAudioPreparationDialog:
-    plan = dialog._voice_plan
+    plan = dialog.voices.plan
     assert plan is not None
-    dialog._voice_plan = replace(
+    dialog.voices.plan = replace(
         plan,
         groups=(
             replace(
@@ -800,20 +799,19 @@ def _narrator_only_overview_story(
 def _voice_overview_without_references(
     dialog: OfflineAudioPreparationDialog,
 ) -> OfflineAudioPreparationDialog:
-    plan = dialog._voice_plan
+    plan = dialog.voices.plan
     assert plan is not None
     unavailable = replace(
         plan.groups[0], candidate_inventory=(), candidates=(), narrator_candidate=None
     )
-    dialog._voice_plan = replace(plan, groups=(unavailable, *plan.groups[1:]))
-    dialog._show_voice_confirmation(dialog._voice_plan)
+    dialog.voices.show(replace(plan, groups=(unavailable, *plan.groups[1:])))
     return dialog
 
 
 def _shared_character_overview_story(
     dialog: OfflineAudioPreparationDialog, state: str
 ) -> OfflineAudioPreparationDialog:
-    plan = dialog._voice_plan
+    plan = dialog.voices.plan
     assert plan is not None
     first = plan.groups[0]
     other_lines = {line_id for group in plan.groups[1:] for line_id in group.line_ids}
@@ -826,7 +824,7 @@ def _shared_character_overview_story(
         first.character, route="voice", source_id=first.source_id, method="manual"
     )
     dialog.voice_library.link_person(first.character, "Another name")
-    dialog._voice_plan = replace(
+    dialog.voices.plan = replace(
         plan,
         groups=(
             replace(
@@ -1295,8 +1293,9 @@ def _close_catalog_widget(widget: QWidget) -> None:
 
 
 def _compact_voice_audition(dialog: OfflineAudioPreparationDialog) -> None:
-    assert dialog._voice_plan is not None
-    first = dialog._voice_plan.groups[0]
+    plan = dialog.voice_plan()
+    assert plan is not None
+    first = plan.groups[0]
     long_text = (
         "The storm has passed, but we cannot leave before dawn. "
         "We must find every missing traveller before the northern road closes again."
@@ -1315,10 +1314,7 @@ def _compact_voice_audition(dialog: OfflineAudioPreparationDialog) -> None:
         candidates=(candidate, *first.candidates[1:]),
         sample_text=long_text,
     )
-    dialog._voice_plan = replace(
-        dialog._voice_plan, groups=(first, *dialog._voice_plan.groups[1:])
-    )
-    dialog._show_voice_confirmation(dialog._voice_plan)
+    dialog.voices.show(replace(plan, groups=(first, *plan.groups[1:])))
     font = dialog.font()
     font.setPointSizeF(font.pointSizeF() * 2)
     dialog.setFont(font)
@@ -1351,9 +1347,9 @@ def _voice_audition_story(
         _compact_voice_audition(dialog)
         state = state.removeprefix("compact-")
     if state == "anonymous-source":
-        assert dialog._voice_plan is not None
-        dialog._voice_plan = _anonymous_voice_plan(dialog._voice_plan)
-    assert dialog._voice_plan is not None
+        assert dialog.voices.plan is not None
+        dialog.voices.plan = _anonymous_voice_plan(dialog.voices.plan)
+    assert dialog.voices.plan is not None
     resources.enter_context(pocket_model_readiness(True))
     audition_service = dialog.audition_service
     assert isinstance(audition_service, Mock)
@@ -1361,7 +1357,7 @@ def _voice_audition_story(
         dialog.settings,
         importer=dialog.importer,
         preview_service=audition_service,
-        thread_pool=dialog.voice_runner.thread_pool,
+        thread_pool=dialog.voices.runner.thread_pool,
         player=dialog.previews.reference_player,
         voice_library=dialog.voice_library,
     )
@@ -1370,8 +1366,8 @@ def _voice_audition_story(
 
     QApplication.processEvents()
     editor.set_voice_context(
-        dialog._voice_plan,
-        character=dialog._voice_plan.groups[0].character,
+        dialog.voices.plan,
+        character=dialog.voices.plan.groups[0].character,
         story_titles=("Chapter 7", "Chapter 8"),
     )
     editor.setFont(dialog.font())
@@ -3121,13 +3117,13 @@ def _render_stories(
         resume_live: bool = True,
     ) -> ControlDashboard | GameNarratorDialog:
         story = offline_preparation("confirmation")
-        assert story._voice_plan is not None
+        assert story.voices.plan is not None
         selected_role = (
             "The Extremely Long Character Name Used to Verify Layout"
             if compact_long_values
             else role
         )
-        donor = story._voice_plan.groups[0]
+        donor = story.voices.plan.groups[0]
         first = replace(
             donor,
             character=selected_role,
@@ -3139,7 +3135,7 @@ def _render_stories(
             if selected_role == "Narrator"
             else (first,)
         )
-        story._voice_plan = replace(story._voice_plan, groups=groups)
+        story.voices.plan = replace(story.voices.plan, groups=groups)
         editor = _voice_audition_story(
             "compact"
             if compact_long_values
@@ -3379,7 +3375,7 @@ def _render_stories(
                 dialog.setFont(font)
                 dialog.resize(760, 620)
             if state == "confirmation":
-                dialog._preparation_changes = OfflinePreparationChanges(
+                dialog.voices.changes = OfflinePreparationChanges(
                     reused=12,
                     new=22,
                     failed=0,
@@ -3399,8 +3395,7 @@ def _render_stories(
                         remaining_disk_bytes=5_280_000,
                     ),
                 )
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             dialog.continue_button.setFocus()
             return dialog
 

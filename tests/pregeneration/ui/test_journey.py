@@ -381,7 +381,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             with (
                 patch.object(dialog.input_runner, "start"),
-                patch.object(dialog, "_show_voice_confirmation"),
+                patch.object(dialog.voices, "show"),
             ):
                 dialog._start_generation_input(Mock())
             dialog._generation_input = inputs
@@ -1416,7 +1416,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     for group in plan.groups
                 ),
             )
-            dialog._voice_plan = plan
+            dialog.voices.plan = plan
             dialog.character_voices.render_routes()
             for row in range(dialog.voice_confirmation.routes.count()):
                 if (
@@ -1644,7 +1644,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         )
         self.assertEqual(
             dialog.voice_confirmation.routes.count(),
-            sum(group.character != "Narrator" for group in dialog._voice_plan.groups),
+            sum(group.character != "Narrator" for group in dialog.voices.plan.groups),
         )
 
         def role_icons():
@@ -1757,7 +1757,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             narrator_groups = tuple(
                 group
-                for group in dialog._voice_plan.groups
+                for group in dialog.voices.plan.groups
                 if group.route == "narrator"
             )
             self.assertTrue(narrator_groups)
@@ -1847,7 +1847,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.application.processEvents()
             pool.tasks.pop(0).run()
             self.application.processEvents()
-            Path(dialog._voice_plan.voice_manifest).write_text(
+            Path(dialog.voices.plan.voice_manifest).write_text(
                 "broken", encoding="utf-8"
             )
             readiness.return_value = True
@@ -3332,9 +3332,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             with (
                 patch.object(resumed, "generate", wraps=resumed.generate) as generate,
                 patch.object(
-                    second,
-                    "_show_voice_confirmation",
-                    wraps=second._show_voice_confirmation,
+                    second.voices,
+                    "show",
+                    wraps=second.voices.show,
                 ) as review,
             ):
                 second.continue_button.click()

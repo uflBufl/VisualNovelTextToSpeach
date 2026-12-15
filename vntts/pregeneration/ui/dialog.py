@@ -48,7 +48,7 @@ from vntts.pregeneration.jobs.pack import (
     OfflinePreparationChanges,
 )
 from vntts.pregeneration.jobs.pipeline import GenerationPipeline
-from vntts.pregeneration.jobs.planning import PlannedVoices, VoicePlanner, review_scope
+from vntts.pregeneration.jobs.planning import PlannedVoices, VoicePlanner
 from vntts.pregeneration.jobs.queue import (
     PregenerationInput,
     PregenerationInputStore,
@@ -66,7 +66,6 @@ from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
     PregenerationJobStore,
     PregenerationSetupError,
-    StoryContentChanged,
 )
 from vntts.pregeneration.jobs.sources import GameSourceLoader
 from vntts.pregeneration.jobs.voices import (
@@ -100,11 +99,11 @@ from vntts.pregeneration.ui.generation_results import GenerationResultsControlle
 from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.narrator import NarratorController
 from vntts.pregeneration.ui.progress import GenerationProgressPanel, StoryReadiness
-from vntts.pregeneration.ui.selection import story_count_label, story_title
 from vntts.pregeneration.ui.story_selection import (
     SelectionState,
     StorySelectionController,
 )
+from vntts.pregeneration.ui.voice_planning import VoicePlanningController
 from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
 from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.preview_content_advisor import PreviewContentAdvisor
@@ -119,10 +118,9 @@ from vntts.ui_text import (
     copy_text_button,
     make_text_copyable,
     plain_label_text,
-    set_labeled_text,
 )
 from vntts.voice_library import VoiceLibrary
-from vntts.voices import application_voice_library, voice_source_label
+from vntts.voices import application_voice_library
 
 
 class OfflineAudioPreparationDialog(QDialog):
@@ -203,7 +201,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.readingLineObserved.connect(self._reading_line_observed)
         self._configure_window()
         self.selection_panel = StorySelectionPanel(self.model_setup)
-        self._connect_story_selection()
         pool = self.generation_runner.thread_pool
         self.progress_panel = GenerationProgressPanel(
             pool, self._full_generation_details
@@ -259,9 +256,23 @@ class OfflineAudioPreparationDialog(QDialog):
             self.voice_library,
             self._voice_review,
         )
-        self._connect_voice_confirmation()
         self._build_shared_actions()
         self._build_buttons()
+        loader = GameSourceLoader(self.job_store, self.importer, discovery)
+        self.timing = loader.timing
+        self.voices = VoicePlanningController(
+            self.voice_confirmation,
+            self.workflow,
+            planner=self.voice_planner,
+            timing=self.timing,
+            current_review=self._voice_review,
+            narrator=self.narrator,
+            characters=self.character_voices,
+            previews=self.previews,
+            continue_button=self.continue_button,
+            thread_pool=pool,
+        )
+        self._connect_voice_confirmation()
         self.story_selection = StorySelectionController(
             self.selection_panel,
             self.progress_panel,
@@ -275,8 +286,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_selection.statusRefreshRequested.connect(
             self._refresh_story_statuses
         )
-        loader = GameSourceLoader(self.job_store, self.importer, discovery)
-        self.timing = loader.timing
         self.sources = GameSourceController(
             self,
             self.selection_panel,
@@ -293,6 +302,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.sources.catalogInvalidated.connect(self._clear_voice_candidates)
         self.sources.jobRefreshed.connect(self._stale_voice_job_finished)
         self.sources.importFinished.connect(self._finish_preparation_ui)
+        self._connect_story_selection()
         self._build_layout()
         self.sources.start()
         self.model_setup.models_changed.connect(self._models_changed)
@@ -302,8 +312,6 @@ class OfflineAudioPreparationDialog(QDialog):
         audition_service: _VoiceAuditionPreviewer | None,
         thread_pool: QThreadPool | None,
     ) -> None:
-        self.voice_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.voice_runner.finished.connect(self._voice_plan_finished)
         self.audition_service = audition_service or _preview_service_factory()
         reserve_backend = getattr(
             type(self.audition_service), "reserve_generation_backend", None
@@ -350,7 +358,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.publication_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.publication_runner.finished.connect(self._publication_finished)
         for runner in (
-            self.voice_runner,
             self.input_runner,
             self.sequence_runner,
             self.generation_runner,
@@ -364,16 +371,11 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voice_cancel_event = Event()
         self.workflow = PreparationState()
         self._job: PregenerationJob | None = None
-        self._voice_plan: VoicePlan | None = None
-        self._unconfirmed_groups: frozenset[str] | None = None
-        self._voice_plan_before_edit: VoicePlan | None = None
-        self._voice_change_rows: tuple[tuple[str, str], ...] = ()
         self._generation_input: PregenerationInput | None = None
         self._prepared_sequence_result: PreparedSequenceResult | None = None
         self._generation_result: OfflineGenerationResult | None = None
         self._recovery_result: OfflineRecoveryResult | None = None
         self._generation_configuration: tuple[AppSettings, str | None] | None = None
-        self._preparation_changes: OfflinePreparationChanges | None = None
         self._resume_error_details = ""
 
     def _configure_window(self) -> None:
@@ -486,17 +488,17 @@ class OfflineAudioPreparationDialog(QDialog):
                 self.previews.summary.pause_preparation()
             else:
                 self.previews.summary.resume_preparation()
-            self._refresh_voice_confirmation()
+            self.voices.refresh()
         elif not self.has_pending_work():
             self._set_import_controls(True)
 
     def _voice_review(self) -> VoiceReview:
         return VoiceReview(
-            plan=self._voice_plan,
+            plan=self.voices.plan,
             job=self._job,
             content=self.current_content(),
             settings=self.settings,
-            unconfirmed_groups=self._unconfirmed_groups,
+            unconfirmed_groups=self.voices.unconfirmed_groups,
             editable=not self._voice_editor_open and not self.has_pending_work(),
             awaiting_confirmation=self.workflow.awaiting_confirmation,
             narrator_source=self.voice_confirmation.narrator_choice.currentData(),
@@ -506,11 +508,16 @@ class OfflineAudioPreparationDialog(QDialog):
         panel = self.voice_confirmation
         self.narrator.bindingChanged.connect(self._update_pocket_setup_visibility)
         panel.edit_confirmed_narrator.clicked.connect(self._choose_game_narrator)
-        panel.narrator_choice.currentIndexChanged.connect(self._narrator_choice_changed)
-        self.character_voices.editRequested.connect(self._open_character_voice)
-        self.character_voices.bindingsChanged.connect(
-            lambda: self._replan_voice_choices()
+        self.voices.runner.activeChanged.connect(self.activityChanged.emit)
+        self.voices.runner.finished.connect(self._voice_plan_finished)
+        self.voices.presenting.connect(self._show_voice_review)
+        self.voices.unavailable.connect(self._voice_review_unavailable)
+        self.voices.controlsEnabled.connect(
+            self.selection_panel.pocket_setup.setEnabled
         )
+        self.voices.closeCancelled.connect(self.closeCancelled.emit)
+        self.voices.replanRequested.connect(lambda: self._replan_voice_choices())
+        self.character_voices.editRequested.connect(self._open_character_voice)
         self.character_voices.rematchRequested.connect(self._rematch_character_voices)
         panel.back_to_story_selection.clicked.connect(self._return_to_story_selection)
 
@@ -593,7 +600,7 @@ class OfflineAudioPreparationDialog(QDialog):
             path
             for path in (
                 self.voice_planner.prepared_manifest,
-                self._voice_plan.voice_manifest if self._voice_plan else None,
+                self.voices.plan.voice_manifest if self.voices.plan else None,
                 self.settings.voice_manifest,
             )
             if path
@@ -665,7 +672,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 model_setup=self.model_setup,
                 defer_voice_context=True,
             )
-            dialog.set_voice_context(self._voice_plan, character=character)
+            dialog.set_voice_context(self.voices.plan, character=character)
             settings = (
                 dialog.result_settings
                 if dialog.exec() == QDialog.DialogCode.Accepted
@@ -685,16 +692,10 @@ class OfflineAudioPreparationDialog(QDialog):
         self.previews.stop_reference()
         self.progress_panel.failures.stop()
         self._clear_resume_error()
-        self.workflow.awaiting_confirmation = False
-        self._voice_plan = None
-        self._voice_plan_before_edit = None
-        self._unconfirmed_groups = None
+        self.voices.reset()
         self._prepared_sequence_result = None
         self._generation_configuration = None
-        self.voice_planner.cached = None
         self._generation_input = None
-        self._preparation_changes = None
-        self.voice_confirmation.hide()
         self._set_progress_visible(False)
         self.content_scroll.hide()
         self.selection_panel.show()
@@ -782,7 +783,7 @@ class OfflineAudioPreparationDialog(QDialog):
             offline_tts_model=model,
             offline_tts_profile=speech_model_profile(backend, "stable"),
         )
-        self._voice_plan = None
+        self.voices.plan = None
         self._update_pocket_setup_visibility()
         self.story_selection.update_selection()
         self.offlinePreferencesChanged.emit(self.settings)
@@ -838,14 +839,14 @@ class OfflineAudioPreparationDialog(QDialog):
             if self.workflow.awaiting_confirmation
             else None
         )
-        if self.workflow.awaiting_confirmation and self._voice_plan is not None:
-            self._show_voice_confirmation(self._voice_plan)
+        if self.workflow.awaiting_confirmation and self.voices.plan is not None:
+            self.voices.show(self.voices.plan)
             if not self.workflow.awaiting_confirmation:
                 return
             self.narrator.restore_selection(selected_narrator)
         else:
             self._update_pocket_setup_visibility()
-            self._voice_plan = None
+            self.voices.plan = None
 
     def _update_pocket_setup_visibility(self) -> None:
         settings = resolve_pregeneration_settings(self.settings)
@@ -886,183 +887,43 @@ class OfflineAudioPreparationDialog(QDialog):
             + (f"\nRuntime: {runtime}" if runtime else "")
         )
 
-    def _show_voice_confirmation(self, plan: VoicePlan) -> None:
-        self._voice_plan = plan
-        if not self._unconfirmed_groups:
-            # A missing narrator or model can still require the full editor.
-            self._unconfirmed_groups = None
+    def _show_voice_review(self) -> None:
         self.continue_button.setDefault(True)
         self.cancel_button.setAutoDefault(True)
         self.step.setText("Choose voices")
         self._update_pocket_setup_visibility()
         self.content_scroll.verticalScrollBar().setValue(0)
-        try:
-            choices = self.narrator.choices(plan)
-        except (OSError, ValueError, PregenerationVoiceError) as error:
-            self.previews.summary.cancel_preparation()
-            self.workflow.awaiting_confirmation = False
-            self.voice_confirmation.hide()
-            self._set_progress_visible(False)
-            self.content_scroll.hide()
-            self.selection_panel.show()
-            self._set_import_controls(
-                self.workflow.stage is not PreparationStage.PREPARING_INPUTS
-            )
-            self.continue_button.setText("Retry voice matching")
-            set_action_icon(self.continue_button, "refresh-cw")
-            self.story_selection.set_status(f"Unable to show character voices: {error}")
-            return
-        self.workflow.show_confirmation()
         self.content_scroll.hide()
         self.continue_button.show()
         self.selection_panel.pocket_setup.setEnabled(True)
         self.selection_panel.hide()
         self._set_progress_visible(False)
         self.edit_story_voices.hide()
-        self.voice_confirmation.show()
-        self.narrator.set_choices(choices)
-        self.voice_confirmation.character_heading.setText(
-            "New or changed voices" if self._unconfirmed_groups else "Character voices"
-        )
-        self.continue_button.setText("Generate audio")
-        set_action_icon(self.continue_button, "wand-sparkles")
-        self.continue_button.setAccessibleDescription(
-            "Generate the selected stories with the voices shown"
-        )
         self._set_cancel_action(
             "Cancel preparation"
             if self.workflow.stage is PreparationStage.PREPARING_INPUTS
             else None
         )
         self.cancel_button.setEnabled(True)
-        self._show_voice_scope()
-        self._prepare_summary_previews()
-        self.timing.wait_for_action()
 
-    def _show_voice_scope(self) -> None:
-        content = self.current_content()
-        selected = set(self._job.selected_story_ids) if self._job is not None else set()
-        stories = (
-            [story for story in content.selections if story.selection_id in selected]
-            if content
-            else []
+    def _voice_review_unavailable(self, error: Exception) -> None:
+        self._set_progress_visible(False)
+        self.content_scroll.hide()
+        self.selection_panel.show()
+        self._set_import_controls(
+            self.workflow.stage is not PreparationStage.PREPARING_INPUTS
         )
-        if len(stories) == 1:
-            scope = story_title(stories[0])
-        elif (
-            stories
-            and stories[0].parent_story_title
-            and len({story.parent_story_id for story in stories}) == 1
-        ):
-            scope = f"{stories[0].parent_story_title} · {len(stories)} episodes"
-        elif stories:
-            scope = story_count_label(stories)
-        else:
-            scope = ""
-        self.voice_confirmation.scope.set_title(scope)
-        self.voice_confirmation.scope.setAccessibleName(scope)
-
-    def _prepare_summary_previews(self) -> None:
-        review = self._voice_review()
-        library = self.character_voices.read_library()
-        groups = review.groups()
-        labels = self.character_voices.selection_labels(groups, library=library)
-        self._narrator_choice_changed(library=library, labels=labels)
-        self.previews.prepare(review, groups, labels)
-
-    def _narrator_choice_changed(
-        self,
-        _index: int | None = None,
-        *,
-        library: VoiceLibrary | None = None,
-        labels: dict[str, str] | None = None,
-    ) -> None:
-        self.previews.stop_summary()
-        self.previews.stop_reference()
-        self.narrator.refresh_choice()
-        if library is None:
-            library = self.character_voices.read_library()
-        if self._voice_plan is not None:
-            self.character_voices.render_routes(library=library, labels=labels)
-        self._refresh_voice_confirmation(library=library)
-
-    def _refresh_voice_confirmation(
-        self, *, library: VoiceLibrary | None = None
-    ) -> None:
-        panel = self.voice_confirmation
-        review = self._voice_review()
-        ready = review.narrator_source is not None or not review.needs_narrator()
-        if library is None:
-            library = self.character_voices.read_library()
-        changed = review.needs_update(library)
-        preparing = self.workflow.stage is PreparationStage.PREPARING_INPUTS
-        if changed and not preparing:
-            set_labeled_text(
-                panel.change_summary,
-                (
-                    (
-                        "Voice changes",
-                        "Apply these changes to review character voices or start generation. Existing recordings stay unchanged.",
-                    ),
-                ),
-            )
-        else:
-            set_labeled_text(
-                panel.change_summary,
-                self._confirmation_change_rows() if not preparing else (),
-            )
-        panel.show_estimate(
-            self._preparation_changes if not (changed or preparing) else None
-        )
-        panel.change_summary.setVisible(bool(panel.change_summary.text()))
-        self.continue_button.setText(
-            "Apply voice changes" if changed else "Generate audio"
-        )
-        set_action_icon(self.continue_button, "check" if changed else "wand-sparkles")
-        can_change = not preparing and not self._voice_editor_open
-        self.continue_button.setEnabled(ready and can_change)
-        self.selection_panel.pocket_setup.setEnabled(can_change)
-        panel.back_to_story_selection.setEnabled(not preparing)
-        self.narrator.update_controls(
-            review, can_change=can_change, changed=changed, preparing=preparing
-        )
-        self.character_voices.update_actions(library=library, changed=changed)
-        panel.set_status(
-            "Checking saved audio before generation..."
-            if preparing
-            else "Choose a narrator before generation."
-            if not ready
-            else ""
-        )
-
-    def _confirmation_change_rows(self) -> tuple[tuple[str, str], ...]:
-        rows = self._voice_change_rows
-        if len(rows) > 1:
-            rows = (("Voice changes", f"{len(rows)} character voices updated"),)
-        return rows
+        self.continue_button.setText("Retry voice matching")
+        set_action_icon(self.continue_button, "refresh-cw")
+        self.story_selection.set_status(f"Unable to show character voices: {error}")
 
     def _confirm_voice_plan(self) -> None:
-        self.timing.action("confirm-voices")
-        if self.workflow.stage is PreparationStage.PREPARING_INPUTS:
+        if not self.voices.confirm():
             return
-        self.previews.stop_reference()
-        assert self._voice_plan is not None
-        try:
-            needs_replan = self.narrator.apply_choice(self._voice_review())
-        except Exception as error:
-            self.voice_confirmation.set_status(
-                f"Unable to save the narrator choice: {error}", error=True
-            )
-            return
-        if needs_replan:
-            self._replan_voice_choices()
-            return
+        assert self.voices.plan is not None
         self._generation_configuration = self.narrator.configuration()
-        self.workflow.confirm_voices()
-        self.selection_panel.pocket_setup.setEnabled(False)
-        self.voice_confirmation.hide()
         if self._generation_input is None:
-            self._start_generation_input(self._voice_plan)
+            self._start_generation_input(self.voices.plan)
             return
         self._start_generation()
 
@@ -1070,10 +931,10 @@ class OfflineAudioPreparationDialog(QDialog):
         self, result: object, error: Exception | None
     ) -> None:
         self.progress.stop()
+        # An updated story starts a new match with the saved narrator. Cancelling
+        # either step of this refresh must keep the same choice.
+        self.narrator.keep_choice()
         if self.workflow.stop_destination:
-            # Cancelling the story refresh keeps the saved voice, just like a
-            # failed refresh. A later matching attempt must not undo it.
-            self.narrator.keep_choice()
             self.workflow.finish()
             self._finish_cancellation()
             return
@@ -1083,9 +944,7 @@ class OfflineAudioPreparationDialog(QDialog):
             and isinstance(result[0], ContentDiscovery)
         ):
             reason = error or PregenerationVoiceError("Invalid story refresh result")
-            self.workflow.finish()
-            self.narrator.keep_choice()
-            self._show_voice_plan_error(self._voice_plan_completion_error(None, reason))
+            self._show_voice_plan_error(self.voices.complete(None, reason))
             return
         discovery, content, job, reason = result
         if isinstance(content, GameContent) and isinstance(job, PregenerationJob):
@@ -1096,19 +955,11 @@ class OfflineAudioPreparationDialog(QDialog):
             discovery, preferred=content if isinstance(content, GameContent) else None
         )
         if not isinstance(job, PregenerationJob):
-            self.workflow.finish()
-            self.narrator.keep_choice()
-            self._show_voice_plan_error(
-                self._voice_plan_completion_error(
-                    None,
-                    PregenerationVoiceError(reason or "Unable to refresh game stories"),
-                )
-            )
+            error = PregenerationVoiceError(reason or "Unable to refresh game stories")
+            self._show_voice_plan_error(self.voices.complete(None, error))
             return
         self._job = job
-        self._voice_plan = None
         self._generation_configuration = None
-        self.voice_planner.cached = None
         self.step.setText("Choose voices")
         self._show_waiting_phase(
             "Matching updated game stories",
@@ -1117,7 +968,7 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel stops voice matching. Your saved voice choice remains available.",
         )
         self.workflow.stage = PreparationStage.PLANNING_VOICES
-        self._queue_voice_plan(job, self.workflow.rematch)
+        self.voices.queue(self.voice_cancel_event, fresh_job=True)
 
     def current_content(self) -> GameContent | None:
         return self.selection_panel.content
@@ -1129,7 +980,7 @@ class OfflineAudioPreparationDialog(QDialog):
         return self._job
 
     def voice_plan(self) -> VoicePlan | None:
-        return self._voice_plan
+        return self.voices.plan
 
     def generation_input(self) -> PregenerationInput | None:
         return self._generation_input
@@ -1307,7 +1158,7 @@ class OfflineAudioPreparationDialog(QDialog):
             error,
             job=self._job,
             generation_input=self._generation_input,
-            voice_plan=self._voice_plan,
+            voice_plan=self.voices.plan,
             state_path=state_path,
         )
 
@@ -1367,7 +1218,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.play_ready_button.show()
         self.play_ready_button.setEnabled(False)
-        self.progress.start_generation(self._preparation_changes)
+        self.progress.start_generation(self.voices.changes)
 
     def _update_progress_reading(self, progress: OfflineGenerationProgress) -> None:
         if not progress.available:
@@ -1563,7 +1414,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.preparationRequested.emit()
         self._generation_configuration = None
         self.story_selection.stories_with_jobs.update(self._job.selected_story_ids)
-        self.workflow.begin_matching(reuse_confirmation=reuse_confirmation)
+        self.voices.begin(reuse_confirmation=reuse_confirmation)
         self.step.setText("Choose voices")
         self.voice_cancel_event.clear()
         self._set_import_controls(False)
@@ -1580,82 +1431,29 @@ class OfflineAudioPreparationDialog(QDialog):
             outcome="complete",
             elapsed_ms=(monotonic() - started) * 1000,
         )
-        self._queue_voice_plan(
-            self._job,
-            semantic_enabled=content.provider_id == self.importer.provider_id
-            and content.game == self.importer.display_name,
-        )
-
-    def _queue_voice_plan(
-        self,
-        job: PregenerationJob | None,
-        ignore_decisions: bool = False,
-        semantic_enabled: bool = False,
-        *,
-        review_changes_only: bool = False,
-    ) -> None:
-        queued_at = monotonic()
-        self.timing.record("preparation-queued", outcome="queued")
-        story_ids = (
-            review_scope(self.current_content(), job)
-            if self.workflow.reuse_confirmation or review_changes_only
-            else frozenset()
-        )
-        self.voice_runner.start(
-            self.voice_planner.create,
-            job,
-            self.settings,
-            self.voice_cancel_event,
-            ignore_decisions=ignore_decisions,
-            semantic_enabled=semantic_enabled,
-            queued_at=queued_at,
-            story_ids=story_ids,
-        )
+        self.voices.queue(self.voice_cancel_event, fresh_job=True)
 
     def _voice_plan_finished(self, plan: object, error: Exception | None) -> None:
-        self.workflow.finish()
         self.progress.stop()
         if self._recover_stale_voice_job(error):
             return
-        self._unconfirmed_groups = None
+        error = self.voices.complete(plan, error)
+        if self._show_voice_plan_error(error):
+            return
         if isinstance(plan, PlannedVoices):
-            self._unconfirmed_groups = plan.unconfirmed
             self._job = plan.job
             self.story_selection.drafts.adopt(
                 plan.job.catalog_story_index_sha256, plan.job.selected_story_ids
             )
-            plan = plan.plan
-        error = self._voice_plan_completion_error(plan, error)
-        if self._show_voice_plan_error(error):
-            return
-        assert _is_voice_plan_result(plan)
-        previous = self._voice_plan_before_edit
-        self._voice_plan_before_edit = None
-        self._voice_change_rows = ()
-        if previous is not None:
-            old_sources = {
-                group.routing_role or group.character: group
-                for group in previous.groups
-            }
-            self._voice_change_rows = tuple(
-                (
-                    f"{group.routing_role or group.character} voice",
-                    f"{voice_source_label(old.source_character or old.source_speaker or 'Narrator')} -> "
-                    f"{voice_source_label(group.source_character or group.source_speaker or 'Narrator')}",
-                )
-                for group in plan.groups
-                if (old := old_sources.get(group.routing_role or group.character))
-                is not None
-                and old.source_id != group.source_id
-            )
-        self._voice_plan = plan
+        plan = self.voices.plan
+        assert plan is not None
         if (
             plan.synthesis_backend not in {"pocket-tts", "zonos3-mini"}
             and self._voice_review().needs_narrator()
             and self.voice_library.binding("Narrator") is None
         ):
-            self._preparation_changes = None
-            self._show_voice_confirmation(plan)
+            self.workflow.finish()
+            self.voices.show(plan)
             self.voice_confirmation.set_status(
                 "Choose a narrator in Voices before generation."
                 if self.game_narrator_chooser is not None
@@ -1665,14 +1463,11 @@ class OfflineAudioPreparationDialog(QDialog):
         self._start_generation_input(plan)
 
     def _recover_stale_voice_job(self, error: Exception | None) -> bool:
-        if (
-            error is None
-            or self._job is None
-            or not _story_index_was_replaced(error)
-            or not self.workflow.request_refresh()
-        ):
+        if self._job is None or not self.voices.request_refresh(error):
             return False
         self._set_import_controls(False)
+        self._set_cancel_action("Cancel voice matching")
+        self.cancel_button.setEnabled(True)
         self._show_waiting_phase(
             "Updating changed game stories",
             "The installed game content changed while choosing voices. "
@@ -1682,32 +1477,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self.sources.refresh_job(self._job)
         return True
 
-    def _voice_plan_completion_error(
-        self, plan: object, error: Exception | None
-    ) -> Exception | None:
-        if error is None and not _is_voice_plan_result(plan):
-            error = TypeError("Voice matching returned an invalid voice plan")
-        if error is not None or self.workflow.stop_destination:
-            restore_error = self.narrator.rollback_choice()
-            if restore_error is not None:
-                if self.workflow.consume_stop():
-                    self.closeCancelled.emit()
-                error = PregenerationVoiceError(
-                    "Voice matching stopped, but the previous voice choices could "
-                    f"not be restored: {restore_error}"
-                )
-        else:
-            self.narrator.keep_choice()
-        self.workflow.rematch = False
-        return error
-
     def _show_voice_plan_error(self, error: Exception | None) -> bool:
         if self.workflow.stop_destination:
             self._finish_cancellation()
             return True
         if error is None:
             return False
-        self._voice_plan_before_edit = None
         self.previews.summary.cancel_preparation()
         self.workflow.awaiting_confirmation = False
         self._update_pocket_setup_visibility()
@@ -1741,12 +1516,9 @@ class OfflineAudioPreparationDialog(QDialog):
     def _replan_voice_choices(self, *, ignore_decisions: bool = False) -> None:
         self.previews.summary.pause_preparation()
         self.clear_reading_position()
-        self._voice_plan_before_edit = self._voice_plan
-        self._voice_plan = None
         self._generation_configuration = None
         self._generation_input = None
-        self._preparation_changes = None
-        self.workflow.begin_matching(rematch=ignore_decisions)
+        self.voices.begin(editing=True, rematch=ignore_decisions)
         self.voice_cancel_event.clear()
         self.continue_button.setEnabled(False)
         self.selection_panel.pocket_setup.setEnabled(False)
@@ -1761,26 +1533,13 @@ class OfflineAudioPreparationDialog(QDialog):
             else "Applying your saved voice choices...",
             "You can cancel voice matching and keep your saved choices.",
         )
-        # Keep the partial review while editing one of its voices. Editing
-        # still needs a click to confirm, even if the new choice was used before.
-        self._queue_voice_plan(
-            self._job,
-            ignore_decisions,
-            review_changes_only=bool(self._unconfirmed_groups) and not ignore_decisions,
-        )
+        self.voices.queue(self.voice_cancel_event)
 
     def _start_generation_input(self, plan: VoicePlan) -> None:
         job = self._job
-        show_confirmation = self.workflow.begin_inputs(
-            lambda: (
-                not self._unconfirmed_groups
-                if self._unconfirmed_groups is not None
-                else job is not None and self.input_store.has_saved_confirmation(job)
-            )
-        )
+        show_confirmation = self.voices.begin_inputs()
         self.clear_reading_position()
         self._generation_input = None
-        self._preparation_changes = None
         self.progress_panel.failures.set_input(None)
         self.sequence_runner.cancel()
         self._prepared_sequence_result = None
@@ -1808,17 +1567,17 @@ class OfflineAudioPreparationDialog(QDialog):
             show_confirmation
             and self.workflow.stage is PreparationStage.PREPARING_INPUTS
         ):
-            self._show_voice_confirmation(plan)
+            self.voices.show(plan)
 
     def _generation_input_finished(
         self, prepared: object, error: Exception | None
     ) -> None:
-        self.workflow.finish()
         if error is None and not _is_generation_input_result(prepared):
             error = TypeError("Offline preparation returned an invalid input")
-        if self._finish_preparation_ui(enable_import=error is not None):
-            return
         if self._recover_stale_voice_job(error):
+            return
+        self.workflow.finish()
+        if self._finish_preparation_ui(enable_import=error is not None):
             return
         if error is not None:
             self.workflow.awaiting_confirmation = False
@@ -1834,36 +1593,30 @@ class OfflineAudioPreparationDialog(QDialog):
             self._set_resume_error("Unable to prepare generation", error)
             return
         assert _is_generation_input_result(prepared)
-        generation_input, self._preparation_changes = prepared
+        generation_input, self.voices.changes = prepared
         self._generation_input = generation_input
         self._start_prepared_sequence(generation_input)
         assert self._job is not None
-        assert self._voice_plan is not None
-        if self.workflow.can_generate(
-            lambda: (
-                not self._unconfirmed_groups
-                if self._unconfirmed_groups is not None
-                else self.input_store.was_confirmed(generation_input)
-            )
-        ):
+        assert self.voices.plan is not None
+        if self.voices.can_generate(generation_input):
             self._start_generation()
             return
         if self.workflow.awaiting_confirmation:
-            self._refresh_voice_confirmation()
+            self.voices.refresh()
         else:
-            self._show_voice_confirmation(self._voice_plan)
+            self.voices.show(self.voices.plan)
 
     def _start_generation(self) -> None:
         assert self._generation_input is not None
         if (
             self.model_setup
-            and self._voice_plan is not None
+            and self.voices.plan is not None
             and not self.model_setup.is_ready_for_use(
-                self._voice_plan.synthesis_backend,
-                model_name=self._voice_plan.synthesis_model,
+                self.voices.plan.synthesis_backend,
+                model_name=self.voices.plan.synthesis_model,
             )
         ):
-            self._show_voice_confirmation(self._voice_plan)
+            self.voices.show(self.voices.plan)
             self.model_setup.open_catalog()
             return
         try:
@@ -1871,8 +1624,8 @@ class OfflineAudioPreparationDialog(QDialog):
             self.generation.confirm(self._job, self._generation_input)
         except (OSError, ValueError, PregenerationQueueError) as error:
             logging.getLogger(__name__).exception("Unable to save voice confirmation")
-            assert self._voice_plan is not None
-            self._show_voice_confirmation(self._voice_plan)
+            assert self.voices.plan is not None
+            self.voices.show(self.voices.plan)
             self.voice_confirmation.set_status(
                 f"Unable to save voice confirmation: {error}", error=True
             )
@@ -1886,13 +1639,13 @@ class OfflineAudioPreparationDialog(QDialog):
         self.generation.preparing_output.set()
         self._start_generation_progress()
         content = self.current_content()
-        assert content is not None and self._voice_plan is not None
+        assert content is not None and self.voices.plan is not None
         self.generation_runner.start(
             self.generation.generate,
             self._job,
             content,
             self._generation_input,
-            self._voice_plan,
+            self.voices.plan,
             self.voice_cancel_event,
         )
 
@@ -1983,7 +1736,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.recovery_runner.start(
             self.generation.recovery.recover,
             self._generation_input,
-            self._voice_plan,
+            self.voices.plan,
             result,
             self.voice_cancel_event,
         )
@@ -2202,7 +1955,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.story_selection.cancel_index()
         self.results.cancel_load()
         self.sources.close()
-        self.voice_runner.cancel()
+        self.voices.runner.cancel()
         self.input_runner.cancel()
         self.sequence_runner.cancel()
         self.generation_runner.cancel()
@@ -2256,15 +2009,6 @@ class OfflineAudioPreparationDialog(QDialog):
         return self.workflow.busy
 
 
-def _story_index_was_replaced(error: Exception) -> bool:
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, StoryContentChanged):
-            return True
-        current = current.__cause__
-    return False
-
-
 __all__ = ["OfflineAudioPreparationDialog"]
 
 
@@ -2277,7 +2021,3 @@ def _is_generation_input_result(
         and isinstance(value[0], PregenerationInput)
         and isinstance(value[1], OfflinePreparationChanges)
     )
-
-
-def _is_voice_plan_result(value: object) -> TypeGuard[VoicePlan]:
-    return isinstance(value, VoicePlan)

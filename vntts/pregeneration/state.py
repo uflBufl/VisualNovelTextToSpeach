@@ -93,6 +93,7 @@ class PreparationState:
         if self.stop_destination or self._refreshed:
             return False
         self._refreshed = True
+        self.awaiting_confirmation = False
         # A click confirming the old voice plan cannot authorize changed input.
         if self._confirmation is _Confirmation.CONFIRMED:
             self._confirmation = _Confirmation.REQUIRED
@@ -122,6 +123,7 @@ class PreparationState:
 
     def finish(self) -> None:
         self.stage = PreparationStage.IDLE
+        self.rematch = False
 
     def audio_finished(self, failed: int, *, recovered: bool) -> PreparationStage:
         """Recover failures once, then either publish or wait for a user retry."""

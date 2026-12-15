@@ -375,14 +375,14 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.assertEqual(dialog.settings, settings)
             changed.assert_not_called()
             dialog._generation_input = Mock()
-            dialog._voice_plan = Mock(
+            dialog.voices.plan = Mock(
                 synthesis_backend="qwen-tts", synthesis_model="selected-model"
             )
-            dialog._show_voice_confirmation = Mock()
+            dialog.voices.show = Mock()
             setup.open_catalog.reset_mock()
             dialog._start_generation()
             setup.open_catalog.assert_called_once_with()
-            dialog._show_voice_confirmation.assert_called_once_with(dialog._voice_plan)
+            dialog.voices.show.assert_called_once_with(dialog.voices.plan)
             self.assertFalse(dialog.generation_runner.active)
             dialog.reject()
 

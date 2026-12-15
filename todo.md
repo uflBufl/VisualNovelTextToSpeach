@@ -199,6 +199,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Investigate intermittent macOS Qt test crash
 
+- [ ] Isolate the first-process SIGSEGV in `test_fresh_install_player_journey_survives_restart`. Run with `PYTHONFAULTHANDLER=1` to capture the button callback entering `QSvgRenderer`. Compare its `PySide::SignalManager::retrieveMetaObject` frame with the Stories menu crash and narrow the trigger before changing icon ownership. Verify the fix against the reproducer and the restart journey.
+
 - [ ] Isolate the intermittent Stories menu SIGSEGV in `test_failed_automatic_update_keeps_catalog_and_enables_retry` during initial discovery. Replay the saved Darwin remainder order with faulthandler and compare the Qt wrapper and type metadata at `QAction` construction in `GameSourceMenu.set_sources`. Narrow the preceding sequence to a repeatable case before changing lifetime handling. Require a regression test covering that sequence.
 
 - [ ] Isolate the intermittent macOS qt-app SIGSEGV at `test_backend_setting_reloads_speech_without_app_restart` while `player_session._replace_runtime` runs in a pooled thread. The historical five-test prefix and full4488 run passed, but their private logs are not a reproducible input. Record the full current discovery order and native stack on the next failure, then narrow that failing prefix. Establish a repeatable owner/lifetime sequence and deterministic regression before changing runtime ownership; passing reruns do not establish a cause or repair.

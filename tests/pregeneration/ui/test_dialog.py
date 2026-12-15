@@ -683,7 +683,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertTrue(dialog.continue_button.isEnabled())
         self.assertFalse(dialog.edit_story_voices.isHidden())
         dialog.continue_button.click()
-        self.assertTrue(dialog.voice_runner.active)
+        self.assertTrue(dialog.voices.runner.active)
 
     def test_catalog_failure_has_one_error_and_async_refresh_restores_normal_details(
         self,
@@ -1611,7 +1611,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
         _, group, _ = ambiguous_fixture(root / "voices")
-        dialog._show_voice_confirmation(replace(empty_voice_plan(), groups=(group,)))
+        dialog.voices.show(replace(empty_voice_plan(), groups=(group,)))
         narrator = dialog.voice_confirmation.narrator_choice
         narrator.setCurrentIndex(0)
         self.assertFalse(dialog.continue_button.isEnabled())
@@ -1882,7 +1882,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog._job = dialog.job_store.create_or_resume(
             content, dialog.selected_story_ids()
         )
-        dialog._show_voice_confirmation(empty_voice_plan())
+        dialog.voices.show(empty_voice_plan())
         self.assertEqual(
             dialog.voice_confirmation.scope.accessibleName(), "A Story · 2 episodes"
         )
@@ -2927,7 +2927,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.continue_button.click()
             self.assertIsNotNone(dialog.job())
             self.assertFalse(dialog.selection_panel.status.isVisibleTo(dialog))
-            dialog.voice_runner.cancel()
+            dialog.voices.runner.cancel()
             dialog.workflow.finish()
             dialog.close()
 
@@ -2952,7 +2952,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 "choices",
                 side_effect=OSError("Voice data could not be read"),
             ):
-                dialog._show_voice_confirmation(empty_voice_plan())
+                dialog.voices.show(empty_voice_plan())
             self.application.processEvents()
             self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
             self.assertIn(
@@ -3339,7 +3339,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 dialog.continue_button.property("vnttsActionIcon"), "wand-sparkles"
             )
-            dialog.voice_runner.cancel()
+            dialog.voices.runner.cancel()
 
     def test_active_chapter_reports_playable_prefix_from_current_line(self):
         with TemporaryDirectory() as directory:
@@ -4043,7 +4043,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             prepared_input = object()
             configuration = (settings, "Narrator")
-            dialog._voice_plan = plan
+            dialog.voices.plan = plan
             dialog._generation_input = prepared_input
             dialog._generation_configuration = configuration
             dialog.workflow.awaiting_confirmation = True
@@ -4076,7 +4076,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             plan = empty_voice_plan()
-            dialog._voice_plan = plan
+            dialog.voices.plan = plan
             dialog.workflow.stage = PreparationStage.GENERATING
             with pocket_model_readiness(True):
                 dialog.selection_panel.pocket_setup.refresh()
@@ -4107,7 +4107,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         job_store=PregenerationJobStore(root / "jobs"),
                     )
                     self.addCleanup(dialog.deleteLater)
-                    dialog._voice_plan = object()
+                    dialog.voices.plan = object()
                     dialog._generation_input = object()
                     dialog._generation_configuration = (settings, "Narrator")
                     dialog.apply_narrator_settings(settings.updated(**change))
@@ -4191,7 +4191,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 plan = SimpleNamespace(
                     synthesis_backend="pocket-tts", synthesis_model=None
                 )
-                preparation._voice_plan = plan
+                preparation.voices.plan = plan
                 preparation.workflow.awaiting_confirmation = True
                 tray.dashboard.show_voices()
                 tray._refresh_preparation_settings()
@@ -5236,7 +5236,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog.workflow.finish()
         self.assertTrue(dialog._story_readiness().reported)
 
-        with patch.object(dialog, "_queue_voice_plan") as queue:
+        with patch.object(dialog.voices, "queue") as queue:
             dialog._save_selection()
             queue.assert_called_once()
         self.assertFalse(dialog._story_readiness().has_snapshot)
@@ -5461,7 +5461,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.addCleanup(dialog.deleteLater)
         dialog._generation_input = SimpleNamespace(progress_items=7)
-        dialog._preparation_changes = OfflinePreparationChanges(
+        dialog.voices.changes = OfflinePreparationChanges(
             reused=2,
             new=2,
             failed=1,
@@ -6031,7 +6031,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._voice_plan_finished(None, PregenerationVoiceCancelled("cancelled"))
             self.assertFalse(dialog.progress.timer.isActive())
             self.assertTrue(dialog.progress_panel.timing.isHidden())
-            dialog.voice_runner.cancel()
+            dialog.voices.runner.cancel()
 
     def test_semantic_successor_replaces_job_only_after_voice_plan_succeeds(self):
         with TemporaryDirectory() as temporary_directory:
@@ -6122,6 +6122,142 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIsNot(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
             dialog.deleteLater()
+
+    def test_refreshed_voice_review_uses_the_new_catalog_and_original_selection(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = write_story_episodes(root, ("Rhiannon", "Guest"))
+        original = inspect_story_index(path)
+        importer = Mock(provider_id=original.provider_id, display_name=original.game)
+        importer.availability.return_value = ImporterAvailability(True, "Ready")
+        importer.prepare_source_audio_semantics.return_value = None
+        importer.prepare_voice_candidates.return_value = None
+        pool = ManualThreadPool()
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((inspect_story_index(path),)),
+            job_store=PregenerationJobStore(root / "jobs"),
+            importer=importer,
+            thread_pool=pool,
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.selection_panel.header.checkbox.click()
+        selected = dialog.selected_story_ids()
+        with patch.object(
+            dialog.input_store,
+            "unconfirmed_voice_groups",
+            wraps=dialog.input_store.unconfirmed_voice_groups,
+        ) as review:
+            dialog.continue_button.click()
+            self.run_next_task(pool)
+            write_story_episodes(root, ("Rhiannon", "Guest", "Visitor"))
+            self.run_next_task(pool)  # The audio check detects the new catalog.
+            self.run_next_task(pool)  # Reload the same selected chapters.
+            self.run_next_task(pool)  # Match voices against the new catalog.
+            self.run_next_task(pool)  # Check the updated audio inputs.
+
+        updated = dialog.current_content()
+        self.assertNotEqual(updated.story_index_sha256, original.story_index_sha256)
+        self.assertEqual(dialog.job().selected_story_ids, selected)
+        self.assertEqual(
+            review.call_args.kwargs["story_ids"],
+            {chapter.selection_id for chapter in updated.selections},
+        )
+        self.assertEqual(
+            importer.prepare_source_audio_semantics.call_args.args[0].job_id,
+            dialog.job().job_id,
+        )
+        self.assertTrue(dialog.workflow.awaiting_confirmation)
+        self.assertFalse(dialog.generation_runner.active)
+
+    def _embedded_voice_review(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = write_story_index(root / "content")
+        library = VoiceLibrary(root / "library")
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        pool = ManualThreadPool()
+        host = QDialog()
+        self.addCleanup(host.deleteLater)
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((inspect_story_index(path),)),
+            voice_library=library,
+            job_store=PregenerationJobStore(root / "jobs"),
+            thread_pool=pool,
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.setParent(host, Qt.WindowType.Widget)
+        dialog.show()
+        dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+        dialog.continue_button.click()
+        self.run_next_task(pool)
+        self.run_next_task(pool)
+        self.assertTrue(dialog.workflow.awaiting_confirmation)
+        return root, dialog, pool
+
+    def test_rematch_survives_story_update_while_checking_audio(self):
+        root, dialog, pool = self._embedded_voice_review()
+        selected = dialog.selected_story_ids()
+        with (
+            patch(
+                "vntts.pregeneration.ui.character_voices.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(
+                dialog.voice_plan_store, "create", wraps=dialog.voice_plan_store.create
+            ) as create,
+        ):
+            dialog.voice_confirmation.more_voice_actions_toggle.click()
+            dialog.voice_confirmation.rematch_voices.click()
+            self.run_next_task(pool)
+            self.assertIs(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
+            write_story_index(root / "content", generated_text="Updated game dialogue.")
+            for stage in (
+                PreparationStage.REFRESHING_STORY,
+                PreparationStage.PLANNING_VOICES,
+            ):
+                self.run_next_task(pool)
+                self.assertIs(dialog.workflow.stage, stage)
+                self.assertFalse(dialog.workflow.awaiting_confirmation)
+                self.assertTrue(dialog.voice_confirmation.isHidden())
+                self.assertTrue(dialog.cancel_button.isVisibleTo(dialog))
+                self.assertTrue(dialog.cancel_button.isEnabled())
+            self.run_next_task(pool)
+            self.run_next_task(pool)
+        self.assertEqual(
+            [call.kwargs["ignore_decisions"] for call in create.call_args_list],
+            [True, True],
+        )
+        self.assertEqual(dialog.job().selected_story_ids, selected)
+        self.assertFalse(dialog.workflow.rematch)
+        self.assertTrue(dialog.workflow.awaiting_confirmation)
+        self.assertTrue(dialog.continue_button.isEnabled())
+        self.assertFalse(dialog.generation_runner.active)
+
+    @pocket_model_readiness(True)
+    def test_cancel_after_story_refresh_keeps_the_applied_narrator(self):
+        root, dialog, pool = self._embedded_voice_review()
+        panel = dialog.voice_confirmation
+        panel.more_voice_actions_toggle.click()
+        self.assertTrue(panel.rematch_voices.isEnabled())
+        panel.narrator_choice.setCurrentIndex(
+            panel.narrator_choice.findData("preset:marius")
+        )
+        self.assertFalse(panel.rematch_voices.isEnabled())
+        self.assertEqual(dialog.continue_button.text(), "Apply voice changes")
+        self.assertIn("Apply", dialog.continue_button.accessibleDescription())
+        write_story_index(root / "content", generated_text="Updated game dialogue.")
+        dialog.continue_button.click()
+        self.run_next_task(pool)
+        self.assertIs(dialog.workflow.stage, PreparationStage.REFRESHING_STORY)
+        self.run_next_task(pool)
+        self.assertIs(dialog.workflow.stage, PreparationStage.PLANNING_VOICES)
+        dialog.cancel_button.click()
+        self.run_next_task(pool)
+        self.assertFalse(dialog.has_pending_work())
+        self.assertFalse(dialog.selection_panel.isHidden())
+        self.assertEqual(
+            dialog.voice_library.binding("Narrator").source_id, "preset:marius"
+        )
 
     def test_rematch_voices_requires_confirmation_in_the_voice_step(self):
         with TemporaryDirectory() as temporary_directory:
@@ -6275,10 +6411,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog._job = job
-            dialog._voice_plan = plan
+            dialog.voices.plan = plan
             dialog.show()
             dialog.content_scroll.show()
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
 
             self.assertTrue(dialog.voice_confirmation.isVisible())
             self.assertIn(
@@ -6333,8 +6469,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             dialog._job = job
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
 
             marius = dialog.voice_confirmation.narrator_choice.findData("preset:marius")
             self.assertGreaterEqual(marius, 0)
@@ -6395,7 +6530,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job, dialog.settings, dialog.voice_cancel_event
             )
             dialog._job = prepared.job
-            dialog._show_voice_confirmation(prepared.plan)
+            dialog.voices.show(prepared.plan)
             self.assertEqual(dialog.voice_planner.cached.job_id, prepared.job.job_id)
             write_story_index(root / "content", generated_text="Updated game dialogue.")
             library.select("Narrator", route="voice", source_id="preset:marius")
@@ -6462,8 +6597,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             dialog._job = job
-            dialog._voice_plan = plan
-            dialog._show_voice_confirmation(plan)
+            dialog.voices.show(plan)
             write_story_index(root / "content", generated_text="Updated game dialogue.")
             missing_story = True
             marius = dialog.voice_confirmation.narrator_choice.findData("preset:marius")
