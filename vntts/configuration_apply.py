@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QTabWid
 from vntts.action_icons import set_action_icon
 from vntts.application_lifecycle import ApplicationLifecycle, ConfigurationApply
 from vntts.async_ui import LatestTaskRunner
+from vntts.capture.window import WindowInfo
 from vntts.player_session import PlayerSessionOwner
 from vntts.settings import (
     AppSettings,
@@ -21,7 +22,6 @@ from vntts.settings import (
     user_preferences,
 )
 from vntts.theme import set_north_theme_mode
-from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
     from vntts.app import SettingsDialog

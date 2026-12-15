@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from tests.native_capture_fixtures import native_frame
+from tests.capture.native_fixtures import native_frame
 from vntts.caption_layout import select_caption
+from vntts.capture.targets import DisplayCaptureTarget
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -26,7 +27,6 @@ from vntts.ocr.detection import ScreenTextDetection, TextBlock, TextLine
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.profiles import GameProfile
 from vntts.settings import AppSettings
-from vntts.window_capture import DisplayCaptureTarget
 
 
 def detection(*blocks):
@@ -201,7 +201,7 @@ class CaptionLayoutTest(unittest.TestCase):
             image, content_rect=(20, 20, 200, 100)
         )
         target = DisplayCaptureTarget()
-        with patch("vntts.window_capture.NativeCaptureSession", return_value=backend):
+        with patch("vntts.capture.targets.NativeCaptureSession", return_value=backend):
             try:
                 frame = capture_live_frame(
                     "unused", target, region=DialogRegion(0, 0.5, 1, 0.5)
@@ -237,7 +237,7 @@ class CaptionLayoutTest(unittest.TestCase):
         block = self.block()
         with (
             TemporaryDirectory() as directory,
-            patch("vntts.window_capture.NativeCaptureSession", return_value=backend),
+            patch("vntts.capture.targets.NativeCaptureSession", return_value=backend),
         ):
             try:
                 image, output, result = analyze_dialog_snapshot(

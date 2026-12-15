@@ -12,7 +12,7 @@ from threading import Event, Lock, Thread
 from typing import Mapping
 from uuid import UUID, uuid4
 
-from vntts.capture_provenance import CAPTURE_GEOMETRY_FIELDS, sanitize_capture_geometry
+from vntts.capture.provenance import CAPTURE_GEOMETRY_FIELDS, sanitize_capture_geometry
 from vntts.cleanup import attempt_cleanup
 
 INPUT_DIAGNOSTIC_TIMINGS = frozenset(

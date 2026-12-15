@@ -1,6 +1,6 @@
 """Capture a dialogue crop using the installed native capture source."""
 
-from vntts.dialog_capture import capture_dialog
+from vntts.capture.screenshot import capture_dialog
 
 
 def main() -> None:

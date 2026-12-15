@@ -72,7 +72,7 @@ not Python clock values: a probe records Python request/response times separatel
 No part of this protocol establishes that protected, hidden, minimized, or offscreen
 content is capturable; native results and live qualification determine that.
 
-The Linux worker runs as `python -m vntts.x11_capture_worker` using the same
+The Linux worker runs as `python -m vntts.capture.x11_worker` using the same
 protocol. It requires X11 Composite >=0.2 for window capture and RandR for
 explicit display capture. On X11, nonzero display IDs are RandR output IDs;
 zero selects the primary RandR output. It never substitutes the root drawable

@@ -10,7 +10,7 @@ from unittest.mock import Mock, call, patch
 
 import psutil
 
-from vntts import native_capture
+from vntts.capture import native as native_capture
 from vntts.diagnostic_recording import (
     NativeDiagnosticRecording,
     _run_checked,

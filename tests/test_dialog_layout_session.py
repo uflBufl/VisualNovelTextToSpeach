@@ -7,7 +7,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from tests.ocr import test_adaptive as test_adaptive_ocr
-from vntts.capture_provenance import CaptureProvenance
+from vntts.capture.provenance import CaptureProvenance
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogLayoutSession,

@@ -5,7 +5,7 @@ from multiprocessing.shared_memory import SharedMemory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from vntts.x11_capture_worker import (
+from vntts.capture.x11_worker import (
     Failure,
     Source,
     decode_pixels,
@@ -85,7 +85,7 @@ class X11CaptureWorkerTests(unittest.TestCase):
 
     def test_process_starttime_allows_spaces_and_parentheses_in_name(self):
         with patch(
-            "vntts.x11_capture_worker.Path.read_text",
+            "vntts.capture.x11_worker.Path.read_text",
             return_value="42 (game (name)) " + " ".join(["S"] + ["0"] * 18 + ["12345"]),
         ):
             self.assertEqual(process_identity(42), "12345")

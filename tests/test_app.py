@@ -66,6 +66,16 @@ from vntts.application_lifecycle import ReadingStart  # noqa: E402
 from vntts.async_ui import LatestTaskRunner  # noqa: E402
 from vntts.audio_output import PcmAdmissionRejected, pcm_admission_context  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
+from vntts.capture.native import CaptureError  # noqa: E402
+from vntts.capture.screenshot import ScreenCaptureError  # noqa: E402
+from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
+from vntts.capture.window import (  # noqa: E402
+    WindowAmbiguousError,
+    WindowGeometry,
+    WindowInfo,
+    WindowMinimizedError,
+    WindowNotFoundError,
+)
 from vntts.cli import CLIReportResult  # noqa: E402
 from vntts.controller import AppController, LiveSequenceStatus  # noqa: E402
 from vntts.controller_components import (  # noqa: E402
@@ -75,7 +85,7 @@ from vntts.controller_components import (  # noqa: E402
 )
 from vntts.dashboard_ui import RuntimeControlState
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
-from vntts.dialog_capture import CapturedDialogFrame, ScreenCaptureError  # noqa: E402
+from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
 from vntts.game_pack import apply_game_pack, import_game_pack  # noqa: E402
 from vntts.generated_audio import (  # noqa: E402
@@ -85,7 +95,6 @@ from vntts.generated_audio import (  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
-from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
 from vntts.ocr.detection import StoryTextModelRequired  # noqa: E402
 from vntts.ocr.regions import (  # noqa: E402
@@ -135,14 +144,6 @@ from vntts.versioned_json import (  # noqa: E402
     read_versioned_json_snapshot,
 )
 from vntts.voice_library import VoiceLibrary  # noqa: E402
-from vntts.window_capture import (  # noqa: E402
-    WindowAmbiguousError,
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-    WindowMinimizedError,
-    WindowNotFoundError,
-)
 
 
 def delete_dialog(dialog):

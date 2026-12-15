@@ -16,9 +16,12 @@ import numpy as np
 from PIL import Image, ImageDraw
 from vntts_artifacts.hashing import text_sha256
 
-from tests.native_capture_fixtures import native_frame
+from tests.capture.native_fixtures import native_frame
 from tests.pocket_model_fixtures import pocket_model_readiness
 from vntts.audio_output import AudioDeviceChangedError
+from vntts.capture.native import CaptureError
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
     ChapterMatch,
@@ -67,7 +70,6 @@ from vntts.main import (
     recognize_screenshot_result,
     speak_live_chunk,
 )
-from vntts.native_capture import CaptureError
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
@@ -103,7 +105,6 @@ from vntts.voices import (
     CharacterVoiceRegistry,
     registry_with_voice_library,
 )
-from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget, WindowInfo
 
 
 class StubTypedPlaybackBackend:
@@ -823,8 +824,8 @@ class MainTest(unittest.TestCase):
         timestamp.strftime.return_value = "2026-08-08-12-00-00"
 
         with (
-            patch("vntts.dialog_capture.datetime") as datetime_module,
-            patch("vntts.dialog_capture.uuid4", side_effect=[first_id, second_id]),
+            patch("vntts.capture.screenshot.datetime") as datetime_module,
+            patch("vntts.capture.screenshot.uuid4", side_effect=[first_id, second_id]),
         ):
             datetime_module.now.return_value = timestamp
             first = create_screenshot_path(Path("captures"))

@@ -762,7 +762,7 @@ class RuntimePathsTest(unittest.TestCase):
             self.assertEqual(
                 runner.call_args.args[0], [sys.executable, "--x11-capture-worker"]
             )
-            command.return_value = [sys.executable, "-m", "vntts.x11_capture_worker"]
+            command.return_value = [sys.executable, "-m", "vntts.capture.x11_worker"]
             with self.assertRaisesRegex(RuntimeError, "must use the frozen executable"):
                 probe_bundled_capture_worker(runner)
         self.assertEqual(runner.call_count, 1)

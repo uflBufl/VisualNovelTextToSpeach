@@ -48,6 +48,8 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowCaptureError, WindowGeometry
 from vntts.diagnostics_ui import DiagnosticsDialog
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import (
@@ -64,12 +66,6 @@ from vntts.qt_images import pixmap_from_pil
 from vntts.reading.ui.area_canvas import ReadingAreaCanvas
 from vntts.reading.ui.areas import ReadingAreas
 from vntts.theme import set_style_flag
-from vntts.window_capture import (
-    DisplayCaptureTarget,
-    WindowCaptureError,
-    WindowCaptureTarget,
-    WindowGeometry,
-)
 
 StoryAreaRecognizer = Callable[
     [Image.Image, DialogRegion, DialogRegion, Event], OCRResult

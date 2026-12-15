@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.native_capture_probe import capture_report, main
-from vntts.native_capture import CaptureError, NativeFrame
+from vntts.capture.native import CaptureError, NativeFrame
 
 
 class CaptureProbeTest(unittest.TestCase):

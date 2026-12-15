@@ -33,6 +33,9 @@ from tests.pocket_model_fixtures import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
+from vntts.capture.native import CaptureError  # noqa: E402
+from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
+from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
 from vntts.coqui_models import COQUI_MODEL_SOURCES  # noqa: E402
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
@@ -43,7 +46,6 @@ from vntts.game_pack import (  # noqa: E402
 )
 from vntts.model_assets import ModelAssetManager  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
-from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
@@ -56,11 +58,6 @@ from vntts.settings import (  # noqa: E402
     load_app_settings,
 )
 from vntts.ui_text import plain_label_text  # noqa: E402
-from vntts.window_capture import (  # noqa: E402
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-)
 
 
 def granted_permissions():
@@ -147,7 +144,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             [{"kind": "window", "window_id": 2, "pid": os.getpid()}] * 2,
         )
         self.capture_worker_probe.assert_called_once_with(
-            cancellation=unittest.mock.ANY
+            check_cancelled=unittest.mock.ANY
         )
         self.assertEqual(
             next(
@@ -170,7 +167,12 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         }
         self.assertEqual(results["Capture component"].status, "ok")
         self.assertEqual(results["Capture source"].status, "error")
-        self.capture_worker_probe.assert_called_once_with(cancellation=None)
+        self.capture_worker_probe.assert_called_once_with(
+            check_cancelled=unittest.mock.ANY
+        )
+        self.assertIsNone(
+            self.capture_worker_probe.call_args.kwargs["check_cancelled"]()
+        )
         self.window_target.assert_not_called()
 
     def test_readiness_checks_configured_ocr_language(self):

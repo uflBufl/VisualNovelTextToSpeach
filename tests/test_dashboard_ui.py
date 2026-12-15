@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
+from vntts.capture.window import WindowCaptureError, WindowInfo  # noqa: E402
 from vntts.controller import LiveSequenceStatus  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
@@ -45,7 +46,6 @@ from vntts.reading.status import (  # noqa: E402
 from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
-from vntts.window_capture import WindowCaptureError, WindowInfo  # noqa: E402
 
 
 class ControlDashboardTest(unittest.TestCase):

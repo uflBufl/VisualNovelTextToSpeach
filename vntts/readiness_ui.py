@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.capture.window import WindowInfo
 from vntts.ocr.ui.language import LANGUAGE_NAMES
 from vntts.onboarding import (
     DiagnosticResult,
@@ -51,7 +52,6 @@ from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
 from vntts.theme import heading_label, set_style_flag
 from vntts.ui_text import copy_text_button, make_text_copyable, shortcut_tooltip
-from vntts.window_capture import WindowInfo
 
 
 class ReadinessDialog(QDialog):

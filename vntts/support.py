@@ -33,7 +33,7 @@ from uuid import UUID, uuid4
 from vntts_artifacts.atomic_io import atomic_output_path
 
 from vntts.audio_lifecycle import audio_lifecycle_context
-from vntts.capture_provenance import (
+from vntts.capture.provenance import (
     CAPTURE_GEOMETRY_FIELDS,
     CaptureProvenance,
     sanitize_capture_geometry,

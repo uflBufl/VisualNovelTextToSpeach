@@ -25,6 +25,13 @@ from vntts.authoring.audio_events import (
     spoken_text_for_tts,
 )
 from vntts.caption_layout import select_caption
+from vntts.capture.screenshot import get_screenshot_directory
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import (
+    WindowCaptureUnavailableError,
+    WindowGeometry,
+    WindowInfo,
+)
 from vntts.chapter_voice_preload import (
     EXACT_STORY_MATCHES,
     ChapterDialogue,
@@ -46,18 +53,16 @@ from vntts.controller_components import (
 )
 from vntts.controller_components import speak_live_chunk as speak_live_chunk
 from vntts.current_voice import CurrentVoiceSnapshot
-from vntts.diagnostics import resolve_voice_label
+from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog import is_symbol_only_text, speak_dialog
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DiagnosticSnapshot,
     DialogFrameEquivalence,
     DialogLayoutSession,
     OCRUncertainError,
     capture_live_frame,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
-    get_screenshot_directory,
     read_dialog_safely,
     recognize_live_frame,
     report_runtime_error,
@@ -222,13 +227,6 @@ from vntts.voices import (
     is_unattributed_speaker,
     normalize_character_name,
     synthesis_character,
-)
-from vntts.window_capture import (
-    DisplayCaptureTarget,
-    WindowCaptureTarget,
-    WindowCaptureUnavailableError,
-    WindowGeometry,
-    WindowInfo,
 )
 
 AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
@@ -2165,7 +2163,7 @@ class AppController:
         return selected
 
     def _record_capture_provenance(self, provenance: object) -> None:
-        from vntts.capture_provenance import CaptureProvenance
+        from vntts.capture.provenance import CaptureProvenance
 
         if not isinstance(provenance, CaptureProvenance):
             return
@@ -5282,7 +5280,7 @@ class AppController:
                 and snapshot.image is not None
                 and (snapshot.character, snapshot.text) == (character, text)
             ):
-                from vntts.capture_provenance import CaptureProvenance
+                from vntts.capture.provenance import CaptureProvenance
 
                 provenance = snapshot.capture_provenance
                 frame = CapturedDialogFrame(

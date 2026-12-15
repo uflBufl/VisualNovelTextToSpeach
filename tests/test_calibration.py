@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from tests.native_capture_fixtures import native_frame  # noqa: E402
+from tests.capture.native_fixtures import native_frame  # noqa: E402
 from tests.qt_task_fixtures import release_and_wait_for_pool  # noqa: E402
 from vntts.calibration import (  # noqa: E402
     CaptureWindowVisibility,
@@ -30,20 +30,22 @@ from vntts.calibration import (  # noqa: E402
     capture_calibration_preview,
     show_calibration_overlay,
 )
-from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
-from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
-from vntts.native_capture import CaptureError  # noqa: E402
-from vntts.ocr.regions import DialogRegion  # noqa: E402
-from vntts.ocr.result import OCRResult  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
-from vntts.window_capture import (  # noqa: E402
+from vntts.capture.backends.macos import MacOSWindowBackend  # noqa: E402
+from vntts.capture.native import CaptureError  # noqa: E402
+from vntts.capture.targets import (  # noqa: E402
     DisplayCaptureTarget,
-    MacOSWindowBackend,
-    WindowCaptureError,
     WindowCaptureTarget,
+)
+from vntts.capture.window import (  # noqa: E402
+    WindowCaptureError,
     WindowGeometry,
     WindowInfo,
 )
+from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
+from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
+from vntts.ocr.result import OCRResult  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 
 
 class CalibrationCaptureTest(unittest.TestCase):

@@ -57,19 +57,26 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
+from vntts.capture.native import CaptureError
+from vntts.capture.targets import WindowCaptureTarget, list_windows
+from vntts.capture.ui.picker import GameWindowPicker
+from vntts.capture.window import (
+    WindowCaptureError,
+    WindowGeometry,
+    WindowInfo,
+    WindowNotFoundError,
+)
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import (
     GamePackError,
     apply_game_pack,
     game_pack_component_paths,
 )
-from vntts.game_window_picker import GameWindowPicker
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import POCKET_BACKEND, ModelSetup, ReadingModelDialog
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
-from vntts.native_capture import CaptureError
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
 from vntts.onboarding import (
@@ -104,14 +111,6 @@ from vntts.theme import (
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable, set_labeled_text
 from vntts.voices import application_voice_library, find_default_voice_manifest
-from vntts.window_capture import (
-    WindowCaptureError,
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-    WindowNotFoundError,
-    list_windows,
-)
 
 default_onboarding_model = "tts_models/multilingual/multi-dataset/xtts_v2"
 

@@ -14,14 +14,17 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
-from vntts.native_capture import (
+from vntts.capture.native import (
     CaptureError,
     NativeCaptureSession,
     probe_capture_worker,
     worker_command,
     worker_executable,
 )
-from vntts.runtime_preparation import RuntimePreparationCancelled
+from vntts.runtime_preparation import (
+    RuntimePreparationCancelled,
+    check_runtime_cancelled,
+)
 
 PEER = r"""
 import json, sys, time
@@ -125,9 +128,9 @@ print(json.dumps(response))
 
 class CaptureComponentProbeTest(unittest.TestCase):
     def setUp(self):
-        self.command = self.enterContext(patch("vntts.native_capture.worker_command"))
+        self.command = self.enterContext(patch("vntts.capture.native.worker_command"))
         self.shared_memory = self.enterContext(
-            patch("vntts.native_capture.SharedMemory")
+            patch("vntts.capture.native.SharedMemory")
         )
         self.children = []
         self.outputs = []
@@ -139,7 +142,7 @@ class CaptureComponentProbeTest(unittest.TestCase):
             self.outputs.extend((kwargs["stdout"], kwargs["stderr"]))
             return process
 
-        self.enterContext(patch("vntts.native_capture.Popen", side_effect=popen))
+        self.enterContext(patch("vntts.capture.native.Popen", side_effect=popen))
 
     def tearDown(self):
         self.shared_memory.assert_not_called()
@@ -210,13 +213,18 @@ class CaptureComponentProbeTest(unittest.TestCase):
             marker = Path(directory) / "started"
             self.peer("cancel", str(marker))
             with self.assertRaises(RuntimePreparationCancelled):
-                probe_capture_worker(cancellation=marker.is_file, timeout=5)
+                probe_capture_worker(
+                    check_cancelled=lambda: check_runtime_cancelled(marker.is_file),
+                    timeout=5,
+                )
 
     def test_precancelled_probe_never_resolves_or_launches_worker(self):
         cancelled = threading.Event()
         cancelled.set()
         with self.assertRaises(RuntimePreparationCancelled):
-            probe_capture_worker(cancellation=cancelled)
+            probe_capture_worker(
+                check_cancelled=lambda: check_runtime_cancelled(cancelled)
+            )
         self.command.assert_not_called()
         self.assertEqual(self.children, [])
 
@@ -264,13 +272,13 @@ class NativeCaptureTest(unittest.TestCase):
         for stage in ("spawn", "reader", "open"):
             with (
                 self.subTest(stage=stage),
-                patch("vntts.native_capture.SharedMemory", side_effect=allocate),
+                patch("vntts.capture.native.SharedMemory", side_effect=allocate),
                 patch(
-                    "vntts.native_capture.Popen",
+                    "vntts.capture.native.Popen",
                     side_effect=OSError("spawn failed") if stage == "spawn" else popen,
                 ),
                 patch(
-                    "vntts.native_capture.Thread.start",
+                    "vntts.capture.native.Thread.start",
                     side_effect=RuntimeError("thread failed"),
                 )
                 if stage == "reader"
@@ -432,7 +440,7 @@ class NativeCaptureTest(unittest.TestCase):
         for mode in ("hang-open", "wrong-session-open"):
             with (
                 self.subTest(mode=mode),
-                patch("vntts.native_capture.Popen", side_effect=popen),
+                patch("vntts.capture.native.Popen", side_effect=popen),
             ):
                 with self.assertRaises(CaptureError):
                     session(mode, startup_timeout=0.05)
@@ -440,7 +448,7 @@ class NativeCaptureTest(unittest.TestCase):
                 self.assertTrue(children[-1].stdout.closed)
 
     def test_invalid_target_never_starts_process(self):
-        with patch("vntts.native_capture.Popen") as popen:
+        with patch("vntts.capture.native.Popen") as popen:
             for target in (
                 {"kind": "window", "window_id": 1},
                 {"kind": "window", "window_id": True, "pid": 2},
@@ -457,10 +465,10 @@ class WorkerResolverTest(unittest.TestCase):
     def test_component_probe_bypasses_wayland_preflight_but_capture_still_refuses_it(
         self,
     ):
-        from vntts.window_capture import WindowCaptureUnavailableError
+        from vntts.capture.window import WindowCaptureUnavailableError
 
         real_popen = subprocess.Popen
-        expected = [sys.executable, "-m", "vntts.x11_capture_worker"]
+        expected = [sys.executable, "-m", "vntts.capture.x11_worker"]
 
         def peer(command, **kwargs):
             self.assertEqual(command, expected)
@@ -469,14 +477,14 @@ class WorkerResolverTest(unittest.TestCase):
             )
 
         with (
-            patch("vntts.native_capture.sys.platform", "linux"),
-            patch("vntts.native_capture.sys.frozen", False, create=True),
+            patch("vntts.capture.native.sys.platform", "linux"),
+            patch("vntts.capture.native.sys.frozen", False, create=True),
             patch.dict(
                 os.environ,
                 {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-0"},
                 clear=True,
             ),
-            patch("vntts.native_capture.Popen", side_effect=peer) as launch,
+            patch("vntts.capture.native.Popen", side_effect=peer) as launch,
         ):
             with self.assertRaisesRegex(
                 WindowCaptureUnavailableError, "native Wayland"
@@ -510,26 +518,29 @@ class WorkerResolverTest(unittest.TestCase):
             with (
                 self.subTest(platform=platform),
                 patch.dict(os.environ, {}, clear=True),
-                patch("vntts.native_capture.sys.platform", platform),
-                patch("vntts.native_capture.Path.is_file", return_value=False),
+                patch("vntts.capture.native.sys.platform", platform),
+                patch("vntts.capture.native.Path.is_file", return_value=False),
             ):
                 with self.assertRaisesRegex(
                     CaptureError, "uv run --no-project python scripts/build.py"
                 ):
                     worker_executable()
                 with (
-                    patch("vntts.native_capture.Path.is_file", return_value=True),
-                    patch("vntts.native_capture.os.access", return_value=True),
+                    patch("vntts.capture.native.Path.is_file", return_value=True),
+                    patch("vntts.capture.native.os.access", return_value=True),
                 ):
-                    self.assertTrue(worker_executable().as_posix().endswith(suffix))
+                    project = Path(__file__).resolve().parents[2]
+                    self.assertEqual(
+                        worker_executable(), project / "native/capture-worker" / suffix
+                    )
 
     def test_frozen_bundle_path(self):
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("vntts.native_capture.sys.platform", "win32"),
-            patch("vntts.native_capture.sys.frozen", True, create=True),
-            patch("vntts.native_capture.sys._MEIPASS", "bundle", create=True),
-            patch("vntts.native_capture.Path.is_file", return_value=True),
+            patch("vntts.capture.native.sys.platform", "win32"),
+            patch("vntts.capture.native.sys.frozen", True, create=True),
+            patch("vntts.capture.native.sys._MEIPASS", "bundle", create=True),
+            patch("vntts.capture.native.Path.is_file", return_value=True),
         ):
             self.assertEqual(
                 worker_executable(),

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from vntts.capture_provenance import CaptureProvenance
+from vntts.capture.provenance import CaptureProvenance
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading_diagnostics import (

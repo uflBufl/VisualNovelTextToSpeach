@@ -9,6 +9,7 @@ from typing import Protocol, TypeAlias
 from durable_file import atomic_write_json
 from PIL import Image
 
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import CLIReportResult
 from vntts.ocr.regions import default_dialog_region
@@ -18,7 +19,6 @@ from vntts.path_safety import ensure_separate_output, open_regular_binary
 from vntts.services.tts_engine import TTSEngine
 from vntts.settings import get_local_data_directory
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
-from vntts.window_capture import WindowCaptureTarget
 
 default_smoke_test_model = "tts_models/en/vctk/vits"
 default_auto_advance_timeout_seconds = 8.0
@@ -147,7 +147,7 @@ def run_release_smoke_test(
                 image = default_dialog_region.crop(screenshot.convert("RGB"))
         else:
             if capture is None:
-                from vntts.dialog_capture import capture_dialog
+                from vntts.capture.screenshot import capture_dialog
 
                 capture = capture_dialog
             assert capture_target is not None

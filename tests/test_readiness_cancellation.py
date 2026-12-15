@@ -81,17 +81,19 @@ class ReadinessCancellationTest(unittest.TestCase):
         cancelled = Event()
         diagnostics = self.diagnostics(capture_worker_probe=None)
 
-        def probe(*, cancellation):
-            self.assertIs(cancellation, cancelled)
+        def probe(*, check_cancelled):
+            check_cancelled()
             cancelled.set()
             raise RuntimeError("Capture worker is shutting down")
 
         with (
-            patch("vntts.onboarding.probe_capture_worker", side_effect=probe),
+            patch("vntts.onboarding.probe_capture_worker", side_effect=probe) as worker,
             self.assertNoLogs("vntts.onboarding", level="ERROR"),
             self.assertRaises(RuntimePreparationCancelled),
         ):
             diagnostics.run(self.settings(), cancellation=cancelled)
+        with self.assertRaises(RuntimePreparationCancelled):
+            worker.call_args.kwargs["check_cancelled"]()
         self.display_target.assert_not_called()
         diagnostics.audio_probe.assert_not_called()
 

@@ -72,7 +72,7 @@ def retain_ocr_resolution(
         session = _active
         if session is None or session.recording is None:
             return
-        from vntts.capture_provenance import CaptureProvenance
+        from vntts.capture.provenance import CaptureProvenance
         from vntts.dialog_capture import CapturedDialogFrame
         from vntts.ocr.result import OCRResult
 
@@ -271,8 +271,8 @@ def _write_json(path: Path, document: dict[str, object]) -> None:
 def selected_recording_target(
     target: object,
 ) -> dict[str, object]:
+    from vntts.capture.targets import WindowCaptureTarget
     from vntts.diagnostic_recording import process_executable
-    from vntts.window_capture import WindowCaptureTarget
 
     if not isinstance(target, WindowCaptureTarget):
         raise RuntimeError("Select a game window in capture settings before recording")

@@ -15,11 +15,7 @@ from PIL import Image, ImageDraw
 import vntts.live_replay_capture as live_replay_capture
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
-from vntts.dialog_capture import (
-    CapturedDialogFrame,
-    detect_standalone_ellipsis_frame,
-    recognize_live_frame,
-)
+from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.live_replay import load_live_replay_corpus
 from vntts.live_replay_capture import (
@@ -28,6 +24,7 @@ from vntts.live_replay_capture import (
     capture_replay_session,
 )
 from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult
 from vntts.profiles import GameProfile

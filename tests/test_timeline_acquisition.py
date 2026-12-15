@@ -20,7 +20,7 @@ class TimelineAcquisitionTest(unittest.TestCase):
     def test_capture_and_ocr_share_reading_identity_and_keep_safe_geometry(self):
         from unittest.mock import Mock
 
-        from vntts.capture_provenance import CaptureProvenance
+        from vntts.capture.provenance import CaptureProvenance
         from vntts.controller import AppController
         from vntts.reading.live import LiveDialogReader
 

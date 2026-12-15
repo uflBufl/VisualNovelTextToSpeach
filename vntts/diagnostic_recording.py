@@ -143,7 +143,7 @@ def prepare_recorders(
     """Build before measurement; Stop also owns any compiler/preflight children."""
     cancelled = cancelled if cancelled is not None else Event()
     if sys.platform == "win32":
-        from vntts.native_capture import worker_executable
+        from vntts.capture.native import worker_executable
 
         worker = worker_executable()
         _run_checked([str(worker), "--preflight"], cancelled, 10, deadline=deadline)

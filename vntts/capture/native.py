@@ -26,7 +26,6 @@ from uuid import uuid4
 from PIL import Image
 
 from vntts.cleanup import cleanup_on_exit
-from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.subprocess_utils import terminate_process
 
 MAX_HEADER_BYTES = 64 * 1024
@@ -49,7 +48,7 @@ def worker_executable() -> Path:
     """Resolve an installed worker; never compile or silently fall back."""
     explicit = os.environ.get("VNTTS_CAPTURE_WORKER")
     name = "vntts-capture-worker" + (".exe" if sys.platform == "win32" else "")
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     if explicit:
         path = Path(explicit).expanduser()
     elif getattr(sys, "frozen", False):
@@ -82,22 +81,22 @@ def worker_executable() -> Path:
 def worker_command(*, require_capture: bool = True) -> list[str]:
     if sys.platform.startswith("linux") and not os.environ.get("VNTTS_CAPTURE_WORKER"):
         if require_capture:
-            from vntts.window_capture import ensure_screen_capture_supported
+            from vntts.capture.backends.linux import ensure_screen_capture_supported
 
             ensure_screen_capture_supported()
         return (
             [sys.executable, "--x11-capture-worker"]
             if getattr(sys, "frozen", False)
-            else [sys.executable, "-m", "vntts.x11_capture_worker"]
+            else [sys.executable, "-m", "vntts.capture.x11_worker"]
         )
     return [str(worker_executable())]
 
 
 def probe_capture_worker(
-    *, cancellation: Cancellation = None, timeout: float = 15
+    *, check_cancelled: Callable[[], None] = lambda: None, timeout: float = 15
 ) -> str:
     """Check launch and protocol without opening a capture source or shared memory."""
-    check_runtime_cancelled(cancellation)
+    check_cancelled()
     if not _time(timeout) or timeout == 0:
         raise ValueError("timeout must be positive")
     command = worker_command(require_capture=False)
@@ -140,7 +139,7 @@ def probe_capture_worker(
         ):
             deadline = monotonic() + timeout
             while True:
-                check_runtime_cancelled(cancellation)
+                check_cancelled()
                 if any(
                     os.fstat(stream.fileno()).st_size > MAX_HEADER_BYTES
                     for stream in (output, errors)
@@ -160,7 +159,7 @@ def probe_capture_worker(
                     break
                 except subprocess.TimeoutExpired:
                     input_bytes = None
-            check_runtime_cancelled(cancellation)
+            check_cancelled()
             if os.fstat(errors.fileno()).st_size > MAX_HEADER_BYTES:
                 raise CaptureError(
                     "Capture component exceeded the protocol output limit",

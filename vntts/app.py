@@ -26,7 +26,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--huggingface-sign-in"]:
     raise SystemExit(0)
 
 if __name__ == "__main__" and sys.argv[1:] == ["--x11-capture-worker"]:
-    from vntts.x11_capture_worker import main as x11_capture_worker_main
+    from vntts.capture.x11_worker import main as x11_capture_worker_main
 
     raise SystemExit(x11_capture_worker_main())
 
@@ -97,6 +97,18 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
+from vntts.capture.backends.windows import enable_windows_dpi_awareness
+from vntts.capture.screenshot import ScreenCaptureError
+from vntts.capture.targets import WindowCaptureTarget, list_windows
+from vntts.capture.ui.picker import GameWindowPicker
+from vntts.capture.window import (
+    WindowAmbiguousError,
+    WindowCaptureError,
+    WindowGeometry,
+    WindowInfo,
+    WindowMinimizedError,
+    WindowNotFoundError,
+)
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import EDIT_READING_AREAS, ConfigurationApplyMixin
 from vntts.controller import (
@@ -128,7 +140,7 @@ from vntts.diagnostics import (
     macos_permission_warnings,
 )
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.dialog_capture import ScreenCaptureError, format_runtime_error
+from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
     DurableSettingsMixin,
@@ -139,7 +151,6 @@ from vntts.fatal_crashes import configure_fatal_crash_log
 from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import apply_game_pack, game_pack_component_paths
-from vntts.game_window_picker import GameWindowPicker
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog
@@ -280,17 +291,6 @@ from vntts.voice_library import (
     VoiceLibrary,
 )
 from vntts.voices import find_default_voice_manifest
-from vntts.window_capture import (
-    WindowAmbiguousError,
-    WindowCaptureError,
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-    WindowMinimizedError,
-    WindowNotFoundError,
-    enable_windows_dpi_awareness,
-    list_windows,
-)
 
 application_name = "Visual Novel Text to Speech"
 default_xtts_model = "tts_models/multilingual/multi-dataset/xtts_v2"

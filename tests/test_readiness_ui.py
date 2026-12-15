@@ -10,10 +10,10 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.capture.window import WindowInfo  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.window_capture import WindowInfo  # noqa: E402
 
 
 class ReadinessDialogTest(unittest.TestCase):

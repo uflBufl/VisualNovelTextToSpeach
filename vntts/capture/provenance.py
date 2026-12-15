@@ -2,7 +2,8 @@
 
 import json
 import math
-from collections.abc import Mapping
+import warnings
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 
 CAPTURE_GEOMETRY_FIELDS = frozenset(
@@ -65,3 +66,18 @@ class CaptureProvenance:
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+def notify_capture_provenance(
+    handler: Callable[[CaptureProvenance], object] | None, record: CaptureProvenance
+) -> None:
+    if handler is None:
+        return
+    try:
+        handler(record)
+    except Exception as error:
+        warnings.warn(
+            f"Unable to record capture provenance: {type(error).__name__}",
+            RuntimeWarning,
+            stacklevel=2,
+        )

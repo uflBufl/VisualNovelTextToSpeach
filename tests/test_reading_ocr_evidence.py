@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
-from vntts.capture_provenance import CaptureProvenance
+from vntts.capture.provenance import CaptureProvenance
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_screenshot_result

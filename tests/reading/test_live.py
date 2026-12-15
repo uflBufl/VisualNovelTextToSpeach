@@ -10,9 +10,10 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from vntts.capture.screenshot import ScreenCaptureError
 from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.dialog import ocr_texts_equivalent
-from vntts.dialog_capture import OCRError, ScreenCaptureError
+from vntts.dialog_capture import OCRError
 from vntts.generated_audio import (
     AudioRouteTrace,
     GeneratedAudioReference,

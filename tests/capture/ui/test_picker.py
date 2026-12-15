@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from vntts.game_window_picker import GameWindowPicker  # noqa: E402
-from vntts.window_capture import WindowInfo  # noqa: E402
+from vntts.capture.ui.picker import GameWindowPicker  # noqa: E402
+from vntts.capture.window import WindowInfo  # noqa: E402
 
 
 class GameWindowPickerTest(unittest.TestCase):

@@ -5,13 +5,13 @@ from unittest.mock import Mock, patch
 
 from vntts_artifacts.hashing import text_sha256
 
-from tests.native_capture_fixtures import native_frame
+from tests.capture.native_fixtures import native_frame
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.ocr.result import OCRResult
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.settings import AppSettings
-from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget
 
 
 class LiveScopeBootstrapTest(unittest.TestCase):
@@ -216,7 +216,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         result = OCRResult(self.line.speaker, self.line.text, 100, "test", 1)
         with (
             patch.object(target, "capture_native", return_value=frame),
-            patch("vntts.dialog_capture.ensure_screen_capture_supported"),
+            patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
             patch(
                 "vntts.dialog_capture.recognize_screenshot_result", return_value=result
             ),

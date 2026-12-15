@@ -18,6 +18,8 @@ from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 from PIL import Image
 
 from vntts.caption_layout import select_caption
+from vntts.capture.screenshot import get_screenshot_directory
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import cli_error, cli_messages
@@ -26,10 +28,8 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogLayoutSession,
     capture_live_frame,
-    detect_standalone_ellipsis_frame,
     ellipsis_speaker_hint,
     fingerprint_dialog_frame,
-    get_screenshot_directory,
     recognize_screenshot_result,
 )
 from vntts.document_identity import sha256_file
@@ -37,11 +37,11 @@ from vntts.numeric_values import optional_finite_scalar, optional_milliseconds_s
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.detection import cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import OCRRegions, get_dialog_region, get_ocr_regions
 from vntts.path_safety import read_regular_bytes
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.settings import load_app_settings
-from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget
 
 LIVE_REPLAY_CAPTURE_VERSION = 1
 

@@ -55,10 +55,10 @@ class ReleasePackagingTest(unittest.TestCase):
         worker.main.assert_called_once_with()
 
     def test_bundled_x11_worker_dispatches_before_desktop_imports(self):
-        worker = ModuleType("vntts.x11_capture_worker")
+        worker = ModuleType("vntts.capture.x11_worker")
         worker.main = Mock(return_value=0)
         with (
-            patch.dict(sys.modules, {"vntts.x11_capture_worker": worker}),
+            patch.dict(sys.modules, {"vntts.capture.x11_worker": worker}),
             patch.object(
                 sys, "argv", ["VisualNovelTextToSpeech", "--x11-capture-worker"]
             ),

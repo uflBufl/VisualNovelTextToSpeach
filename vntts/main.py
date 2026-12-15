@@ -9,6 +9,13 @@ from collections.abc import Callable
 from pynput import keyboard
 
 from vntts.application_directories import get_local_data_directory
+from vntts.capture.backends.windows import enable_windows_dpi_awareness
+from vntts.capture.screenshot import (
+    ScreenCaptureError,
+    capture_dialog,
+    create_screenshot_path,
+    get_screenshot_directory,
+)
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import cli_error
 from vntts.controller import (
@@ -22,17 +29,13 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     OCRError,
     OCRUncertainError,
-    ScreenCaptureError,
     TTSInitializationError,
     analyze_dialog_snapshot,
-    capture_dialog,
     capture_live_frame,
-    create_screenshot_path,
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
     format_runtime_error,
-    get_screenshot_directory,
     read_dialog,
     read_dialog_safely,
     recognize_live_frame,
@@ -54,7 +57,6 @@ from vntts.runtime_config import (
 )
 from vntts.services.tts_engine import TTSEngine
 from vntts.settings import load_app_settings
-from vntts.window_capture import enable_windows_dpi_awareness
 
 
 def listen_for_hotkeys(

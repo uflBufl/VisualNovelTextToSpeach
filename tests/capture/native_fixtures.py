@@ -2,7 +2,7 @@
 
 from PIL import Image
 
-from vntts.native_capture import NativeFrame
+from vntts.capture.native import NativeFrame
 
 
 def native_frame(

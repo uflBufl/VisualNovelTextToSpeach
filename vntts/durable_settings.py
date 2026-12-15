@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from PySide6.QtWidgets import QDialog
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.capture.window import WindowInfo
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -34,7 +35,6 @@ from vntts.versioned_json import (
     write_json_if_unchanged,
     write_versioned_json_if_unchanged,
 )
-from vntts.window_capture import WindowInfo
 
 if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle

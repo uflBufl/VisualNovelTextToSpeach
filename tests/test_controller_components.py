@@ -8,6 +8,8 @@ from unittest.mock import ANY, Mock, patch
 
 from tests.audio_output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.controller_components import (
@@ -24,12 +26,6 @@ from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.settings import AppSettings
 from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry, CharacterVoiceRouter
-from vntts.window_capture import (
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-    WindowNotFoundError,
-)
 
 
 class ControllerComponentsTest(unittest.TestCase):

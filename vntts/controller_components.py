@@ -25,25 +25,26 @@ if TYPE_CHECKING:
     )
 
 from vntts.asset_integrity import ModelIntegrityError
+from vntts.capture.screenshot import ScreenCaptureError, get_screenshot_directory
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowGeometry, WindowInfo
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
     ChapterVoicePreloader,
     StoryMatchingCancelled,
 )
 from vntts.cleanup import cleanup_on_exit
+from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
 from vntts.dialog_capture import (
-    DiagnosticSnapshot,
     DialogFrameEquivalence,
     OCRError,
     OCRUncertainError,
-    ScreenCaptureError,
     TTSInitializationError,
     analyze_dialog_snapshot,
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
-    get_screenshot_directory,
 )
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
@@ -99,7 +100,6 @@ from vntts.voices import (
     remember_voice_binding,
     voice_binding_source_id,
 )
-from vntts.window_capture import WindowCaptureTarget, WindowGeometry, WindowInfo
 
 READING_STOPPED_STATUS = "Reading and speech stopped"
 

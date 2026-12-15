@@ -49,7 +49,9 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import action_icon, set_action_icon
-from vntts.game_window_picker import GameWindowPicker
+from vntts.capture.targets import list_windows
+from vntts.capture.ui.picker import GameWindowPicker
+from vntts.capture.window import WindowCaptureError, WindowInfo
 from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
 from vntts.reading.auto_advance_policy import (
@@ -76,14 +78,13 @@ from vntts.ui_text import (
     make_text_copyable,
 )
 from vntts.voice_roles import CharacterBrowser
-from vntts.window_capture import WindowCaptureError, WindowInfo, list_windows
 
 if TYPE_CHECKING:
+    from vntts.capture.window import WindowGeometry
     from vntts.controller import LiveSequenceStatus
     from vntts.diagnostics import DiagnosticSnapshot
     from vntts.history import DialogueHistoryEntry
     from vntts.voices import CharacterVoice
-    from vntts.window_capture import WindowGeometry
 
 
 _INITIALIZE_READING_REASON = "The app prepares the speech engine, then starts reading."

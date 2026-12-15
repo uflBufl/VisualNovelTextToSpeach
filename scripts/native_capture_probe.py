@@ -17,7 +17,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from vntts.native_capture import CaptureError, NativeCaptureSession
+from vntts.capture.native import CaptureError, NativeCaptureSession
 
 
 def parser() -> argparse.ArgumentParser:

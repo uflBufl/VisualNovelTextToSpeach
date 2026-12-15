@@ -9,32 +9,31 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-from tests.native_capture_fixtures import native_frame
-from vntts.dialog_capture import (
-    CapturedDialogFrame,
-    OCRError,
-    ScreenCaptureError,
-    ShortDialogueModelRequired,
-    analyze_dialog_snapshot,
-    capture_dialog,
-    capture_live_frame,
-    format_runtime_error,
-    read_dialog,
-    recognize_screenshot_result,
-)
-from vntts.native_capture import CaptureError
-from vntts.ocr.regions import DialogRegion, OCRRegions
-from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.window_capture import (
+from tests.capture.native_fixtures import native_frame
+from vntts.capture.native import CaptureError
+from vntts.capture.screenshot import ScreenCaptureError, capture_dialog
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import (
     WindowCaptureError,
-    WindowCaptureTarget,
     WindowCaptureUnavailableError,
     WindowGeometry,
     WindowInfo,
     WindowMinimizedError,
     WindowNotFoundError,
 )
+from vntts.dialog_capture import (
+    CapturedDialogFrame,
+    OCRError,
+    ShortDialogueModelRequired,
+    analyze_dialog_snapshot,
+    capture_live_frame,
+    format_runtime_error,
+    read_dialog,
+    recognize_screenshot_result,
+)
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 
 
 class ScreenshotRecognitionTest(unittest.TestCase):
@@ -79,15 +78,15 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.source = Mock(clock_offset=0.0, clock_uncertainty=0.001)
         self.source.capture.return_value = native_frame()
         factory = patch(
-            "vntts.window_capture.NativeCaptureSession", return_value=self.source
+            "vntts.capture.targets.NativeCaptureSession", return_value=self.source
         )
         self.factory = factory.start()
         self.addCleanup(factory.stop)
-        process = patch("vntts.window_capture.psutil.Process")
+        process = patch("vntts.capture.targets.psutil.Process")
         process.start()
         self.addCleanup(process.stop)
         fingerprint = patch(
-            "vntts.window_capture.process_fingerprint",
+            "vntts.capture.targets.process_fingerprint",
             return_value={"scheme": "test", "token": "selected-process"},
         )
         fingerprint.start()

@@ -3,14 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock, patch
 
-from tests.native_capture_fixtures import native_frame
-from vntts.native_capture import CaptureError
-from vntts.window_capture import (
-    DisplayCaptureTarget,
-    WindowCaptureTarget,
-    WindowInfo,
-    WindowNotFoundError,
-)
+from tests.capture.native_fixtures import native_frame
+from vntts.capture.native import CaptureError
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowInfo, WindowNotFoundError
 
 
 class NativeSourceOwnershipTest(unittest.TestCase):
@@ -18,7 +14,7 @@ class NativeSourceOwnershipTest(unittest.TestCase):
         self.worker = Mock(clock_offset=10.0, clock_uncertainty=0.1)
         self.worker.capture.return_value = native_frame(window_id=None, pid=None)
         self.factory = patch(
-            "vntts.window_capture.NativeCaptureSession", return_value=self.worker
+            "vntts.capture.targets.NativeCaptureSession", return_value=self.worker
         )
         self.create = self.factory.start()
         self.addCleanup(self.factory.stop)
@@ -100,9 +96,9 @@ class NativeSourceOwnershipTest(unittest.TestCase):
         target = WindowCaptureTarget("Game", backend)
         self.addCleanup(target.close)
         with (
-            patch("vntts.window_capture.psutil.Process"),
+            patch("vntts.capture.targets.psutil.Process"),
             patch(
-                "vntts.window_capture.process_fingerprint",
+                "vntts.capture.targets.process_fingerprint",
                 return_value={"scheme": "test", "token": "original-process"},
             ),
         ):
@@ -131,9 +127,9 @@ class NativeSourceOwnershipTest(unittest.TestCase):
         target = WindowCaptureTarget("Game", backend)
         self.addCleanup(target.close)
         with (
-            patch("vntts.window_capture.psutil.Process"),
+            patch("vntts.capture.targets.psutil.Process"),
             patch(
-                "vntts.window_capture.process_fingerprint",
+                "vntts.capture.targets.process_fingerprint",
                 return_value={"scheme": "test", "token": "original-process"},
             ) as fingerprint,
         ):

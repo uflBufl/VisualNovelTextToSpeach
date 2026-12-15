@@ -17,7 +17,7 @@ from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
-from vntts.native_capture import NativeCaptureSession, worker_executable
+from vntts.capture.native import NativeCaptureSession, worker_executable
 
 LEVELS = (0, 32, 64, 96, 128, 160, 192, 224, 255)
 

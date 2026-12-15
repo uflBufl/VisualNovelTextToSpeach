@@ -23,7 +23,6 @@ from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    detect_standalone_ellipsis_frame,
     dialog_glyphs_visible,
     ellipsis_speaker_hint,
 )
@@ -43,6 +42,7 @@ from vntts.live_replay_sequence_seal import (
     _write_bytes,
     _write_json,
 )
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,

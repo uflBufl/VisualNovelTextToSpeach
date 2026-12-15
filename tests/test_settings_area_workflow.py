@@ -14,12 +14,12 @@ from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
 from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
+from vntts.capture.window import WindowGeometry  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.window_capture import WindowGeometry  # noqa: E402
 
 
 class WorkflowOwner(QObject):

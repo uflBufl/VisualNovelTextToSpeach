@@ -12,6 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
+from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -27,11 +29,6 @@ from vntts.reading_diagnostics import (  # noqa: E402
 )
 from vntts.support import GenerationTimelineLog  # noqa: E402
 from vntts.support_ui import SupportCenterDialog  # noqa: E402
-from vntts.window_capture import (  # noqa: E402
-    WindowCaptureTarget,
-    WindowGeometry,
-    WindowInfo,
-)
 
 
 class ReadingDiagnosticSessionTest(unittest.TestCase):

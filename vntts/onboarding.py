@@ -6,6 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeGuard
 
+from vntts.capture.native import (
+    SOURCE_BUILD_COMMAND,
+    CaptureError,
+    probe_capture_worker,
+)
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.cleanup import cleanup_on_exit
 from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.hotkeys import (
@@ -14,11 +21,6 @@ from vntts.hotkeys import (
 )
 from vntts.macos import get_macos_permission_status
 from vntts.model_assets import ModelAssetManager
-from vntts.native_capture import (
-    SOURCE_BUILD_COMMAND,
-    CaptureError,
-    probe_capture_worker,
-)
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading.auto_advance_policy import auto_advance_allowed
@@ -37,7 +39,6 @@ from vntts.rust_audio import AudioRuntimeUnavailable
 from vntts.settings import AppSettings
 from vntts.speech_worker import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
-from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget, WindowInfo
 
 
 def capture_timed_out(error: BaseException | None) -> bool:
@@ -300,7 +301,9 @@ class OnboardingDiagnostics:
         try:
             check_runtime_cancelled(cancellation)
             command = (
-                probe_capture_worker(cancellation=cancellation)
+                probe_capture_worker(
+                    check_cancelled=lambda: check_runtime_cancelled(cancellation)
+                )
                 if self.capture_worker_probe is None
                 else self.capture_worker_probe()
             )

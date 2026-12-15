@@ -6,8 +6,8 @@ from collections.abc import Callable, Sequence
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QWidget
 
+from vntts.capture.window import WindowCaptureError, WindowInfo
 from vntts.searchable_combo import SearchableComboBox
-from vntts.window_capture import WindowCaptureError, WindowInfo
 
 
 class GameWindowPicker(SearchableComboBox):

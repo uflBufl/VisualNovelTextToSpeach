@@ -28,6 +28,7 @@ from vntts_artifacts.generated_audio import (
     GeneratedAudioManifestError,
 )
 
+from vntts.capture.window import WindowGeometry
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cleanup import temporary_directory as owned_temporary_directory
@@ -72,7 +73,6 @@ from vntts.settings import (
 from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.support import GenerationTimelineLog, generation_timeline_stages
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
-from vntts.window_capture import WindowGeometry
 
 _REPLAY_TERMINAL_TIMEOUT_SECONDS = 10.0
 

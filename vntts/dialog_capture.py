@@ -1,28 +1,29 @@
-"""Screen capture, OCR, and one-shot dialog processing."""
+"""Connect captured dialogue frames to OCR, diagnostics and speech."""
 
-import json
-import os
 import sys
-import warnings
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime
 from functools import partial
 from hashlib import blake2b
 from pathlib import Path
 from time import monotonic
 from typing import Protocol, TypeAlias
-from uuid import uuid4
 
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
-from PIL.PngImagePlugin import PngInfo
 from scipy.ndimage import label, maximum_filter
 
 from vntts.audio_cache import BoundedCache
-from vntts.capture_provenance import CaptureProvenance
+from vntts.capture.provenance import CaptureProvenance, notify_capture_provenance
+from vntts.capture.screenshot import (
+    PathInput,
+    ScreenCaptureError,
+    capture_dialog,
+    save_capture_png,
+)
+from vntts.capture.window import WindowCaptureError
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import (
     is_empty,
@@ -31,7 +32,6 @@ from vntts.dialog import (
     speak_dialog,
     symbol_text_key,
 )
-from vntts.native_capture import NativeFrame
 from vntts.ocr.assets import RecognitionFilesUnavailable, recognition_repair_hint
 from vntts.ocr.backend import OCRBackend
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -53,31 +53,14 @@ from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.playback import spoken_text_for_backend
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
-from vntts.window_capture import (
-    DisplayCaptureTarget,
-    WindowCaptureError,
-    WindowCaptureTarget,
-    ensure_screen_capture_supported,
-)
 
-default_screenshot_directory = Path("logs/screenshots")
-PathInput: TypeAlias = str | os.PathLike[str]
 Clock: TypeAlias = Callable[[], float]
-
-
-class ScreenshotSettings(Protocol):
-    @property
-    def screenshot_directory(self) -> str: ...
 
 
 class DialogVoiceRouter(Protocol):
     registry: VoiceRegistry
 
     def speak(self, character: str, text: str) -> object: ...
-
-
-class ScreenCaptureError(RuntimeError):
-    provenance: CaptureProvenance | None = None
 
 
 class OCRError(RuntimeError):
@@ -180,206 +163,6 @@ class DialogLayoutSession:
         return frame
 
 
-def get_screenshot_directory(settings: ScreenshotSettings | None = None) -> Path:
-    if settings is not None:
-        return Path(settings.screenshot_directory).expanduser()
-
-    configured_directory = os.environ.get("VNTTS_SCREENSHOT_DIR")
-    if not configured_directory:
-        return default_screenshot_directory
-
-    return Path(configured_directory)
-
-
-def create_screenshot_path(screenshot_directory: PathInput) -> Path:
-    screenshot_directory = Path(screenshot_directory)
-    formatted_date = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
-    return screenshot_directory / f"dialog-{formatted_date}-{uuid4().hex}.png"
-
-
-def _capture_provenance(
-    capture_id: str,
-    run_id: str | None,
-    started: float,
-    capture_target: object,
-    frame: NativeFrame | None,
-    dialog_box: dict[str, int] | None,
-    image: Image.Image | None,
-    error: BaseException | None = None,
-) -> CaptureProvenance:
-    source = (
-        capture_target if isinstance(capture_target, DisplayCaptureTarget) else None
-    )
-    window = (
-        capture_target.last_window
-        if isinstance(capture_target, WindowCaptureTarget)
-        else None
-    )
-    return CaptureProvenance(
-        capture_id=capture_id,
-        run_id=run_id,
-        started_monotonic=started,
-        completed_monotonic=monotonic(),
-        requested_window_title=(
-            capture_target.window_title
-            if isinstance(capture_target, WindowCaptureTarget)
-            else None
-        ),
-        window_id=window.handle if window is not None else None,
-        window_title=window.title if window is not None else None,
-        owner_pid=window.process_id if window is not None else None,
-        window_bounds=(
-            dict(
-                zip(
-                    ("left", "top", "width", "height"),
-                    frame.desktop_bounds,
-                    strict=True,
-                )
-            )
-            if frame
-            else None
-        ),
-        capture_bounds=dialog_box,
-        output_dimensions=image.size if image is not None else None,
-        success=error is None,
-        error_type=type(error).__name__ if error is not None else None,
-        mechanism=frame.backend if frame else "native",
-        scope=frame.scope
-        if frame
-        else (
-            "selected_window"
-            if isinstance(capture_target, WindowCaptureTarget)
-            else "display"
-        ),
-        session_id=frame.session_id if frame else None,
-        frame_sequence=frame.frame_sequence if frame else None,
-        layout_epoch=frame.layout_epoch if frame else None,
-        acquired_monotonic=frame.acquired_at + source.clock_offset
-        if frame and source
-        else None,
-        source_monotonic=(
-            frame.source_time + source.clock_offset
-            if frame and source and frame.source_time is not None
-            else None
-        ),
-        clock_uncertainty_ms=source.clock_uncertainty * 1000
-        if frame and source
-        else None,
-    )
-
-
-def capture_dialog(
-    screenshot_directory: PathInput | None = None,
-    *,
-    save_screenshot: bool = True,
-    region: DialogRegion | None = None,
-    capture_target: object | None = None,
-    keep_open: bool = False,
-    run_id: str | None = None,
-    provenance_handler: Callable[[CaptureProvenance], object] | None = None,
-    canonical_handler: Callable[[Image.Image], None] | None = None,
-) -> tuple[Image.Image, Path | None]:
-    capture_id = uuid4().hex
-    started = monotonic()
-    frame = None
-    target = DisplayCaptureTarget() if capture_target is None else capture_target
-    dialog_box = None
-    image = None
-
-    def provenance(error: BaseException | None = None) -> CaptureProvenance:
-        return _capture_provenance(
-            capture_id,
-            run_id,
-            started,
-            target,
-            frame,
-            dialog_box,
-            image,
-            error,
-        )
-
-    try:
-        ensure_screen_capture_supported()
-        if screenshot_directory is None:
-            screenshot_directory = get_screenshot_directory()
-        screenshot_directory = Path(screenshot_directory)
-        if save_screenshot:
-            screenshot_directory.mkdir(parents=True, exist_ok=True)
-
-        if not isinstance(target, DisplayCaptureTarget):
-            raise WindowCaptureError("Unsupported native capture source")
-        frame = target.capture_native(
-            keep_open=keep_open and capture_target is not None
-        )
-        x, y, width, height = frame.content_rect
-        canonical = frame.to_image().crop((x, y, x + width, y + height))
-        if canonical_handler is not None:
-            canonical_handler(canonical)
-        region = region or get_dialog_region()
-        dialog_box = region.capture_box({"width": width, "height": height})
-        image = region.crop(canonical)
-    except Exception as error:
-        raise _capture_failure(error, provenance(error), provenance_handler) from error
-
-    record = provenance()
-    image.info["capture_provenance"] = record.as_dict()
-    output = None
-    if save_screenshot:
-        output = create_screenshot_path(screenshot_directory)
-        metadata_json = json.dumps(record.as_dict(), sort_keys=True)
-        png_metadata = PngInfo()
-        png_metadata.add_text("capture_provenance", metadata_json)
-        try:
-            image.save(output, pnginfo=png_metadata)
-        except Exception as error:
-            record = provenance(error)
-            image.info["capture_provenance"] = record.as_dict()
-            raise _capture_failure(error, record, provenance_handler) from error
-        _save_capture_sidecar(output, metadata_json)
-    _notify_capture_provenance(provenance_handler, record)
-    return image, output
-
-
-def _save_capture_sidecar(output: Path, metadata_json: str) -> None:
-    try:
-        output.with_suffix(".capture.json").write_text(
-            metadata_json + "\n", encoding="utf-8"
-        )
-    except OSError as error:
-        # The PNG still embeds provenance when its optional sidecar cannot be saved.
-        warnings.warn(
-            f"Unable to save capture provenance sidecar: {type(error).__name__}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-
-
-def _capture_failure(
-    error: BaseException,
-    record: CaptureProvenance,
-    handler: Callable[[CaptureProvenance], object] | None,
-) -> ScreenCaptureError:
-    failure = ScreenCaptureError(str(error))
-    failure.provenance = record
-    _notify_capture_provenance(handler, record)
-    return failure
-
-
-def _notify_capture_provenance(
-    handler: Callable[[CaptureProvenance], object] | None, record: CaptureProvenance
-) -> None:
-    if handler is None:
-        return
-    try:
-        handler(record)
-    except Exception as error:
-        warnings.warn(
-            f"Unable to record capture provenance: {type(error).__name__}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-
-
 def recognize_screenshot_result(
     image: Image.Image,
     voice_registry: VoiceRegistry | None = None,
@@ -461,7 +244,7 @@ def capture_live_frame(
     def captured(record: CaptureProvenance) -> None:
         records.append(record)
         if provenance_handler is not None:
-            _notify_capture_provenance(provenance_handler, record)
+            notify_capture_provenance(provenance_handler, record)
 
     image, _output = capture_dialog(
         screenshot_directory,
@@ -940,13 +723,7 @@ def analyze_dialog_snapshot(
             precomputed = dialogue_error = None
         image, ocr_regions = selected.image, selected.ocr_regions
         if output is not None and selected.layout_kind == "caption":
-            metadata = json.dumps(
-                image.info.get("capture_provenance", {}), sort_keys=True
-            )
-            png_metadata = PngInfo()
-            png_metadata.add_text("capture_provenance", metadata)
-            image.save(output, pnginfo=png_metadata)
-            _save_capture_sidecar(output, metadata)
+            save_capture_png(image, output)
         if selected.recognized_result is not None:
             precomputed = selected.recognized_result
         elif selected.layout_kind == "pending":

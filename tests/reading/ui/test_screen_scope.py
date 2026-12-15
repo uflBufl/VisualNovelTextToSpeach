@@ -5,9 +5,9 @@ from unittest.mock import Mock
 from PySide6.QtCore import QObject
 
 from vntts.app import AppSignals
+from vntts.capture.targets import DisplayCaptureTarget
 from vntts.reading.ui.scope import LiveScopeController
 from vntts.settings import AppSettings
-from vntts.window_capture import DisplayCaptureTarget
 
 
 class ScreenLiveScopeTest(unittest.TestCase):
