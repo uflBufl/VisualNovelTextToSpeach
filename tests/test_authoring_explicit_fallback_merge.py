@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.hashing import text_sha256
@@ -18,6 +19,7 @@ from tests.authoring_fixtures import (
 )
 from tests.generation_state_fixtures import replace_generation_state
 from vntts import generation_database
+from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.explicit_fallback_merge import (
     merge_explicit_live_fallbacks,
 )
@@ -25,6 +27,10 @@ from vntts.authoring.queue_extension import publish_additive_generation_queue
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     inspect_workspace,
+)
+from vntts.authoring.workspace_state import (
+    load_stable_workspace_generation_state,
+    shared_workspace_state_reads,
 )
 
 
@@ -80,7 +86,25 @@ class ExplicitFallbackMergeTests(unittest.TestCase):
             self.assertEqual(repeated.directory, created.directory)
             self.assertEqual(summary.live_fallback, 1)
             self.assertEqual(state["items"][queue_id]["status"], "live_fallback")
-            self.assertIn("explicit_fallback_merge", state["items"][queue_id])
+            source_item = generation_database.read_snapshot(source_before)["items"][
+                queue_id
+            ]
+            overlay = {
+                "base_item_sha256": None,
+                "source_item_sha256": canonical_document_sha256(source_item),
+                "fallback_decision_sha256": canonical_document_sha256(
+                    source_item["live_fallback"]
+                ),
+            }
+            workspace = json.loads((created.directory / "workspace.json").read_text())
+            self.assertEqual(
+                workspace["explicit_fallback_merge"]["items"],
+                [{"queue_id": queue_id, **overlay}],
+            )
+            self.assertEqual(
+                state["items"][queue_id],
+                {**source_item, "explicit_fallback_merge": overlay},
+            )
             self.assertEqual(
                 (base / "generated-audio/generation-state.sqlite3").read_bytes(),
                 base_before,
@@ -88,6 +112,40 @@ class ExplicitFallbackMergeTests(unittest.TestCase):
             self.assertEqual(
                 (source / "generated-audio/generation-state.sqlite3").read_bytes(),
                 source_before,
+            )
+
+    def test_failed_publication_leaves_shared_snapshots_unchanged(self):
+        with TemporaryDirectory() as directory, shared_workspace_state_reads():
+            root = Path(directory)
+            base, source, queue_id = create_explicit_fallback_merge_fixture(root)
+            workspaces = root / "workspaces"
+            directories_before = set(workspaces.iterdir())
+            states = [
+                load_stable_workspace_generation_state(
+                    path, json.loads((path / "workspace.json").read_text()), "input"
+                )[1]
+                for path in (base, source)
+            ]
+            before = copy.deepcopy(states)
+            with (
+                patch.object(
+                    fallback_merge_module,
+                    "write_generation_state",
+                    wraps=fallback_merge_module.write_generation_state,
+                ) as write,
+                patch.object(
+                    fallback_merge_module,
+                    "rename_directory_no_replace",
+                    side_effect=OSError("publication failed"),
+                ),
+                self.assertRaisesRegex(AuthoringWorkbenchError, "publication failed"),
+            ):
+                merge_explicit_live_fallbacks(base, source, (queue_id,), workspaces)
+            self.assertEqual(states, before)
+            self.assertEqual(set(workspaces.iterdir()), directories_before)
+            staged = write.call_args.args[1]["items"][queue_id]
+            self.assertIs(
+                staged["live_fallback"], states[1]["items"][queue_id]["live_fallback"]
             )
 
     def test_rejects_terminal_base_and_tampered_fallback(self):

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 from durable_file import atomic_write_json
 from vntts_artifacts.voice_generation_queue import (
@@ -31,6 +31,7 @@ from vntts.authoring.generation_state import (
     KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
     LIVE_FALLBACK_HYPOTHESES_EXHAUSTED,
     LIVE_FALLBACK_KNOWN_ROLE_EVIDENCE_VERSION,
+    StateItems,
     live_fallback_decision,
     write_generation_state,
 )
@@ -128,7 +129,6 @@ class _KnownRoleStaging:
     output: Path
     base_snapshots: list[tuple[Path, str]]
     evidence_snapshots: list[tuple[Path, str]]
-    target_state: dict[str, object]
 
 
 def create_known_role_live_fallback_workspace(
@@ -309,7 +309,7 @@ def _known_role_evidence_ledger(
         "evidence_config_fingerprint": source.document["config_fingerprint"],
         "evidence_state_sha256": source.digests["state"],
         "evidence_item_sha256": canonical_document_sha256(source_item),
-        "evidence_item": copy.deepcopy(source_item),
+        "evidence_item": source_item,
     }
 
 
@@ -444,11 +444,10 @@ def _stage_known_role_fallback(
     )
     output = staging / "generated-audio"
     output.mkdir()
-    target_state = copy.deepcopy(selection.base_state)
     _copy_base_wavs(
         selection.base_directory, output, selection.base_state, base_snapshots
     )
-    return _KnownRoleStaging(output, base_snapshots, evidence_snapshots, target_state)
+    return _KnownRoleStaging(output, base_snapshots, evidence_snapshots)
 
 
 def _mutate_known_role_fallback(
@@ -457,7 +456,8 @@ def _mutate_known_role_fallback(
     staged: _KnownRoleStaging,
 ) -> dict[str, object]:
     queue_by_id = {item.queue_id: item for item in selection.base_queue.items}
-    target_items = _generation_state_items(staged.target_state)
+    # Only insert whole rows. Existing rows and nested evidence stay read-only.
+    target_items = cast(StateItems, selection.base_state["items"]).copy()
     decided_at = datetime.now(timezone.utc).isoformat()
     synthesis_configuration = _synthesis_configuration(
         selection.run_config, selection.combined_override_sha256
@@ -502,7 +502,7 @@ def _mutate_known_role_fallback(
             "speaker": queue_item.speaker,
             "requested_voice_character": selection.source_character,
             "voice_character": selection.synthesis_character,
-            "synthesis_configuration": copy.deepcopy(synthesis_configuration),
+            "synthesis_configuration": synthesis_configuration,
             "source_reference_binding": {
                 "schema_version": 1,
                 "queue_id": queue_id,
@@ -513,11 +513,9 @@ def _mutate_known_role_fallback(
             "live_fallback": decision,
             "updated_at": decided_at,
         }
-    staged.target_state["active"] = None
-    write_generation_state(
-        staged.output / "generation-state.sqlite3", staged.target_state
-    )
-    workspace = copy.deepcopy(selection.base_document)
+    target_state = {**selection.base_state, "items": target_items, "active": None}
+    write_generation_state(staged.output / "generation-state.sqlite3", target_state)
+    workspace = selection.base_document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,

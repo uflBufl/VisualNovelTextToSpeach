@@ -4,10 +4,12 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from tests.missing_voice_reuse_fixtures import (
     create_missing_voice_live_fallback_fixture,
 )
+from vntts.authoring import missing_voice_live_fallback as fallback_module
 from vntts.authoring.bulk_generation import (
     load_generation_state,
 )
@@ -39,11 +41,20 @@ class AuthoringMissingVoiceLiveFallbackTest(unittest.TestCase):
                 workspace, binding, "Aderyn"
             )
             after_preflight = state_path.read_bytes()
-            applied = authorize_missing_voice_live_fallback(
-                workspace,
-                binding,
-                "Aderyn",
-                accept_known_role_narrator_fallback=True,
+            with patch.object(
+                fallback_module,
+                "write_generation_state",
+                wraps=fallback_module.write_generation_state,
+            ) as write:
+                applied = authorize_missing_voice_live_fallback(
+                    workspace,
+                    binding,
+                    "Aderyn",
+                    accept_known_role_narrator_fallback=True,
+                )
+            self.assertEqual(
+                write.call_args.kwargs,
+                {"changed_items": (queue_id,), "controls_unchanged": True},
             )
             after_apply = state_path.read_bytes()
             repeated = authorize_missing_voice_live_fallback(

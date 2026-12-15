@@ -123,7 +123,7 @@ def authorize_missing_voice_live_fallback(
     authority_decision_id = _text_field(
         authority_decision, "decision_id", "Missing-voice fallback decision ID"
     )
-    targets = _validated_targets(plan, binding, character, queue_by_id)
+    targets, target_ids = _validated_targets(plan, binding, character, queue_by_id)
     source_workspace = Path(
         _text_field(plan_source, "workspace", "Missing-voice fallback source workspace")
     ).resolve()
@@ -144,10 +144,7 @@ def authorize_missing_voice_live_fallback(
         )
 
     state_items = _object_field(state, "items", "Generation state items")
-    existing = [
-        state_items.get(_text_field(target, "queue_id", "Fallback target queue ID"))
-        for target in targets
-    ]
+    existing = [state_items.get(queue_id) for queue_id in target_ids]
     already_applied = _existing_batch_id(
         existing,
         targets,
@@ -193,10 +190,7 @@ def authorize_missing_voice_live_fallback(
         "provider": "pocket-tts",
         "model": "pocket-tts",
         "generation_profile": "default",
-        "queue_ids": [
-            _text_field(target, "queue_id", "Fallback target queue ID")
-            for target in targets
-        ],
+        "queue_ids": target_ids,
     }
     batch_id = canonical_document_sha256(batch_body)
     if not accept_known_role_narrator_fallback:
@@ -215,8 +209,7 @@ def authorize_missing_voice_live_fallback(
         )
 
     decided_at = datetime.now(timezone.utc).isoformat()
-    for target in targets:
-        queue_id = _text_field(target, "queue_id", "Fallback target queue ID")
+    for queue_id, target in zip(target_ids, targets, strict=True):
         queue_item = queue_by_id[queue_id]
         evidence = {
             "schema": MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
@@ -290,7 +283,12 @@ def authorize_missing_voice_live_fallback(
                     "Workspace changed before missing-voice fallback commit"
                 )
             lease.assert_owned()
-            write_generation_state(state_path, state)
+            write_generation_state(
+                state_path,
+                state,
+                changed_items=tuple(target_ids),
+                controls_unchanged=True,
+            )
             try:
                 lease.assert_owned()
             except BulkGenerationError as error:
@@ -409,7 +407,7 @@ def _validated_targets(
     binding: dict[str, object],
     character: str,
     queue_by_id: dict[str, VoiceGenerationQueueItem],
-) -> list[JsonObject]:
+) -> tuple[list[JsonObject], list[str]]:
     if (
         plan.get("target_mode") is not None
         or binding.get("mode") != "approved_cohort_reuse"
@@ -467,10 +465,7 @@ def _validated_targets(
         raise MissingVoiceLiveFallbackError(
             "Missing-voice fallback authority does not cover the exact plan scope"
         )
-    for target in targets:
-        queue_id = _text_field(
-            target, "queue_id", "Missing-voice fallback target queue ID"
-        )
+    for queue_id, target in zip(target_ids, targets, strict=True):
         queue_item = queue_by_id.get(queue_id)
         if (
             target.get("state") != "absent"
@@ -500,7 +495,7 @@ def _validated_targets(
             raise MissingVoiceLiveFallbackError(
                 f"Missing-voice fallback target is stale or has the wrong role: {queue_id!r}"
             )
-    return targets
+    return targets, target_ids
 
 
 def _existing_batch_id(

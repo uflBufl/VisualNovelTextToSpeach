@@ -482,35 +482,32 @@ def _commit_review_generation_cohort(
             state_path, authorities, queue_path
         )
         _assert_cohort_items_pending(snapshots)
-        proposed, updated_at = _cohort_review_proposed_state(
+        proposed, changes, updated_at = _cohort_review_proposed_state(
             state, authorities, decisions, provenance
         )
-        _validate_cohort_approved_wavs(proposed, state_path.parent, decisions)
+        _validate_cohort_approved_wavs(changes, state_path.parent)
         _assert_cohort_commit_authority(
             state_path, queue_path, authorities, authority_values
         )
         lease.assert_owned()
-        _save_review_state(state_path, proposed)
+        _save_review_state(state_path, proposed, tuple(changes))
         try:
             lease.assert_owned()
             if read_generation_state_document(state_path) != proposed:
                 raise BulkGenerationError("Cohort state changed after review commit")
             if sha256_file(queue_path) != authority_values[0].queue_sha256:
                 raise BulkGenerationError("Cohort review queue changed after commit")
-            _validate_cohort_approved_wavs(proposed, state_path.parent, decisions)
+            _validate_cohort_approved_wavs(changes, state_path.parent)
         except BulkGenerationError as error:
             raise BulkGenerationError(
                 f"Cohort review decision was saved, but authority changed: {error}"
             ) from error
         lease.mark_committed()
     committed_state_sha256 = sha256_file(state_path)
-    proposed_items = _state_items(proposed)
     return tuple(
         ReviewCommit(
             queue_id=queue_id,
-            status=_generation_text(
-                proposed_items[queue_id].get("status"), "Review status"
-            ),
+            status=_generation_text(item.get("status"), "Review status"),
             review_status=decisions[queue_id],
             updated_at=updated_at,
             authority=ReviewAuthority(
@@ -518,12 +515,11 @@ def _commit_review_generation_cohort(
                     proposed.get("queue_sha256"), "Queue SHA-256"
                 ),
                 state_sha256=committed_state_sha256,
-                item_sha256=_canonical_sha256(proposed_items[queue_id]),
-                audio_sha256=authority.audio_sha256,
+                item_sha256=_canonical_sha256(item),
+                audio_sha256=authorities[queue_id].audio_sha256,
             ),
         )
-        for queue_id, authority in authorities.items()
-        if decisions[queue_id] != "pending_review"
+        for queue_id, item in changes.items()
     )
 
 
@@ -554,21 +550,22 @@ def _cohort_review_proposed_state(
     authorities: Mapping[str, ReviewAuthority],
     decisions: Mapping[str, str],
     provenance: JsonDocument,
-) -> tuple[JsonDocument, str]:
+) -> tuple[JsonDocument, StateItems, str]:
     updated_at = datetime.now(timezone.utc).isoformat()
-    proposed_items = _state_items(state).copy()
+    items = _state_items(state)
+    changes: StateItems = {}
     for queue_id, authority in authorities.items():
         decision = decisions[queue_id]
         if decision == "pending_review":
             continue
-        item = _reviewed_item(proposed_items[queue_id], decision, updated_at)
+        item = _reviewed_item(items[queue_id], decision, updated_at)
         item["cohort_review"] = {
             **copy.deepcopy(provenance),
             "projection_review_status": decision,
             "target_audio_sha256": authority.audio_sha256,
         }
-        proposed_items[queue_id] = item
-    return {**state, "items": proposed_items}, updated_at
+        changes[queue_id] = item
+    return {**state, "items": items | changes}, changes, updated_at
 
 
 @publication_errors(BulkGenerationError)
@@ -586,16 +583,13 @@ def _assert_cohort_commit_authority(
 
 
 def _validate_cohort_approved_wavs(
-    state: JsonDocument,
+    changes: StateItems,
     output_directory: Path,
-    decisions: Mapping[str, str],
 ) -> None:
     """Validate only WAVs whose approval is introduced by this transaction."""
-    items = _state_items(state)
-    for queue_id, decision in decisions.items():
-        if decision != "approved":
+    for queue_id, item in changes.items():
+        if item["review_status"] != "approved":
             continue
-        item = items[queue_id]
         relative = _safe_relative(item.get("path"), f"State item {queue_id!r} path")
         audio = _within(output_directory, relative, "Generated WAV")
         _validate_success_file(queue_id, item, audio)
@@ -690,7 +684,7 @@ def _commit_review_item_decision(
     )
     if lease is not None:
         lease.assert_owned()
-    _save_review_state(state_path, proposed)
+    _save_review_state(state_path, proposed, (queue_id,))
     if lease is not None:
         try:
             lease.assert_owned()
@@ -699,25 +693,31 @@ def _commit_review_item_decision(
                 f"Review decision was saved, but lease ownership changed: {error}"
             ) from error
         lease.mark_committed()
-    return _review_commit_result(proposed, state_path, queue_id, expected_authority)
+    return _review_commit_result(
+        proposed, proposed_item, state_path, queue_id, expected_authority
+    )
 
 
-def _save_review_state(state_path: Path, proposed: JsonDocument) -> None:
+def _save_review_state(
+    state_path: Path, proposed: JsonDocument, changed_items: tuple[str, ...]
+) -> None:
     try:
-        write_generation_state(state_path, proposed)
+        write_generation_state(
+            state_path, proposed, changed_items=changed_items, controls_unchanged=True
+        )
     except (OSError, BulkGenerationError) as error:
         raise BulkGenerationError(f"Unable to save review decision: {error}") from error
 
 
 def _review_commit_result(
     proposed: JsonDocument,
+    committed_item: JsonDocument,
     state_path: Path,
     queue_id: str,
     authority: ReviewAuthority | None,
 ) -> ReviewCommit | JsonDocument:
     if authority is None:
         return proposed
-    committed_item = _state_items(proposed)[queue_id]
     return ReviewCommit(
         queue_id=queue_id,
         status=_generation_text(committed_item.get("status"), "Review status"),

@@ -487,7 +487,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                         for item in state["items"].values()
                     )
                 )
-                self.assertLessEqual(sum(visited), 5 * item_count)
+                self.assertLessEqual(sum(visited), 2 * item_count)
                 self.assertEqual(
                     source_hash,
                     sha256_file(
@@ -582,12 +582,24 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 )
                 original = workspace_creation_module._publish_carry_forward_staging
                 existing = set((root / "workspaces").iterdir())
+                load_target = workspace_creation_module._load_carry_forward_target
+                seeds = []
+
+                def capture_seed(*args, **kwargs):
+                    path, seed, routing = load_target(*args, **kwargs)
+                    seeds.append((seed, generation_database.read_state(path)))
+                    return path, seed, routing
 
                 def replace_input(*args, **kwargs):
                     original(*args, **kwargs)
                     (source_directory / relative).write_bytes(b"changed")
 
                 with (
+                    patch.object(
+                        workspace_creation_module,
+                        "_load_carry_forward_target",
+                        side_effect=capture_seed,
+                    ),
                     patch.object(
                         workspace_creation_module,
                         "_publish_carry_forward_staging",
@@ -610,6 +622,8 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                         carry_forward_characters=("Rhiannon",),
                     )
                 self.assertEqual(existing, set((root / "workspaces").iterdir()))
+                ((seed, before),) = seeds
+                self.assertEqual(seed, before)
 
     def test_workspace_binds_selected_reference_extension_to_copied_wavs(self):
         with TemporaryDirectory() as directory:
@@ -975,7 +989,9 @@ class AuthoringWorkbenchTest(unittest.TestCase):
     def test_carry_forward_preserves_exact_seed_review_and_is_idempotent(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            fixture, imported, source = create_carry_source_workspace(root)
+            fixture, imported, source = create_carry_source_workspace(
+                root, item_count=2
+            )
             review_workspace_item(source.directory, fixture["queue_id"], "approved")
             source_directory = downgrade_workspace_run_config_to_legacy(
                 source.directory
@@ -984,17 +1000,26 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             source_state_sha256 = sha256_file(source_state)
             target_manifest = write_carry_target_manifest(root)
 
-            carried = create_resume_workspace(
-                imported,
-                root / "workspaces",
-                story_index=fixture["job"]["story_index"],
-                voice_manifest=target_manifest,
-                backend="moss-tts",
-                model="model with spaces",
-                generation_profile="stable",
-                narrator_character="Paper Heron",
-                carry_forward_from=source_directory,
-                carry_forward_characters=("Rhiannon",),
+            with patch.object(
+                workspace_creation_module,
+                "write_generation_state",
+                wraps=workspace_creation_module.write_generation_state,
+            ) as write:
+                carried = create_resume_workspace(
+                    imported,
+                    root / "workspaces",
+                    story_index=fixture["job"]["story_index"],
+                    voice_manifest=target_manifest,
+                    backend="moss-tts",
+                    model="model with spaces",
+                    generation_profile="stable",
+                    narrator_character="Paper Heron",
+                    carry_forward_from=source_directory,
+                    carry_forward_characters=("Rhiannon",),
+                )
+            self.assertEqual(
+                write.call_args.kwargs,
+                {"changed_items": (fixture["queue_id"],), "controls_unchanged": True},
             )
             repeated = create_resume_workspace(
                 imported,
@@ -1011,6 +1036,12 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             state = generation_database.read_state(
                 carried.directory / "generated-audio/generation-state.sqlite3"
             )
+            seed = generation_database.read_state(fixture["state"])
+            (other_id,) = seed["items"].keys() - {fixture["queue_id"]}
+            self.assertEqual(state["items"][other_id], seed["items"][other_id])
+            self.assertEqual(
+                state.get("synthesis_controls"), seed.get("synthesis_controls")
+            )
             workspace = json.loads(
                 (carried.directory / "workspace.json").read_text(encoding="utf-8")
             )
@@ -1018,6 +1049,9 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 (carried.directory / "generated-audio/manifest.json").exists()
             )
             source_state_sha256_after = sha256_file(source_state)
+            source_item = generation_database.read_state(source_state)["items"][
+                fixture["queue_id"]
+            ]
 
         result = state["items"][fixture["queue_id"]]
         self.assertTrue(carried.created)
@@ -1028,6 +1062,14 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             (result["status"], result["review_status"]), ("approved", "approved")
         )
         self.assertEqual(result["carry_forward"]["mode"], "review-only")
+        self.assertEqual(
+            result["carry_forward"]["source_item_sha256"],
+            canonical_document_sha256(source_item),
+        )
+        self.assertEqual(
+            workspace["carry_forward"]["items"],
+            [{"queue_id": fixture["queue_id"], **result["carry_forward"]}],
+        )
         self.assertEqual(workspace["carry_forward"]["characters"], ["Rhiannon"])
         self.assertEqual(workspace["narrator_character"], "Paper Heron")
         self.assertEqual(source_state_sha256_after, source_state_sha256)
@@ -3225,7 +3267,9 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 hash_name = "snapshot_sha256" if authority == "state" else "file_sha256"
                 original_hash = getattr(hash_module, hash_name)
 
-                def fail_final_hash(target_state_path, target_state, source, snapshots):
+                def fail_final_hash(
+                    target_state_path, target_state, source, snapshots, changed_items
+                ):
                     snapshots = tuple(snapshots)
                     failed_path = (
                         source.state_path if authority == "state" else snapshots[0][0]
@@ -3238,7 +3282,11 @@ class AuthoringWorkbenchTest(unittest.TestCase):
 
                     with patch.object(hash_module, hash_name, side_effect=fail_hash):
                         return publisher(
-                            target_state_path, target_state, source, snapshots
+                            target_state_path,
+                            target_state,
+                            source,
+                            snapshots,
+                            changed_items,
                         )
 
                 with (

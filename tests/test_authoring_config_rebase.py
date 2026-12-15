@@ -253,6 +253,21 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 self.assertEqual(list((root / "rebased").iterdir()), [])
                 self.assertFalse(list(root.rglob(".generation-lease.json")))
 
+    def test_projected_item_keeps_nested_evidence_and_detaches_workflow_fields(self):
+        source = {
+            "quality": {"samples": [1, 2]},
+            "carry_forward": {"source_workspace_id": "original"},
+            "live_fallback": {"evidence": {"attempts": 2}},
+        }
+        original = copy.deepcopy(source)
+        projected = config_rebase_module._project_source_item(
+            source, exclude_live_fallback=True
+        )
+        self.assertEqual(projected, {"quality": source["quality"]})
+        self.assertIs(projected["quality"], source["quality"])
+        projected["config_rebase"] = {"source_workspace_id": "new"}
+        self.assertEqual(source, original)
+
     def test_rebase_projects_the_captured_target_state(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

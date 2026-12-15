@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -548,7 +547,7 @@ def _project_terminal_record(
         key: value for key, value in record.items() if key != "queue_id"
     }
     if source_live_fallback is not None:
-        projected["live_fallback"] = copy.deepcopy(source_live_fallback)
+        projected["live_fallback"] = source_live_fallback
     return record, projected
 
 
@@ -818,11 +817,11 @@ def _rebase_workspace_document(
     rebase: JsonObject,
     fingerprint: str,
 ) -> JsonObject:
-    workspace = copy.deepcopy(target)
+    workspace = target.copy()
     for field in _REMOVED_TARGET_FIELDS:
         workspace.pop(field, None)
     if composition is not None:
-        workspace["audio_event_composition"] = copy.deepcopy(composition)
+        workspace["audio_event_composition"] = composition
     workspace.update(
         {
             "workspace_id": workspace_id,
@@ -1470,7 +1469,7 @@ def _validate_carried_live_fallback(
 ) -> None:
     expected = _project_source_item(source_item, exclude_live_fallback=True)
     expected["config_rebase"] = extension
-    expected["live_fallback"] = copy.deepcopy(source_item["live_fallback"])
+    expected["live_fallback"] = source_item["live_fallback"]
     if current != expected:
         raise AuthoringWorkbenchError(
             f"Config rebase carried live fallback changed for {queue_id!r}"
@@ -1498,7 +1497,7 @@ def _validate_rejected_live_fallback(
         raise AuthoringWorkbenchError(
             f"Config rebase live fallback base changed for {queue_id!r}"
         )
-    current_without_fallback = copy.deepcopy(current)
+    current_without_fallback = current.copy()
     current_without_fallback.pop("live_fallback")
     if "updated_at" in expected_base:
         current_without_fallback["updated_at"] = expected_base["updated_at"]
@@ -1535,7 +1534,7 @@ def _validate_rebased_terminal_item(
         raise AuthoringWorkbenchError(
             f"Config rebase terminal authority changed for {queue_id!r}"
         )
-    current_without_extension = copy.deepcopy(current)
+    current_without_extension = current.copy()
     current_without_extension.pop("config_rebase", None)
     if (
         canonical_document_sha256(current_without_extension)
@@ -1659,7 +1658,7 @@ def validate_config_rebase_publication_authority(
 def _project_source_item(
     result: Mapping[str, object], *, exclude_live_fallback: bool = False
 ) -> JsonObject:
-    projected = dict(copy.deepcopy(result))
+    projected = dict(result)
     for field in _WORKFLOW_FIELDS:
         projected.pop(field, None)
     if exclude_live_fallback:
@@ -2021,7 +2020,7 @@ def _rebase_audio_event_composition(
         raise AuthoringWorkbenchError(
             "Config rebase audio-event composition authorities conflict"
         )
-    return copy.deepcopy(target if target is not None else source)
+    return target if target is not None else source
 
 
 def _copy_audio_event_composition_inputs(

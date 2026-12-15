@@ -295,19 +295,31 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                 original_validate(*args, **kwargs)
                 evidence_state.write_bytes(changed_evidence)
 
-            with (
-                patch.object(
-                    fallback_module,
-                    "_validate_staged_known_role_fallback",
-                    side_effect=change_evidence_after_staging,
-                ),
-                self.assertRaisesRegex(
-                    AuthoringWorkbenchError, "authority changed before publication"
-                ),
-            ):
-                create_known_role_live_fallback_workspace(
-                    base, ((queue_id, evidence),), workspaces
-                )
+            with workspace_state_module.shared_workspace_state_reads():
+                states = [
+                    workspace_state_module.load_stable_workspace_generation_state(
+                        path, json.loads((path / "workspace.json").read_text()), "input"
+                    )[1]
+                    for path in (base, evidence)
+                ]
+                before = copy.deepcopy(states)
+                with (
+                    patch.object(
+                        fallback_module,
+                        "_validate_staged_known_role_fallback",
+                        side_effect=change_evidence_after_staging,
+                    ) as validate,
+                    self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "authority changed before publication"
+                    ),
+                ):
+                    create_known_role_live_fallback_workspace(
+                        base, ((queue_id, evidence),), workspaces
+                    )
+            self.assertEqual(states, before)
+            workspace = validate.call_args.args[2]
+            ledger = workspace["known_role_live_fallback"]["items"][0]
+            self.assertIs(ledger["evidence_item"], states[1]["items"][queue_id])
             self.assertEqual(set(workspaces.iterdir()), directories_before)
             self.assertEqual(base_state.read_bytes(), base_before)
             self.assertEqual(evidence_state.read_bytes(), changed_evidence)
@@ -335,6 +347,16 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
             )
             item = state["items"][queue_id]
             decision = item["live_fallback"]
+            failed = generation_database.read_snapshot(evidence_before)["items"][
+                queue_id
+            ]
+            workspace = json.loads((first.directory / "workspace.json").read_text())
+            ledger = workspace["known_role_live_fallback"]["items"][0]
+            self.assertEqual(ledger["evidence_item"], failed)
+            self.assertEqual(
+                ledger["evidence_item_sha256"], canonical_document_sha256(failed)
+            )
+            self.assertEqual(decision["evidence"]["evidence_item"], failed)
             runtime = _live_fallback_index(
                 {
                     "vntts.authoring.live_fallback": {

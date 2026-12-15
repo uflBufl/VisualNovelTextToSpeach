@@ -12,6 +12,7 @@ from tests.missing_voice_reuse_fixtures import create_missing_voice_reuse_worksp
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring import failed_control_carry as carry_module
+from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import load_generation_state
 from vntts.authoring.failed_control_carry import (
     FailedControlCarryError,
@@ -92,6 +93,7 @@ class AuthoringFailedControlCarryTest(unittest.TestCase):
                 sha256_file(source / "queue.jsonl"),
             )
             queue_id = fixture["queue_id"]
+            before = canonical_document_sha256(capture.target_state)
             with assert_single_voice_route_load(
                 self, queue_id, (source, source_document), (target, target_document)
             ):
@@ -103,6 +105,13 @@ class AuthoringFailedControlCarryTest(unittest.TestCase):
                     capture,
                     (queue_id,),
                 )
+            self.assertEqual(canonical_document_sha256(capture.target_state), before)
+            self.assertEqual(proposal.base_state_id, before)
+            self.assertIsNot(proposal.state["items"], capture.target_state["items"])
+            self.assertIs(
+                proposal.state["items"][queue_id],
+                capture.source_state["items"][queue_id],
+            )
             record = proposal.records[0]
             self.assertEqual(record["effective_voice_character"], "Repair voice")
             self.assertEqual(
@@ -113,7 +122,16 @@ class AuthoringFailedControlCarryTest(unittest.TestCase):
     def test_carries_exact_failed_item_and_is_idempotent(self):
         with TemporaryDirectory() as directory:
             fixture, source, target = self.create_source_and_target(Path(directory))
-            first = carry_failed_controls(source, target, (fixture["queue_id"],))
+            with patch.object(
+                carry_module,
+                "write_generation_state",
+                wraps=carry_module.write_generation_state,
+            ) as write:
+                first = carry_failed_controls(source, target, (fixture["queue_id"],))
+            self.assertEqual(
+                write.call_args.kwargs,
+                {"changed_items": (fixture["queue_id"],), "controls_unchanged": True},
+            )
             second = carry_failed_controls(source, target, (fixture["queue_id"],))
             source_state = load_generation_state(
                 source / "generated-audio/generation-state.sqlite3",

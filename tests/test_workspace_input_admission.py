@@ -180,13 +180,13 @@ class WorkspaceInputAdmissionTest(unittest.TestCase):
                 gate: RegularFileGate = {"path": None, "armed": False}
                 original = creation._publish_carry_forward_staging
 
-                def arm(target, state, captured, snapshots):
+                def arm(target, state, captured, snapshots, changed_items):
                     snapshots = tuple(snapshots)
                     gate["path"] = (
                         captured.state_path if authority == "state" else snapshots[0][0]
                     )
                     gate["armed"] = True
-                    return original(target, state, captured, snapshots)
+                    return original(target, state, captured, snapshots, changed_items)
 
                 before = tree_hashes(root)
                 with (

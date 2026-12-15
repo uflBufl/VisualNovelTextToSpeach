@@ -111,7 +111,7 @@ class UnresolvedAuthoritySnapshot:
     authority: MissingVoiceAuthority
     decision: JsonObject
     binding: JsonObject
-    targets: list[JsonObject]
+    target_ids: set[str]
 
 
 @dataclass(frozen=True)
@@ -280,12 +280,14 @@ def _load_unresolved_authority(
         authority = _load_authority(directory)
         decision = authority["decision"]
         binding = _object_field(decision, "binding", "Known-role unresolved binding")
-        targets = _validated_targets(
+        _, target_ids = _validated_targets(
             authority["plan"], binding, source_character, queue_by_id
         )
     except MissingVoiceLiveFallbackError as error:
         raise KnownRoleReuseError(str(error)) from error
-    return UnresolvedAuthoritySnapshot(directory, authority, decision, binding, targets)
+    return UnresolvedAuthoritySnapshot(
+        directory, authority, decision, binding, set(target_ids)
+    )
 
 
 def _validate_unresolved_workspace(
@@ -437,10 +439,7 @@ def _select_targets(
     authority_document: JsonObject,
     source_character: str,
 ) -> TargetSelection:
-    unresolved_ids = {
-        _text_field(target, "queue_id", "Known-role unresolved target queue ID")
-        for target in unresolved.targets
-    }
+    unresolved_ids = unresolved.target_ids
     role_items = [
         item
         for item in snapshot.queue_items

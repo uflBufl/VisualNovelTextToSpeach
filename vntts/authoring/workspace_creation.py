@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import io
 import re
@@ -434,11 +433,13 @@ def _resume_projection_ids(
             for value in (values or ())
         )
     )
+    if not projection_ids:
+        return ()
     if len(projection_ids) != len(set(projection_ids)):
         raise AuthoringWorkbenchError(
             "Audio-event spoken projection queue IDs must be unique"
         )
-    if projection_ids and not repair_policy.is_empty:
+    if not repair_policy.is_empty:
         raise AuthoringWorkbenchError(
             "Audio-event spoken projection cannot mix with failure repair"
         )
@@ -469,8 +470,6 @@ def _resume_projection_ids(
 def _validate_unrendered_projections(
     staging: Path, projection_ids: Sequence[str]
 ) -> None:
-    if not projection_ids:
-        return
     try:
         state = load_generation_state(
             staging / "generated-audio/generation-state.sqlite3",
@@ -783,7 +782,7 @@ def _failure_reference_workspace_document(
         overlays={"failure_reference_binding": config},
     )
     workspace_id = workspace_id_for_config(import_id, fingerprint)
-    workspace = copy.deepcopy(base)
+    workspace = base.copy()
     workspace.update(
         {
             "workspace_id": workspace_id,
@@ -940,7 +939,7 @@ def create_failure_reference_workspace(
     )
     _assert_failure_reference_generation_available(state)
     binding, binding_document = _failure_reference_workspace_binding(binding_directory)
-    queue_sha256 = sha256_file(base_directory / "queue.jsonl")
+    queue_sha256 = cast(str, state["queue_sha256"])
     _assert_failure_reference_binding_authority(
         base_document, binding_document, queue_sha256
     )
@@ -1114,19 +1113,18 @@ def create_audio_event_composition_workspace(
     queue, state, state_payload, state_sha256 = _stable_workspace_state(
         base_directory, base_document, "audio-event base"
     )
+    items = _state_items(state)
+    queue_sha256 = cast(str, state["queue_sha256"])
     (
         composition,
         composition_root,
         composition_sha256,
         decision_sha256,
-        queue_sha256,
         queue_item,
         previous,
         previous_relative,
         previous_audio_sha256,
-    ) = _audio_event_workspace_inputs(
-        base_directory, queue, state, composition_directory
-    )
+    ) = _audio_event_workspace_inputs(queue, queue_sha256, items, composition_directory)
     base_workspace_payload = _read_file_bytes(
         base_directory / "workspace.json", "audio-event base workspace"
     )
@@ -1180,9 +1178,9 @@ def create_audio_event_composition_workspace(
         )
         atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
 
-        target_state = _install_audio_event_composition(
+        replacement = _install_audio_event_composition(
             StagedWavs(output, base_snapshots, error_type=AuthoringWorkbenchError),
-            state,
+            items,
             previous,
             copied_composition / composition.audio.relative_to(composition_root),
             composition,
@@ -1190,7 +1188,16 @@ def create_audio_event_composition_workspace(
             queue_item,
         )
         target_state_path = staging / "generated-audio/generation-state.sqlite3"
-        write_generation_state(target_state_path, target_state)
+        write_generation_state(
+            target_state_path,
+            {
+                **state,
+                "items": {**items, composition.queue_id: replacement},
+                "active": None,
+            },
+            changed_items=(composition.queue_id,),
+            controls_unchanged=True,
+        )
         try:
             validate_audio_event_composition_workspace(staging, workspace)
             load_generation_state(target_state_path, staging / "queue.jsonl")
@@ -1217,18 +1224,18 @@ def create_audio_event_composition_workspace(
 
 def _install_audio_event_composition(
     staged: StagedWavs,
-    state: GenerationState,
+    items: GenerationStateItems,
     previous: JsonDocument,
     staged_composition_audio: Path,
     composition: AudioEventComposition,
     config: JsonDocument,
     queue_item: VoiceGenerationQueueItem,
-) -> GenerationState:
+) -> JsonDocument:
     relative = Path("audio/audio-events") / f"{composition.composition_id[:24]}.wav"
     payload = _read_bound_bytes(
         staged_composition_audio, composition.audio_sha256, "Composed audio-event WAV"
     )
-    staged.seed(_state_items(state))
+    staged.seed(items)
     staged.replace(
         composition.queue_id,
         previous,
@@ -1241,7 +1248,7 @@ def _install_audio_event_composition(
     if not isinstance(attempts_value, (str, bytes, bytearray, int, float)):
         raise TypeError("Audio-event attempts must be numeric")
     attempts = int(attempts_value)
-    providers = copy.deepcopy(previous.get("attempts_by_provider"))
+    providers = previous.get("attempts_by_provider")
     if providers is None:
         providers = (
             {previous["provider"]: attempts}
@@ -1263,9 +1270,8 @@ def _install_audio_event_composition(
         )
     except BulkGenerationError as error:
         raise AuthoringWorkbenchError(str(error)) from error
-    target_state = copy.deepcopy(state)
     ledger = composition_item_ledger(config)
-    target_item = {
+    return {
         "status": "generated",
         "review_status": "pending_review",
         "attempts": attempts,
@@ -1293,9 +1299,6 @@ def _install_audio_event_composition(
         "audio_event_composition": ledger,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    _state_items(target_state)[composition.queue_id] = target_item
-    target_state["active"] = None
-    return target_state
 
 
 def _publish_audio_event_workspace(
@@ -1372,14 +1375,13 @@ def _assert_audio_event_workspace_base(base: WorkspaceDocument) -> None:
 
 
 def _audio_event_workspace_inputs(
-    directory: Path,
     queue: VoiceGenerationQueue,
-    state: GenerationState,
+    queue_sha256: str,
+    items: GenerationStateItems,
     composition_directory: str | Path,
 ) -> tuple[
     AudioEventComposition,
     Path,
-    str,
     str,
     str,
     VoiceGenerationQueueItem,
@@ -1402,9 +1404,10 @@ def _audio_event_workspace_inputs(
     _decision, decision_sha256, _payload = _load_json_snapshot(
         root / "composition-decision.json", "audio-event composition decision"
     )
-    queue_sha256 = sha256_file(directory / "queue.jsonl")
-    queue_item = {item.queue_id: item for item in queue.items}.get(composition.queue_id)
-    previous = _state_items(state).get(composition.queue_id)
+    queue_item = next(
+        (item for item in queue.items if item.queue_id == composition.queue_id), None
+    )
+    previous = items.get(composition.queue_id)
     _assert_audio_event_composition_matches(document, queue_sha256, queue_item)
     if not isinstance(previous, dict) or (
         previous.get("status"),
@@ -1422,7 +1425,6 @@ def _audio_event_workspace_inputs(
         root,
         composition_sha256,
         decision_sha256,
-        queue_sha256,
         queue_item,
         previous,
         relative,
@@ -1485,7 +1487,7 @@ def _audio_event_workspace_document(
         overlays={"audio_event_composition": config},
     )
     workspace_id = workspace_id_for_config(import_id, fingerprint)
-    workspace = copy.deepcopy(base)
+    workspace = base.copy()
     workspace.update(
         {
             "workspace_id": workspace_id,
@@ -1829,13 +1831,16 @@ def _stage_offline_fallback_authorities(
 
 def _load_carry_forward_target(
     staging: Path,
-    target_queue_path: Path,
+    target_queue: VoiceGenerationQueue,
+    queue_sha256: str,
     voice_config: JsonDocument | None,
     failure_reference_binding: JsonDocument | None,
-) -> tuple[Path, GenerationState, GenerationState, WorkspaceVoiceRouting]:
+) -> tuple[Path, GenerationState, WorkspaceVoiceRouting]:
     target_state_path = staging / "generated-audio" / "generation-state.sqlite3"
     try:
-        target_state = load_generation_state(target_state_path, target_queue_path)
+        target_state = load_generation_state_from_snapshot(
+            target_state_path, target_queue, queue_sha256
+        )
     except BulkGenerationError as error:
         raise AuthoringWorkbenchError(str(error)) from error
     if target_state.get("active") is not None:
@@ -1854,24 +1859,24 @@ def _load_carry_forward_target(
         },
         error_type=AuthoringWorkbenchError,
     )
-    return target_state_path, target_state, copy.deepcopy(target_state), routing
+    return target_state_path, target_state, routing
 
 
 def _carry_forward_reviewed_items(
     staging: Path,
     target_queue: VoiceGenerationQueue,
     source: _CarryForwardSource,
-    target_state: GenerationState,
-    target_seed: GenerationState,
+    target_items: GenerationStateItems,
+    target_seed_items: GenerationStateItems,
     selection: _CarryForwardSelection,
     target_routing: WorkspaceVoiceRouting,
 ) -> tuple[list[JsonDocument], list[WorkspaceSnapshot]]:
+    if not selection.characters:
+        return [], []
     source_provenance = None
     snapshots: list[WorkspaceSnapshot] = []
     carried: list[JsonDocument] = []
     source_items = source.items
-    target_items = _state_items(target_state)
-    target_seed_items = _state_items(target_seed)
     staged = StagedWavs(
         staging / "generated-audio", snapshots, error_type=AuthoringWorkbenchError
     )
@@ -1948,9 +1953,7 @@ def _carry_forward_reviewed_item(
         "audio_sha256": audio_sha256,
         "character": character,
     }
-    copied_result = copy.deepcopy(result)
-    copied_result["carry_forward"] = carry_record
-    target_items[queue_item.queue_id] = copied_result
+    target_items[queue_item.queue_id] = {**result, "carry_forward": carry_record}
     return carry_record, source_provenance
 
 
@@ -2103,13 +2106,14 @@ def _validate_failed_carry_forward_source(
 
 def _carry_forward_failed_items(
     source: _CarryForwardSource,
-    target_state: GenerationState,
+    target_items: GenerationStateItems,
     target_queue: VoiceGenerationQueue,
     selection: _CarryForwardSelection,
     authority_by_queue_id: Mapping[str, OfflineFallbackAuthority],
 ) -> list[JsonDocument]:
+    if not selection.failed_queue_ids:
+        return []
     queue_by_id = {item.queue_id: item for item in target_queue.items}
-    target_items = _state_items(target_state)
     carried = []
     for queue_id in selection.failed_queue_ids:
         failed = _validate_failed_carry_forward_source(
@@ -2160,10 +2164,8 @@ def _carry_forward_failed_items(
             carry_record["source_provider_attempts"] = failed.provider_attempts
         parent_carry = result.get("carry_forward")
         if isinstance(parent_carry, dict):
-            carry_record["source_parent_carry_forward"] = copy.deepcopy(parent_carry)
-        copied_result = copy.deepcopy(result)
-        copied_result["carry_forward"] = carry_record
-        target_items[queue_id] = copied_result
+            carry_record["source_parent_carry_forward"] = parent_carry
+        target_items[queue_id] = {**result, "carry_forward": carry_record}
         carried.append({"queue_id": queue_id, **carry_record})
     return carried
 
@@ -2189,8 +2191,14 @@ def _publish_carry_forward_staging(
     target_state: GenerationState,
     source: _CarryForwardSource,
     snapshots: Iterable[WorkspaceSnapshot],
+    changed_items: tuple[str, ...],
 ) -> None:
-    write_generation_state(target_state_path, target_state)
+    write_generation_state(
+        target_state_path,
+        target_state,
+        changed_items=changed_items,
+        controls_unchanged=True,
+    )
     try:
         validate_generation_output(target_state_path)
     except BulkGenerationError as error:
@@ -2273,37 +2281,40 @@ def _carry_forward_review_outcomes(
             staging, source, selection, offline_fallback_authorities
         )
     )
-    (
-        target_state_path,
-        target_state,
-        target_seed,
-        target_routing,
-    ) = _load_carry_forward_target(
+    target_state_path, target_seed, target_routing = _load_carry_forward_target(
         staging,
-        staging / "queue.jsonl",
+        target_queue,
+        source.queue_sha256,
         voice_config,
         failure_reference_binding,
     )
+    # Both transfer paths replace whole rows. Keep the seed intact for
+    # review comparisons and WAV ownership until all selections succeed.
+    seed_items = _state_items(target_seed)
+    replacements: GenerationStateItems = {}
     carried, snapshots = _carry_forward_reviewed_items(
         staging,
         target_queue,
         source,
-        target_state,
-        target_seed,
+        replacements,
+        seed_items,
         selection,
         target_routing,
     )
     carried.extend(
         _carry_forward_failed_items(
             source,
-            target_state,
+            replacements,
             target_queue,
             selection,
             authority_by_queue_id,
         )
     )
     _validate_carry_forward_results(selection, carried)
-    _publish_carry_forward_staging(target_state_path, target_state, source, snapshots)
+    target_state = {**target_seed, "items": seed_items | replacements}
+    _publish_carry_forward_staging(
+        target_state_path, target_state, source, snapshots, tuple(replacements)
+    )
     return (
         _carry_forward_document(
             source, selection, carried, authorities, authority_records
@@ -2327,8 +2338,8 @@ def _carry_forward_review_outcomes(
 def _same_seed_generation(seed_result: object, reviewed_result: JsonDocument) -> bool:
     if not isinstance(seed_result, dict):
         return False
-    seed = copy.deepcopy(seed_result)
-    reviewed = copy.deepcopy(reviewed_result)
+    seed = seed_result.copy()
+    reviewed = reviewed_result.copy()
     for value in (seed, reviewed):
         value.pop("carry_forward", None)
         value.pop("updated_at", None)
@@ -2740,7 +2751,7 @@ def _copy_carry_forward_failure_reference_binding(
     ):
         return None, ()
     config = _json_document(
-        copy.deepcopy(source_document["failure_reference_binding"]),
+        source_document["failure_reference_binding"],
         "Failure-reference binding",
     )
     snapshots: list[WorkspaceSnapshot] = []

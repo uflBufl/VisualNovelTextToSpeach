@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -79,13 +78,11 @@ class _MergePlan:
     source_workspace_sha256: str
     base_state: JsonDocument
     base_state_sha256: str
-    source_state: JsonDocument
     source_state_sha256: str
     base_queue_path: Path
     base_queue_sha256: str
     source_queue_path: Path
     source_queue_sha256: str
-    ledgers: list[JsonDocument]
     selected_items: dict[str, JsonDocument]
     merge: JsonDocument
 
@@ -114,12 +111,8 @@ def merge_explicit_live_fallbacks(
         with staged_directory(
             identity.root, prefix=".fallback-merge-staging-"
         ) as staging:
-            snapshots, output, target_state = _stage_explicit_fallback_merge(
-                plan, staging
-            )
-            workspace = _mutate_explicit_fallback_merge(
-                plan, identity, output, target_state
-            )
+            snapshots, output = _stage_explicit_fallback_merge(plan, staging)
+            workspace = _mutate_explicit_fallback_merge(plan, identity, output)
             _validate_staged_explicit_fallback_merge(staging, output, workspace)
             result = _publish_explicit_fallback_merge(
                 plan, identity, staging, snapshots
@@ -202,7 +195,14 @@ def _select_explicit_fallback_merge(
         ledger, source_item = _explicit_fallback_ledger(
             queue_id, queue_by_id, base_items, source_items
         )
-        selected_items[queue_id] = copy.deepcopy(source_item)
+        if same_queue:
+            source_item = {
+                **source_item,
+                "explicit_fallback_merge": {
+                    key: value for key, value in ledger.items() if key != "queue_id"
+                },
+            }
+        selected_items[queue_id] = source_item
         ledgers.append(ledger)
 
     merge = {
@@ -234,13 +234,11 @@ def _select_explicit_fallback_merge(
         source_workspace_sha256,
         base_state,
         base_state_sha256,
-        source_state,
         source_state_sha256,
         base_queue_path,
         base_queue_sha256,
         source_queue_path,
         source_queue_sha256,
-        ledgers,
         selected_items,
         merge,
     )
@@ -312,7 +310,7 @@ def _explicit_fallback_identity(
 
 def _stage_explicit_fallback_merge(
     plan: _MergePlan, staging: Path
-) -> tuple[tuple[Snapshot, ...], Path, JsonDocument]:
+) -> tuple[tuple[Snapshot, ...], Path]:
     base_snapshots = [
         (plan.base_directory / "workspace.json", plan.base_workspace_sha256),
         (
@@ -341,29 +339,22 @@ def _stage_explicit_fallback_merge(
     )
     output = staging / "generated-audio"
     output.mkdir()
-    target_state = copy.deepcopy(plan.base_state)
     _copy_base_wavs(plan.base_directory, output, plan.base_state, base_snapshots)
-    return (*base_snapshots, *source_snapshots), output, target_state
+    return (*base_snapshots, *source_snapshots), output
 
 
 def _mutate_explicit_fallback_merge(
     plan: _MergePlan,
     identity: _MergeIdentity,
     output: Path,
-    target_state: JsonDocument,
 ) -> JsonDocument:
-    target_items = _generation_state_items(target_state)
-    for ledger in plan.ledgers:
-        queue_id = _required_text(ledger.get("queue_id"), "Fallback queue ID")
-        copied = copy.deepcopy(plan.selected_items[queue_id])
-        if plan.merge["schema_version"] == 1:
-            copied["explicit_fallback_merge"] = {
-                key: value for key, value in ledger.items() if key != "queue_id"
-            }
-        target_items[queue_id] = copied
-    target_state["active"] = None
+    target_state = {
+        **plan.base_state,
+        "items": _state_items(plan.base_state) | plan.selected_items,
+        "active": None,
+    }
     write_generation_state(output / "generation-state.sqlite3", target_state)
-    workspace = copy.deepcopy(plan.base_document)
+    workspace = plan.base_document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
@@ -621,13 +612,14 @@ def _validate_explicit_fallback_ledger(
         raise AuthoringWorkbenchError(
             f"Explicit fallback result changed for {queue_id!r}"
         )
-    source_result = copy.deepcopy(result)
+    source_result = result
     if version == 1:
         if result.get("explicit_fallback_merge") != expected_overlay:
             raise AuthoringWorkbenchError(
                 f"Explicit fallback result changed for {queue_id!r}"
             )
-        source_result.pop("explicit_fallback_merge", None)
+        source_result = result.copy()
+        del source_result["explicit_fallback_merge"]
     if canonical_document_sha256(source_result) != source_item_sha256:
         raise AuthoringWorkbenchError(
             f"Explicit fallback source item changed for {queue_id!r}"
@@ -650,12 +642,6 @@ def _workspace_import_id(workspace: Mapping[str, object]) -> str:
     if not isinstance(import_id, str):
         raise AuthoringWorkbenchError("Explicit fallback base is malformed")
     return import_id
-
-
-def _required_text(value: object, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise AuthoringWorkbenchError(f"{label} must be non-empty text")
-    return value.strip()
 
 
 def _is_additive_source_queue(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import importlib
 import re
 from collections import Counter
@@ -1287,11 +1286,11 @@ def _validate_offline_fallback_item(
 def _validate_carried_failure_result(
     result: JsonDocument, expected: JsonDocument, queue_id: str
 ) -> None:
-    source_result = copy.deepcopy(result)
+    source_result = result.copy()
     source_result.pop("carry_forward", None)
     parent_carry = expected.get("source_parent_carry_forward")
     if parent_carry is not None:
-        source_result["carry_forward"] = copy.deepcopy(parent_carry)
+        source_result["carry_forward"] = parent_carry
     if canonical_document_sha256(source_result) != expected["source_item_sha256"]:
         raise AuthoringWorkbenchError(
             f"Workspace carried failure changed for {queue_id!r}"

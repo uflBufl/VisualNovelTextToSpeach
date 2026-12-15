@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -182,7 +181,12 @@ def carry_failed_controls(
                 _assert_carry_controls_unchanged(capture, proposal)
                 return _result(target_directory, report_path, report, created=False)
             _assert_carry_controls_unchanged(capture, proposal)
-            write_generation_state(target_state_path, proposal.state)
+            write_generation_state(
+                target_state_path,
+                proposal.state,
+                changed_items=requested,
+                controls_unchanged=True,
+            )
             load_generation_state(target_state_path, target_queue)
             atomic_write_json(report_path, report, sort_keys=True)
             _validate_existing_report(report_path, report, proposal.state)
@@ -221,10 +225,10 @@ def _prepare_carry_controls(
         target, error_type=AuthoringWorkbenchError
     )
     records: list[dict[str, object]] = []
-    proposed = copy.deepcopy(target_state)
-    base = copy.deepcopy(target_state)
-    proposed_items = _generation_state_items(proposed)
-    base_items = _generation_state_items(base)
+    # The report identifies the target without any previously carried rows.
+    # Neither the source records nor the retained target rows are edited.
+    base_items = target_items.copy()
+    proposed_items = target_items.copy()
     for queue_id in requested:
         queue_item = queue_by_id.get(queue_id)
         result = source_items.get(queue_id)
@@ -266,7 +270,7 @@ def _prepare_carry_controls(
             raise FailedControlCarryError(
                 f"Failed-control target item is already different: {queue_id}"
             )
-        proposed_items[queue_id] = copy.deepcopy(result)
+        proposed_items[queue_id] = result
         base_items.pop(queue_id, None)
         records.append(
             {
@@ -282,7 +286,10 @@ def _prepare_carry_controls(
         for path, digest in routing.controls().items()
     )
     return _CarryControlProposal(
-        proposed, canonical_document_sha256(base), records, voice_controls
+        {**target_state, "items": proposed_items},
+        canonical_document_sha256({**target_state, "items": base_items}),
+        records,
+        voice_controls,
     )
 
 

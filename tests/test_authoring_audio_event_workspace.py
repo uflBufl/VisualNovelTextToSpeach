@@ -310,15 +310,26 @@ class AudioEventWorkspaceTest(unittest.TestCase):
                 item["path"] = shared
             replace_generation_state(database, state)
 
-            successor = create_audio_event_composition_workspace(
-                base, composition.directory, root / "successors"
-            ).directory
+            before = database.read_bytes()
+            with patch.object(
+                workspace_creation_module,
+                "write_generation_state",
+                wraps=workspace_creation_module.write_generation_state,
+            ) as write:
+                successor = create_audio_event_composition_workspace(
+                    base, composition.directory, root / "successors"
+                ).directory
 
+            self.assertEqual(database.read_bytes(), before)
+            self.assertEqual(
+                write.call_args.kwargs,
+                {"changed_items": (queue_item.queue_id,), "controls_unchanged": True},
+            )
             successor_output = successor / "generated-audio"
             successor_items = load_generation_state(
                 successor_output / database.name, successor / "queue.jsonl"
             )["items"]
-            self.assertEqual(successor_items[other_id]["path"], shared)
+            self.assertEqual(successor_items[other_id], items[other_id])
             self.assertEqual((successor_output / shared).read_bytes(), payload)
             self.assertEqual(
                 (successor / "inputs/audio-event-base/rejected.wav").read_bytes(),

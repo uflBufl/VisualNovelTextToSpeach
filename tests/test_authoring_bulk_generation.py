@@ -1191,6 +1191,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 original = review_module.write_generation_state
 
                 def interrupt_after_commit(path, state, **options):
+                    self.assertEqual(
+                        options,
+                        {
+                            "changed_items": (item["queue_id"],),
+                            "controls_unchanged": True,
+                        },
+                    )
                     original(path, state, **options)
                     if Path(path).resolve() == result.state.resolve():
                         raise OSError("interrupted after rejection state commit")
@@ -1466,12 +1473,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             state = generation_database.read_state(result.state)
             selected = items[0]["queue_id"]
             unchanged = items[1]["queue_id"]
-            proposed, _ = review_module._cohort_review_proposed_state(
+            proposed, changes, _ = review_module._cohort_review_proposed_state(
                 state,
                 authorities,
                 {selected: "approved", unchanged: "pending_review"},
                 {},
             )
+            self.assertEqual(changes, {selected: proposed["items"][selected]})
             self.assertIs(proposed["items"][unchanged], state["items"][unchanged])
             self.assertEqual(
                 state["items"][selected]["review_status"], "pending_review"
@@ -3042,18 +3050,30 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 third["queue_id"]
             ]
 
-            commits = review_module.review_generation_cohort(
-                result.state,
-                queue,
-                authorities,
-                {
-                    first["queue_id"]: "rejected",
-                    second["queue_id"]: "approved",
-                    third["queue_id"]: "pending_review",
-                },
-                provenance={"test": "partial-mixed-cohort"},
-            )
+            with patch.object(
+                review_module,
+                "write_generation_state",
+                wraps=review_module.write_generation_state,
+            ) as write:
+                commits = review_module.review_generation_cohort(
+                    result.state,
+                    queue,
+                    authorities,
+                    {
+                        first["queue_id"]: "rejected",
+                        second["queue_id"]: "approved",
+                        third["queue_id"]: "pending_review",
+                    },
+                    provenance={"test": "partial-mixed-cohort"},
+                )
 
+            self.assertEqual(
+                write.call_args.kwargs,
+                {
+                    "changed_items": (first["queue_id"], second["queue_id"]),
+                    "controls_unchanged": True,
+                },
+            )
             state = load_generation_state(result.state)
             entries = self.approved_entries(result.state, validate_files=False)
 
