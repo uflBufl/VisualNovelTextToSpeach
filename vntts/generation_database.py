@@ -308,6 +308,7 @@ def _validate_item_headers(
     allowed_queue_ids: frozenset[str] | None,
     *,
     cancelled_ids: set[str] | None = None,
+    completed_ids: set[str] | None = None,
 ) -> tuple[GenerationProgressItem, ...] | None:
     progress = []
     line = "line_id" if cancelled_ids is not None else "NULL"
@@ -322,6 +323,8 @@ def _validate_item_headers(
             raise ValueError(
                 "Generation database contains unknown queue IDs or invalid item status"
             )
+        if completed_ids is not None and status != "failed":
+            completed_ids.add(key)
         if cancelled_ids is not None:
             progress.append(
                 GenerationProgressItem(
@@ -564,6 +567,19 @@ def read_progress_queue_sha256(path: Path) -> str:
             _check_progress_status(status, review)
         _progress_failures(connection)
         return queue_sha256
+
+
+def read_completed_queue_ids(
+    path: Path, *, queue_sha256: str, allowed_queue_ids: frozenset[str]
+) -> set[str]:
+    """Check renderer preflight and project finished work for disk planning."""
+    with _connection(path) as connection:
+        if _progress_header(connection)[0] != queue_sha256:
+            raise ValueError("Generation state belongs to another queue")
+        completed: set[str] = set()
+        _validate_item_headers(connection, allowed_queue_ids, completed_ids=completed)
+        _progress_failures(connection)
+        return completed
 
 
 def read_progress(path: Path, *, for_recovery: bool = False) -> GenerationProgress:

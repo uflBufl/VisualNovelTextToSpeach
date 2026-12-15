@@ -1,6 +1,7 @@
 import os
 import stat
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,8 @@ from tests.generation_state_fixtures import replace_generation_state
 from tests.pregeneration_fixtures import fixture
 from tests.pregeneration_fixtures import item as pack_item
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.authoring import generation_state
+from vntts import generation_database
+from vntts.authoring import generation_manifest, generation_state
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.generation_database import read_state
 from vntts.pregeneration_generation import (
@@ -36,6 +38,49 @@ from vntts.pregeneration_setup import (
     inspect_story_index,
 )
 from vntts.pregeneration_voices import VoicePlan
+
+
+def generation_plan(job, inputs):
+    return VoicePlan(
+        job_id=job.job_id,
+        created_at=job.created_at,
+        story_index_sha256=inputs.story_index_sha256,
+        voice_manifest=None,
+        voice_manifest_sha256=None,
+        synthesis_backend="pocket-tts",
+        synthesis_model=None,
+        synthesis_language="en",
+        synthesis_profile="default",
+        pocket_voice_cloning=False,
+        synthesis_controls_sha256="d" * 64,
+        groups=(),
+    )
+
+
+@contextmanager
+def without_full_generation_reads():
+    read_items = generation_database._read_items
+
+    def scoped_read(connection, selected_line_ids, selected_queue_ids, failures_only):
+        if (
+            selected_line_ids is None
+            and selected_queue_ids is None
+            and not failures_only
+        ):
+            raise AssertionError("Storage preflight loaded every generation item")
+        return read_items(
+            connection, selected_line_ids, selected_queue_ids, failures_only
+        )
+
+    with (
+        patch.object(generation_database, "_read_items", scoped_read),
+        patch.object(
+            generation_manifest,
+            "read_regular_bytes",
+            side_effect=AssertionError("Storage preflight opened generated audio"),
+        ),
+    ):
+        yield
 
 
 class PregenerationResourcesTest(unittest.TestCase):
@@ -156,15 +201,22 @@ class PregenerationResourcesTest(unittest.TestCase):
 
     def test_resource_estimate_excludes_completed_audio_when_resuming(self):
         with TemporaryDirectory() as temporary_directory:
-            _job, inputs, result, items = fixture(Path(temporary_directory))
+            _job, inputs, result, items = fixture(
+                Path(temporary_directory),
+                ("approved", "fallback", "unfinished"),
+                include_omission=True,
+            )
+            unfinished = items[2]
             state = read_state(result.state)
-            del state["items"][items[1]["queue_id"]]
+            del state["items"][unfinished["queue_id"]]
             replace_generation_state(result.state, state)
 
-            estimate = estimate_generation_resources(inputs)
+            with without_full_generation_reads():
+                estimate = estimate_generation_resources(inputs)
 
-        self.assertEqual((estimate.total_items, estimate.remaining_items), (2, 1))
-        self.assertEqual(estimate.remaining_text_characters, len(items[1]["text"]))
+        self.assertEqual((estimate.total_items, estimate.remaining_items), (3, 1))
+        self.assertEqual(estimate.remaining_text_characters, len(unfinished["text"]))
+        self.assertGreater(estimate.remaining_disk_bytes, 0)
 
     def test_saved_job_without_new_rough_fields_still_loads(self):
         job = PregenerationJob(
@@ -200,20 +252,7 @@ class PregenerationResourcesTest(unittest.TestCase):
             before = {
                 path: path.read_bytes() for path in root.rglob("*") if path.is_file()
             }
-            plan = VoicePlan(
-                job_id=job.job_id,
-                created_at=job.created_at,
-                story_index_sha256=inputs.story_index_sha256,
-                voice_manifest=None,
-                voice_manifest_sha256=None,
-                synthesis_backend="pocket-tts",
-                synthesis_model=None,
-                synthesis_language="en",
-                synthesis_profile="default",
-                pocket_voice_cloning=False,
-                synthesis_controls_sha256="d" * 64,
-                groups=(),
-            )
+            plan = generation_plan(job, inputs)
             popen = Mock(
                 side_effect=AssertionError("worker started with no free space")
             )
@@ -242,20 +281,7 @@ class PregenerationResourcesTest(unittest.TestCase):
             state = read_state(result.state)
             del state["items"][items[1]["queue_id"]]
             replace_generation_state(result.state, state)
-            plan = VoicePlan(
-                job_id=job.job_id,
-                created_at=job.created_at,
-                story_index_sha256=inputs.story_index_sha256,
-                voice_manifest=None,
-                voice_manifest_sha256=None,
-                synthesis_backend="pocket-tts",
-                synthesis_model=None,
-                synthesis_language="en",
-                synthesis_profile="default",
-                pocket_voice_cloning=False,
-                synthesis_controls_sha256="d" * 64,
-                groups=(),
-            )
+            plan = generation_plan(job, inputs)
             worker = OfflineGenerationWorker(command=("worker",))
             with (
                 patch(
@@ -320,6 +346,49 @@ class PregenerationResourcesTest(unittest.TestCase):
                     ):
                         repair()
                 self.assertEqual(execute.call_count, 5)
+
+    def test_selected_generation_and_repair_check_space_without_full_state_reads(self):
+        with TemporaryDirectory() as directory:
+            job, inputs, result, items = fixture(Path(directory), include_omission=True)
+            plan = generation_plan(job, inputs)
+            worker = OfflineGenerationWorker(command=("worker",))
+            queue_ids = (items[1]["queue_id"],)
+
+            def generate():
+                return worker.generate(inputs, plan, queue_ids=queue_ids)
+
+            def repair():
+                return worker.repair(
+                    inputs, plan, result, action="safe_resume", queue_ids=queue_ids
+                )
+
+            with (
+                patch(
+                    "vntts.pregeneration_generation.shutil.disk_usage",
+                    return_value=SimpleNamespace(free=0),
+                ) as disk,
+                patch.object(worker, "_execute", return_value=result) as execute,
+            ):
+                with without_full_generation_reads():
+                    self.assertIs(generate(), result)
+                    self.assertIs(repair(), result)
+                disk.assert_not_called()
+                execute.reset_mock()
+
+                state = read_state(result.state)
+                del state["items"][queue_ids[0]]
+                replace_generation_state(result.state, state)
+
+                for operation in (generate, repair):
+                    with (
+                        self.subTest(operation=operation.__name__),
+                        without_full_generation_reads(),
+                        self.assertRaisesRegex(
+                            OfflineGenerationError, "Not enough free disk space"
+                        ),
+                    ):
+                        operation()
+                execute.assert_not_called()
 
     def test_pack_stops_before_staging_when_audio_copy_will_not_fit(self):
         with TemporaryDirectory() as temporary_directory:

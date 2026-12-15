@@ -23,6 +23,7 @@ from time import monotonic
 from typing import Protocol, cast
 
 from vntts_artifacts.story_index import StoryIndexError
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 from vntts.authoring.bulk_generation import (
     FishBatchPrefetch,
@@ -39,8 +40,10 @@ from vntts.authoring.generation_lease import (
     BulkGenerationError,
 )
 from vntts.authoring.generation_state import (
+    StateItems,
     generation_item_status,
     generation_state_items,
+    load_generation_state_from_snapshot,
 )
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
@@ -75,6 +78,7 @@ from vntts.pregeneration_contract import (
 )
 from vntts.pregeneration_queue import PregenerationInput, _recording_fingerprint
 from vntts.pregeneration_setup import (
+    GenerationQueueUnavailable,
     PregenerationSetupError,
     estimate_generation_resources,
     generation_resources_from_snapshot,
@@ -348,6 +352,43 @@ class _GenerationBackendSession:
         return self.runtime(registry, **options)
 
 
+@dataclass(frozen=True)
+class _SavedGeneration:
+    queue: VoiceGenerationQueue
+    state: dict[str, object]
+    items: StateItems
+    result: OfflineGenerationResult
+
+
+def generation_result_from_items(
+    source: PregenerationInput, items: StateItems
+) -> OfflineGenerationResult:
+    """Summarize already admitted outcomes without opening another transaction."""
+    counts: Counter[object] = Counter()
+    recovery_ids = set()
+    pending_review = 0
+    for queue_id, item in items.items():
+        counts[generation_item_status(item)] += 1
+        pending_review += item.get("review_status") == "pending_review"
+        # All persisted failures need recovery, including interrupted Fish retries
+        # and cancellations that do not count as completed work.
+        if item["status"] == "failed":
+            recovery_ids.add(queue_id)
+    return OfflineGenerationResult(
+        output=source.output_directory,
+        state=generation_state_path(source.output_directory),
+        generated=counts["generated"] + counts["approved"],
+        failed=counts["failed"],
+        other_terminal=counts["live_fallback"]
+        + counts["omitted"]
+        + counts["not_reproducible"],
+        pending_review=pending_review,
+        cancelled=counts["cancelled"],
+        live_fallbacks=counts["live_fallback"],
+        recovery_queue_ids=frozenset(recovery_ids),
+    )
+
+
 class OfflineGenerationWorker:
     def __init__(
         self,
@@ -458,7 +499,10 @@ class OfflineGenerationWorker:
         primary_error: BaseException | None = None
         session = None
         try:
-            _preflight_generation_authority(generation_input)
+            _preflight_generation_authority(
+                runtime_generation_state_path(generation_input),
+                generation_input.queue_sha256,
+            )
             session = _GenerationBackendSession(
                 generation_input, voice_plan, self.backend_factory, handoff
             )
@@ -538,12 +582,30 @@ class OfflineGenerationWorker:
                 requirements.pop(source.identity, None)
             raise
 
-    def _check_space(self, source: PregenerationInput) -> None:
+    def _check_space(
+        self,
+        source: PregenerationInput,
+        snapshot: _SavedGeneration | None = None,
+        *,
+        preflight_path: Path | None = None,
+    ) -> None:
         requirements = self._disk_requirements.get()
-        if requirements is None or source.identity not in requirements:
+        if requirements is not None and source.identity in requirements:
+            # Cached space only covers storage. Exact generation must still
+            # validate the current database before starting another renderer.
+            if preflight_path is not None and snapshot is None:
+                _preflight_generation_authority(preflight_path, source.queue_sha256)
+            if (remaining := requirements[source.identity]) is not None:
+                _check_disk_space(source, remaining)
+        elif snapshot is None:
             _ensure_remaining_disk_space(source)
-        elif (remaining := requirements[source.identity]) is not None:
-            _check_disk_space(source, remaining)
+        else:
+            estimate = generation_resources_from_snapshot(
+                snapshot.queue,
+                snapshot.items,
+                source.audio_event_omission_queue_ids,
+            )
+            _check_disk_space(source, estimate.remaining_disk_bytes)
         if requirements is not None:
             requirements[source.identity] = None
 
@@ -555,25 +617,24 @@ class OfflineGenerationWorker:
         *,
         queue_ids: object = None,
     ) -> OfflineGenerationResult:
-        _preflight_generation_authority(generation_input)
-        if queue_ids is None:
-            with suppress(OfflineGenerationError):
-                current = self.inspect(generation_input)
-                if current.total == generation_input.progress_items:
-                    if voice_plan.speaker_announcement_mode == "off":
-                        return current
-                    state = self._inspect_state(generation_input)
-                    missing = missing_speaker_announcements(
-                        generation_input.checked_queue().items,
-                        generation_state_items(state),
-                        state,
-                        voice_plan.speaker_announcement_mode,
-                    )
-                    if not missing:
-                        return current
-                    queue_ids = tuple(missing.values())
-        self._check_space(generation_input)
         output = _generation_output(generation_input)
+        path = generation_state_path(output)
+        saved = None
+        if queue_ids is None and path.is_file():
+            with suppress(OfflineGenerationError):
+                saved = self._inspect_state(generation_input, path)
+        if saved is not None and saved.result.total == generation_input.progress_items:
+            missing = missing_speaker_announcements(
+                saved.queue.items,
+                saved.items,
+                saved.state,
+                voice_plan.speaker_announcement_mode,
+            )
+            if not missing:
+                return saved.result
+            queue_ids = tuple(missing.values())
+        self._check_space(generation_input, saved, preflight_path=path)
+        del saved
         selected = None if queue_ids is None else _queue_ids(queue_ids)
         projection_ids = set(generation_input.audio_event_projection_queue_ids)
         ordinary = (
@@ -761,16 +822,29 @@ class OfflineGenerationWorker:
         return current
 
     def inspect(self, generation_input: PregenerationInput) -> OfflineGenerationResult:
-        """Admit saved state before returning its transactional progress summary."""
-        self._inspect_state(generation_input)
-        return _load_result(generation_input.output_directory, generation_input)
+        """Return counters from the same snapshot that passed state validation."""
+        path = runtime_generation_state_path(generation_input)
+        return self._inspect_state(generation_input, path).result
 
     @staticmethod
-    def _inspect_state(generation_input: PregenerationInput) -> dict[str, object]:
-        output = _generation_output(generation_input)
+    def _inspect_state(
+        generation_input: PregenerationInput, path: Path
+    ) -> _SavedGeneration:
         try:
-            return generation_input.load_state(
-                generation_state_path(output), validate_files=False
+            queue = generation_input.checked_queue()
+            state = load_generation_state_from_snapshot(
+                path,
+                queue,
+                generation_input.queue_sha256,
+                validate_files=False,
+            )
+            # Full state admission already validated every item against the queue.
+            items = cast(StateItems, state["items"])
+            return _SavedGeneration(
+                queue,
+                state,
+                items,
+                generation_result_from_items(generation_input, items),
             )
         except (BulkGenerationError, OSError, ValueError) as error:
             raise OfflineGenerationError(
@@ -809,17 +883,18 @@ class OfflineGenerationWorker:
             ) from error
         self.refresh_progress(generation_input)
         requirements = self._disk_requirements.get()
+        items = cast(StateItems, state["items"])
         if requirements is not None and generation_input.identity not in requirements:
             estimate = generation_resources_from_snapshot(
                 queue,
-                generation_state_items(state),
+                items,
                 generation_input.audio_event_omission_queue_ids,
             )
             requirements[generation_input.identity] = estimate.remaining_disk_bytes
         if voice_plan is not None and voice_plan.speaker_announcement_mode != "off":
             missing = missing_speaker_announcements(
                 queue.items,
-                generation_state_items(state),
+                items,
                 state,
                 voice_plan.speaker_announcement_mode,
             )
@@ -1281,10 +1356,15 @@ class OfflineGenerationWorker:
 def _ensure_remaining_disk_space(generation_input: PregenerationInput) -> None:
     try:
         estimate = estimate_generation_resources(generation_input)
-    except PregenerationSetupError:
-        # The worker will still validate malformed inputs. Without their
-        # queue text there is no honest storage estimate to enforce here.
+    except GenerationQueueUnavailable:
+        # Leave queue diagnostics to the worker, but still preflight saved work.
+        _preflight_generation_authority(
+            generation_state_path(generation_input.output_directory),
+            generation_input.queue_sha256,
+        )
         return
+    except PregenerationSetupError as error:
+        raise OfflineGenerationError(str(error)) from error
     _check_disk_space(generation_input, estimate.remaining_disk_bytes)
 
 
@@ -1305,12 +1385,11 @@ def _megabytes(value: int) -> int:
     return max(1, (value + 999_999) // 1_000_000)
 
 
-def _preflight_generation_authority(generation_input: PregenerationInput) -> None:
-    path = generation_state_path(_generation_output(generation_input))
+def _preflight_generation_authority(path: Path, queue_sha256: str) -> None:
     if not path.exists():
         return
     try:
-        if read_progress_queue_sha256(path) != generation_input.queue_sha256:
+        if read_progress_queue_sha256(path) != queue_sha256:
             raise ValueError("Generation state belongs to another queue")
     except (OSError, ValueError) as error:
         raise OfflineGenerationError(

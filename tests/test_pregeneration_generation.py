@@ -20,7 +20,7 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.generation_state_fixtures import replace_generation_state
-from tests.pregeneration_fixtures import FakeBackend, clean_wav_bytes
+from tests.pregeneration_fixtures import FakeBackend, clean_wav_bytes, fixture
 from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
 from tests.voice_manifest_fixtures import write_manifest
@@ -56,6 +56,7 @@ from vntts.pregeneration_recovery import _saved_generation_state
 from vntts.pregeneration_setup import load_verified_story_index_document
 from vntts.pregeneration_voices import VoicePlan
 from vntts.settings import AppSettings
+from vntts.synthesis import SynthesisCompletion
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -914,7 +915,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
 
             with (
                 patch.object(
-                    worker, "inspect", side_effect=OfflineGenerationError
+                    worker, "_inspect_state", side_effect=OfflineGenerationError
                 ) as inspect,
                 patch.object(worker, "_execute", return_value=expected) as execute,
             ):
@@ -991,7 +992,9 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                     generation_database, "_ready_lines", side_effect=AssertionError
                 ),
             ):
-                _preflight_generation_authority(inputs)
+                _preflight_generation_authority(
+                    output / "generation-state.sqlite3", inputs.queue_sha256
+                )
                 self.assertEqual(
                     _preflight_generation_output(output), inputs.queue_sha256
                 )
@@ -1715,96 +1718,160 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             self.assertEqual(result.total, 2)
             self.assertEqual(statuses["omitted"], "omitted")
 
-    def test_completed_job_does_not_start_a_backend(self):
-        with TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            generation_input, plan = generation_inputs(root)
-            output = generation_input.directory.parent / (
-                f"generation-output-{generation_input.identity[:16]}"
+    def test_inspect_matches_committed_failures_and_cancellations(self):
+        with TemporaryDirectory() as directory:
+            inputs, _plan = generation_inputs(Path(directory))
+            rows = [queue_item(name) for name in ("ready", "failed", "cancelled")]
+            write_queue(inputs.queue, rows)
+            inputs = replace(inputs, queue_sha256=sha256_file(inputs.queue))
+            run_bulk_generation(
+                inputs.queue,
+                inputs.output_directory,
+                SyntheticRenderer(
+                    [
+                        SynthesisCompletion.COMPLETE,
+                        RuntimeError("failed"),
+                        SynthesisCompletion.CANCELLED,
+                    ]
+                ),
+                provider="synthetic",
+                model="synthetic-v1",
+                retries=0,
             )
-            output.mkdir()
-            replace_generation_state(
-                output / "generation-state.sqlite3",
-                {
-                    "schema": STATE_SCHEMA,
-                    "schema_version": STATE_VERSION,
-                    "queue_sha256": generation_input.queue_sha256,
-                    "items": {},
-                },
-            )
-            popen = Mock()
-            state = {
-                "items": {
-                    "one": {"status": "approved", "review_status": "approved"},
-                    "two": {
-                        "status": "live_fallback",
-                        "review_status": "live_fallback",
-                    },
-                    "three": {"status": "failed"},
-                }
-            }
-
-            replace_generation_state(
-                output / "generation-state.sqlite3",
-                {
-                    "schema": STATE_SCHEMA,
-                    "schema_version": STATE_VERSION,
-                    "queue_sha256": generation_input.queue_sha256,
-                    **state,
-                },
-            )
+            expected = _load_result(inputs.output_directory, inputs)
             with patch(
-                "vntts.pregeneration_queue.PregenerationInput.load_state",
-                return_value=state,
-            ) as admit:
-                result = OfflineGenerationWorker(
-                    command=("worker",), popen_factory=popen
-                ).generate(generation_input, plan)
+                "vntts.pregeneration_generation.read_progress",
+                side_effect=AssertionError,
+            ):
+                result = OfflineGenerationWorker().inspect(inputs)
+            self.assertEqual(result, expected)
+            self.assertEqual(
+                (result.generated, result.failed, result.cancelled), (1, 1, 1)
+            )
+            self.assertEqual(result.recovery_queue_ids, expected.recovery_queue_ids)
+            self.assertEqual(
+                result.recovery_queue_ids, {row["queue_id"] for row in rows[1:]}
+            )
 
-        popen.assert_not_called()
-        admit.assert_called_once_with(
-            output / "generation-state.sqlite3",
-            validate_files=False,
-        )
-        self.assertEqual(result.total, generation_input.progress_items)
+    def test_completed_story_reads_state_once_to_schedule_missing_names(self):
+        with TemporaryDirectory() as directory:
+            inputs, plan = generation_inputs(Path(directory))
+            first = queue_item("first", character="Ada")
+            other = queue_item("other", character="Ben")
+            write_queue(
+                inputs.queue, [first, queue_item("again", character="Ada"), other]
+            )
+            inputs = replace(inputs, queue_sha256=sha256_file(inputs.queue))
+            saved = run_bulk_generation(
+                inputs.queue,
+                inputs.output_directory,
+                SyntheticRenderer(),
+                provider="synthetic",
+                model="synthetic-v1",
+            )
+            state = generation_database.read_state(saved.state)
+            for mode, recorded, expected in (
+                ("all-speakers", (), [first["queue_id"], other["queue_id"]]),
+                ("all-speakers", ("Ben",), [first["queue_id"]]),
+                ("all-speakers", ("Ada", "Ben"), []),
+                ("off", (), []),
+            ):
+                with self.subTest(mode=mode, recorded=recorded):
+                    state["speaker_announcements"] = {name: {} for name in recorded}
+                    generation_database.write_state(saved.state, state)
+                    popen = Mock(return_value=FinishedProcess())
+                    worker = OfflineGenerationWorker(
+                        command=("worker",), popen_factory=popen
+                    )
+                    with (
+                        patch.object(
+                            generation_database,
+                            "read_state",
+                            wraps=generation_database.read_state,
+                        ) as read,
+                        patch.object(
+                            PregenerationInput,
+                            "checked_queue",
+                            wraps=inputs.checked_queue,
+                        ) as checked_queue,
+                        patch(
+                            "vntts.pregeneration_generation.read_progress_queue_sha256",
+                            side_effect=AssertionError,
+                        ),
+                        patch(
+                            "vntts.pregeneration_generation.read_progress",
+                            wraps=generation_database.read_progress,
+                        ) as progress,
+                    ):
+                        result = worker.generate(
+                            inputs, replace(plan, speaker_announcement_mode=mode)
+                        )
+                    read.assert_called_once_with(saved.state)
+                    checked_queue.assert_called_once()
+                    self.assertEqual(result.total, inputs.progress_items)
+                    self.assertEqual((result.generated, result.pending_review), (3, 3))
+                    if not expected:
+                        popen.assert_not_called()
+                        progress.assert_not_called()
+                        continue
+                    popen.assert_called_once()
+                    progress.assert_called_once_with(result.state, for_recovery=True)
+                    arguments = create_generation_parser().parse_args(
+                        popen.call_args.args[0][1:]
+                    )
+                    self.assertEqual(arguments.queue_ids, expected)
+                    self.assertEqual(arguments.speaker_announcements, mode)
+                    self.assertFalse(arguments.regenerate_existing)
 
     def test_inspect_admits_saved_state_before_trusting_result_counters(self):
         with TemporaryDirectory() as directory:
-            inputs, _plan = generation_inputs(Path(directory))
-            worker = OfflineGenerationWorker()
-            with (
-                patch(
-                    "vntts.pregeneration_queue.PregenerationInput.load_state",
-                    side_effect=ValueError("Unknown saved queue item"),
-                ),
-                patch("vntts.pregeneration_generation._load_result") as counters,
-                self.assertRaisesRegex(
-                    OfflineGenerationError, "Unknown saved queue item"
-                ),
-            ):
+            _job, inputs, saved, rows = fixture(Path(directory))
+            state = generation_database.read_state(saved.state)
+            state["items"]["foreign"] = state["items"].pop(rows[0]["queue_id"])
+            generation_database.write_state(saved.state, state)
+            worker = OfflineGenerationWorker(command=("worker",))
+            with self.assertRaisesRegex(OfflineGenerationError, "unknown queue_id"):
                 worker.inspect(inputs)
-            counters.assert_not_called()
+            _other, plan = generation_inputs(Path(directory) / "plan")
+            with patch.object(worker, "_execute") as execute:
+                for selection in (None, (rows[1]["queue_id"],)):
+                    with (
+                        self.subTest(selection=selection),
+                        self.assertRaisesRegex(
+                            OfflineGenerationError, "unknown queue IDs"
+                        ),
+                    ):
+                        worker.generate(inputs, plan, queue_ids=selection)
+                execute.assert_not_called()
 
     def test_omitted_audio_event_does_not_hide_unfinished_dialogue(self):
         with TemporaryDirectory() as directory:
-            generation_input, plan = generation_inputs(Path(directory))
-            generation_input = replace(
-                generation_input,
-                audio_event_omission_queue_ids=("pure-event",),
-            )
+            root = Path(directory)
+            _job, inputs, saved, rows = fixture(root, include_omission=True)
+            _other, plan = generation_inputs(root / "plan")
+            state = generation_database.read_state(saved.state)
+            key = rows[0]["queue_id"]
+            approved = state["items"].pop(key)
+            generation_database.write_state(saved.state, state)
             worker = OfflineGenerationWorker(command=("worker",))
-            partial = OfflineGenerationResult(Path(directory), Path(directory), 2, 0, 1)
-            completed = replace(partial, generated=3)
-            generated = Mock()
             with (
-                patch.object(worker, "inspect", return_value=partial) as inspect,
-                patch.object(worker, "_execute", return_value=generated) as execute,
-                patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
+                patch.object(worker, "_execute") as execute,
+                patch(
+                    "vntts.pregeneration_generation.estimate_generation_resources",
+                    side_effect=AssertionError,
+                ),
             ):
-                self.assertIs(worker.generate(generation_input, plan), generated)
-                inspect.return_value = completed
-                self.assertIs(worker.generate(generation_input, plan), completed)
-
+                self.assertIs(worker.generate(inputs, plan), execute.return_value)
+                state["items"][key] = approved
+                generation_database.write_state(saved.state, state)
+                completed = worker.generate(inputs, plan)
+                self.assertEqual(
+                    completed, _load_result(inputs.output_directory, inputs)
+                )
+                self.assertEqual(completed.total, inputs.progress_items)
+                self.assertEqual(
+                    (completed.generated, completed.live_fallbacks), (1, 1)
+                )
             execute.assert_called_once()
 
     def test_moss_generation_uses_the_in_process_retained_backend(self):
@@ -1881,7 +1948,6 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                     "vntts.pregeneration_generation._load_result",
                     return_value=expected,
                 ),
-                patch.object(worker, "inspect", side_effect=OfflineGenerationError),
                 patch(
                     "vntts.pregeneration_generation._static_ready_line_ids",
                     return_value=(),
@@ -1941,7 +2007,6 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 )
 
             with (
-                patch.object(worker, "inspect", side_effect=OfflineGenerationError),
                 patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
                 patch(
                     "vntts.authoring.cli_generation.run_generation",
@@ -2267,7 +2332,6 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                     errors.append(error)
 
             with (
-                patch.object(worker, "inspect", side_effect=OfflineGenerationError),
                 patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
                 patch.object(worker, "_record_progress", side_effect=progress_callback),
                 patch(

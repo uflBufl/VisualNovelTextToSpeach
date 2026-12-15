@@ -31,7 +31,6 @@ from vntts.application_directories import (
     resolve_data_reference,
 )
 from vntts.authoring.generation_lease import BulkGenerationError
-from vntts.authoring.generation_state import load_generation_state_from_snapshot
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_evidence_payload,
@@ -39,6 +38,7 @@ from vntts.chapter_voice_preload import (
 )
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_sha256, sha256_file
+from vntts.generation_database import read_completed_queue_ids
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, open_regular_text, read_regular_bytes
@@ -63,6 +63,10 @@ PathInput = str | os.PathLike[str]
 
 class PregenerationSetupError(RuntimeError):
     """Player-selected story content cannot be prepared safely."""
+
+
+class GenerationQueueUnavailable(PregenerationSetupError):
+    """The input queue could not be read for a storage estimate."""
 
 
 class StoryContentChanged(ValueError):
@@ -1037,33 +1041,32 @@ def estimate_generation_resources(
 ) -> GenerationResourceEstimate:
     """Estimate remaining PCM WAV storage from the exact private queue."""
     try:
-        try:
-            queue = generation_input.checked_queue()
-        except ValueError as error:
-            raise PregenerationSetupError(
-                "Generation queue changed before estimating storage"
-            ) from error
+        queue = generation_input.checked_queue()
+    except ValueError as error:
+        raise GenerationQueueUnavailable(
+            "Generation queue changed before estimating storage"
+        ) from error
+    except (BulkGenerationError, OSError, VoiceGenerationQueueError) as error:
+        raise GenerationQueueUnavailable(
+            f"Unable to estimate remaining offline audio storage: {error}"
+        ) from error
+    try:
         state_path = generation_state_path(generation_input.output_directory)
-        state = (
-            load_generation_state_from_snapshot(
-                state_path, queue, generation_input.queue_sha256
+        completed = (
+            read_completed_queue_ids(
+                state_path,
+                queue_sha256=generation_input.queue_sha256,
+                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
             )
-            if state_path.is_file()
-            else {"items": {}}
+            if state_path.exists()
+            else set()
         )
-    except (
-        BulkGenerationError,
-        OSError,
-        ValueError,
-        VoiceGenerationQueueError,
-    ) as error:
+    except (OSError, ValueError) as error:
         raise PregenerationSetupError(
             f"Unable to estimate remaining offline audio storage: {error}"
         ) from error
-    return generation_resources_from_snapshot(
-        queue,
-        _generation_state_items(state),
-        generation_input.audio_event_omission_queue_ids,
+    return _generation_resources(
+        queue, completed.__contains__, generation_input.audio_event_omission_queue_ids
     )
 
 
@@ -1074,24 +1077,36 @@ def generation_resources_from_snapshot(
 ) -> GenerationResourceEstimate:
     """Estimate remaining PCM WAV storage from a captured queue and state."""
     terminal = {"generated", "approved", "live_fallback", "omitted", "not_reproducible"}
+
+    def completed(queue_id: str) -> bool:
+        item = state_items.get(queue_id)
+        return item is not None and item.get("status") in terminal
+
+    return _generation_resources(queue, completed, omission_queue_ids)
+
+
+def _generation_resources(
+    queue: VoiceGenerationQueue,
+    completed: Callable[[str], bool],
+    omission_queue_ids: Collection[str],
+) -> GenerationResourceEstimate:
     omissions = set(omission_queue_ids)
-    items = tuple(
-        item
-        for item in queue.items
-        if item.action == "generate" and item.queue_id not in omissions
-    )
-    remaining = tuple(
-        item
-        for item in items
-        if state_items.get(item.queue_id, {}).get("status") not in terminal
-    )
-    total_characters = sum(len(item.text) for item in items)
-    remaining_characters = sum(len(item.text) for item in remaining)
+    total_items = remaining_items = 0
+    total_characters = remaining_characters = 0
+    for item in queue.items:
+        if item.action != "generate" or item.queue_id in omissions:
+            continue
+        length = len(item.text)
+        total_items += 1
+        total_characters += length
+        if not completed(item.queue_id):
+            remaining_items += 1
+            remaining_characters += length
     total_seconds = _rough_audio_seconds(total_characters)
     remaining_seconds = _rough_audio_seconds(remaining_characters)
     return GenerationResourceEstimate(
-        total_items=len(items),
-        remaining_items=len(remaining),
+        total_items=total_items,
+        remaining_items=remaining_items,
         total_text_characters=total_characters,
         remaining_text_characters=remaining_characters,
         rough_audio_seconds=total_seconds,
@@ -1801,23 +1816,10 @@ def _string_mapping(value: Mapping[object, object]) -> Mapping[str, object]:
     return {str(key): item for key, item in value.items()}
 
 
-def _generation_state_items(
-    state: Mapping[str, object],
-) -> dict[str, Mapping[str, object]]:
-    raw_items = state.get("items")
-    if not isinstance(raw_items, Mapping):
-        raise PregenerationSetupError("Generation state items are invalid")
-    result: dict[str, Mapping[str, object]] = {}
-    for queue_id, item in raw_items.items():
-        if not isinstance(queue_id, str) or not isinstance(item, Mapping):
-            raise PregenerationSetupError("Generation state items are invalid")
-        result[queue_id] = _string_mapping(item)
-    return result
-
-
 __all__ = [
     "ContentDiscovery",
     "GameContent",
+    "GenerationQueueUnavailable",
     "GenerationResourceEstimate",
     "PreparationEstimate",
     "PregenerationJob",

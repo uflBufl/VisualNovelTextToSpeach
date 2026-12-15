@@ -6,8 +6,7 @@
 
 ## Stories generation performance
 
-- [ ] Reuse the inspected state in `OfflineGenerationWorker._generate` when a complete story has speaker announcements enabled. `inspect` already calls `_inspect_state` before the second full read. Keep counts and missing names consistent, skip completed dialogue, and test missing, cached and disabled announcements.
-- [ ] Avoid rescanning item JSON for publication markers in `read_generation_batch`. Older readers reject extra indexes in `_verify`. Preserve existing databases and immutable review snapshots when evaluating an index or cache. Test unselected config-rebase and terminal-conflict markers, including changes by another writer.
+- [ ] Avoid scanning every item JSON for publication markers in `read_generation_batch`. Benchmark selected groups on interrupted Fish and MOSS copies. Keep full reads for unselected `config_rebase` and `terminal_conflict_resolution`, including updates by another writer. Older readers reject extra indexes in `_verify`, so check database and immutable review snapshot compatibility before changing the schema.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 

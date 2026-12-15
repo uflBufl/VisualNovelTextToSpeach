@@ -44,6 +44,7 @@ from vntts.pregeneration_generation import (
     OfflineGenerationError,
     OfflineGenerationResult,
     OfflineGenerationWorker,
+    generation_result_from_items,
     runtime_generation_state_path,
     validate_offline_generation_result,
 )
@@ -853,37 +854,14 @@ def _saved_generation_state(
 def _resume_from_state(
     generation_input: PregenerationInput, state: dict[str, object]
 ) -> tuple[OfflineGenerationResult, dict[str, str]]:
-    output = generation_input.output_directory
-    state_path = generation_state_path(output)
     items = _state_items(state)
     statuses: dict[str, str] = {}
-    live_fallbacks = 0
     for queue_id, item in items.items():
         status = _queue_status(item)
         if not isinstance(status, str):
             raise OfflineRecoveryError("Saved offline generation status is invalid")
         statuses[queue_id] = status
-        live_fallbacks += status == "live_fallback"
-    generated = sum(status in {"generated", "approved"} for status in statuses.values())
-    # A pending Fish retry is scheduled as new work, but still counts as a
-    # failed result until its replacement has been committed.
-    failed = sum(status in {"failed", "retrying"} for status in statuses.values())
-    result = OfflineGenerationResult(
-        output=output,
-        state=state_path,
-        generated=generated,
-        failed=failed,
-        other_terminal=sum(
-            status in {"live_fallback", "omitted", "not_reproducible"}
-            for status in statuses.values()
-        ),
-        pending_review=sum(
-            item.get("review_status") == "pending_review" for item in items.values()
-        ),
-        cancelled=sum(status == "cancelled" for status in statuses.values()),
-        live_fallbacks=live_fallbacks,
-    )
-    return result, statuses
+    return generation_result_from_items(generation_input, items), statuses
 
 
 def _terminalize_exhausted_failures(

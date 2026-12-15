@@ -212,6 +212,14 @@ class GenerationDatabaseTest(unittest.TestCase):
                 self.assertEqual(
                     database.read_progress_queue_sha256(path), progress.queue_sha256
                 )
+            self.assertEqual(
+                database.read_completed_queue_ids(
+                    path,
+                    queue_sha256=progress.queue_sha256,
+                    allowed_queue_ids=frozenset(value["items"]),
+                ),
+                {"one", "two", "live_fallback", "omitted"},
+            )
             self.assertFalse(summary.ready_lines)
             self.assertEqual(summary.recovery_queue_ids, {"cancelled", "failed"})
             self.assertEqual((summary.failed, summary.cancelled), (1, 1))
@@ -235,6 +243,11 @@ class GenerationDatabaseTest(unittest.TestCase):
                 for read in (
                     database.read_progress,
                     database.read_progress_queue_sha256,
+                    lambda path: database.read_completed_queue_ids(
+                        path,
+                        queue_sha256=value["queue_sha256"],
+                        allowed_queue_ids=frozenset(value["items"]),
+                    ),
                 ):
                     with self.assertRaisesRegex(
                         ValueError, "Invalid cancellation attempt count"
@@ -258,10 +271,33 @@ class GenerationDatabaseTest(unittest.TestCase):
                 for read in (
                     database.read_progress,
                     database.read_progress_queue_sha256,
+                    lambda path: database.read_completed_queue_ids(
+                        path,
+                        queue_sha256=value["queue_sha256"],
+                        allowed_queue_ids=frozenset(value["items"]),
+                    ),
                 ):
                     with self.assertRaises(ValueError):
                         read(path)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_storage_preflight_rejects_foreign_queue_and_unknown_items(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "generation-state.sqlite3"
+            value = state()
+            database.write_state(path, value)
+            with self.assertRaisesRegex(ValueError, "another queue"):
+                database.read_completed_queue_ids(
+                    path,
+                    queue_sha256="b" * 64,
+                    allowed_queue_ids=frozenset(value["items"]),
+                )
+            with self.assertRaisesRegex(ValueError, "unknown queue IDs"):
+                database.read_completed_queue_ids(
+                    path,
+                    queue_sha256=value["queue_sha256"],
+                    allowed_queue_ids=frozenset({"one"}),
+                )
 
     def test_preflight_and_result_reject_inconsistent_review_status(self):
         with TemporaryDirectory() as directory:
