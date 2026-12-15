@@ -162,6 +162,7 @@ class GenerationVoiceManifest:
         *,
         expected_sha256: str | None = None,
         strict_utf8: bool = False,
+        allow_legacy: bool = True,
     ) -> GenerationVoiceManifest:
         payload = read_regular_bytes(path)
         digest = hashlib.sha256(payload).hexdigest()
@@ -169,11 +170,19 @@ class GenerationVoiceManifest:
             raise BulkGenerationSourceChangedError(
                 "Recorded voice manifest changed during capture"
             )
-        return cls.from_snapshot(path, payload, digest, strict_utf8=strict_utf8)
+        return cls.from_snapshot(
+            path, payload, digest, strict_utf8=strict_utf8, allow_legacy=allow_legacy
+        )
 
     @classmethod
     def from_snapshot(
-        cls, path: Path, payload: bytes, digest: str, *, strict_utf8: bool
+        cls,
+        path: Path,
+        payload: bytes,
+        digest: str,
+        *,
+        strict_utf8: bool,
+        allow_legacy: bool = True,
     ) -> GenerationVoiceManifest:
         # Legacy recording attribution accepts the JSON decoder's byte encodings.
         try:
@@ -182,7 +191,7 @@ class GenerationVoiceManifest:
             raise VoiceManifestError(
                 f"Unable to read voice manifest {path}: {error}"
             ) from error
-        entries = validate_voice_manifest(document)
+        entries = validate_voice_manifest(document, allow_legacy=allow_legacy)
         return cls(path, digest, cast(_JsonObject, document), entries)
 
 

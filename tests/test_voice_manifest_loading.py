@@ -14,7 +14,11 @@ from vntts_artifacts.voice_manifest import load_voice_manifest as dependency_loa
 from tests.source_reference_fixtures import write_experimental_composite_voice_fixture
 from tests.symlink_support import symlink_or_skip
 from vntts import voices
-from vntts.authoring import experimental_composite_voice, workspace_inspection
+from vntts.authoring import (
+    experimental_composite_voice,
+    generation_manifest,
+    workspace_voice_runtime,
+)
 from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.cli_generation import _load_stable_voice_registry
 from vntts.authoring.experimental_composite_voice import (
@@ -268,6 +272,43 @@ class VoiceManifestLoadingTest(unittest.TestCase):
                     dependency_loader(output / "manifest.json"),
                 )
 
+    def _workspace(self, path):
+        return {
+            "voice_manifest": {
+                "path": path.name,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "controls": [],
+            }
+        }
+
+    def test_workspace_routing_requires_version_and_contained_references(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "manifest.json"
+            voice = {"character": "A", "speaker": "before"}
+            for document, reason in (
+                ({"voices": [voice]}, "version"),
+                (
+                    {"version": 2, "voices": [dict(voice, reference="../outside.wav")]},
+                    "reference",
+                ),
+                (
+                    {"version": 2, "voices": [dict(voice, reference="outside.wav")]},
+                    "control inventory",
+                ),
+            ):
+                with self.subTest(reason=reason):
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, reason):
+                        workspace_voice_runtime.load_workspace_voice_routing(
+                            root, self._workspace(path)
+                        )
+            symlink_or_skip(root / "outside.wav", root / "recording.wav")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                workspace_voice_runtime.load_workspace_voice_routing(
+                    root, self._workspace(path)
+                )
+
     def test_readiness_projects_one_document_for_registry_and_overrides(self):
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "manifest.json"
@@ -277,14 +318,29 @@ class VoiceManifestLoadingTest(unittest.TestCase):
             }
             path.write_text(json.dumps(document), encoding="utf-8")
 
+            workspace = self._workspace(path)
+            validate = generation_manifest.validate_voice_manifest
+
             def capture_current(*args, **kwargs):
-                captured = load_voice_manifest(*args, **kwargs)
+                captured = validate(*args, **kwargs)
                 path.write_text("{", encoding="utf-8")
                 return captured
 
-            with patch.object(
-                workspace_inspection, "load_voice_manifest", side_effect=capture_current
+            with (
+                patch.object(
+                    generation_manifest,
+                    "validate_voice_manifest",
+                    side_effect=capture_current,
+                ) as checked,
+                patch.object(voices, "validate_voice_manifest", checked),
             ):
-                registry, overrides = workspace_inspection._load_voice_routing(path)
-            self.assertEqual(registry.resolve("A").speaker, "before")
-            self.assertEqual(overrides, {})
+                routing = workspace_voice_runtime.load_workspace_voice_routing(
+                    path.parent, workspace
+                )
+            checked.assert_called_once()
+            self.assertEqual(routing.registry.resolve("A").speaker, "before")
+            self.assertEqual(routing.overrides, {})
+            with self.assertRaisesRegex(ValueError, "snapshot was modified"):
+                workspace_voice_runtime.load_workspace_voice_routing(
+                    path.parent, workspace
+                )

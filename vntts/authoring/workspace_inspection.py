@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import socket
 import sys
@@ -23,7 +22,7 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
     VoiceGenerationQueueItem,
 )
-from vntts_artifacts.voice_manifest import VoiceManifestError, validate_voice_manifest
+from vntts_artifacts.voice_manifest import VoiceManifestError
 
 import vntts.authoring.legacy_import as legacy_import
 from vntts.authoring.audio_event_workspace import (
@@ -69,10 +68,6 @@ from vntts.authoring.missing_voice_policy import (
     generation_voice_ready,
 )
 from vntts.authoring.publication import publication_errors
-from vntts.authoring.source_reference_bindings import (
-    SourceReferenceBindingError,
-    queue_voice_overrides_from_manifest,
-)
 from vntts.authoring.speech_quality import (
     SPEECH_QUALITY_ANALYSIS_VERSION,
     measure_generated_speech_bytes,
@@ -111,13 +106,14 @@ from vntts.authoring.workspace_authority import (
     load_workspace_authority,
 )
 from vntts.authoring.workspace_config import (
+    WorkspaceVoiceSnapshot,
+    load_workspace_voice_snapshot,
     workspace_audio_event_spoken_projection_queue_ids,
     workspace_queue_sha256,
 )
 from vntts.authoring.workspace_creation import (
     _failure_reference_runtime_binding,
     _optional_text,
-    _selected_voice_manifest,
     _workspace_missing_voice_policy,
     default_workspaces_root,
 )
@@ -125,14 +121,18 @@ from vntts.authoring.workspace_state import (
     cached_workspace_generation_state,
     shared_workspace_state_reads,
 )
+from vntts.authoring.workspace_voice_runtime import (
+    WorkspaceVoiceRouting,
+    project_voice_routing,
+    workspace_voice_catalog,
+)
 from vntts.document_identity import canonical_document_sha256, sha256_file
-from vntts.json_types import decode_json, has_schema_version
+from vntts.json_types import has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import (
-    CharacterVoiceRegistry,
-    load_voice_manifest,
+    CharacterVoice,
     synthesis_character_for_line,
 )
 
@@ -270,14 +270,8 @@ def inspect_workspace(
         workspace_directory, load_projection_details=False
     )
     return _inspect_workspace_from_read(
-        read.directory,
-        read.workspace,
-        read.queue_path,
-        read.output,
-        read.queue,
-        read.state_path,
-        read.state,
-        voice_manifest=voice_manifest,
+        read,
+        _inspection_voice_routing(read, voice_manifest),
         local_process_id=local_process_id,
         local_process_started_at=local_process_started_at,
         process_checker=process_checker,
@@ -285,21 +279,32 @@ def inspect_workspace(
     )
 
 
+def _inspection_voice_routing(
+    read: _WorkbenchProjectionRead, voice_manifest: str | Path | None = None
+) -> WorkspaceVoiceRouting | None:
+    snapshot = load_workspace_voice_snapshot(
+        read.directory,
+        read.workspace,
+        voice_manifest,
+        error_type=AuthoringWorkbenchError,
+    )
+    if snapshot is None:
+        return None
+    return project_voice_routing(
+        read.directory, read.workspace, snapshot, error_type=AuthoringWorkbenchError
+    )
+
+
 def _inspect_workspace_from_read(
-    directory: Path,
-    workspace: JsonDocument,
-    queue_path: Path,
-    output: Path,
-    queue: VoiceGenerationQueue,
-    state_path: Path | None,
-    state: JsonDocument | None,
+    read: _WorkbenchProjectionRead,
+    routing: WorkspaceVoiceRouting | None,
     *,
-    voice_manifest: str | Path | None = None,
     local_process_id: int | None = None,
     local_process_started_at: str | None = None,
     process_checker: Callable[[int], bool] = process_is_alive,
     process_start_checker: Callable[[int], str | None] = process_started_at,
 ) -> WorkspaceSummary:
+    workspace, queue, state = read.workspace, read.queue, read.state
     state_items = {} if state is None else _inspection_state_items(state)
 
     audio_event_config = workspace.get("audio_event_composition")
@@ -384,21 +389,14 @@ def _inspect_workspace_from_read(
         | live_fallback_ids
         | omitted_ids
     )
-    selected_voice_manifest = _selected_voice_manifest(
-        directory, workspace, voice_manifest
-    )
-    missing_voice_ids, blocked_reasons = _voice_readiness(
-        workspace,
-        spoken,
-        completed_ids,
-        selected_voice_manifest,
-        directory=directory,
+    missing_voice_ids, blocked_reasons = _routed_voice_readiness(
+        workspace, spoken, completed_ids, routing
     )
     blocked_reasons = (*_workspace_control_reasons(workspace), *blocked_reasons)
     pending_ids = reviewable_ids - completed_ids - missing_voice_ids
     active = _active_attempt(state.get("active") if state else None, spoken_ids)
     runtime_status = _runtime_status(
-        output,
+        read.output,
         active,
         len(pending_ids),
         len(generated_ids),
@@ -422,7 +420,7 @@ def _inspect_workspace_from_read(
         queue, relevant
     )
     return WorkspaceSummary(
-        directory=directory,
+        directory=read.directory,
         title=_required_text(workspace.get("title"), "Workspace title"),
         runtime_status=runtime_status,
         queue_items=len(queue.items),
@@ -447,16 +445,14 @@ def _inspect_workspace_from_read(
         recoverable_source_audio=recoverable_source_audio,
         manual_review=manual_review,
         resolve_audio=resolve_audio,
-        missing_voice=(
-            len(missing_voice_ids) if selected_voice_manifest is not None else None
-        ),
+        missing_voice=(len(missing_voice_ids) if routing is not None else None),
         blocked_reasons=blocked_reasons,
         active=active,
         failure_reasons=tuple(failures.most_common()),
-        queue=queue_path,
-        output=output,
-        state=state_path,
-        voice_manifest=selected_voice_manifest,
+        queue=read.queue_path,
+        output=read.output,
+        state=read.state_path,
+        voice_manifest=None if routing is None else routing.manifest.path,
         latest_line=latest_line,
         latest_text=latest_text,
         latest_status=latest_status,
@@ -817,19 +813,9 @@ def inspect_generation_readiness(
     read = _load_workbench_projection_read(
         workspace_directory, load_projection_details=False
     )
-    summary = _inspect_workspace_from_read(
-        read.directory,
-        read.workspace,
-        read.queue_path,
-        read.output,
-        read.queue,
-        read.state_path,
-        read.state,
-    )
     return _inspect_generation_readiness_from_read(
-        read.directory,
         read.workspace,
-        summary,
+        _inspection_voice_routing(read),
         read.queue,
         read.state,
         queue_ids=queue_ids,
@@ -838,9 +824,8 @@ def inspect_generation_readiness(
 
 
 def _inspect_generation_readiness_from_read(
-    directory: Path,
     workspace: JsonDocument,
-    summary: WorkspaceSummary,
+    routing: WorkspaceVoiceRouting | None,
     queue: VoiceGenerationQueue,
     state: JsonDocument | None,
     *,
@@ -877,14 +862,7 @@ def _inspect_generation_readiness_from_read(
         backend=_optional_text(run_config.get("backend")),
         regenerate_existing=regenerate_existing,
     )
-    manifest = summary.voice_manifest
-    missing, reasons = _voice_readiness(
-        workspace,
-        candidates,
-        set(),
-        manifest,
-        directory=directory,
-    )
+    missing, reasons = _routed_voice_readiness(workspace, candidates, set(), routing)
     reasons = (
         *_workspace_control_reasons(control_workspace),
         *reasons,
@@ -900,8 +878,8 @@ def _inspect_generation_readiness_from_read(
         selected=len(candidates),
         pending=pending,
         failed=failed,
-        ready=len(candidates) - len(missing) if manifest is not None else 0,
-        missing_voice=len(missing) if manifest is not None else None,
+        ready=len(candidates) - len(missing) if routing is not None else 0,
+        missing_voice=len(missing) if routing is not None else None,
         blocked_reasons=reasons,
         queue_ids=tuple(item.queue_id for item in candidates),
     )
@@ -1054,82 +1032,26 @@ def workspace_voice_snapshot(
 ) -> tuple[WorkspaceVoice, ...]:
     """Load exact hash-bound voice tokens without trusting cached resolved paths."""
     directory, workspace = _load_workspace(workspace_directory)
-    return _workspace_voice_snapshot_from_read(directory, workspace)
-
-
-def _workspace_voice_snapshot_from_read(
-    directory: Path, workspace: JsonDocument
-) -> tuple[WorkspaceVoice, ...]:
-    voices, _controls = _workspace_voice_projection_from_read(
-        directory, workspace, verify_controls=True
+    snapshot = load_workspace_voice_snapshot(
+        directory, workspace, error_type=AuthoringWorkbenchError
     )
-    return voices
-
-
-def _workspace_voice_projection_from_read(
-    directory: Path, workspace: JsonDocument, *, verify_controls: bool
-) -> tuple[tuple[WorkspaceVoice, ...], tuple[tuple[Path, str], ...]]:
-    voice = workspace.get("voice_manifest")
-    if not isinstance(voice, dict):
-        return (), ()
-    manifest_path = _within(
-        directory,
-        _safe_relative(voice.get("path"), "Voice manifest snapshot"),
-        "Voice manifest snapshot",
-    )
-    payload = _read_bound_bytes(
-        manifest_path,
-        _require_sha256(voice.get("sha256"), "Voice manifest snapshot SHA-256"),
-        "Voice manifest snapshot",
-    )
+    if snapshot is None:
+        return ()
     try:
-        document = decode_json(payload.decode("utf-8"))
-        entries = validate_voice_manifest(document)
-    except (UnicodeDecodeError, json.JSONDecodeError, VoiceManifestError) as error:
+        # Legacy workspaces can still display their stored voices.
+        _, registry = workspace_voice_catalog(snapshot, allow_legacy=True)
+    except VoiceManifestError as error:
         raise AuthoringWorkbenchError(
             f"Workspace voice manifest snapshot is invalid: {error}"
         ) from error
-    controls = {}
-    for control in voice.get("controls", []):
-        if not isinstance(control, dict):
-            raise AuthoringWorkbenchError("Workspace voice control is malformed")
-        path = _within(
-            directory,
-            _safe_relative(control.get("path"), "Voice reference snapshot"),
-            "Voice reference snapshot",
-        )
-        controls[path] = _require_sha256(
-            control.get("sha256"), "Voice reference snapshot SHA-256"
-        )
-    values = []
-    used = set()
-    for entry in entries:
-        references = []
-        for value in entry.references:
-            relative = _safe_relative(value, "Voice reference")
-            path = _within(manifest_path.parent, relative, "Voice reference")
-            expected = controls.get(path)
-            if expected is None:
-                raise AuthoringWorkbenchError(
-                    f"Voice reference is absent from workspace controls: {value!r}"
-                )
-            if verify_controls:
-                _read_bound_bytes(path, expected, "Voice reference snapshot")
-            references.append(path)
-            used.add(path)
-        values.append(
-            WorkspaceVoice(
-                character=entry.character,
-                speaker=entry.speaker,
-                aliases=entry.aliases,
-                references=tuple(references),
-            )
-        )
-    if used != set(controls):
-        raise AuthoringWorkbenchError(
-            "Workspace voice control inventory does not match the manifest snapshot"
-        )
-    return tuple(values), tuple(controls.items())
+    return _workspace_voices(registry.unique_voices())
+
+
+def _workspace_voices(voices: tuple[CharacterVoice, ...]) -> tuple[WorkspaceVoice, ...]:
+    return tuple(
+        WorkspaceVoice(voice.character, voice.speaker, voice.aliases, voice.references)
+        for voice in voices
+    )
 
 
 def _load_bound_story_document(
@@ -1277,13 +1199,6 @@ def _load_workbench_projection_read_scoped(
         if load_projection_details
         else None
     )
-    voices, voice_controls = (
-        _workspace_voice_projection_from_read(
-            directory, workspace, verify_controls=False
-        )
-        if load_projection_details
-        else ((), ())
-    )
     if sha256_file(directory / "workspace.json") != workspace_sha256:
         raise AuthoringWorkbenchError("Workspace authority changed while it was loaded")
     return _WorkbenchProjectionRead(
@@ -1297,8 +1212,6 @@ def _load_workbench_projection_read_scoped(
         state=state,
         state_sha256=state_sha256,
         story=story,
-        voices=voices,
-        voice_controls=voice_controls,
     )
 
 
@@ -1311,14 +1224,10 @@ def load_workbench_projection_data(
 ) -> WorkbenchProjectionData:
     """Build one full UI projection from one bounded authority read."""
     read = _load_workbench_projection_read(workspace_directory)
+    routing = _inspection_voice_routing(read)
     summary = _inspect_workspace_from_read(
-        read.directory,
-        read.workspace,
-        read.queue_path,
-        read.output,
-        read.queue,
-        read.state_path,
-        read.state,
+        read,
+        routing,
         local_process_id=local_process_id,
         local_process_started_at=local_process_started_at,
     )
@@ -1346,9 +1255,8 @@ def load_workbench_projection_data(
         read.story, read.queue, selected
     )
     readiness = _inspect_generation_readiness_from_read(
-        read.directory,
         read.workspace,
-        summary,
+        routing,
         read.queue,
         read.state,
         queue_ids=queue_ids,
@@ -1364,8 +1272,8 @@ def load_workbench_projection_data(
         collections=collections,
         collection_selection=collection_selection,
         history=history,
-        voices=read.voices,
-        _voice_controls=read.voice_controls,
+        voices=() if routing is None else _workspace_voices(routing.catalog),
+        _voice_controls=() if routing is None else tuple(routing.references.items()),
     )
 
 
@@ -1394,7 +1302,7 @@ def generation_command(
     read = _load_workbench_projection_read(
         workspace_directory, load_projection_details=False
     )
-    directory, workspace = read.directory, read.workspace
+    workspace = read.workspace
     policy, repair_policy, projection_ids, queue_ids = _generation_scope(
         workspace, queue_ids, retries
     )
@@ -1404,29 +1312,19 @@ def generation_command(
         model=model,
         generation_profile=generation_profile,
     )
-    summary = _inspect_workspace_from_read(
-        directory,
-        workspace,
-        read.queue_path,
-        read.output,
-        read.queue,
-        read.state_path,
-        read.state,
-        voice_manifest=voice_manifest,
-    )
+    routing = _inspection_voice_routing(read, voice_manifest)
     readiness = _inspect_generation_readiness_from_read(
-        directory,
         workspace,
-        summary,
+        routing,
         read.queue,
         read.state,
         queue_ids=queue_ids,
         regenerate_existing=regenerate_existing,
+        projection_ids=projection_ids,
     )
     if readiness.blocked_reasons:
         raise AuthoringWorkbenchError("; ".join(readiness.blocked_reasons))
-    manifest = summary.voice_manifest
-    if manifest is None:
+    if routing is None:
         raise AuthoringWorkbenchError("Select an existing voice manifest")
     if backend not in {
         "pocket-tts",
@@ -1439,9 +1337,8 @@ def generation_command(
         raise AuthoringWorkbenchError(f"Unsupported generation backend: {backend!r}")
     configured_narrator = _configured_narrator(workspace, narrator_character)
     command = _base_generation_command(
-        directory,
-        summary,
-        manifest,
+        read,
+        routing.manifest.path,
         backend,
         configured_narrator,
         retries,
@@ -1546,8 +1443,7 @@ def _configured_narrator(
 
 
 def _base_generation_command(
-    directory: Path,
-    summary: WorkspaceSummary,
+    read: _WorkbenchProjectionRead,
     manifest: Path,
     backend: str,
     configured_narrator: str,
@@ -1560,13 +1456,13 @@ def _base_generation_command(
         "vntts.authoring.cli",
         "generate",
         "--workspace",
-        str(directory),
+        str(read.directory),
         "--queue",
-        str(summary.queue),
+        str(read.queue_path),
         "--output",
-        str(summary.output),
+        str(read.output),
         "--voice-manifest",
-        str(manifest.resolve()),
+        str(manifest),
         "--backend",
         backend,
         "--narrator-character",
@@ -1669,13 +1565,15 @@ def generation_control_bindings(
     audio_event_spoken_projection_queue_ids: Iterable[object] | None = None,
 ) -> dict[Path, str]:
     directory, workspace = _load_workspace(workspace_directory)
-    selected_manifest = _selected_voice_manifest(directory, workspace)
-    selected_manifest = _validate_generation_paths(
+    snapshot = load_workspace_voice_snapshot(
+        directory, workspace, error_type=AuthoringWorkbenchError
+    )
+    snapshot = _validate_generation_paths(
         directory,
         queue=queue,
         output=output,
         voice_manifest=voice_manifest,
-        selected_manifest=selected_manifest,
+        snapshot=snapshot,
     )
     policy = _missing_voice_policy(missing_voice_policy)
     repair_policy = _failure_repair_policy(failure_repair_policy)
@@ -1696,7 +1594,11 @@ def generation_control_bindings(
         raise AuthoringWorkbenchError(
             "Narrator selection differs from workspace config"
         )
-    return _generation_voice_control_bindings(directory, workspace, selected_manifest)
+    bindings = {snapshot.path: snapshot.sha256, **snapshot.references}
+    runtime_binding = _failure_reference_runtime_binding(directory, workspace)
+    if runtime_binding is not None:
+        bindings.update(runtime_binding.controls)
+    return bindings
 
 
 def _validate_generation_paths(
@@ -1705,19 +1607,17 @@ def _validate_generation_paths(
     queue: str | Path,
     output: str | Path,
     voice_manifest: str | Path,
-    selected_manifest: Path | None,
-) -> Path:
+    snapshot: WorkspaceVoiceSnapshot | None,
+) -> WorkspaceVoiceSnapshot:
     if Path(queue).expanduser().resolve() != (directory / "queue.jsonl").resolve():
         raise AuthoringWorkbenchError("Generation queue differs from workspace config")
     if Path(output).expanduser().resolve() != (directory / "generated-audio").resolve():
         raise AuthoringWorkbenchError("Generation output differs from workspace config")
-    if selected_manifest is None or (
-        Path(voice_manifest).expanduser().resolve() != selected_manifest
-    ):
+    if snapshot is None or Path(voice_manifest).expanduser().resolve() != snapshot.path:
         raise AuthoringWorkbenchError(
             "Generation voice manifest differs from workspace config"
         )
-    return selected_manifest
+    return snapshot
 
 
 def _missing_voice_policy(value: object) -> MissingVoicePolicy:
@@ -1754,28 +1654,6 @@ def _generation_projection_ids(values: Iterable[object] | None) -> tuple[str, ..
             "Audio-event spoken projection queue IDs must be unique"
         )
     return queue_ids
-
-
-def _generation_voice_control_bindings(
-    directory: Path, workspace: dict[str, object], selected_manifest: Path
-) -> dict[Path, str]:
-    voice = workspace["voice_manifest"]
-    if not isinstance(voice, dict):
-        raise AuthoringWorkbenchError("Workspace voice manifest must be an object")
-    bindings = {
-        selected_manifest: _required_text(voice.get("sha256"), "Voice manifest SHA-256")
-    }
-    for control in voice["controls"]:
-        path = _within(
-            directory,
-            _safe_relative(control["path"], "Voice reference snapshot"),
-            "Voice reference snapshot",
-        )
-        bindings[path] = control["sha256"]
-    runtime_binding = _failure_reference_runtime_binding(directory, workspace)
-    if runtime_binding is not None:
-        bindings.update(runtime_binding.controls)
-    return bindings
 
 
 def generation_output_identity(workspace_directory: str | Path) -> dict[str, str | int]:
@@ -1919,12 +1797,24 @@ def _voice_readiness(
 ) -> tuple[set[str], tuple[str, ...]]:
     if manifest_path is None:
         return set(), ("Select an existing voice manifest",)
-    registry, queue_overrides = _load_voice_routing(manifest_path)
+    path = Path(manifest_path).expanduser()
     if directory is None:
-        directory = Path(manifest_path).expanduser().resolve().parents[2]
-    registry, queue_overrides = _extend_voice_routing(
-        directory, workspace, registry, queue_overrides
+        directory = path.resolve().parent.parent.parent
+    routing = project_voice_routing(
+        directory, workspace, path, error_type=AuthoringWorkbenchError
     )
+    return _routed_voice_readiness(workspace, spoken, completed_ids, routing)
+
+
+def _routed_voice_readiness(
+    workspace: WorkspaceDocument,
+    spoken: Iterable[VoiceGenerationQueueItem],
+    completed_ids: set[str],
+    routing: WorkspaceVoiceRouting | None,
+) -> tuple[set[str], tuple[str, ...]]:
+    if routing is None:
+        return set(), ("Select an existing voice manifest",)
+    queue_overrides = routing.overrides
     narrator = str(workspace.get("narrator_character") or "Narrator")
     run_config = workspace.get("run_config")
     backend = (
@@ -1938,83 +1828,52 @@ def _voice_readiness(
         else None
     )
     policy = _workspace_missing_voice_policy(workspace)
-    narrator_voice = registry.resolve(narrator)
+    narrator_voice = routing.resolve(narrator)
     narrator_ready = (
         backend == "zonos3-mini"
         and narrator_voice is None
         or generation_voice_ready(narrator_voice, backend, model_name=model)
     )
-    missing = set()
-    for item in spoken:
-        if item.queue_id in completed_ids:
-            continue
-        requested_character = synthesis_character_for_line(
-            item.speaker, item.voice_character
-        )
-        override = queue_overrides.get(item.queue_id)
-        character = override or requested_character
+
+    def is_ready(character: str, *, overridden: bool) -> bool:
         if character == "Narrator":
-            if not narrator_ready and not (
+            return narrator_ready or (
                 backend in {"pocket-tts", "zonos3-mini"} and narrator_voice is None
-            ):
-                missing.add(item.queue_id)
-            continue
-        voice = registry.resolve(character)
+            )
+        voice = routing.resolve(character)
         if generation_voice_ready(voice, backend, model_name=model):
-            continue
-        if (
-            override is None
+            return True
+        return (
+            not overridden
             and narrator_ready
-            and policy.applies_to(requested_character)
+            and policy.applies_to(character)
             and (
                 voice is None
                 or not generation_voice_configured(
                     backend, voice.speaker, voice.references, model_name=model
                 )
             )
-        ):
+        )
+
+    ready: dict[tuple[str, bool], bool] = {}
+    missing = set()
+    for item in spoken:
+        if item.queue_id in completed_ids:
             continue
-        missing.add(item.queue_id)
+        override = queue_overrides.get(item.queue_id)
+        character = override or synthesis_character_for_line(
+            item.speaker, item.voice_character
+        )
+        key = (character, override is not None)
+        if key not in ready:
+            ready[key] = is_ready(character, overridden=override is not None)
+        if not ready[key]:
+            missing.add(item.queue_id)
     if missing:
         return missing, (
             f"Voice references are missing or unsafe for {len(missing)} queued line(s)",
         )
     return missing, ()
-
-
-def _load_voice_routing(
-    manifest_path: str | Path,
-) -> tuple[CharacterVoiceRegistry, dict[str, str]]:
-    try:
-        document, entries = load_voice_manifest(manifest_path, allow_legacy=False)
-        registry = CharacterVoiceRegistry.from_document(document, manifest_path)
-        overrides = queue_voice_overrides_from_manifest(document, voices=entries)
-    except (SourceReferenceBindingError, VoiceManifestError, OSError) as error:
-        raise AuthoringWorkbenchError(
-            f"Unable to load voice manifest: {error}"
-        ) from error
-    return registry, overrides
-
-
-def _extend_voice_routing(
-    directory: Path,
-    workspace: WorkspaceDocument,
-    registry: CharacterVoiceRegistry,
-    queue_overrides: dict[str, str],
-) -> tuple[CharacterVoiceRegistry, dict[str, str]]:
-    runtime_binding = _failure_reference_runtime_binding(directory, workspace)
-    if runtime_binding is None:
-        return registry, queue_overrides
-    try:
-        registry = CharacterVoiceRegistry(
-            (*registry.unique_voices(), *runtime_binding.voices)
-        )
-    except VoiceManifestError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    return registry, {
-        **queue_overrides,
-        **runtime_binding.queue_voice_overrides,
-    }
 
 
 def inspect_voice_readiness(
@@ -2121,8 +1980,6 @@ __all__ = [
     "_voice_readiness",
     "_workspace_collections_from_document",
     "_workspace_control_reasons",
-    "_workspace_voice_projection_from_read",
-    "_workspace_voice_snapshot_from_read",
     "discover_imports",
     "discover_workspaces",
     "generation_command",

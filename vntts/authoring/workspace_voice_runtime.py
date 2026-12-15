@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -13,17 +13,21 @@ from vntts.authoring.failure_reference_binding_records import (
     FailureReferenceBindingError,
     load_failure_reference_binding_document,
 )
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.source_reference_bindings import (
     SourceReferenceBindingError,
     queue_voice_overrides_from_manifest,
 )
-from vntts.authoring.workspace_config import selected_voice_manifest_path
+from vntts.authoring.workspace_config import (
+    WorkspaceVoiceSnapshot,
+    load_workspace_voice_snapshot,
+)
 from vntts.authoring.workspace_foundation import (
     contained_path,
     read_regular_file,
     safe_relative_path,
 )
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry, load_voice_manifest
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 @dataclass(frozen=True)
@@ -135,56 +139,118 @@ def load_failure_reference_runtime_binding(
     )
 
 
-def load_workspace_voice_registry(
+@dataclass(frozen=True)
+class WorkspaceVoiceRouting:
+    """Voices and exact queue routes from one checked workspace selection."""
+
+    manifest: GenerationVoiceManifest
+    catalog: tuple[CharacterVoice, ...]
+    registry: CharacterVoiceRegistry
+    overrides: dict[str, str]
+    failure_binding: FailureReferenceRuntimeBinding | None
+    references: dict[Path, str]
+
+    _resolved: dict[str, CharacterVoice | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def resolve(self, character: str) -> CharacterVoice | None:
+        # Keep ownership checks local to this projection. Playback, generation
+        # and publication check their inputs independently.
+        if character not in self._resolved:
+            self._resolved[character] = self.registry.resolve(character)
+        return self._resolved[character]
+
+    def controls(self) -> dict[Path, str]:
+        controls = {self.manifest.path: self.manifest.sha256, **self.references}
+        if self.failure_binding is not None:
+            controls.update(self.failure_binding.controls)
+        return controls
+
+    def reference_sha256(self, path: Path) -> str:
+        if self.failure_binding is not None and path in self.failure_binding.controls:
+            return self.failure_binding.controls[path]
+        return self.references[path]
+
+
+def load_workspace_voice_routing(
     directory: str | Path,
     workspace: Mapping[str, object],
     *,
     error_type: type[Exception] = ValueError,
-) -> CharacterVoiceRegistry:
-    """Build the effective manifest plus failure-reference voice registry."""
-    manifest = selected_voice_manifest_path(directory, workspace, error_type=error_type)
-    if manifest is None:
-        raise error_type("Workspace has no voice manifest snapshot")
-    try:
-        registry = CharacterVoiceRegistry.from_file(manifest)
-    except VoiceManifestError as error:
-        raise error_type(str(error)) from error
-    runtime_binding = load_failure_reference_runtime_binding(
+) -> WorkspaceVoiceRouting:
+    snapshot = load_workspace_voice_snapshot(
         directory, workspace, error_type=error_type
     )
-    if runtime_binding is None:
-        return registry
-    try:
-        return CharacterVoiceRegistry(
-            (*registry.unique_voices(), *runtime_binding.voices)
+    if snapshot is None:
+        raise error_type("Workspace has no voice manifest snapshot")
+    return project_voice_routing(directory, workspace, snapshot, error_type=error_type)
+
+
+def workspace_voice_catalog(
+    snapshot: WorkspaceVoiceSnapshot, *, allow_legacy: bool
+) -> tuple[GenerationVoiceManifest, CharacterVoiceRegistry]:
+    """Build the catalog from the checked bytes, before adding repair voices."""
+    manifest = GenerationVoiceManifest.from_snapshot(
+        snapshot.path,
+        snapshot.payload,
+        snapshot.sha256,
+        strict_utf8=True,
+        allow_legacy=allow_legacy,
+    )
+    registry = CharacterVoiceRegistry.from_validated_manifest(
+        manifest.document, manifest.entries, manifest.path
+    )
+    if {
+        ref for voice in registry.unique_voices() for ref in voice.references
+    } != snapshot.references.keys():
+        raise VoiceManifestError(
+            "Workspace voice control inventory does not match the manifest snapshot"
         )
-    except VoiceManifestError as error:
-        raise error_type(str(error)) from error
+    return manifest, registry
 
 
-def load_workspace_queue_voice_overrides(
+def project_voice_routing(
     directory: str | Path,
     workspace: Mapping[str, object],
+    snapshot: WorkspaceVoiceSnapshot | Path,
     *,
     error_type: type[Exception] = ValueError,
-) -> dict[str, str]:
-    """Load exact manifest and failure-reference queue voice overrides."""
-    manifest = selected_voice_manifest_path(directory, workspace, error_type=error_type)
-    if manifest is None:
-        raise error_type("Workspace has no voice manifest snapshot")
+) -> WorkspaceVoiceRouting:
+    """Resolve paths once, applying failure overrides after manifest overrides."""
     try:
-        document, entries = load_voice_manifest(manifest, allow_legacy=False)
-        overrides = queue_voice_overrides_from_manifest(document, voices=entries)
+        if isinstance(snapshot, Path):
+            # External readiness has no bound WAV inventory.
+            if snapshot.is_symlink():
+                raise VoiceManifestError("Voice manifest cannot be a symlink")
+            manifest = GenerationVoiceManifest.load(
+                snapshot.resolve(), strict_utf8=True, allow_legacy=False
+            )
+            registry = CharacterVoiceRegistry.from_validated_manifest(
+                manifest.document, manifest.entries, manifest.path
+            )
+            references: dict[Path, str] = {}
+        else:
+            manifest, registry = workspace_voice_catalog(snapshot, allow_legacy=False)
+            references = snapshot.references
+        overrides = queue_voice_overrides_from_manifest(
+            manifest.document, voices=manifest.entries
+        )
     except (SourceReferenceBindingError, VoiceManifestError, OSError) as error:
-        raise error_type(
-            f"Unable to load carry-forward queue voice bindings: {error}"
-        ) from error
-    runtime_binding = load_failure_reference_runtime_binding(
+        raise error_type(f"Unable to load voice manifest: {error}") from error
+    catalog = registry.unique_voices()
+    binding = load_failure_reference_runtime_binding(
         directory, workspace, error_type=error_type
     )
-    if runtime_binding is None:
-        return overrides
-    return {**overrides, **runtime_binding.queue_voice_overrides}
+    if binding is not None:
+        try:
+            registry = CharacterVoiceRegistry((*catalog, *binding.voices))
+        except VoiceManifestError as error:
+            raise error_type(str(error)) from error
+        overrides.update(binding.queue_voice_overrides)
+    return WorkspaceVoiceRouting(
+        manifest, catalog, registry, overrides, binding, references
+    )
 
 
 def _read_bound_bytes(
@@ -230,6 +296,8 @@ def _text_mapping(
 __all__ = [
     "FailureReferenceRuntimeBinding",
     "load_failure_reference_runtime_binding",
-    "load_workspace_queue_voice_overrides",
-    "load_workspace_voice_registry",
+    "WorkspaceVoiceRouting",
+    "load_workspace_voice_routing",
+    "project_voice_routing",
+    "workspace_voice_catalog",
 ]

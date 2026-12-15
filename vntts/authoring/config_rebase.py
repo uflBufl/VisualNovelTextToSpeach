@@ -11,7 +11,6 @@ from pathlib import Path
 
 from durable_file import atomic_write_json
 from vntts_artifacts import VoiceGenerationQueue, VoiceGenerationQueueItem
-from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import (
@@ -58,7 +57,8 @@ from vntts.authoring.workbench import (
     safe_workspace_relative_path,
 )
 from vntts.authoring.workspace_config import (
-    selected_voice_manifest_path,
+    WorkspaceVoiceSnapshot,
+    load_workspace_voice_snapshot,
     workspace_id_for_config,
     workspace_missing_voice_policy,
     workspace_successor_config_fingerprint,
@@ -66,14 +66,12 @@ from vntts.authoring.workspace_config import (
 from vntts.authoring.workspace_foundation import load_generation_state_proof
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
-    load_failure_reference_runtime_binding,
-    load_workspace_queue_voice_overrides,
-    load_workspace_voice_registry,
+    WorkspaceVoiceRouting,
+    project_voice_routing,
 )
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import contained_no_replace_destination
-from vntts.voices import CharacterVoiceRegistry, load_voice_manifest
 
 CONFIG_REBASE_SCHEMA = "vntts.authoring-workspace-config-rebase"
 CONFIG_REBASE_VERSION = 4
@@ -131,15 +129,11 @@ class _RebaseState:
 
 @dataclass(frozen=True)
 class _RebaseRouteSelection:
-    source_registry: CharacterVoiceRegistry
-    target_registry: CharacterVoiceRegistry
-    source_overrides: Mapping[str, str]
-    target_overrides: Mapping[str, str]
-    source_failure_binding: FailureReferenceRuntimeBinding | None
+    source: WorkspaceVoiceRouting
+    target: WorkspaceVoiceRouting
     source_policy: MissingVoicePolicy
     target_policy: MissingVoicePolicy
     target_reference_sha256s: set[str]
-    target_voice: Path
     retired_variants: Sequence[JsonObject]
     known_role_reuse: object
 
@@ -267,7 +261,7 @@ def _publish_rebase_workspace(
     state = _load_rebase_state(selection)
     routes = _select_rebase_routes(selection, composition)
     projected_state, records = _project_terminal_state(selection, state, routes)
-    rebase = _rebase_ledger(selection, state, routes.target_voice, records)
+    rebase = _rebase_ledger(selection, state, routes, records)
     fingerprint = _rebase_config_fingerprint(selection, rebase, composition)
     workspace_id = workspace_id_for_config(selection.target_import_id, fingerprint)
     destination = contained_no_replace_destination(
@@ -288,6 +282,15 @@ def _publish_rebase_workspace(
             workspace_id,
             fingerprint,
         )
+        # Compare with the bytes actually copied, including repair bindings.
+        # The final snapshot check also covers any changes after the copy.
+        copied = dict(snapshots)
+        for routing in (routes.source, routes.target):
+            for path, digest in routing.controls().items():
+                if copied.get(path) != digest:
+                    raise AuthoringWorkbenchError(
+                        f"Config rebase voice input changed during publication: {path}"
+                    )
         _validate_staged_rebase(staging, workspace, projected_state, snapshots, leases)
         return _publish_staged_rebase(staging, destination, rebase, leases)
 
@@ -363,36 +366,13 @@ def _load_captured_rebase_state(
 def _select_rebase_routes(
     selection: _RebaseSelection, composition: JsonObject | None
 ) -> _RebaseRouteSelection:
-    source_registry = load_workspace_voice_registry(
-        selection.source_directory,
-        selection.source_document,
-        error_type=AuthoringWorkbenchError,
+    source = _rebase_voice_routing(
+        selection.source_directory, selection.source_document
     )
-    target_registry = load_workspace_voice_registry(
-        selection.target_directory,
-        selection.target_document,
-        error_type=AuthoringWorkbenchError,
+    target = _rebase_voice_routing(
+        selection.target_directory, selection.target_document
     )
-    source_overrides = load_workspace_queue_voice_overrides(
-        selection.source_directory,
-        selection.source_document,
-        error_type=AuthoringWorkbenchError,
-    )
-    target_overrides = load_workspace_queue_voice_overrides(
-        selection.target_directory,
-        selection.target_document,
-        error_type=AuthoringWorkbenchError,
-    )
-    source_binding = load_failure_reference_runtime_binding(
-        selection.source_directory,
-        selection.source_document,
-        error_type=AuthoringWorkbenchError,
-    )
-    references = {
-        sha256_file(reference)
-        for voice in target_registry.unique_voices()
-        for reference in voice.references
-    }
+    references = _rebase_reference_digests(target)
     if composition is not None:
         references.add(
             require_workspace_sha256(
@@ -406,46 +386,59 @@ def _select_rebase_routes(
     target_policy = workspace_missing_voice_policy(
         selection.target_document, error_type=AuthoringWorkbenchError
     )
-    target_voice = _rebase_voice_manifest_path(
-        selection.target_directory, selection.target_document
+    retired_variants, known_role_reuse = _target_voice_rebase_controls(
+        target.manifest.document
     )
-    retired_variants, known_role_reuse = _target_voice_rebase_controls(target_voice)
     return _RebaseRouteSelection(
-        source_registry,
-        target_registry,
-        source_overrides,
-        target_overrides,
-        source_binding,
+        source,
+        target,
         source_policy,
         target_policy,
         references,
-        target_voice,
         retired_variants,
         known_role_reuse,
     )
 
 
-def _rebase_voice_manifest_path(
+def _rebase_voice_snapshot(
     directory: Path, workspace: Mapping[str, object]
-) -> Path:
-    path = selected_voice_manifest_path(
+) -> WorkspaceVoiceSnapshot:
+    snapshot = load_workspace_voice_snapshot(
         directory, workspace, error_type=AuthoringWorkbenchError
     )
-    if path is None:
+    if snapshot is None:
         raise AuthoringWorkbenchError("Config rebase requires a bound voice manifest")
-    return path
+    return snapshot
+
+
+def _rebase_voice_routing(
+    directory: Path, workspace: Mapping[str, object]
+) -> WorkspaceVoiceRouting:
+    return project_voice_routing(
+        directory,
+        workspace,
+        _rebase_voice_snapshot(directory, workspace),
+        error_type=AuthoringWorkbenchError,
+    )
+
+
+def _rebase_reference_digests(routing: WorkspaceVoiceRouting) -> set[str]:
+    return {
+        routing.reference_sha256(reference)
+        for voice in routing.registry.unique_voices()
+        for reference in voice.references
+    }
 
 
 def _target_voice_rebase_controls(
-    path: Path,
+    document: JsonObject,
 ) -> tuple[Sequence[JsonObject], object]:
     try:
-        document, _entries = load_voice_manifest(path, allow_legacy=False)
         return (
             retired_source_reference_variants_from_manifest(document),
             document.get(KNOWN_ROLE_REUSE_BINDING_FIELD),
         )
-    except (VoiceManifestError, SourceReferenceBindingError) as error:
+    except SourceReferenceBindingError as error:
         raise AuthoringWorkbenchError(str(error)) from error
 
 
@@ -548,20 +541,20 @@ def _projected_routes(
         queue_item.speaker, queue_item.voice_character
     )
     source_route = _route_reference_identity(
-        routes.source_registry,
+        routes.source,
+        routes.source_policy,
         selection.source_document,
-        routes.source_overrides,
         queue_item,
         result=result,
-        failure_reference_binding=routes.source_failure_binding,
+        failure_reference_binding=routes.source.failure_binding,
     )
     target_route = _route_reference_identity(
-        routes.target_registry,
+        routes.target,
+        routes.target_policy,
         selection.target_document,
-        routes.target_overrides,
         queue_item,
         source_result=result,
-        failure_reference_binding=routes.source_failure_binding,
+        failure_reference_binding=routes.source.failure_binding,
         allow_missing=True,
     )
     policies_differ = routes.target_policy.applies_to(
@@ -650,12 +643,9 @@ def _apply_projected_terminal(
 def _rebase_ledger(
     selection: _RebaseSelection,
     state: _RebaseState,
-    target_voice: Path,
+    routes: _RebaseRouteSelection,
     records: list[JsonObject],
 ) -> JsonObject:
-    source_voice = _rebase_voice_manifest_path(
-        selection.source_directory, selection.source_document
-    )
     return {
         "schema": CONFIG_REBASE_SCHEMA,
         "schema_version": CONFIG_REBASE_VERSION,
@@ -665,14 +655,14 @@ def _rebase_ledger(
         ),
         "source_workspace_sha256": selection.source_workspace_sha256,
         "source_state_sha256": state.source_sha256,
-        "source_voice_manifest_sha256": sha256_file(source_voice),
+        "source_voice_manifest_sha256": routes.source.manifest.sha256,
         "target_workspace_id": _text(
             selection.target_document.get("workspace_id"),
             "Config rebase target workspace ID",
         ),
         "target_workspace_sha256": selection.target_workspace_sha256,
         "target_state_sha256": state.target_sha256,
-        "target_voice_manifest_sha256": sha256_file(target_voice),
+        "target_voice_manifest_sha256": routes.target.manifest.sha256,
         "source_queue_sha256": selection.source_queue_sha256,
         "target_queue_sha256": selection.target_queue_sha256,
         "items": records,
@@ -1224,22 +1214,20 @@ def _validate_rebase_voice_authority(
     source_document: Mapping[str, object],
     rebase: Mapping[str, object],
 ) -> tuple[set[str], Sequence[JsonObject], object]:
-    source_voice = _rebase_voice_manifest_path(source_root, source_document)
-    selected_voice = _rebase_voice_manifest_path(directory, workspace)
+    source = _rebase_voice_snapshot(source_root, source_document)
+    target = _rebase_voice_snapshot(directory, workspace)
     if (
-        sha256_file(source_voice) != rebase["source_voice_manifest_sha256"]
-        or sha256_file(selected_voice) != rebase["target_voice_manifest_sha256"]
+        source.sha256 != rebase["source_voice_manifest_sha256"]
+        or target.sha256 != rebase["target_voice_manifest_sha256"]
     ):
         raise AuthoringWorkbenchError("Config rebase voice authority changed")
-    retired_variants, known_role_reuse = _target_voice_rebase_controls(selected_voice)
-    registry = load_workspace_voice_registry(
-        directory, workspace, error_type=AuthoringWorkbenchError
+    routing = project_voice_routing(
+        directory, workspace, target, error_type=AuthoringWorkbenchError
     )
-    references = {
-        sha256_file(reference)
-        for voice in registry.unique_voices()
-        for reference in voice.references
-    }
+    retired_variants, known_role_reuse = _target_voice_rebase_controls(
+        routing.manifest.document
+    )
+    references = _rebase_reference_digests(routing)
     composition = workspace.get("audio_event_composition")
     if isinstance(composition, dict):
         references.add(
@@ -1820,9 +1808,9 @@ def _known_role_reuse_requeues_rejection(
 
 
 def _route_reference_identity(
-    registry: CharacterVoiceRegistry,
+    routing: WorkspaceVoiceRouting,
+    policy: MissingVoicePolicy,
     workspace: Mapping[str, object],
-    overrides: Mapping[str, str],
     queue_item: VoiceGenerationQueueItem,
     result: JsonObject | None = None,
     *,
@@ -1850,10 +1838,10 @@ def _route_reference_identity(
     if prior_route is not None:
         return prior_route
     character = _resolved_route_character(
-        result, overrides, queue_item.queue_id, requested, workspace
+        result, routing.overrides, queue_item.queue_id, requested, workspace
     )
     return _voice_reference_route(
-        registry, workspace, character, requested, allow_missing
+        routing, policy, workspace, character, requested, allow_missing
     )
 
 
@@ -1895,30 +1883,29 @@ def _resolved_route_character(
 
 
 def _voice_reference_route(
-    registry: CharacterVoiceRegistry,
+    routing: WorkspaceVoiceRouting,
+    policy: MissingVoicePolicy,
     workspace: Mapping[str, object],
     character: str,
     requested: str,
     allow_missing: bool,
 ) -> Route:
-    voice = registry.resolve(character)
-    if voice is None or not voice.references:
-        policy = workspace_missing_voice_policy(
-            workspace, error_type=AuthoringWorkbenchError
+    voice = routing.resolve(character)
+    if (voice is None or not voice.references) and policy.applies_to(requested):
+        character = _text(
+            workspace.get("narrator_character"),
+            "Config rebase narrator character",
         )
-        if policy.applies_to(requested):
-            character = _text(
-                workspace.get("narrator_character"),
-                "Config rebase narrator character",
-            )
-            voice = registry.resolve(character)
+        voice = routing.resolve(character)
     if voice is None or not voice.references:
         if allow_missing:
             return character, ()
         raise AuthoringWorkbenchError(
             f"Config rebase voice references are missing for {character!r}"
         )
-    digests = tuple(sorted(sha256_file(reference) for reference in voice.references))
+    digests = tuple(
+        sorted(routing.reference_sha256(reference) for reference in voice.references)
+    )
     return character, digests
 
 
@@ -1976,7 +1963,7 @@ def _failure_reference_route(
                 f"Config rebase failure-reference controls changed for {queue_id!r}"
             )
         digests = tuple(
-            sorted(sha256_file(reference) for reference in voices[0].references)
+            sorted(binding.controls[reference] for reference in voices[0].references)
         )
         if historical_references is not None and digests != historical_references:
             raise AuthoringWorkbenchError(

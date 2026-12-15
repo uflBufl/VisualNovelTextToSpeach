@@ -32,7 +32,7 @@ from vntts.authoring.speech_quality import SpeechQuality
 from vntts.authoring.workspace_config import (
     normalize_workspace_run_config,
 )
-from vntts.authoring.workspace_voice_runtime import load_workspace_voice_registry
+from vntts.authoring.workspace_voice_runtime import load_workspace_voice_routing
 
 
 class AuthoringImportGraphTest(unittest.TestCase):
@@ -86,7 +86,7 @@ print(json.dumps([name for name in blocked if name in sys.modules]))
         with self.assertRaisesRegex(
             DomainError, "Workspace has no voice manifest snapshot"
         ):
-            load_workspace_voice_registry(Path.cwd(), {}, error_type=DomainError)
+            load_workspace_voice_routing(Path.cwd(), {}, error_type=DomainError)
 
     def test_generation_lease_compatibility_exports(self):
         self.assertIs(_GenerationLease, GenerationLease)

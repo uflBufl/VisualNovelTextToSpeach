@@ -244,8 +244,6 @@ class _WorkbenchProjectionRead:
     state: dict[str, object] | None
     state_sha256: str | None
     story: object
-    voices: tuple[WorkspaceVoice, ...]
-    voice_controls: tuple[tuple[Path, str], ...]
 
 
 def _read_bound_bytes(path: str | Path, expected_sha256: str, label: str) -> bytes:

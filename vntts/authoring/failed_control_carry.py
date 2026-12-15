@@ -31,10 +31,9 @@ from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     load_workspace_authority,
 )
+from vntts.authoring.workspace_config import workspace_missing_voice_policy
 from vntts.authoring.workspace_voice_runtime import (
-    load_failure_reference_runtime_binding,
-    load_workspace_queue_voice_overrides,
-    load_workspace_voice_registry,
+    load_workspace_voice_routing,
 )
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json
@@ -81,6 +80,7 @@ class _CarryControlProposal:
     state: dict[str, object]
     base_state_id: str
     records: list[dict[str, object]]
+    voice_controls: tuple[tuple[Path, str, str], ...]
 
 
 def carry_failed_controls(
@@ -177,11 +177,11 @@ def carry_failed_controls(
                 raise FailedControlCarryError(
                     "Failed-control carry report must not be a symbolic link"
                 )
-            _assert_carry_controls_unchanged(capture)
             if report_path.exists():
                 _validate_existing_report(report_path, report, proposal.state)
-                _assert_carry_controls_unchanged(capture)
+                _assert_carry_controls_unchanged(capture, proposal)
                 return _result(target_directory, report_path, report, created=False)
+            _assert_carry_controls_unchanged(capture, proposal)
             write_generation_state(target_state_path, proposal.state)
             load_generation_state(target_state_path, target_queue)
             atomic_write_json(report_path, report, sort_keys=True)
@@ -208,35 +208,17 @@ def _prepare_carry_controls(
     queue_by_id = {item.queue_id: item for item in capture.queue.items}
     source_items = _generation_state_items(source_state)
     target_items = _generation_state_items(target_state)
-    source_registry = load_workspace_voice_registry(
-        source_directory,
-        source,
-        error_type=AuthoringWorkbenchError,
+    source_routing = load_workspace_voice_routing(
+        source_directory, source, error_type=AuthoringWorkbenchError
     )
-    target_registry = load_workspace_voice_registry(
-        target_directory,
-        target,
-        error_type=AuthoringWorkbenchError,
+    target_routing = load_workspace_voice_routing(
+        target_directory, target, error_type=AuthoringWorkbenchError
     )
-    source_overrides = load_workspace_queue_voice_overrides(
-        source_directory,
-        source,
-        error_type=AuthoringWorkbenchError,
+    source_policy = workspace_missing_voice_policy(
+        source, error_type=AuthoringWorkbenchError
     )
-    target_overrides = load_workspace_queue_voice_overrides(
-        target_directory,
-        target,
-        error_type=AuthoringWorkbenchError,
-    )
-    source_failure_binding = load_failure_reference_runtime_binding(
-        source_directory,
-        source,
-        error_type=AuthoringWorkbenchError,
-    )
-    target_failure_binding = load_failure_reference_runtime_binding(
-        target_directory,
-        target,
-        error_type=AuthoringWorkbenchError,
+    target_policy = workspace_missing_voice_policy(
+        target, error_type=AuthoringWorkbenchError
     )
     records: list[dict[str, object]] = []
     proposed = copy.deepcopy(target_state)
@@ -260,20 +242,20 @@ def _prepare_carry_controls(
                 f"Failed-control source unexpectedly publishes a WAV: {queue_id}"
             )
         source_route = _route_reference_identity(
-            source_registry,
+            source_routing,
+            source_policy,
             source,
-            source_overrides,
             queue_item,
             result=result,
-            failure_reference_binding=source_failure_binding,
+            failure_reference_binding=source_routing.failure_binding,
         )
         target_route = _route_reference_identity(
-            target_registry,
+            target_routing,
+            target_policy,
             target,
-            target_overrides,
             queue_item,
             source_result=result,
-            failure_reference_binding=target_failure_binding,
+            failure_reference_binding=target_routing.failure_binding,
         )
         if source_route != target_route:
             raise FailedControlCarryError(
@@ -294,7 +276,14 @@ def _prepare_carry_controls(
                 "reference_sha256s": list(source_route[1]),
             }
         )
-    return _CarryControlProposal(proposed, canonical_document_sha256(base), records)
+    voice_controls = tuple(
+        (path, digest, f"{label} voice input")
+        for label, routing in (("source", source_routing), ("target", target_routing))
+        for path, digest in routing.controls().items()
+    )
+    return _CarryControlProposal(
+        proposed, canonical_document_sha256(base), records, voice_controls
+    )
 
 
 def _capture_carry_controls(
@@ -347,9 +336,11 @@ def _capture_carry_controls(
     )
 
 
-def _assert_carry_controls_unchanged(capture: _CarryControlCapture) -> None:
-    for path, digest, label in capture.snapshots:
-        if sha256_file(path) != digest:
+def _assert_carry_controls_unchanged(
+    capture: _CarryControlCapture, proposal: _CarryControlProposal
+) -> None:
+    for path, digest, label in (*capture.snapshots, *proposal.voice_controls):
+        if path.resolve() != path or sha256_file(path) != digest:
             raise FailedControlCarryError(
                 f"Failed-control {label} changed before publication"
             )

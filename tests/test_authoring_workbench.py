@@ -23,6 +23,7 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 import vntts.authoring.bulk_generation as bulk_generation_module
+import vntts.authoring.generation_manifest as generation_manifest_module
 import vntts.authoring.generation_review as review_module
 import vntts.authoring.workbench as workbench_module
 import vntts.authoring.workspace_authority as workspace_authority_module
@@ -550,14 +551,64 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 carry_forward_characters=("Rhiannon",),
             )
             load_state = workspace_inspection_module.load_generation_state_from_snapshot
-            with patch.object(
-                workspace_inspection_module,
-                "load_generation_state_from_snapshot",
-                wraps=load_state,
-            ) as loading:
-                workbench_module.load_workbench_projection_data(carried.directory)
-
+            with (
+                patch.object(
+                    workspace_inspection_module,
+                    "load_generation_state_from_snapshot",
+                    wraps=load_state,
+                ) as loading,
+                patch.object(
+                    generation_manifest_module,
+                    "validate_voice_manifest",
+                    wraps=generation_manifest_module.validate_voice_manifest,
+                ) as manifest,
+            ):
+                projection = workbench_module.load_workbench_projection_data(
+                    carried.directory
+                )
             loading.assert_called_once()
+            manifest.assert_called_once()
+            self.assertTrue(projection.voices)
+
+    def test_source_controls_changed_after_carry_cannot_be_published(self):
+        for relative in ("queue.jsonl", "inputs/voice/rhiannon.wav"):
+            with self.subTest(relative=relative), TemporaryDirectory() as directory:
+                root = Path(directory)
+                fixture, imported, source = create_carry_source_workspace(root)
+                review_workspace_item(source.directory, fixture["queue_id"], "approved")
+                source_directory = downgrade_workspace_run_config_to_legacy(
+                    source.directory
+                )
+                original = workspace_creation_module._publish_carry_forward_staging
+                existing = set((root / "workspaces").iterdir())
+
+                def replace_input(*args, **kwargs):
+                    original(*args, **kwargs)
+                    (source_directory / relative).write_bytes(b"changed")
+
+                with (
+                    patch.object(
+                        workspace_creation_module,
+                        "_publish_carry_forward_staging",
+                        side_effect=replace_input,
+                    ),
+                    self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "carry-forward .* changed"
+                    ),
+                ):
+                    create_resume_workspace(
+                        imported,
+                        root / "workspaces",
+                        story_index=fixture["job"]["story_index"],
+                        voice_manifest=write_carry_target_manifest(root),
+                        backend="moss-tts",
+                        model="model with spaces",
+                        generation_profile="stable",
+                        narrator_character="Paper Heron",
+                        carry_forward_from=source_directory,
+                        carry_forward_characters=("Rhiannon",),
+                    )
+                self.assertEqual(existing, set((root / "workspaces").iterdir()))
 
     def test_workspace_binds_selected_reference_extension_to_copied_wavs(self):
         with TemporaryDirectory() as directory:
@@ -2850,11 +2901,15 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             _, _, source = create_carry_source_workspace(Path(directory))
             workspace = json.loads((source.directory / "workspace.json").read_text())
             with (
-                patch.object(
-                    workspace_creation_module,
-                    "sha256_control_path",
-                    wraps=workspace_creation_module.sha256_control_path,
+                patch(
+                    "vntts.authoring.workspace_config.sha256_file", wraps=sha256_file
                 ) as digest,
+                patch.object(
+                    generation_manifest_module,
+                    "validate_voice_manifest",
+                    wraps=generation_manifest_module.validate_voice_manifest,
+                ) as validate,
+                patch("vntts.voices.validate_voice_manifest", validate),
                 patch.object(
                     workspace_creation_module,
                     "snapshot_generation_control_files",
@@ -2864,6 +2919,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 workspace_creation_module._workspace_generation_provenance(
                     source.directory, workspace
                 )
+            validate.assert_called_once()
             controls = capture.call_args.args[0]
             narrator = controls["narrator_selection:" + workspace["narrator_character"]]
             self.assertIn(
@@ -4660,6 +4716,13 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             _fixture, _imported, created = self.create_workspace(Path(directory))
             with (
+                patch.object(
+                    workspace_inspection_module,
+                    "_inspect_workspace_from_read",
+                    side_effect=AssertionError(
+                        "generation does not need a workspace summary"
+                    ),
+                ),
                 patch.object(
                     workspace_inspection_module,
                     "_load_workbench_projection_read",

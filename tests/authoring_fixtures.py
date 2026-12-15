@@ -2,11 +2,14 @@
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from typing import TypedDict
+from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
@@ -24,7 +27,7 @@ from vntts_artifacts.voice_generation_queue import (
     expected_voice_generation_queue_id,
     write_voice_generation_queue,
 )
-from vntts_artifacts.voice_manifest import write_voice_manifest
+from vntts_artifacts.voice_manifest import validate_voice_manifest, write_voice_manifest
 
 from tests.generation_state_fixtures import replace_generation_state
 from vntts import generation_database
@@ -702,6 +705,51 @@ def write_carry_target_manifest(
         encoding="utf-8",
     )
     return manifest
+
+
+@contextmanager
+def assert_single_voice_route_load(
+    case: TestCase, queue_id: str, *workspaces: tuple[Path, dict[str, object]]
+) -> Iterator[None]:
+    """Exercise a repair override on both sides of one route selection."""
+    binding = {
+        "groups": [{"group_id": "repair", "voice_character": "Repair voice"}],
+        "queue_voice_overrides": {queue_id: "Repair voice"},
+    }
+    reference = "inputs/voice/rhiannon.wav"
+    with ExitStack() as stack:
+        for root, workspace in workspaces:
+            config = {
+                "path": "inputs/repair/binding.json",
+                "sha256": canonical_document_sha256(binding),
+                "controls": [
+                    {"path": reference, "sha256": sha256_file(root / reference)}
+                ],
+            }
+            stack.enter_context(patch.dict(workspace, failure_reference_binding=config))
+        with (
+            patch(
+                "vntts.authoring.generation_manifest.validate_voice_manifest",
+                wraps=validate_voice_manifest,
+            ) as manifests,
+            patch("vntts.voices.validate_voice_manifest", manifests),
+            patch(
+                "vntts.authoring.workspace_voice_runtime.load_failure_reference_binding_document",
+                return_value=binding,
+            ) as bindings,
+        ):
+            yield
+    case.assertCountEqual(
+        [call.args[0] for call in manifests.call_args_list],
+        [
+            json.loads((root / "inputs/voice/manifest.json").read_text())
+            for root, _ in workspaces
+        ],
+    )
+    case.assertCountEqual(
+        [call.args[0] for call in bindings.call_args_list],
+        [root / "inputs/repair" for root, _ in workspaces],
+    )
 
 
 def current_carry_fields(

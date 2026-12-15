@@ -17,7 +17,9 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 import vntts.authoring.config_rebase as config_rebase_module
+import vntts.voices as voices
 from tests.authoring_fixtures import (
+    assert_single_voice_route_load,
     create_carry_source_workspace,
     write_carry_target_manifest,
 )
@@ -155,7 +157,7 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 root = Path(directory)
                 _fixture, source, target = _prepare(root)
                 before = _tree_hashes(root)
-                original = config_rebase_module.selected_voice_manifest_path
+                original = config_rebase_module.load_workspace_voice_snapshot
                 missing = source if missing_side == "source" else target
 
                 def select(directory, workspace, **options):
@@ -166,7 +168,7 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 with (
                     patch.object(
                         config_rebase_module,
-                        "selected_voice_manifest_path",
+                        "load_workspace_voice_snapshot",
                         side_effect=select,
                     ),
                     self.assertRaisesRegex(
@@ -724,6 +726,61 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), f"{expected}\n")
             self.assertIn("\\u", stdout.getvalue())
 
+    def test_selects_rebase_routes_from_one_load_per_workspace(self):
+        with TemporaryDirectory() as directory:
+            fixture, source, target = _prepare(
+                Path(directory), source_queue_override="Studio voice"
+            )
+            selection = config_rebase_module._select_rebase_authorities(source, target)
+            queue_id = fixture["queue_id"]
+            with assert_single_voice_route_load(
+                self,
+                queue_id,
+                (source, selection.source_document),
+                (target, selection.target_document),
+            ):
+                routes = config_rebase_module._select_rebase_routes(selection, None)
+
+            for root, routing in ((source, routes.source), (target, routes.target)):
+                self.assertEqual(routing.overrides[queue_id], "Repair voice")
+                self.assertEqual(
+                    routing.registry.resolve(routing.overrides[queue_id]).references,
+                    (root / "inputs/voice/rhiannon.wav",),
+                )
+
+    def test_rebase_checks_each_voice_once_across_distinct_queue_items(self):
+        with TemporaryDirectory() as directory:
+            _, source, target = _prepare(Path(directory))
+            selection = config_rebase_module._select_rebase_authorities(source, target)
+            routes = config_rebase_module._select_rebase_routes(selection, None)
+            with (
+                patch.object(
+                    voices,
+                    "_validate_voice_reference_ownership",
+                    wraps=voices._validate_voice_reference_ownership,
+                ) as ownership,
+                patch.object(
+                    config_rebase_module,
+                    "sha256_file",
+                    wraps=config_rebase_module.sha256_file,
+                ) as digest,
+            ):
+                for queue_id in ("first", "second"):
+                    item = SimpleNamespace(
+                        queue_id=queue_id,
+                        speaker="Rhiannon",
+                        voice_character="Rhiannon",
+                    )
+                    before, after = config_rebase_module._projected_routes(
+                        selection, routes, item, {}
+                    )
+                    self.assertEqual(before, after)
+                self.assertCountEqual(
+                    [call.args[0].reference_root for call in ownership.call_args_list],
+                    [source / "inputs/voice", target / "inputs/voice"],
+                )
+                digest.assert_not_called()
+
     def test_rebases_exact_terminal_item_without_mutating_authorities(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -943,6 +1000,28 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                     for path in (root / "workspaces").iterdir()
                 )
             )
+
+    def test_rejects_reference_replaced_between_route_selection_and_copy(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, source, target = _prepare(root)
+            project = config_rebase_module._project_terminal_state
+
+            def replace_input(*args, **kwargs):
+                result = project(*args, **kwargs)
+                (source / "inputs/voice/rhiannon.wav").write_bytes(b"changed")
+                return result
+
+            with (
+                patch.object(
+                    config_rebase_module,
+                    "_project_terminal_state",
+                    side_effect=replace_input,
+                ),
+                self.assertRaisesRegex(AuthoringWorkbenchError, "voice input changed"),
+            ):
+                rebase_workspace_config(source, target, root / "rebased")
+            self.assertEqual(list((root / "rebased").iterdir()), [])
 
     def test_rejects_source_wav_mutation_during_staging(self):
         with TemporaryDirectory() as directory:

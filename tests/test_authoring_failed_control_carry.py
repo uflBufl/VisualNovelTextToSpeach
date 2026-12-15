@@ -6,8 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tests.authoring_fixtures import assert_single_voice_route_load
 from tests.generation_state_fixtures import replace_generation_state
 from tests.missing_voice_reuse_fixtures import create_missing_voice_reuse_workspace
+from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring import failed_control_carry as carry_module
 from vntts.authoring.bulk_generation import load_generation_state
@@ -15,7 +17,8 @@ from vntts.authoring.failed_control_carry import (
     FailedControlCarryError,
     carry_failed_controls,
 )
-from vntts.authoring.workbench import create_resume_workspace
+from vntts.authoring.workbench import create_resume_workspace, load_workspace_authority
+from vntts.document_identity import sha256_file
 
 
 class AuthoringFailedControlCarryTest(unittest.TestCase):
@@ -76,6 +79,37 @@ class AuthoringFailedControlCarryTest(unittest.TestCase):
         ).directory
         return fixture, source, target
 
+    def test_prepares_failed_routes_from_one_load_per_workspace(self):
+        with TemporaryDirectory() as directory:
+            fixture, source, target = self.create_source_and_target(Path(directory))
+            _, source_document, _ = load_workspace_authority(source)
+            _, target_document, _ = load_workspace_authority(target)
+            capture = carry_module._capture_carry_controls(
+                source / "queue.jsonl",
+                target / "queue.jsonl",
+                source / "generated-audio/generation-state.sqlite3",
+                target / "generated-audio/generation-state.sqlite3",
+                sha256_file(source / "queue.jsonl"),
+            )
+            queue_id = fixture["queue_id"]
+            with assert_single_voice_route_load(
+                self, queue_id, (source, source_document), (target, target_document)
+            ):
+                proposal = carry_module._prepare_carry_controls(
+                    source,
+                    source_document,
+                    target,
+                    target_document,
+                    capture,
+                    (queue_id,),
+                )
+            record = proposal.records[0]
+            self.assertEqual(record["effective_voice_character"], "Repair voice")
+            self.assertEqual(
+                record["reference_sha256s"],
+                [sha256_file(source / "inputs/voice/rhiannon.wav")],
+            )
+
     def test_carries_exact_failed_item_and_is_idempotent(self):
         with TemporaryDirectory() as directory:
             fixture, source, target = self.create_source_and_target(Path(directory))
@@ -100,6 +134,46 @@ class AuthoringFailedControlCarryTest(unittest.TestCase):
         )
         self.assertEqual(len(report["items"]), 1)
         self.assertIn("no audio", report["authority"])
+
+    def test_voice_change_after_route_selection_prevents_publication(self):
+        for role, linked in (("source", False), ("target", False), ("source", True)):
+            with (
+                self.subTest(role=role, linked=linked),
+                TemporaryDirectory() as directory,
+            ):
+                fixture, source, target = self.create_source_and_target(Path(directory))
+                state = target / "generated-audio/generation-state.sqlite3"
+                before = state.read_bytes()
+                original = carry_module._prepare_carry_controls
+                reference = (
+                    source if role == "source" else target
+                ) / "inputs/voice/rhiannon.wav"
+
+                def replace_reference(*args, **kwargs):
+                    proposal = original(*args, **kwargs)
+                    if linked:
+                        moved = Path(directory) / "same-bytes.wav"
+                        reference.rename(moved)
+                        symlink_or_skip(reference, moved)
+                    else:
+                        reference.write_bytes(b"changed")
+                    return proposal
+
+                with (
+                    patch.object(
+                        carry_module,
+                        "_prepare_carry_controls",
+                        side_effect=replace_reference,
+                    ),
+                    self.assertRaisesRegex(
+                        FailedControlCarryError, role + " voice input changed"
+                    ),
+                ):
+                    carry_failed_controls(source, target, (fixture["queue_id"],))
+                self.assertEqual(state.read_bytes(), before)
+                self.assertFalse(
+                    (state.parent / carry_module.FAILED_CONTROL_CARRY_FILENAME).exists()
+                )
 
     def test_state_change_after_capture_cannot_publish_or_overwrite(self):
         for role in ("source", "target"):

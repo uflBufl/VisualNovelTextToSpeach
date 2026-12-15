@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from vntts.authoring.failure_repair import (
@@ -14,11 +16,11 @@ from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicyError,
 )
 from vntts.authoring.workspace_foundation import (
-    contained_path,
+    contained_regular_file,
     require_sha256,
-    safe_relative_path,
 )
 from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.path_safety import read_regular_bytes
 
 
 def normalize_workspace_run_config(
@@ -236,6 +238,14 @@ def workspace_queue_sha256(
     return require_sha256(digest, "Workspace queue SHA-256", error_type=error_type)
 
 
+@dataclass(frozen=True)
+class WorkspaceVoiceSnapshot:
+    path: Path
+    payload: bytes
+    sha256: str
+    references: dict[Path, str]
+
+
 def selected_voice_manifest_path(
     directory: str | Path,
     workspace: Mapping[str, object],
@@ -244,49 +254,61 @@ def selected_voice_manifest_path(
     error_type: type[Exception] = ValueError,
 ) -> Path | None:
     """Resolve and checksum-validate the selected manifest and its references."""
+    snapshot = load_workspace_voice_snapshot(
+        directory, workspace, selected, error_type=error_type
+    )
+    return None if snapshot is None else snapshot.path
+
+
+def load_workspace_voice_snapshot(
+    directory: str | Path,
+    workspace: Mapping[str, object],
+    selected: str | Path | None = None,
+    *,
+    error_type: type[Exception] = ValueError,
+) -> WorkspaceVoiceSnapshot | None:
+    """Keep the exact manifest bytes and WAV hashes checked for this operation."""
     value = workspace.get("voice_manifest")
     if not isinstance(value, dict) or not isinstance(value.get("path"), str):
         return None
-    path = contained_path(
-        directory,
-        safe_relative_path(
-            value["path"],
-            "Voice manifest snapshot",
-            error_type=error_type,
-        ),
-        "Voice manifest snapshot",
-        error_type=error_type,
+    path = contained_regular_file(
+        directory, value["path"], "Voice manifest snapshot", error_type=error_type
     )
     if selected is not None and Path(selected).expanduser().resolve() != path:
         raise error_type("Configure the workspace voice snapshot before generation")
-    if not path.is_file() or sha256_file(path) != require_sha256(
+    try:
+        payload = read_regular_bytes(path)
+    except OSError as error:
+        raise error_type(f"Unable to read voice manifest snapshot: {error}") from error
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != require_sha256(
         value.get("sha256"),
         "Voice manifest snapshot SHA-256",
         error_type=error_type,
     ):
         raise error_type("Workspace voice manifest snapshot was modified")
+    references: dict[Path, str] = {}
     for control in value.get("controls", []):
-        relative = safe_relative_path(
+        reference = contained_regular_file(
+            directory,
             control.get("path"),
             "Voice reference snapshot",
             error_type=error_type,
         )
-        reference = contained_path(
-            directory,
-            relative,
-            "Voice reference snapshot",
-            error_type=error_type,
-        )
-        if not reference.is_file() or sha256_file(reference) != require_sha256(
+        expected = require_sha256(
             control.get("sha256"),
             "Voice reference snapshot SHA-256",
             error_type=error_type,
-        ):
+        )
+        if sha256_file(reference) != expected:
             raise error_type("Workspace voice reference snapshot was modified")
-    return path
+        references[reference] = expected
+    return WorkspaceVoiceSnapshot(path, payload, digest, references)
 
 
 __all__ = [
+    "WorkspaceVoiceSnapshot",
+    "load_workspace_voice_snapshot",
     "normalize_workspace_run_config",
     "selected_voice_manifest_path",
     "workspace_audio_event_spoken_projection_queue_ids",

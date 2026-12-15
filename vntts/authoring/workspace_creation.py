@@ -122,8 +122,6 @@ from vntts.authoring.reference_selection import (
     validate_reference_selection_provenance,
 )
 from vntts.authoring.source_reference_bindings import (
-    SourceReferenceBindingError,
-    queue_voice_overrides_from_manifest,
     queue_voice_overrides_sha256,
 )
 from vntts.authoring.speech_quality import (
@@ -166,11 +164,11 @@ from vntts.authoring.workspace_authority import (
     _workspace_title,
 )
 from vntts.authoring.workspace_config import (
-    selected_voice_manifest_path,
     workspace_audio_event_spoken_projection_queue_ids,
     workspace_config_fingerprint,
     workspace_id_for_config,
     workspace_missing_voice_policy,
+    workspace_queue_sha256,
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import (
@@ -179,9 +177,9 @@ from vntts.authoring.workspace_foundation import (
 )
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
+    WorkspaceVoiceRouting,
     load_failure_reference_runtime_binding,
-    load_workspace_queue_voice_overrides,
-    load_workspace_voice_registry,
+    load_workspace_voice_routing,
 )
 from vntts.document_identity import canonical_document_sha256, file_sha256, sha256_file
 from vntts.json_types import is_json_object as _is_json_document
@@ -192,7 +190,6 @@ from vntts.path_safety import (
 )
 from vntts.voices import (
     CharacterVoice,
-    CharacterVoiceRegistry,
     load_voice_manifest,
     synthesis_character_for_line,
 )
@@ -1589,6 +1586,9 @@ class _CarryForwardSelection:
 class _CarryForwardSource:
     directory: Path
     document: WorkspaceDocument
+    queue: VoiceGenerationQueue
+    queue_sha256: str
+    routing: WorkspaceVoiceRouting
     output: Path
     run_config: JsonDocument
     items: GenerationStateItems
@@ -1730,8 +1730,9 @@ def _load_carry_forward_source(
         )
     source_queue = _load_bound_workspace_queue(source_directory, source_document)
     target_queue_path = staging / "queue.jsonl"
-    source_queue_path = source_directory / "queue.jsonl"
-    source_queue_sha256 = sha256_file(source_queue_path)
+    source_queue_sha256 = workspace_queue_sha256(
+        source_document, error_type=AuthoringWorkbenchError
+    )
     if (
         source_queue_sha256 != sha256_file(target_queue_path)
         or source_queue.metadata != target_queue.metadata
@@ -1776,6 +1777,11 @@ def _load_carry_forward_source(
     return _CarryForwardSource(
         source_directory,
         source_document,
+        source_queue,
+        source_queue_sha256,
+        load_workspace_voice_routing(
+            source_directory, source_document, error_type=AuthoringWorkbenchError
+        ),
         source_output,
         source_run_config_normalized,
         _state_items(state),
@@ -1834,16 +1840,7 @@ def _load_carry_forward_target(
     target_queue_path: Path,
     voice_config: JsonDocument | None,
     failure_reference_binding: JsonDocument | None,
-    source: _CarryForwardSource,
-) -> tuple[
-    Path,
-    GenerationState,
-    GenerationState,
-    CharacterVoiceRegistry,
-    CharacterVoiceRegistry,
-    dict[str, str],
-    dict[str, str],
-]:
+) -> tuple[Path, GenerationState, GenerationState, WorkspaceVoiceRouting]:
     target_state_path = staging / "generated-audio" / "generation-state.sqlite3"
     try:
         target_state = load_generation_state(target_state_path, target_queue_path)
@@ -1853,40 +1850,19 @@ def _load_carry_forward_target(
         raise AuthoringWorkbenchError(
             "Carry-forward target seed has an active generation attempt"
         )
-    target_registry = _registry_from_staged_voice(
-        staging, voice_config, failure_reference_binding
-    )
-    source_registry = _workspace_voice_registry(source.directory, source.document)
-    source_queue_overrides = _workspace_queue_voice_overrides(
-        source.directory, source.document
-    )
-    if voice_config is None:
+    if not isinstance(voice_config, dict):
         raise AuthoringWorkbenchError(
             "Carry-forward target requires a voice manifest snapshot"
         )
-    target_manifest = _within(
+    routing = load_workspace_voice_routing(
         staging,
-        _safe_relative(voice_config.get("path"), "Voice manifest snapshot"),
-        "Voice manifest snapshot",
+        {
+            "voice_manifest": voice_config,
+            "failure_reference_binding": failure_reference_binding,
+        },
+        error_type=AuthoringWorkbenchError,
     )
-    target_queue_overrides = _queue_voice_overrides_for_manifest(target_manifest)
-    runtime_binding = _failure_reference_runtime_binding(
-        staging, {"failure_reference_binding": failure_reference_binding}
-    )
-    if runtime_binding is not None:
-        target_queue_overrides = {
-            **target_queue_overrides,
-            **runtime_binding.queue_voice_overrides,
-        }
-    return (
-        target_state_path,
-        target_state,
-        copy.deepcopy(target_state),
-        source_registry,
-        target_registry,
-        source_queue_overrides,
-        target_queue_overrides,
-    )
+    return target_state_path, target_state, copy.deepcopy(target_state), routing
 
 
 def _carry_forward_reviewed_items(
@@ -1896,10 +1872,7 @@ def _carry_forward_reviewed_items(
     target_state: GenerationState,
     target_seed: GenerationState,
     selection: _CarryForwardSelection,
-    source_registry: CharacterVoiceRegistry,
-    target_registry: CharacterVoiceRegistry,
-    source_queue_overrides: Mapping[str, str],
-    target_queue_overrides: Mapping[str, str],
+    target_routing: WorkspaceVoiceRouting,
 ) -> tuple[list[JsonDocument], list[WorkspaceSnapshot]]:
     source_provenance = None
     snapshots: list[WorkspaceSnapshot] = []
@@ -1931,10 +1904,7 @@ def _carry_forward_reviewed_items(
             target_seed_items,
             target_seed_paths,
             source_provenance,
-            source_registry,
-            target_registry,
-            source_queue_overrides,
-            target_queue_overrides,
+            target_routing,
         )
         carried.append({"queue_id": queue_item.queue_id, **carry_record})
         snapshots.append(snapshot)
@@ -1951,20 +1921,20 @@ def _carry_forward_reviewed_item(
     target_seed_items: GenerationStateItems,
     target_seed_paths: Mapping[str, list[str]],
     source_provenance: str | None,
-    source_registry: CharacterVoiceRegistry,
-    target_registry: CharacterVoiceRegistry,
-    source_queue_overrides: Mapping[str, str],
-    target_queue_overrides: Mapping[str, str],
+    target_routing: WorkspaceVoiceRouting,
 ) -> tuple[JsonDocument, WorkspaceSnapshot, str | None]:
     mode = "review-only"
     if not _same_seed_generation(target_seed_items.get(queue_item.queue_id), result):
         mode = "full-outcome"
         if source_provenance is None:
             source_provenance = _workspace_generation_provenance(
-                source.directory, source.document
+                source.directory,
+                source.document,
+                routing=source.routing,
+                queue=source.queue,
             )
-        source_character = source_queue_overrides.get(queue_item.queue_id, character)
-        target_character = target_queue_overrides.get(queue_item.queue_id, character)
+        source_character = source.routing.overrides.get(queue_item.queue_id, character)
+        target_character = target_routing.overrides.get(queue_item.queue_id, character)
         if source_character != target_character:
             raise AuthoringWorkbenchError(
                 f"Carry-forward queue voice differs for {queue_item.queue_id!r}"
@@ -1976,8 +1946,8 @@ def _carry_forward_reviewed_item(
             source.document,
             source.run_config,
             source_provenance,
-            source_registry,
-            target_registry,
+            source.routing,
+            target_routing,
         )
     relative = _safe_relative(
         result.get("path"), f"Carry-forward item {queue_item.queue_id!r} path"
@@ -2174,7 +2144,6 @@ def _carry_forward_failed_items(
     target_queue: VoiceGenerationQueue,
     selection: _CarryForwardSelection,
     authority_by_queue_id: Mapping[str, OfflineFallbackAuthority],
-    source_registry: CharacterVoiceRegistry,
 ) -> list[JsonDocument]:
     queue_by_id = {item.queue_id: item for item in target_queue.items}
     target_items = _state_items(target_state)
@@ -2213,7 +2182,7 @@ def _carry_forward_failed_items(
             "source_seed": result.get("seed"),
             "source_failure_kind": failed.failure["kind"],
             "source_voice_reference": _voice_reference_identity(
-                source_registry, reference_character
+                source.routing, reference_character
             ),
         }
         if failed.source_repair_strategy is not None:
@@ -2345,16 +2314,12 @@ def _carry_forward_review_outcomes(
         target_state_path,
         target_state,
         target_seed,
-        source_registry,
-        target_registry,
-        source_queue_overrides,
-        target_queue_overrides,
+        target_routing,
     ) = _load_carry_forward_target(
         staging,
         staging / "queue.jsonl",
         voice_config,
         failure_reference_binding,
-        source,
     )
     carried, snapshots = _carry_forward_reviewed_items(
         staging,
@@ -2363,10 +2328,7 @@ def _carry_forward_review_outcomes(
         target_state,
         target_seed,
         selection,
-        source_registry,
-        target_registry,
-        source_queue_overrides,
-        target_queue_overrides,
+        target_routing,
     )
     carried.extend(
         _carry_forward_failed_items(
@@ -2375,7 +2337,6 @@ def _carry_forward_review_outcomes(
             target_queue,
             selection,
             authority_by_queue_id,
-            source_registry,
         )
     )
     _validate_carry_forward_results(selection, carried)
@@ -2384,7 +2345,19 @@ def _carry_forward_review_outcomes(
         _carry_forward_document(
             source, selection, carried, authorities, authority_records
         ),
-        authority_sources,
+        (
+            *authority_sources,
+            (
+                source.directory / "queue.jsonl",
+                source.queue_sha256,
+                "carry-forward queue",
+            ),
+            *(
+                (path, digest, "carry-forward voice input")
+                for routing in (source.routing, target_routing)
+                for path, digest in routing.controls().items()
+            ),
+        ),
     )
 
 
@@ -2408,8 +2381,8 @@ def _validate_full_carry_forward_item(
     source_document: WorkspaceDocument,
     run_config: JsonDocument,
     source_provenance: str,
-    source_registry: CharacterVoiceRegistry,
-    target_registry: CharacterVoiceRegistry,
+    source_routing: WorkspaceVoiceRouting,
+    target_routing: WorkspaceVoiceRouting,
 ) -> None:
     model = run_config.get("model")
     if run_config.get("backend") == "fish-s2-pro":
@@ -2469,8 +2442,8 @@ def _validate_full_carry_forward_item(
             f"Carry-forward controls differ for {queue_item.queue_id!r}: "
             + ", ".join(mismatched)
         )
-    source_voice = _voice_reference_identity(source_registry, character)
-    target_voice = _voice_reference_identity(target_registry, character)
+    source_voice = _voice_reference_identity(source_routing, character)
+    target_voice = _voice_reference_identity(target_routing, character)
     if source_voice != target_voice:
         raise AuthoringWorkbenchError(
             f"Carry-forward voice references differ for {character!r}"
@@ -2482,37 +2455,34 @@ def _validate_full_carry_forward_item(
 
 
 def _workspace_generation_provenance(
-    directory: Path, workspace: WorkspaceDocument
+    directory: Path,
+    workspace: WorkspaceDocument,
+    *,
+    routing: WorkspaceVoiceRouting | None = None,
+    queue: VoiceGenerationQueue | None = None,
 ) -> str:
     run_config = _json_document(workspace.get("run_config"), "Workspace run config")
     backend = _required_text(run_config.get("backend"), "Generation backend")
     model = _required_text(run_config.get("model"), "Generation model")
     profile = _required_text(run_config.get("generation_profile"), "Generation profile")
-    manifest = _selected_voice_manifest(directory, workspace)
-    if manifest is None:
-        raise AuthoringWorkbenchError("Carry-forward source has no voice manifest")
-    registry = _workspace_voice_registry(directory, workspace)
-    queue = _load_bound_workspace_queue(directory, workspace)
-    queue_overrides = _workspace_queue_voice_overrides(directory, workspace)
+    if routing is None:
+        routing = load_workspace_voice_routing(
+            directory, workspace, error_type=AuthoringWorkbenchError
+        )
+    if queue is None:
+        queue = _load_bound_workspace_queue(directory, workspace)
+    registry = routing.registry
     missing_voice_policy = _workspace_missing_voice_policy(workspace)
     failure_repair_policy = _workspace_failure_repair_policy(workspace)
     projection_ids = workspace_audio_event_spoken_projection_queue_ids(
         workspace, error_type=AuthoringWorkbenchError
     )
     narrator = _required_text(workspace.get("narrator_character"), "Narrator character")
-    narrator_voice = registry.resolve(narrator)
+    narrator_voice = routing.resolve(narrator)
     synthesis_character_overrides = narrator_fallback_overrides(
         queue, registry, narrator_voice, missing_voice_policy, backend, model_name=model
     )
-    controls = _workspace_generation_controls(
-        directory,
-        workspace,
-        manifest,
-        model,
-        narrator,
-        narrator_voice,
-        registry,
-    )
+    controls = _workspace_generation_controls(routing, model, narrator, narrator_voice)
     try:
         snapshots = snapshot_generation_control_files(controls)
     except BulkGenerationError as error:
@@ -2522,7 +2492,7 @@ def _workspace_generation_provenance(
         failure_repair_policy,
         synthesis_character_overrides,
         projection_ids,
-        queue_overrides,
+        routing.overrides,
     )
     if backend == "fish-s2-pro":
         from vntts.speech.backends.fish.model import fish_model_identity
@@ -2557,32 +2527,30 @@ def _workspace_generation_provenance(
 
 
 def _workspace_generation_controls(
-    directory: Path,
-    workspace: WorkspaceDocument,
-    manifest: Path,
+    routing: WorkspaceVoiceRouting,
     model: str,
     narrator: str,
     narrator_voice: CharacterVoice | None,
-    registry: CharacterVoiceRegistry,
 ) -> GenerationControls:
-    controls: GenerationControls = {
-        "voice_manifest": (manifest, sha256_control_path(manifest))
-    }
+    # The independent control snapshot below must match the exact inputs used
+    # to select routes, even if a file changed after the workspace was read.
+    manifest = routing.manifest
+    controls: GenerationControls = {"voice_manifest": (manifest.path, manifest.sha256)}
     references = {
-        path: path.resolve()
-        for voice in registry.unique_voices()
-        for path in voice.references
+        path for voice in routing.registry.unique_voices() for path in voice.references
     }
-    reference_controls = {
-        path: (path, sha256_control_path(path))
-        for path in sorted(set(references.values()), key=str)
-    }
-    for index, control in enumerate(reference_controls.values(), start=1):
-        controls[f"voice_reference:{index:04d}"] = control
+    for index, path in enumerate(sorted(references, key=str), start=1):
+        controls[f"voice_reference:{index:04d}"] = (
+            path,
+            routing.reference_sha256(path),
+        )
     if narrator_voice is not None and narrator_voice.references:
-        reference = references[narrator_voice.references[0]]
-        controls[f"narrator_selection:{narrator}"] = reference_controls[reference]
-    runtime_binding = _failure_reference_runtime_binding(directory, workspace)
+        reference = narrator_voice.references[0]
+        controls[f"narrator_selection:{narrator}"] = (
+            reference,
+            routing.reference_sha256(reference),
+        )
+    runtime_binding = routing.failure_binding
     if runtime_binding is not None:
         binding_path = (runtime_binding.directory / "binding.json").resolve()
         controls["failure_reference_binding"] = (
@@ -2631,52 +2599,10 @@ def _workspace_synthesis_configuration(
     return configuration
 
 
-def _workspace_voice_registry(
-    directory: Path, workspace: WorkspaceDocument
-) -> CharacterVoiceRegistry:
-    return load_workspace_voice_registry(
-        directory,
-        workspace,
-        error_type=AuthoringWorkbenchError,
-    )
-
-
-def _registry_from_staged_voice(
-    staging: Path,
-    voice_config: JsonDocument | None,
-    failure_reference_binding: JsonDocument | None = None,
-) -> CharacterVoiceRegistry:
-    if not isinstance(voice_config, dict):
-        raise AuthoringWorkbenchError(
-            "Carry-forward target requires a voice manifest snapshot"
-        )
-    manifest = _within(
-        staging,
-        _safe_relative(voice_config.get("path"), "Voice manifest snapshot"),
-        "Voice manifest snapshot",
-    )
-    try:
-        registry = CharacterVoiceRegistry.from_file(manifest)
-    except VoiceManifestError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    runtime_binding = _failure_reference_runtime_binding(
-        staging,
-        {"failure_reference_binding": failure_reference_binding},
-    )
-    if runtime_binding is None:
-        return registry
-    try:
-        return CharacterVoiceRegistry(
-            (*registry.unique_voices(), *runtime_binding.voices)
-        )
-    except VoiceManifestError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-
-
 def _voice_reference_identity(
-    registry: CharacterVoiceRegistry, character: str
+    routing: WorkspaceVoiceRouting, character: str
 ) -> JsonDocument:
-    voice = registry.resolve(character)
+    voice = routing.resolve(character)
     if voice is None or not voice.references:
         raise AuthoringWorkbenchError(
             f"Carry-forward voice references are missing for {character!r}"
@@ -2685,32 +2611,8 @@ def _voice_reference_identity(
         "character": voice.character,
         "speaker": voice.speaker,
         "aliases": list(voice.aliases),
-        "references": [sha256_control_path(path) for path in voice.references],
+        "references": [routing.reference_sha256(path) for path in voice.references],
     }
-
-
-def _queue_voice_overrides_for_manifest(manifest: Path) -> dict[str, str]:
-    try:
-        document, entries = load_voice_manifest(manifest, allow_legacy=False)
-        overrides: dict[str, str] = queue_voice_overrides_from_manifest(
-            document, voices=entries
-        )
-        return overrides
-    except (SourceReferenceBindingError, VoiceManifestError, OSError) as error:
-        raise AuthoringWorkbenchError(
-            f"Unable to load carry-forward queue voice bindings: {error}"
-        ) from error
-
-
-def _workspace_queue_voice_overrides(
-    directory: Path, workspace: WorkspaceDocument
-) -> dict[str, str]:
-    overrides: dict[str, str] = load_workspace_queue_voice_overrides(
-        directory,
-        workspace,
-        error_type=AuthoringWorkbenchError,
-    )
-    return overrides
 
 
 def _read_file_bytes(path: str | Path, label: str) -> bytes:
@@ -2898,8 +2800,11 @@ def _read_source_bytes(path: Path, label: str) -> tuple[bytes, str]:
 
 @publication_errors(AuthoringWorkbenchError)
 def _verify_selected_sources(selected_sources: Iterable[SelectedSource]) -> None:
+    verified: dict[Path, str] = {}
     for path, digest, label in selected_sources:
-        if not path.is_file() or file_sha256(path, error_type=OSError) != digest:
+        if path not in verified and path.resolve() == path and path.is_file():
+            verified[path] = file_sha256(path, error_type=OSError)
+        if verified.get(path) != digest:
             raise AuthoringWorkbenchError(
                 f"Selected {label} changed while workspace was being created"
             )
@@ -2923,20 +2828,6 @@ def _workspace_missing_voice_policy(workspace: WorkspaceDocument) -> MissingVoic
         workspace,
         error_type=AuthoringWorkbenchError,
     )
-
-
-def _selected_voice_manifest(
-    directory: Path,
-    workspace: WorkspaceDocument,
-    selected: str | Path | None = None,
-) -> Path | None:
-    manifest: Path | None = selected_voice_manifest_path(
-        directory,
-        workspace,
-        selected,
-        error_type=AuthoringWorkbenchError,
-    )
-    return manifest
 
 
 @publication_errors(AuthoringWorkbenchError)
@@ -2985,13 +2876,10 @@ __all__ = [
     "_optional_text",
     "_preserve_seed_generation_state",
     "_publish_carry_forward_staging",
-    "_queue_voice_overrides_for_manifest",
     "_read_file_bytes",
     "_read_source_bytes",
-    "_registry_from_staged_voice",
     "_same_seed_generation",
     "_select_carry_forward_outcomes",
-    "_selected_voice_manifest",
     "_stage_offline_fallback_authorities",
     "_validate_carry_forward_results",
     "_validate_carry_forward_source_config",
@@ -3005,8 +2893,6 @@ __all__ = [
     "_voice_reference_identity",
     "_workspace_generation_provenance",
     "_workspace_missing_voice_policy",
-    "_workspace_queue_voice_overrides",
-    "_workspace_voice_registry",
     "create_audio_event_composition_workspace",
     "create_failure_reference_workspace",
     "create_resume_workspace",
