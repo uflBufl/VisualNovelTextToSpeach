@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   dependency-audit:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -29,22 +29,15 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      # Limit simultaneous requests for hosted Apple Silicon runners and
-      # stagger them with Windows and Linux while macOS quality starts.
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         include:
           - {backend: pocket-tts, os: windows-latest}
           - {backend: pocket-tts, os: ubuntu-latest}
-          - {backend: pocket-tts, os: macos-15}
           - {backend: chatterbox-nano, os: windows-latest}
-          - {backend: moss-tts, os: macos-15}
           - {backend: chatterbox-nano, os: ubuntu-latest}
-          - {backend: fish-s2-pro, os: macos-15}
           - {backend: moss-tts-delay, os: windows-latest}
-          - {backend: zonos3-mini, os: macos-15}
           - {backend: moss-tts-delay, os: ubuntu-latest}
-          - {backend: chatterbox-nano, project: chatterbox-nano-mlx, python: "3.12", os: macos-15}
           - {backend: qwen-tts, os: windows-latest}
           - {backend: moss-soundeffect-v2, os: ubuntu-latest}
     steps:
@@ -52,7 +45,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v9.0.0
         with:
-          python-version: ${{ matrix.python || '3.14' }}
+          python-version: "3.14"
 
       - name: Exercise the managed Windows directory layout for Qwen
         if: matrix.backend == 'qwen-tts'
@@ -71,7 +64,7 @@ jobs:
               print(f"UV_PROJECT_ENVIRONMENT={runtime}", file=env)
 
       - name: Install locked runtime dependencies
-        run: uv sync --project backends/${{ matrix.project || matrix.backend }} --locked --python ${{ matrix.python || '3.14' }} --no-dev
+        run: uv sync --project backends/${{ matrix.backend }} --locked --python 3.14 --no-dev
 
       - name: Prepare the Windows smoke process launcher
         if: runner.os == 'Windows' && (matrix.backend == 'pocket-tts' || matrix.backend == 'chatterbox-nano')
@@ -86,10 +79,9 @@ jobs:
       - name: Check runtime compatibility offline without pretrained weights
         timeout-minutes: 5
         run: >-
-          uv run --project backends/${{ matrix.project || matrix.backend }} --no-sync
+          uv run --project backends/${{ matrix.backend }} --no-sync
           python -m scripts.smoke_speech_runtime ${{ matrix.backend }}
           --output runtime-smoke.json
-          ${{ runner.os == 'macOS' && (matrix.backend == 'moss-tts' || matrix.backend == 'fish-s2-pro' || matrix.backend == 'zonos3-mini' || matrix.project == 'chatterbox-nano-mlx') && '--allow-unavailable-metal' || '' }}
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -100,6 +92,28 @@ jobs:
         with:
           name: runtime-${{ matrix.backend }}-${{ matrix.os }}
           path: runtime-smoke.json
+          if-no-files-found: warn
+
+  # Reserve a single Apple Silicon runner for the isolated speech environments.
+  macos-speech-runtime-smoke:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          python-version: "3.14"
+
+      - name: Check each locked macOS speech runtime
+        run: python -m scripts.smoke_macos_speech_runtimes
+
+      - name: Preserve macOS runtime smoke reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: runtime-macos-15
+          path: ${{ runner.temp }}/runtime-smoke/*.json
           if-no-files-found: warn
 
   quality:

@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,8 +8,10 @@ from unittest.mock import Mock, patch
 
 import yaml
 
+from scripts import smoke_macos_speech_runtimes as macos
 from scripts.smoke_speech_runtime import ROOT, check_runtime, main
 from tests.cuda_fixtures import FakeTorch
+from vntts.runtime_platform import runtime_project_name
 
 
 class RuntimeSmokeTest(unittest.TestCase):
@@ -156,7 +159,26 @@ class RuntimeSmokeTest(unittest.TestCase):
             (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         )
         job = workflow["jobs"]["speech-runtime-smoke"]
-        rows = job["strategy"]["matrix"]["include"]
+        mac_job = workflow["jobs"]["macos-speech-runtime-smoke"]
+        self.assertIn(
+            "python -m scripts.smoke_macos_speech_runtimes",
+            [step.get("run") for step in mac_job["steps"]],
+        )
+        self.assertEqual(mac_job["steps"][-1]["if"], "always()")
+        self.assertEqual(
+            mac_job["steps"][-1]["with"]["path"],
+            "${{ runner.temp }}/runtime-smoke/*.json",
+        )
+        rows = list(job["strategy"]["matrix"]["include"])
+        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
+            rows.extend(
+                {
+                    "backend": name,
+                    "project": runtime_project_name(name),
+                    "os": mac_job["runs-on"],
+                }
+                for name in macos.BACKENDS
+            )
         self.assertEqual(
             {row.get("project", row["backend"]) for row in rows},
             {path.parent.name for path in (ROOT / "backends").glob("*/pyproject.toml")},
@@ -178,17 +200,7 @@ class RuntimeSmokeTest(unittest.TestCase):
             for step in job["steps"]
             if step.get("uses", "").startswith("astral-sh/setup-uv")
         )
-        self.assertEqual(
-            setup_uv["with"]["python-version"], "${{ matrix.python || '3.14' }}"
-        )
-        mlx = next(row for row in rows if row.get("project") == "chatterbox-nano-mlx")
-        self.assertEqual(
-            (mlx["backend"], mlx["python"], mlx["os"]),
-            ("chatterbox-nano", "3.12", "macos-15"),
-        )
-        self.assertNotIn(
-            "python", next(row for row in rows if row["backend"] == "qwen-tts")
-        )
+        self.assertEqual(setup_uv["with"]["python-version"], "3.14")
         self.assertFalse(job["strategy"]["fail-fast"])
         self.assertGreater(job["timeout-minutes"], 0)
         install = next(
@@ -205,6 +217,48 @@ class RuntimeSmokeTest(unittest.TestCase):
         upload = job["steps"][-1]
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["path"], "runtime-smoke.json")
+
+    def test_macos_smokes_keep_isolated_versions_reports_and_failures(self):
+        with (
+            patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True),
+            patch("builtins.print"),
+            patch.object(macos.subprocess, "run") as run,
+        ):
+            run.side_effect = [None, subprocess.CalledProcessError(1, "uv")] + [
+                None
+            ] * (2 * (len(macos.BACKENDS) - 1))
+            self.assertEqual(macos.main(), 1)
+        self.assertEqual(run.call_count, len(macos.BACKENDS) * 2)
+        for index, name in enumerate(macos.BACKENDS):
+            install, smoke = run.call_args_list[index * 2 : index * 2 + 2]
+            mlx = name == "chatterbox-nano"
+            project = "chatterbox-nano-mlx" if mlx else name
+            environment = [
+                "--project",
+                f"backends/{project}",
+                "--python",
+                "3.12" if mlx else "3.14",
+            ]
+            self.assertEqual(
+                install.args[0], ["uv", "sync", *environment, "--locked", "--no-dev"]
+            )
+            self.assertTrue(install.kwargs["check"])
+            command = smoke.args[0]
+            self.assertEqual(command[:6], ["uv", "run", *environment])
+            self.assertIn("--no-sync", command)
+            self.assertEqual(
+                command[command.index("scripts.smoke_speech_runtime") + 1], name
+            )
+            self.assertEqual(
+                Path(command[command.index("--output") + 1]).name, f"{name}.json"
+            )
+            self.assertEqual(
+                "--allow-unavailable-metal" in command, name != "pocket-tts"
+            )
+            self.assertTrue(smoke.kwargs["check"])
+            self.assertGreater(smoke.kwargs["timeout"], 0)
+            self.assertEqual(smoke.kwargs["env"]["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(smoke.kwargs["env"]["TRANSFORMERS_OFFLINE"], "1")
 
     def test_apple_chatterbox_smoke_uses_the_python312_worker(self):
         runtime = ROOT / "backends/chatterbox-nano-mlx/.venv"

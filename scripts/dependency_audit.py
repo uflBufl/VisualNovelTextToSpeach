@@ -20,6 +20,8 @@ from vntts.path_safety import read_regular_text  # noqa: E402
 
 OSV_QUERY_BATCH = "https://api.osv.dev/v1/querybatch"
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
+# uv targets Apple Silicon for macos and x86_64 for linux and windows.
+UV_PLATFORMS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
 
 # Legacy exceptions concern paths absent from VNTTS runtime execution. The pinned
 # model stacks cannot yet take fixes without breaking their qualified runtimes.
@@ -118,18 +120,16 @@ def main() -> None:
             "--preview-features",
             "audit-command",
         ]
-        for target in RUNTIME_PLATFORMS.get(project.name, ("",)):
-            audit = command.copy()
-            if target:
-                uv_target = {"darwin": "macos", "win32": "windows"}.get(target, target)
-                audit.extend(("--python-platform", uv_target))
+        for target in RUNTIME_PLATFORMS.get(project.name, tuple(UV_PLATFORMS)):
+            audit = [*command, "--python-platform", UV_PLATFORMS[target]]
             for advisory in IGNORES.get(label, ()):
                 audit.extend(("--ignore", advisory))
             try:
                 run_process(audit, cwd=ROOT, check=True)
             except subprocess.CalledProcessError as error:
-                name = f"{label} [{target}]" if target else label
-                package_failures.append(f"{name} (exit status {error.returncode})")
+                package_failures.append(
+                    f"{label} [{target}] (exit status {error.returncode})"
+                )
 
     commits = locked_git_commits(
         tuple(project / "uv.lock" for project in resolved_projects)

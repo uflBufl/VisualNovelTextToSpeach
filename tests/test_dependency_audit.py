@@ -48,10 +48,10 @@ class DependencyAuditTests(unittest.TestCase):
         other = root / "backends/pocket-tts"
         with patch("scripts.dependency_audit.projects", return_value=(qwen, other)):
             # uv still fails for any finding outside its explicit --ignore IDs.
-            run.side_effect = [subprocess.CalledProcessError(1, "uv"), None]
+            run.side_effect = subprocess.CalledProcessError(1, "uv")
             with self.assertRaisesRegex(SystemExit, "backends/qwen-tts"):
                 dependency_audit.main()
-        qwen_command, other_command = (call.args[0] for call in run.call_args_list)
+        qwen_command, *other_commands = (call.args[0] for call in run.call_args_list)
         self.assertEqual(qwen_command[7:9], ["--python-platform", "windows"])
         self.assertEqual(
             qwen_command[9:],
@@ -61,7 +61,10 @@ class DependencyAuditTests(unittest.TestCase):
                 for value in ("--ignore", advisory)
             ],
         )
-        self.assertNotIn("--ignore", other_command)
+        self.assertTrue(other_commands)
+        for command in other_commands:
+            self.assertEqual(command[3], str(other))
+            self.assertNotIn("--ignore", command)
         self.assertNotIn("--ignore-until-fixed", qwen_command)
 
     @patch("scripts.dependency_audit.query_osv")
@@ -81,29 +84,35 @@ class DependencyAuditTests(unittest.TestCase):
         commits = ("a" * 40, "b" * 40)
         resolved_projects.return_value = (root, backend)
         git_commits.return_value = commits
-        root_command = [
-            "uv",
-            "audit",
-            "--project",
-            str(root),
-            "--frozen",
-            "--preview-features",
-            "audit-command",
+        expected_commands = [
+            [
+                "uv",
+                "audit",
+                "--project",
+                str(project),
+                "--frozen",
+                "--preview-features",
+                "audit-command",
+                "--python-platform",
+                platform,
+            ]
+            for project in (root, backend)
+            for platform in ("macos", "linux", "windows")
         ]
-        for name, package_result, git_result in (
+        for name, first_result, git_result in (
             (
                 "package and git findings",
-                [subprocess.CalledProcessError(1, "uv"), None],
+                subprocess.CalledProcessError(1, "uv"),
                 {commits[0]: ("OSV-1",)},
             ),
-            ("git-only finding", [None, None], {commits[0]: ("OSV-1",)}),
-            ("clean result", [None, None], {}),
+            ("git-only finding", None, {commits[0]: ("OSV-1",)}),
+            ("clean result", None, {}),
         ):
             with self.subTest(name=name):
                 run.reset_mock()
                 git_commits.reset_mock()
                 osv.reset_mock()
-                run.side_effect = package_result
+                run.side_effect = [first_result] + [None] * (len(expected_commands) - 1)
                 osv.return_value = git_result
                 with patch("builtins.print") as print_output:
                     if name == "clean result":
@@ -118,7 +127,7 @@ class DependencyAuditTests(unittest.TestCase):
                             dependency_audit.main()
                         if name == "package and git findings":
                             self.assertIn(
-                                "Package audit failures: . (exit status 1)",
+                                "Package audit failures: . [darwin] (exit status 1)",
                                 str(raised.exception),
                             )
                         self.assertEqual(
@@ -126,9 +135,9 @@ class DependencyAuditTests(unittest.TestCase):
                             in str(raised.exception),
                             bool(git_result),
                         )
-                self.assertEqual(run.call_count, 2)
-                self.assertEqual(run.call_args_list[0].args[0], root_command)
-                self.assertEqual(run.call_args_list[1].args[0][3], str(backend))
+                self.assertEqual(
+                    [call.args[0] for call in run.call_args_list], expected_commands
+                )
                 git_commits.assert_called_once_with(lock_paths)
                 osv.assert_called_once_with(commits)
 
