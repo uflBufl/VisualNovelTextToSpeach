@@ -1734,14 +1734,14 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=Mock(is_live_running=False)),
         )
         tray_application.lifecycle.ready = True
-        tray_application.narrator_dialog = Mock()
+        tray_application.voice_editor.attach(Mock(), initial=tray_application.settings)
         tray_application._apply_controller_action_state()
         self.assertFalse(tray_application.voice_preview_action.isEnabled())
 
         tray_application.set_status("Choose a voice in Voices.")
 
         self.assertFalse(tray_application.voice_preview_action.isEnabled())
-        tray_application.narrator_dialog = None
+        tray_application.voice_editor.current = None
         tray_application.shutdown()
 
     def test_notifications_do_not_become_reading_blockers(self):
@@ -2353,7 +2353,7 @@ class TrayApplicationTest(unittest.TestCase):
                 model_setup=tray_application.model_setup,
                 defer_voice_context=False,
             )
-            tray_application._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
         controller.start.assert_not_called()
         tray_application.pregeneration_dialog = None
         tray_application.shutdown()
@@ -2399,34 +2399,155 @@ class TrayApplicationTest(unittest.TestCase):
                 roles=("Selone",),
                 story_titles=("Selected",),
             )
-            tray_application._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
         tray_application.pregeneration_dialog = None
         tray_application.shutdown()
+
+    def test_saving_voice_keeps_preferences_changed_while_editor_was_open(self):
+        settings = AppSettings(
+            capture_mode="window",
+            game_window_title="Title",
+            auto_advance_enabled=True,
+            compact_controls=True,
+            tts_speaker_wav="previous.wav",
+        )
+        tray = TrayApplication(
+            self.application,
+            settings,
+            controller_factory=Mock(return_value=Mock(is_live_running=False)),
+        )
+        self.addCleanup(tray.shutdown)
+        dialog = Mock(
+            result_settings=settings.updated(tts_speaker_wav=None, tts_speaker="marius")
+        )
+        with (
+            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch.object(tray.dashboard, "embed_narrator"),
+            patch.object(tray.dashboard, "remove_narrator"),
+            patch.object(tray, "_reload_game_narrator"),
+        ):
+            tray.open_voice_previews()
+            tray.toggle_auto_advance(False)
+            self.assertFalse(tray.settings.compact_controls)
+            self.assertFalse(tray.settings.auto_advance_enabled)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
+        persisted = load_app_settings(tray._settings_path, environment={})
+        self.assertEqual(persisted, tray.settings)
+        self.assertFalse(persisted.auto_advance_enabled)
+        self.assertFalse(persisted.compact_controls)
+        self.assertIsNone(persisted.tts_speaker_wav)
+        self.assertEqual(persisted.tts_speaker, "marius")
+
+    def test_late_voice_editor_signals_cannot_change_a_new_editor(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        first = GameNarratorDialog(
+            tray.settings,
+            tray.dashboard,
+            preview_service=Mock(),
+            defer_voice_context=True,
+        )
+        with patch("vntts.app.GameNarratorDialog", return_value=first):
+            tray.open_voice_previews()
+        first.reject()
+        self.assertIsNone(tray.narrator_dialog)
+        second = QDialog()
+        tray.voice_editor.attach(second, initial=tray.settings)
+        tray.dashboard.embed_narrator(second)
+        with (
+            patch.object(tray.dashboard, "set_voice_editor_busy") as busy,
+            patch.object(tray.dashboard, "set_voice_editor_dirty") as dirty,
+        ):
+            first.busyChanged.emit(True)
+            first.settingsChanged.emit(True)
+            first.reject()
+            busy.assert_not_called()
+            dirty.assert_not_called()
+        self.assertIs(tray.narrator_dialog, second)
+        self.assertIs(tray.dashboard.voices_stack.currentWidget(), second)
+        second.reject()
+        self.assertIsNone(tray.narrator_dialog)
+
+    def test_quit_waits_for_failed_voice_write_and_finishes_once(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        dialog = GameNarratorDialog(
+            tray.settings,
+            tray.dashboard,
+            preview_service=Mock(),
+            defer_voice_context=True,
+        )
+        pool = ManualThreadPool()
+        dialog.voice_panel.decision_runner.thread_pool = pool
+        with (
+            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch.object(self.application, "quit") as quit_application,
+            patch.object(tray, "_reload_game_narrator") as reload_narrator,
+        ):
+            tray.open_voice_previews()
+            dialog.voice_panel.decision_runner.start(
+                Mock(side_effect=OSError("disk full"))
+            )
+            tray.request_quit()
+            self.assertIs(tray.narrator_dialog, dialog)
+            quit_application.assert_not_called()
+            pool.run_next()
+            self.application.processEvents()
+            self.assertIsNone(tray.narrator_dialog)
+            quit_application.assert_called_once_with()
+            reload_narrator.assert_not_called()
+
+    def test_queued_story_editor_switch_cannot_replace_a_new_context(self):
+        for interruption in ("stories", "editor", "stop"):
+            with self.subTest(interruption=interruption):
+                tray, _controller, _pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                tray.pregeneration_dialog = Mock()
+                editor = QDialog()
+                editor.can_change_context = True
+                tray.voice_editor.attach(editor, initial=tray.settings)
+                tray.dashboard.embed_narrator(editor)
+                tray.open_voice_previews(character="Selone", for_preparation=True)
+                self.assertIsNone(tray.narrator_dialog)
+                if interruption == "stories":
+                    tray.pregeneration_dialog = Mock()
+                elif interruption == "editor":
+                    tray.voice_editor.attach(Mock(), initial=tray.settings)
+                else:
+                    tray.emergency_stop()
+                with patch.object(tray, "open_voice_previews") as reopen:
+                    self.application.processEvents()
+                    reopen.assert_not_called()
+                tray.pregeneration_dialog = None
 
     @pocket_model_readiness(True)
     def test_preparation_voice_save_preserves_live_reference(self):
         settings = AppSettings(
             speech_backend="pocket-tts",
-            offline_speech_backend="moss-tts",
+            offline_speech_backend="zonos3-mini",
             tts_speaker_wav="live.wav",
+            tts_language="fr",
         )
         tray_application = TrayApplication(
             self.application,
             settings,
             controller_factory=Mock(return_value=Mock()),
         )
+        initial = resolve_pregeneration_settings(settings)
+        self.assertNotEqual(initial.tts_language, settings.tts_language)
         dialog = Mock(
-            result_settings=settings.updated(
-                speech_backend="moss-tts",
-                tts_speaker_wav=None,
+            result_settings=initial.updated(
+                tts_speaker_wav=None, voice_manifest="voices.json"
             )
         )
-
-        with patch.object(tray_application, "_save_settings_candidate"):
-            saved = tray_application._save_narrator_candidate(dialog, offline=True)
-
-        self.assertEqual(saved.speech_backend, "pocket-tts")
-        self.assertEqual(saved.tts_speaker_wav, "live.wav")
+        tray_application.voice_editor.attach(dialog, initial=initial, offline=True)
+        with (
+            patch.object(tray_application.dashboard, "remove_narrator"),
+            patch.object(tray_application, "_reload_game_narrator"),
+        ):
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
+        saved = load_app_settings(tray_application._settings_path, environment={})
+        self.assertEqual(saved, settings.updated(voice_manifest="voices.json"))
         tray_application.shutdown()
 
     def test_saved_narrator_label_is_visible_before_reading_engine_starts(self):
@@ -3226,9 +3347,11 @@ class TrayApplicationTest(unittest.TestCase):
                         self.assertEqual(open_picker.called, allowed)
             preparation.workflow.stage = PreparationStage.GENERATING
             with patch.object(preparation, "apply_narrator_settings") as apply:
-                tray._apply_narrator_to_preparation(
+                editor = tray.voice_editor.attach(Mock(), initial=tray.settings)
+                editor.apply_to_stories(
                     tray.settings.updated(tts_speaker="marius"), preparation
                 )
+                tray.voice_editor.current = None
                 apply.assert_not_called()
             controller.is_live_running = True
 
@@ -3258,7 +3381,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(controller.is_live_running)
                 controller.stop_live.assert_not_called()
                 self.assertTrue(preparation.cancel_button.isEnabled())
-                tray._narrator_finished(QDialog.DialogCode.Accepted)
+                self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                 self.assertEqual(tray.settings.tts_speaker, "marius")
                 self.assertEqual(preparation.settings, AppSettings())
                 self.assertIs(preparation.workflow.stage, PreparationStage.GENERATING)
@@ -3294,11 +3417,11 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray.dashboard.voice_libraries_button.isEnabled())
         self.assertFalse(tray.readiness_action.isEnabled())
 
-        tray.narrator_dialog = Mock()
+        tray.voice_editor.attach(Mock(), initial=tray.settings)
         tray._apply_controller_action_state()
         self.assertFalse(tray.calibrate_action.isEnabled())
         self.assertFalse(tray.dashboard.settings_button.isEnabled())
-        tray.narrator_dialog = None
+        tray.voice_editor.current = None
         tray.lifecycle.busy = True
         tray._apply_controller_action_state()
         self.assertFalse(tray.settings_action.isEnabled())
@@ -3418,7 +3541,7 @@ class TrayApplicationTest(unittest.TestCase):
                                 tray.pregeneration_dialog = None
                             # Opening Voices refreshes already-saved settings first.
                             preparation.apply_narrator_settings.reset_mock()
-                            tray._narrator_finished(result)
+                            self.finish_voice_editor(tray, result)
                         self.assertEqual(
                             tray.dashboard.sections.currentIndex(),
                             0 if origin == 0 and same_preparation else 2,
@@ -3478,12 +3601,11 @@ class TrayApplicationTest(unittest.TestCase):
                 preparation = Mock(settings=settings)
                 preparation.has_pending_work.return_value = False
                 tray.pregeneration_dialog = preparation
-                tray._narrator_preparation = preparation
-                tray._narrator_return_to_stories = return_to_stories
                 dialog = QDialog()
                 dialog.result_settings = settings.updated(tts_speaker="marius")
                 dialog.restore_initial_voice_bindings = Mock()
-                tray.narrator_dialog = dialog
+                session = tray.voice_editor.attach(dialog, initial=settings)
+                session.return_to_stories = return_to_stories
                 tray.dashboard.embed_narrator(dialog)
                 tray.dashboard.sections.setCurrentIndex(current_section)
                 tray.dashboard.show()
@@ -3513,10 +3635,11 @@ class TrayApplicationTest(unittest.TestCase):
                         tray, "_reload_prepared_pocket_model", return_value=False
                     ),
                 ):
-                    tray._narrator_finished(
+                    self.finish_voice_editor(
+                        tray,
                         QDialog.DialogCode.Rejected
                         if outcome == "cancelled"
-                        else QDialog.DialogCode.Accepted
+                        else QDialog.DialogCode.Accepted,
                     )
                     self.assertEqual(
                         tray.dashboard.sections.currentIndex(), expected_section
@@ -3560,20 +3683,19 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 self.addCleanup(delete_dialog, preparation)
                 tray.pregeneration_dialog = preparation
-                tray._narrator_preparation = preparation
                 preparation.set_voice_editor_open(True)
                 self.assertFalse(preparation.engine_controls.isEnabled())
                 self.assertFalse(preparation.game_source_button.isEnabled())
                 dialog = QDialog()
                 dialog.result_settings = settings.updated(tts_speaker="marius")
-                tray.narrator_dialog = dialog
+                tray.voice_editor.attach(dialog, initial=tray.settings)
                 tray.dashboard.embed_narrator(dialog)
                 with (
                     patch.object(tray, "_save_settings_candidate"),
                     patch.object(tray, "_sync_active_profile", return_value=True),
                     patch.object(tray, "_reload_game_narrator"),
                 ):
-                    tray._narrator_finished(result)
+                    self.finish_voice_editor(tray, result)
                 self.assertTrue(preparation.engine_controls.isEnabled())
                 self.assertTrue(preparation.game_source_button.isEnabled())
                 self.assertTrue(preparation.refresh_sources.isEnabled())
@@ -3590,7 +3712,7 @@ class TrayApplicationTest(unittest.TestCase):
             original,
             controller_factory=Mock(return_value=controller),
         )
-        tray.narrator_dialog = Mock(result_settings=candidate)
+        tray.voice_editor.attach(Mock(result_settings=candidate), initial=tray.settings)
         tray.set_status("Existing reading status")
         with (
             patch.object(tray.dashboard, "remove_narrator"),
@@ -3602,7 +3724,7 @@ class TrayApplicationTest(unittest.TestCase):
                 side_effect=OSError("disk full"),
             ),
         ):
-            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
             self.wait_until(lambda: not tray.lifecycle.busy)
         self.assertEqual(tray.settings, candidate)
         controller.apply_settings.assert_called_once_with(candidate, cancellation=ANY)
@@ -3613,13 +3735,13 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
         self.assertFalse(tray.dashboard.voice_save_error.isHidden())
 
-        tray.narrator_dialog = Mock(result_settings=candidate)
+        tray.voice_editor.attach(Mock(result_settings=candidate), initial=tray.settings)
         with (
             patch.object(tray.dashboard, "remove_narrator"),
             patch.object(tray, "_save_settings_candidate"),
             patch.object(tray, "_sync_active_profile", return_value=True),
         ):
-            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
             self.wait_until(lambda: not tray.lifecycle.busy)
         self.assertTrue(tray.dashboard.voice_save_error.isHidden())
         self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
@@ -4233,8 +4355,8 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.set_voice_context.assert_called_once_with(character="Selone")
         dialog.set_recovery_context.assert_called_once_with("Selone", resume_live=False)
         self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
-        self.assertEqual(tray_application.unknown_speaker_mapping_in_progress, "Selone")
-        tray_application.narrator_dialog = None
+        self.assertEqual(tray_application.voice_editor.speaker, "Selone")
+        tray_application.voice_editor.current = None
         tray_application.shutdown()
 
     def test_live_start_does_not_block_on_unassigned_named_speakers(self):
@@ -5088,12 +5210,15 @@ class TrayApplicationTest(unittest.TestCase):
             ):
                 tray.lifecycle.busy = blocked == "busy"
                 tray.lifecycle.shutting_down = blocked == "shutting-down"
-                tray.narrator_dialog = Mock() if blocked == "narrator" else None
+                if blocked == "narrator":
+                    tray.voice_editor.attach(Mock(), initial=tray.settings)
+                else:
+                    tray.voice_editor.current = None
                 tray.read_once()
                 self.assertFalse(tray.toggle_live())
                 suspend.assert_not_called()
         tray.lifecycle.shutting_down = False
-        tray.narrator_dialog = None
+        tray.voice_editor.current = None
         controller.read_once.assert_not_called()
         controller.toggle_live.assert_not_called()
         tray.pregeneration_dialog = Mock()
@@ -5274,6 +5399,11 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.dashboard.live_button.accessibleName(), "Start reading")
         tray.shutdown()
 
+    def finish_voice_editor(self, tray, result):
+        session = tray.voice_editor.current
+        self.assertIsNotNone(session)
+        tray.voice_editor.finish(session, result)
+
     def open_voice_editor_for_playback(self, *, live=True, character=None):
         controller = Mock(is_ready=True, is_live_running=live)
         controller.live_reader.runtime_control_snapshot.return_value = {}
@@ -5296,7 +5426,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         def reject():
             dialog._closing = True
-            tray._narrator_finished(QDialog.DialogCode.Rejected)
+            dialog.finished.connect.call_args.args[0](QDialog.DialogCode.Rejected)
 
         dialog.reject.side_effect = reject
         dialog.close.side_effect = reject
@@ -5402,7 +5532,7 @@ class TrayApplicationTest(unittest.TestCase):
                 ):
                     dialog.voice_panel.before_playback(play)
                     dialog._closing = True
-                    tray._narrator_finished(QDialog.DialogCode.Accepted)
+                    self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                     if stop_after_save:
                         tray._request_stop_reading()
                     save.assert_not_called()
@@ -5430,7 +5560,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             dialog.voice_panel.before_playback(play)
             dialog._closing = True
-            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
             pool.run_next()
             save.assert_not_called()
             tray._request_stop_reading()
@@ -5445,6 +5575,12 @@ class TrayApplicationTest(unittest.TestCase):
     def test_new_session_discards_voice_save_deferred_by_stop(self):
         tray, controller, dialog, pool = self.open_voice_editor_for_playback()
         self.addCleanup(tray.shutdown)
+        library = VoiceLibrary(tray._settings_path.parent / "library")
+        rollback = library.binding_rollback()
+        library.select("Selone", route="narrator", rollback=rollback)
+        dialog.restore_initial_voice_bindings.side_effect = lambda: (
+            library.rollback_bindings(rollback)
+        )
         play = Mock()
         with (
             patch.object(tray, "_save_settings_candidate") as save,
@@ -5452,12 +5588,13 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             dialog.voice_panel.before_playback(play)
             dialog._closing = True
-            tray._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
             generation = tray._begin_controller_lifecycle()
             pool.run_next()
             self.application.processEvents()
             self.assertTrue(tray.lifecycle.is_current(generation))
             self.assertIsNone(tray.narrator_dialog)
+            self.assertIsNone(library.binding("Selone"))
             save.assert_not_called()
             reload_narrator.assert_not_called()
         play.assert_not_called()
@@ -5691,7 +5828,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application._open_pending_speaker_mapping("Selone")
             self.wait_until(lambda: tray_application.narrator_dialog is dialog)
             self.assertFalse(controller.is_live_running)
-            tray_application._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
             self.wait_until(lambda: controller.is_live_running)
 
         self.assertTrue(controller.is_live_running)
@@ -5730,10 +5867,10 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.configuration_runner.thread_pool = pool
                 dialog = Mock(result_settings=tray.settings)
                 dialog.voice_library.binding.return_value = Mock()
-                tray.narrator_dialog = dialog
+                tray.voice_editor.attach(
+                    dialog, initial=tray.settings, speaker="Selone", resume_live=True
+                )
                 tray.pending_unknown_speaker = "Selone"
-                tray.unknown_speaker_mapping_in_progress = "Selone"
-                tray._resume_live_after_narrator = True
                 if queued:
                     tray._queued_unknown_speakers.append("Hotelier")
                 with (
@@ -5741,7 +5878,7 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray, "_save_settings_candidate"),
                     patch.object(tray, "_sync_active_profile", return_value=True),
                 ):
-                    tray._narrator_finished(QDialog.DialogCode.Accepted)
+                    self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                 self.assertTrue(tray.configuration_runner.active)
                 self.application.processEvents()
                 self.assertIsNone(tray.unknown_speaker_prompt)
@@ -5782,10 +5919,10 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.configuration_runner.thread_pool = pool
                 dialog = Mock(result_settings=tray.settings)
                 dialog.voice_library.binding.return_value = Mock()
-                tray.narrator_dialog = dialog
+                tray.voice_editor.attach(
+                    dialog, initial=tray.settings, speaker="Selone", resume_live=True
+                )
                 tray.pending_unknown_speaker = "Selone"
-                tray.unknown_speaker_mapping_in_progress = "Selone"
-                tray._resume_live_after_narrator = True
                 tray._queued_unknown_speakers.append("Hotelier")
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
@@ -5794,7 +5931,7 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray, "show_error"),
                     patch.object(tray.live_stop_runner, "start"),
                 ):
-                    tray._narrator_finished(QDialog.DialogCode.Accepted)
+                    self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                     if interruption == "error":
                         controller.start.side_effect = RuntimeError("reload failed")
                     else:
@@ -5822,8 +5959,9 @@ class TrayApplicationTest(unittest.TestCase):
                     if failure == "missing-result"
                     else tray.settings
                 )
-                tray.narrator_dialog = dialog
-                tray._resume_live_after_narrator = True
+                tray.voice_editor.attach(
+                    dialog, initial=tray.settings, resume_live=True
+                )
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(
@@ -5833,7 +5971,7 @@ class TrayApplicationTest(unittest.TestCase):
                     ),
                     patch.object(tray, "_reload_game_narrator") as reload,
                 ):
-                    tray._narrator_finished(QDialog.DialogCode.Accepted)
+                    self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                 self.assertIn(
                     "disk full" if failure == "settings-write" else "saved settings",
                     tray.dashboard.voice_save_error.text(),
@@ -5848,12 +5986,14 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_missing_narrator_result_does_not_save_settings(self):
         tray_application = TrayApplication(self.application, AppSettings())
+        tray_application.voice_editor.attach(
+            Mock(result_settings=None), initial=tray_application.settings
+        )
         with (
             patch.object(tray_application, "_save_settings_candidate") as save,
+            patch.object(tray_application.dashboard, "remove_narrator"),
         ):
-            self.assertIsNone(
-                tray_application._save_narrator_candidate(Mock(result_settings=None))
-            )
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
         save.assert_not_called()
         self.assertEqual(
             tray_application.dashboard.voice_save_error.text(),
@@ -5879,7 +6019,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             tray_application._open_pending_speaker_mapping("Selone")
             self.assertTrue(tray_application.resume_live_after_unknown_mapping)
-            tray_application._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
             self.application.processEvents()
 
         controller.toggle_live.assert_not_called()
@@ -5920,10 +6060,11 @@ class TrayApplicationTest(unittest.TestCase):
                     dialog.set_recovery_context.assert_called_once_with(
                         "Selone", resume_live=False
                     )
-                    tray._narrator_finished(
+                    self.finish_voice_editor(
+                        tray,
                         QDialog.DialogCode.Accepted
                         if accepted
-                        else QDialog.DialogCode.Rejected
+                        else QDialog.DialogCode.Rejected,
                     )
                     self.application.processEvents()
                 prompt.assert_not_called()
@@ -5991,7 +6132,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application._open_pending_speaker_mapping("Selone")
             tray_application.offer_speaker_mapping("Hotelier")
             self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
-            tray_application._narrator_finished(QDialog.DialogCode.Accepted)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
             self.application.processEvents()
 
         controller.toggle_live.assert_not_called()
@@ -6030,7 +6171,9 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.unknown_speaker_mapping_in_progress = "Selone"
+        tray_application.voice_editor.attach(
+            Mock(), initial=tray_application.settings, speaker="Selone"
+        )
         tray_application.pending_unknown_speaker = "Selone"
         tray_application.resume_live_after_unknown_mapping = True
 
@@ -7810,19 +7953,20 @@ class TrayApplicationTest(unittest.TestCase):
         pool = ManualThreadPool()
         tray.configuration_runner.thread_pool = pool
         dialog = Mock()
-        tray.narrator_dialog = dialog
-        tray._resume_live_after_narrator = True
+        session = tray.voice_editor.attach(
+            dialog, initial=tray.settings, resume_live=True
+        )
         state.readiness.return_value = True
         tray.model_setup.pocket_cloning_installed.emit("pocket-tts")
         self.application.processEvents()
         self.assertEqual(pool.tasks, [])
-        self.assertTrue(tray._resume_live_after_narrator)
+        self.assertTrue(session.resume_live)
 
         with (
             patch.object(tray.dashboard, "remove_narrator"),
             patch.object(tray, "toggle_live") as resume,
         ):
-            tray._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray, QDialog.DialogCode.Rejected)
             resume.assert_not_called()
             pool.run_next()
             self.application.processEvents()
@@ -8980,7 +9124,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             tray_application.open_voice_previews()
             self.assertIs(tray_application.narrator_dialog, dialog)
-            tray_application._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
 
         factory.assert_called_once_with(
             tray_application.settings,
@@ -9035,7 +9179,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.wait_until(lambda: play.called)
             dialog.voice_panel.set_playback_progress.assert_called_with("")
             self.assertFalse(controller.is_live_running)
-            tray_application._narrator_finished(QDialog.DialogCode.Rejected)
+            self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
             self.wait_until(lambda: controller.is_live_running)
 
         self.assertTrue(controller.is_live_running)
@@ -10242,7 +10386,10 @@ class TrayApplicationTest(unittest.TestCase):
         )
         for editor in ("onboarding_wizard", "narrator_dialog"):
             with self.subTest(editor=editor):
-                setattr(tray, editor, Mock())
+                if editor == "narrator_dialog":
+                    tray.voice_editor.attach(Mock(), initial=tray.settings)
+                else:
+                    tray.onboarding_wizard = Mock()
                 try:
                     with patch.object(tray, "_stop_live_then") as stop:
                         tray.choose_capture_source(chosen)
@@ -10253,7 +10400,8 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     self.assertIn("Finish or cancel", tray.status_action.text())
                 finally:
-                    setattr(tray, editor, None)
+                    tray.voice_editor.current = None
+                    tray.onboarding_wizard = None
 
     def test_window_choice_waits_for_runtime_model_loading(self):
         tray = TrayApplication(
@@ -11890,14 +12038,14 @@ class TrayApplicationTest(unittest.TestCase):
         tray, controller, _pool = self._cold_reading_tray()
         tray._reading_window_retry_settings = controller.settings
         tray._reading_window_hint = "Open the game or choose another window."
-        tray.narrator_dialog = Mock()
+        tray.voice_editor.attach(Mock(), initial=tray.settings)
         try:
             state = tray._runtime_control_state()
             self.assertIsNone(state.window_hint)
             self.assertIn("narrator selection", state.unavailable_reason)
             self.assertFalse(state.can_toggle_live)
         finally:
-            tray.narrator_dialog = None
+            tray.voice_editor.current = None
             tray.shutdown()
 
     def test_explicit_window_retry_rebinds_reopened_game_by_unique_exact_title(self):

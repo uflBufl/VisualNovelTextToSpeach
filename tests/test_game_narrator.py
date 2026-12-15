@@ -2228,17 +2228,21 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.select(dialog, "donor", role="Aderyn", source="character:centurion")
         self.listen(dialog, original=True)
+        finished = []
+        dialog.finished.connect(finished.append)
         with patch(
             "vntts.voice_library.atomic_write_text", side_effect=OSError("disk full")
         ):
             dialog.voice_panel.a_use.click()
             self.drain()
+        self.assertEqual(finished, [])
         self.assertIn("disk full", dialog.voice_panel.status.toPlainText())
         self.assertTrue(dialog.voice_panel.retry_save_button.isVisible())
         self.assertEqual(self.library.binding("Aderyn"), previous)
 
         dialog.voice_panel.retry_save_button.click()
         self.drain()
+        self.assertEqual(finished, [QDialog.DialogCode.Accepted])
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         reference = self.manifest.parent / "references" / "centurion.wav"
         self.assertEqual(
@@ -2664,6 +2668,27 @@ class GameNarratorTest(unittest.TestCase):
             self.library.binding("Aderyn").source_sha256s, (sha256_file(reference),)
         )
         self.assertIsNone(self.library.binding("Narrator"))
+
+    def test_cancel_during_failed_save_closes_without_retry(self):
+        previous = self.library.select("Aderyn", route="narrator")
+        dialog = self.editor()
+        dialog.show()
+        self.select(dialog, "automatic", role="Aderyn")
+        finished = []
+        dialog.finished.connect(finished.append)
+        with patch(
+            "vntts.voice_library.atomic_write_text", side_effect=OSError("disk full")
+        ):
+            dialog.voice_panel.a_use.click()
+            self.assertTrue(dialog.voice_panel.decision_runner.active)
+            dialog.cancel_button.click()
+            self.assertEqual(finished, [])
+            self.drain()
+
+        self.assertEqual(finished, [QDialog.DialogCode.Rejected])
+        self.assertFalse(dialog.isVisible())
+        self.assertIsNone(dialog.result_settings)
+        self.assertEqual(self.library.binding("Aderyn"), previous)
 
     def test_missing_catalog_and_changed_recording_preserve_the_saved_voice(self):
         self.bind_narrator()

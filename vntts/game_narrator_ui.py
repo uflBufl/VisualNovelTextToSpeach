@@ -335,6 +335,7 @@ class GameNarratorDialog(QDialog):
             parent=self,
         )
         self.voice_panel.completed.connect(self._saved)
+        self.voice_panel.saveFailed.connect(self._save_failed)
         self.voice_panel.cancelled.connect(self._panel_finished)
         self.voice_panel.activeChanged.connect(self._activity_changed)
         self.voice_panel.selectionChanged.connect(self._selection_changed)
@@ -2288,6 +2289,11 @@ class GameNarratorDialog(QDialog):
         self._panel_cancelled = True
         self.voice_panel.shutdown()
         self._finish_close()
+
+    def _save_failed(self) -> None:
+        # The panel defers cancellation while a save is in flight.
+        if self._closing:
+            self.voice_panel.cancel()
 
     def _panel_finished(self) -> None:
         self._panel_cancelled = True

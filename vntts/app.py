@@ -278,6 +278,7 @@ from vntts.theme import (
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
+from vntts.voice_editor import VoiceEditorController
 from vntts.voice_library import (
     VoiceLibrary,
 )
@@ -1921,13 +1922,6 @@ class _OnboardingModelSetupRequired(RuntimeError):
         self.repair_reason = repair_reason
 
 
-@dataclass
-class _NarratorPlayback:
-    dialog: GameNarratorDialog
-    play: Callable[[], None] | None
-    result: int | None = None
-
-
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     _progress_preparation_active: bool
@@ -2217,20 +2211,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
         self._story_importer: Reverse1999GameImporter | None = None
         self.support_dialog: SupportCenterDialog | None = None
-        self.narrator_dialog: GameNarratorDialog | None = None
+        self.voice_editor = VoiceEditorController(self)
         self._voices_landing_session: VoiceAuditionSession | None = None
-        self._narrator_preparation: OfflineAudioPreparationDialog | None = None
-        self._narrator_offline = False
-        self._narrator_return_to_stories = False
-        self._resume_live_after_narrator = False
-        self._narrator_playback_pending: _NarratorPlayback | None = None
         self.unknown_speaker_prompt: QMessageBox | None = None
         self.unknown_speaker_choose_button: QPushButton | None = None
         self.unknown_speaker_continue_button: QPushButton | None = None
         self.unknown_speaker_cancel_button: QPushButton | None = None
         self.pending_unknown_speaker: str | None = None
         self._queued_unknown_speakers: deque[str] = deque()
-        self.unknown_speaker_mapping_in_progress: str | None = None
         self.resume_live_after_unknown_mapping = False
         self.onboarding_cancel_event = Event()
         self._calibration_visibility: CaptureWindowVisibility | None = None
@@ -2614,7 +2602,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return
         self.resume_live_after_unknown_mapping = False
-        self._resume_live_after_narrator = False
+        self.voice_editor.cancel_resume()
         self._cancel_live_scope()
         self.voice_auditions.suspend()
         self._stop_live_then(
@@ -4012,10 +4000,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _cancel_reading_requests(self) -> None:
         self._cancel_focus_handoff()
-        if self._narrator_playback_pending is not None:
-            # Keep an accepted editor result until the reader has stopped.
-            self._narrator_playback_pending.play = None
-        else:
+        if not self.voice_editor.stop_playback():
             self.reading_stop.cancel_action()
         self.lifecycle.cancel_continuations()
         self._onboarding_start_live = False
@@ -4023,7 +4008,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.unknown_speaker_prompt is not None:
             self.unknown_speaker_prompt.close()
         if self.narrator_dialog is not None:
-            self._resume_live_after_narrator = False
             self.narrator_dialog.reject()
         self._cancel_live_scope()
 
@@ -5389,6 +5373,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         *,
         after_apply: Callable[[], object] | None = None,
     ) -> None:
+        if self.lifecycle.ready:
+            self._pocket_model_reload_pending = False
         self._start_configuration_apply(
             self.settings,
             progress_status=None,
@@ -5604,6 +5590,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         dialog.exec()
 
+    @property
+    def narrator_dialog(self) -> GameNarratorDialog | None:
+        return self.voice_editor.dialog
+
     def open_voice_previews(
         self,
         *,
@@ -5617,56 +5607,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if for_preparation and self.pregeneration_dialog is None:
             return
-        if (editor := self.narrator_dialog) is not None:
-            if for_preparation and not self._narrator_offline:
-                if (
-                    not editor.can_change_context
-                    or self.unknown_speaker_mapping_in_progress is not None
-                    or self._resume_live_after_narrator
-                    or self._narrator_playback_pending is not None
-                    or self._onboarding_voice_wizard is not None
-                ):
-                    editor.show_story_context_blocked()
-                    self.show_dashboard()
-                    self.dashboard.show_voices()
-                    return
-
-                def reopen_for_stories(result: int) -> None:
-                    if result == QDialog.DialogCode.Rejected:
-                        QTimer.singleShot(
-                            0,
-                            self,
-                            partial(
-                                self.open_voice_previews,
-                                character=character,
-                                for_preparation=True,
-                            ),
-                        )
-
-                editor.finished.connect(reopen_for_stories)
-                editor.reject()
-                return
-            if character is not None:
-                if (
-                    for_preparation
-                    and character != editor.selected_role
-                    and not editor.can_change_context
-                ):
-                    editor.show_story_context_blocked()
-                    self.show_dashboard()
-                    self.dashboard.show_voices()
-                    return
-                editor.select_role(character)
-                if recovery:
-                    editor.set_recovery_context(
-                        character, resume_live=bool(resume_live)
-                    )
-            if resume_live is not None:
-                self._resume_live_after_narrator = bool(
-                    self._resume_live_after_narrator or resume_live
-                )
-            self.show_dashboard()
-            self.dashboard.show_voices()
+        if self.narrator_dialog is not None:
+            self.voice_editor.revisit(
+                character=character,
+                resume_live=resume_live,
+                recovery=recovery,
+                for_preparation=for_preparation,
+            )
             return
         if self.pregeneration_dialog is not None:
             if self._preparation_blocks_voice_changes() or (
@@ -5691,7 +5638,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if preparation is not None:
             settings = resolve_pregeneration_settings(preparation.settings)
         elif wizard is not None:
-            settings = wizard.configuration_page.reading_speech_settings()
+            speech = wizard.configuration_page.reading_speech_settings()
+            settings = (
+                settings.with_live_model(speech.live_model_choice)
+                if speech.live_model_selected
+                else speech
+            )
         backend = settings.speech_backend
 
         if (
@@ -5702,7 +5654,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if wizard is not None:
                 self._resume_onboarding_after_voices()
             if recovery:
-                self._finish_narrator_mapping(
+                self.voice_editor.finish_mapping(
                     character, resolved=False, resume_live=False
                 )
             self.set_status(
@@ -5710,6 +5662,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return
         self._open_narrator_picker(
+            settings,
             should_resume_live,
             character=character,
             recovery=recovery,
@@ -5718,6 +5671,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _open_narrator_picker(
         self,
+        settings: AppSettings,
         resume_live: bool,
         *,
         character: str | None = None,
@@ -5728,19 +5682,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if recovery:
             self.resume_live_after_unknown_mapping = resume_live
-        self._narrator_return_to_stories = for_preparation or (
-            self.dashboard.sections.currentWidget() is self.dashboard.stories_stack
-        )
-        self._narrator_preparation = self.pregeneration_dialog
-        self._narrator_offline = for_preparation
-        settings = self.settings
-        if for_preparation and self.pregeneration_dialog is not None:
-            settings = resolve_pregeneration_settings(
-                self.pregeneration_dialog.settings
-            )
-        elif self._onboarding_voice_wizard is not None:
-            speech = self._onboarding_voice_wizard.configuration_page.reading_speech_settings()
-            settings = settings.with_live_model(speech.live_model_choice)
         session = self._voices_landing_session or self.voice_auditions.session()
         self._voices_landing_session = None
         if settings.speech_backend != "pocket-tts":
@@ -5781,16 +5722,29 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dialog.set_voice_context(character=character)
         if recovery and character is not None:
             dialog.set_recovery_context(character, resume_live=bool(resume_live))
-        self.narrator_dialog = dialog
+        editor = self.voice_editor.attach(
+            dialog,
+            initial=settings,
+            offline=for_preparation,
+            resume_live=resume_live,
+            speaker=character if recovery else None,
+        )
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.set_voice_editor_open(True)
         dialog.voice_panel.before_playback = partial(
-            self._prepare_narrator_playback, dialog
+            self.voice_editor.prepare_playback, editor
         )
-        self._resume_live_after_narrator = resume_live
-        dialog.finished.connect(self._narrator_finished)
-        dialog.busyChanged.connect(self.dashboard.set_voice_editor_busy)
-        dialog.settingsChanged.connect(self.dashboard.set_voice_editor_dirty)
+
+        def update_busy(busy: bool) -> None:
+            if self.voice_editor.current is editor:
+                self.dashboard.set_voice_editor_busy(busy)
+
+        def update_dirty(dirty: bool) -> None:
+            if self.voice_editor.current is editor:
+                self.dashboard.set_voice_editor_dirty(dirty)
+
+        dialog.busyChanged.connect(update_busy)
+        dialog.settingsChanged.connect(update_dirty)
         self.show_dashboard()
         self.dashboard.embed_narrator(dialog)
         self._apply_controller_action_state()
@@ -5799,66 +5753,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and self.pregeneration_dialog.has_pending_work()
         ):
             self.set_status("Current story preparation keeps its confirmed voices.")
-
-    def _prepare_narrator_playback(
-        self, dialog: GameNarratorDialog, play: Callable[[], None]
-    ) -> None:
-        if (
-            dialog is not self.narrator_dialog
-            or dialog._closing is True
-            or not self.lifecycle.accepting_actions
-        ):
-            dialog.voice_panel.stop_playback()
-            return
-        if self._narrator_playback_pending is not None:
-            self._narrator_playback_pending.play = play
-            return
-        if self._live_scope_generation is not None:
-            self._resume_live_after_narrator = True
-            self._cancel_live_scope()
-            self._apply_controller_action_state()
-        if not self._needs_modal_stop():
-            play()
-            return
-        if self.live_stop_runner.active:
-            self.set_status(
-                "Reading is already stopping; retry the preview when ready."
-            )
-            dialog.voice_panel.stop_playback()
-            return
-        self._resume_live_after_narrator |= self.controller.is_live_running is True
-        self._narrator_playback_pending = _NarratorPlayback(dialog, play)
-        dialog.voice_panel.set_playback_progress(
-            "Pausing reading before voice playback..."
-        )
-        self._stop_live_then(
-            partial(self._finish_narrator_playback_stop, True),
-            "",
-            on_failure=partial(self._finish_narrator_playback_stop, False),
-        )
-
-    def _finish_narrator_playback_stop(
-        self, stopped: bool, error: Exception | None = None
-    ) -> None:
-        pending, self._narrator_playback_pending = self._narrator_playback_pending, None
-        if pending is None:
-            return
-        dialog = pending.dialog
-        dialog.voice_panel.set_playback_progress("")
-        if dialog is not self.narrator_dialog:
-            dialog.voice_panel.stop_playback()
-            return
-        if not stopped:
-            self._resume_live_after_narrator = False
-        if pending.result is not None:
-            dialog.voice_panel.stop_playback()
-            self._narrator_finished(
-                pending.result, discard=not stopped and error is None
-            )
-        elif stopped and pending.play is not None and dialog._closing is not True:
-            pending.play()
-        else:
-            dialog.voice_panel.stop_playback()
 
     def _open_preparation_narrator(
         self,
@@ -5872,166 +5766,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         return None
 
-    def _save_narrator_candidate(
-        self, dialog: GameNarratorDialog, *, offline: bool = False
-    ) -> AppSettings | None:
-        if dialog.result_settings is None:
-            self._show_voice_save_error(
-                "Voice selection finished without saved settings"
-            )
-            return None
-        candidate = dialog.result_settings.updated(
-            speech_backend=self.settings.speech_backend,
-            live_model_selected=self.settings.live_model_selected,
-            tts_model=self.settings.tts_model,
-            tts_profile=self.settings.tts_profile,
-            tts_speaker_wav=(
-                self.settings.tts_speaker_wav
-                if offline
-                else dialog.result_settings.tts_speaker_wav
-            ),
-        )
-        candidate = user_preferences(candidate)
-        try:
-            self._save_settings_candidate(candidate)
-        except OSError as error:
-            try:
-                dialog.restore_initial_voice_bindings()
-            except (OSError, ValueError) as rollback_error:
-                self._show_voice_save_error(
-                    f"Unable to save voices. {error}\n"
-                    f"Could not restore the previous voice. {rollback_error}"
-                )
-            else:
-                self._show_voice_save_error(
-                    f"Unable to save voices. {error}\nThe previous voice was restored."
-                )
-            return None
-        self.settings = candidate
-        self.dashboard.set_configuration(candidate)
-        return candidate
-
-    def _show_voice_save_error(self, message: str) -> None:
-        self.support_log.add("error", message)
-        self.dashboard.set_voice_save_error(message)
-        self.dashboard.show_voices()
-
-    def _apply_narrator_to_preparation(
-        self,
-        candidate: AppSettings,
-        preparation: OfflineAudioPreparationDialog | None,
-    ) -> None:
-        if preparation is not self.pregeneration_dialog or preparation is None:
-            return
-        if preparation.has_pending_work():
-            return
-        preparation.apply_narrator_settings(candidate, voice_changed=True)
-
-    def _narrator_finished(self, result: int, *, discard: bool = False) -> None:
-        dialog = self.narrator_dialog
-        if dialog is None:
-            return
-        if self._defer_narrator_result(dialog, result):
-            return
-        mapping_speaker = self.unknown_speaker_mapping_in_progress
-        mapping_resolved = False
-        self.narrator_dialog = None
-        preparation = self._narrator_preparation
-        self._narrator_preparation = None
-        offline = self._narrator_offline
-        self._narrator_offline = False
-        return_to_stories = self._narrator_return_to_stories
-        self._narrator_return_to_stories = False
-        resume_live = self._resume_live_after_narrator
-        completion_deferred = False
-        self._resume_live_after_narrator = False
-        self._apply_controller_action_state()
-        if self.lifecycle.closing or discard:
-            self._finish_unknown_speaker_mapping(
-                mapping_speaker, resolved=False, resume_live=False
-            )
-            if self.pregeneration_dialog is not None:
-                self.pregeneration_dialog.set_voice_editor_open(False)
-            self.dashboard.remove_narrator(dialog)
-            dialog.deleteLater()
-            self._advance_quit(QuitPhase.CLOSING_VOICES)
-            return
-
-        def finish_mapping() -> None:
-            self._finish_narrator_mapping(
-                mapping_speaker, resolved=mapping_resolved, resume_live=resume_live
-            )
-
-        try:
-            if result == QDialog.DialogCode.Accepted:
-                candidate = self._save_narrator_candidate(dialog, offline=offline)
-                if candidate is None:
-                    resume_live = False
-                    return_to_stories = False
-                    return
-                mapping_resolved = bool(
-                    mapping_speaker
-                    and dialog.voice_library.binding(mapping_speaker) is not None
-                )
-                self.dashboard.set_voice_save_error("")
-                if not self._sync_active_profile(
-                    report_error=self._show_voice_save_error
-                ):
-                    return_to_stories = False
-                self._apply_narrator_to_preparation(candidate, preparation)
-                completion_deferred = bool(mapping_speaker or resume_live)
-                self.unknown_speaker_mapping_in_progress = None
-                if self.lifecycle.ready:
-                    self._pocket_model_reload_pending = False
-                self._reload_game_narrator(
-                    after_apply=finish_mapping if completion_deferred else None,
-                )
-        finally:
-            if self.pregeneration_dialog is not None:
-                self.pregeneration_dialog.set_voice_editor_open(False)
-            self._finish_narrator_navigation(dialog, return_to_stories, preparation)
-            if not completion_deferred:
-                if not self._reload_prepared_pocket_model(after_apply=finish_mapping):
-                    finish_mapping()
-            if self._onboarding_voice_wizard is not None:
-                self._resume_onboarding_after_voices()
-
-    def _finish_narrator_navigation(
-        self,
-        dialog: GameNarratorDialog,
-        return_to_stories: bool,
-        preparation: OfflineAudioPreparationDialog | None,
-    ) -> None:
-        if (
-            return_to_stories
-            and preparation is self.pregeneration_dialog
-            and preparation is not None
-        ):
-            self.dashboard.show_stories()
-        self.dashboard.remove_narrator(dialog)
-        dialog.deleteLater()
-
-    def _defer_narrator_result(self, dialog: GameNarratorDialog, result: int) -> bool:
-        pending = self._narrator_playback_pending
-        if pending is None or pending.dialog is not dialog:
-            return False
-        if pending.result is None:
-            pending.result = result
-        return True
-
-    def _finish_narrator_mapping(
-        self, speaker: str | None, *, resolved: bool, resume_live: bool
-    ) -> None:
-        resume_live = self._finish_unknown_speaker_mapping(
-            speaker, resolved=resolved, resume_live=resume_live
-        )
-        if (
-            resume_live
-            and self.lifecycle.accepting_actions
-            and not self.controller.is_live_running
-        ):
-            self.toggle_live()
-
     def _finish_unknown_speaker_mapping(
         self,
         speaker: str | None,
@@ -6041,7 +5775,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> bool:
         if not speaker:
             return resume_live
-        self.unknown_speaker_mapping_in_progress = None
         self.resume_live_after_unknown_mapping = resume_live
         if not resolved:
             self.pending_unknown_speaker = speaker
@@ -6071,9 +5804,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return resume_live
 
     def offer_speaker_mapping(self, speaker: str) -> None:
-        active_speaker = (
-            self.unknown_speaker_mapping_in_progress or self.pending_unknown_speaker
-        )
+        active_speaker = self.voice_editor.speaker or self.pending_unknown_speaker
         if active_speaker and normalize_character_name(
             active_speaker
         ) == normalize_character_name(speaker):
@@ -6151,7 +5882,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if (
             speaker
             and not prompt.property("vntts_unknown_resolved")
-            and speaker != self.unknown_speaker_mapping_in_progress
+            and speaker != self.voice_editor.speaker
         ):
             self._cancel_unknown_speaker(speaker)
         if prompt is self.unknown_speaker_prompt:
@@ -6215,7 +5946,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.resume_live_after_unknown_mapping = resume_live
         self.pending_unknown_speaker = speaker
-        self.unknown_speaker_mapping_in_progress = speaker
         self.open_voice_previews(
             character=speaker,
             resume_live=resume_live,
@@ -7065,7 +6795,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> int:
         self.reading_stop.cancel_action()
         self.resume_live_after_unknown_mapping = False
-        self._resume_live_after_narrator = False
+        self.voice_editor.cancel_resume()
         if self.unknown_speaker_prompt is not None:
             self.unknown_speaker_prompt.close()
         self.voice_auditions.cancel_warmup()
@@ -7322,6 +7052,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.lifecycle.shutting_down:
             return
         # A Stories veto may re-enter the event loop before reject() returns.
+        self.voice_editor.cancel_resume()
         self.reading_stop.cancel_action()
         self._advance_quit(QuitPhase.IDLE)
         if self.lifecycle.quit_phase is not QuitPhase.QUEUED:

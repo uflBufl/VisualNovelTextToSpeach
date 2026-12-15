@@ -712,7 +712,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                     quit_application.assert_not_called()
                     voices.assert_not_called()
                     self.assertFalse(tray.lifecycle.closing)
-                    self.assertIsNone(tray.unknown_speaker_mapping_in_progress)
+                    self.assertIsNone(tray.voice_editor.speaker)
                     self.assertFalse(tray.resume_live_after_unknown_mapping)
                     tray.open_speaker_mapping()
                     voices.assert_called_once_with(
